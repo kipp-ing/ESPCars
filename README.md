@@ -163,3 +163,5 @@ sensor:
 
 Same dual-license scheme as ESPHome: C++ under GPLv3, Python and everything else
 under MIT. See [LICENSE](LICENSE).
+
+Built by [Jan Kipping · kipp.ing](https://kipp.ing)
