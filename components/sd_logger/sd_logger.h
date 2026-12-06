@@ -956,7 +956,7 @@ class SdLogger : public Component {
 #ifdef USE_SD_LOGGER_CAN_TAP
 // Checks default priorities only; a YAML setup_priority: override is not checked.
 static_assert(SdLogger::SETUP_PRIORITY < can_gateway::CanGateway::SETUP_PRIORITY,
-              "tap drain needs the rings can_gateway allocates in setup (can_gateway.cpp:160)");
+              "tap drain needs the rings can_gateway allocates in its setup()");
 #endif
 
 #ifdef USE_SWITCH

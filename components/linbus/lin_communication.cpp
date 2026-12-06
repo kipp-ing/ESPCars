@@ -14,8 +14,6 @@
 
 namespace esphome::linbus {
 
-using linbus::LIN_UART_EVT_PRIORITY;
-
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
 
 // The former IDF logger compiled non-error logs out (CONFIG_LOG_MAXIMUM_LEVEL=1).

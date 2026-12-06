@@ -38,8 +38,6 @@
 
 namespace esphome::sd_logger {
 
-using sd_logger::SD_COLLECTION_HTTPD_PRIORITY;
-
 ESPHOME_LOG_TAG(TAG, "sd_logger.collect");
 
 static const char *const ROUTE_INDEX = "/sdlog/index";

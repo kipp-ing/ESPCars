@@ -219,7 +219,7 @@ bus.
 
 | Task | Priority | Evidence |
 |---|---|---|
-| `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `(configMAX_PRIORITIES > 19) ? 18 : configMAX_PRIORITIES - 2` | `linbus/lin_communication.cpp:102`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
+| `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:102`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
 | `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:650` |
 | `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:623` |
 | `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:599`, `:1481` |
