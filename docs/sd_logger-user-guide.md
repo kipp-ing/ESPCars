@@ -1,5 +1,8 @@
 # Using `sd_logger` — a bus datalogger in an ESPHome project
 
+Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
+targets are rejected during config validation. Only ESP32-C6 is supported; the existing variant restriction and ESP-IDF 5.5 minimum remain in force.
+
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up card to a checked-out
 `.LOG` file on your desk. For *why* it is built this way — the ring/writer
@@ -349,7 +352,7 @@ logging setup (a new `max_file_seconds`, a `collection:` block) from ever
 touching the file that proves the board's core behavior still works, and
 keeps the reverse true too — see `tests/hil/mr-orange-sdlog.yaml` for the
 worked example this guide's §3 examples are drawn from, and
-`tests/build/sd_logger/common.yaml` / `common_cantap.yaml` for the two
+`tests/components/sd_logger/common.yaml` / `common_cantap.yaml` for the two
 minimal, fully-annotated configs (action-only, and native CAN-tap) that CI
 compiles on every change.
 
@@ -394,6 +397,8 @@ compiles on every change.
 | `label` | required, same rule as above |
 
 Tags and labels must be unique across `can_ports` *and* `sources` together.
+The combined list is limited to 255 entries (the source table's 8-bit count),
+even though individual tags may use any value from 0 to 255.
 
 ### `recovery:` (card-failure retry ladder, on by default)
 
@@ -442,6 +447,13 @@ exists and the card just fills.
 | `GET /sdlog/f/<name>` | raw bytes, `Range` supported for resume; SEALED only, `409` for the still-open file |
 | `POST /sdlog/done/<name>` | the confirm — renames SEALED → CONFIRMED; idempotent |
 | `GET /sdlog/status` | counters, card fill, oldest-un-collected seq, discarded totals (not used by `script/sdlog_collect.py` itself — a manual/monitoring endpoint) |
+
+The diagnostic `/sdlog/spitrace?clear=1` clears the displayed trace window and
+drop count after serving it; command sequence numbers continue across clears
+(wrapping at 32 bits). Trace reads retry at most three times for a coherent
+slot; an unavailable row has a mismatching sequence so consumers can detect
+loss. Write-failure summaries inspect at most the 512 retained slots and
+count older or unavailable entries as missing. The CSV columns are unchanged.
 
 ### Action: `sd_logger.log`
 
@@ -512,7 +524,7 @@ being deliberate about anyway:
   both have to satisfy, if you're writing an alternative puller.
 - `script/sdlog.py --help` / `script/sdlog_collect.py --help` — `check` /
   `extract` / `head`, and `index` / `pull`.
-- `tests/build/sd_logger/common.yaml` (action-only) + `common_cantap.yaml`
+- `tests/components/sd_logger/common.yaml` (action-only) + `common_cantap.yaml`
   (native CAN tap) — minimal, fully-annotated worked examples of every
   config key.
 - `tests/hil/mr-orange-sdlog.yaml` — a full real-world configuration:

@@ -4,14 +4,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PY=.venv/bin/python
-ESPHOME=.venv/bin/esphome
 if [ ! -x "$PY" ]; then
-  echo "No .venv — run: python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt" >&2
+  echo "No .venv — run: python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt -r requirements_lint.txt" >&2
   exit 1
 fi
 
 echo "== no private data =="
 "$PY" script/check_no_private_data.py
+
+echo "== documentation schema coverage =="
+"$PY" script/check_docs.py
+
+echo "== generated CODEOWNERS =="
+"$PY" script/build_codeowners.py --check
 
 echo "== pytest =="
 "$PY" -m pytest -q
@@ -22,8 +27,8 @@ echo "== host tests =="
 make -C tests/host
 
 echo "== clang-format =="
-find components -name '*.cpp' -o -name '*.h' -o -name '*.tcc' | \
-  xargs .venv/bin/clang-format --dry-run --Werror
+# Share pre-commit's full C/C++ scope and byte-exact exclusions.
+"$PY" script/lint_report.py --only clang-format --summary
 
 # HA glue for custom_components/sdlog_relay needs its own venv (a pinned HA);
 # CI always runs it, locally only when .venv-ha exists.
@@ -35,9 +40,19 @@ else
 fi
 
 echo "== esphome config =="
-for y in tests/build/*/test*.yaml; do
-  "$ESPHOME" config "$y" > /dev/null
-  echo "VALID $y"
-done
+"$PY" script/test_build_components.py config > /dev/null
+
+# All clean source/configuration hooks block locally and in CI.
+# clang-tidy analyzes available local builds and skips missing/stale targets.
+# The dedicated CI clang-tidy job requires all builds with --strict.
+# CI uses this runner with requirements_lint.txt. Fixers use temporary copies.
+echo "== source and hook lint (pins: requirements_lint.txt) =="
+"$PY" script/lint_report.py --only ruff ruff-format pyupgrade yamllint end-of-file-fixer trailing-whitespace hook-config ci-custom clang-tidy --summary
+
+# This commit-time hook rejects main, including legitimate post-merge CI runs.
+# Keep it advisory here too so local and CI gates agree.
+echo "== protected-branch hook (report-only) =="
+"$PY" script/lint_report.py --only no-commit-to-branch --report-only --summary
+echo "For details, run: .venv/bin/python script/lint_report.py"
 
 echo "All checks passed."

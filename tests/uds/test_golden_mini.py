@@ -113,11 +113,7 @@ def test_name_rules_are_recorded_in_the_manifest():
     """A YAML author must be able to see why a name looks unusual."""
     _, manifest = compile_mini()
     by_group = {g["name"]: g for g in manifest["groups"]}
-    rules = {
-        f["name"]: f["name_rule"]
-        for g in manifest["groups"]
-        for f in g["fields"]
-    }
+    rules = {f["name"]: f["name_rule"] for g in manifest["groups"] for f in g["fields"]}
     assert rules["PRES_Mini_State"] == "presentation"
     assert rules["DT_Mini_Voltage_Maximum_Cell"] == "service"
     assert rules["PRES_Mini_Hex_2Byte@3.0"] == "position"
@@ -153,14 +149,24 @@ def test_a_group_that_cannot_be_made_unique_fails():
             "request_bytes": "22EEEE",
             "output_preparations": [
                 [
-                    {"qualifier": "PRES_Mini_State", "bit_position": 24,
-                     "size_in_bits": 8, "field_type": "Presentation",
-                     "pres_pool_index": 2, "info_pool_index": 0,
-                     "size_error": None},
-                    {"qualifier": "PRES_Mini_State", "bit_position": 24,
-                     "size_in_bits": 8, "field_type": "Presentation",
-                     "pres_pool_index": 2, "info_pool_index": 0,
-                     "size_error": None},
+                    {
+                        "qualifier": "PRES_Mini_State",
+                        "bit_position": 24,
+                        "size_in_bits": 8,
+                        "field_type": "Presentation",
+                        "pres_pool_index": 2,
+                        "info_pool_index": 0,
+                        "size_error": None,
+                    },
+                    {
+                        "qualifier": "PRES_Mini_State",
+                        "bit_position": 24,
+                        "size_in_bits": 8,
+                        "field_type": "Presentation",
+                        "pres_pool_index": 2,
+                        "info_pool_index": 0,
+                        "size_error": None,
+                    },
                 ]
             ],
         }
@@ -201,3 +207,45 @@ def test_mini_manifest_matches_blob():
     assert size == len((FIXTURES / "mini.dcat").read_bytes())
     for key in ("ecu", "totals", "groups", "skipped_fields"):
         assert manifest[key] == checked_in[key]
+
+
+@pytest.mark.parametrize(
+    "line", (FIXTURES / "mini-64-vectors.csv").read_text().splitlines()
+)
+def test_mini_64_bit_spec_vectors(line):
+    name, flags, wire, expected = line.split(",")
+    flags = int(flags)
+    field = catalog.Field(name, 0, 64, signed=bool(flags & 1), byteswap=bool(flags & 2))
+    raw = catalog.extract(field, bytes.fromhex(wire))
+    assert raw == int(expected)
+    assert catalog.evaluate(field, raw) == (float(expected), None)
+
+
+def compile_mini_multi():
+    """Two fictional ECUs share canonical and alias names, with different requests."""
+    from dataclasses import replace
+
+    cat, _ = compile_mini()
+    first = cat.ecus[0]
+    group = first.groups[0]
+    second = replace(
+        first,
+        name="MINI_SECOND",
+        request_id=0x7E6,
+        response_id=0x7EE,
+        groups=(replace(group, request=bytes.fromhex("220901")),),
+    )
+    return catalog.Catalog(ecus=(first, second))
+
+
+def test_mini_multi_dcat_is_byte_identical():
+    assert (
+        catalog.write_catalog(compile_mini_multi())
+        == (FIXTURES / "mini-multi.dcat").read_bytes()
+    )
+
+
+def test_mini_unsigned_64_never_matches_negative_scale():
+    field = catalog.Field("mini", 0, 64, scales=(catalog.Scale(-1, -1, 1.0, 0.0),))
+    response = bytes.fromhex("FFFFFFFFFFFFFFFF")
+    assert catalog.evaluate(field, catalog.extract(field, response)) == (None, None)

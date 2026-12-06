@@ -1,5 +1,8 @@
 # Using `can_gateway` — a CAN observer, decoder and gateway in an ESPHome project
 
+Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
+targets are rejected during config validation. TWAI-capable variants only; the ESP32-C5 is rejected (V27) because its TWAI-FD HAL does not meet the slot tracker contract.
+
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up transceiver to decoded
 entities and (if you need it) a bridged bus. This document only covers the
@@ -95,7 +98,7 @@ sensor:
 `rx_pin`/`tx_pin`/`bit_rate` are the only required port keys. One port with
 no `routes:` **cannot forward anything** — there's no second port to send
 to — which makes it the safe default shape to start a bus you don't fully
-understand yet: full sub-component test (`tests/build/can_gateway/
+understand yet: full sub-component test (`tests/components/can_gateway/
 common_monitor.yaml`) even calls `can_gateway.send` from this exact shape,
 because a single-bus node is a legitimate read-and-write node, just never a
 bridge. Add a second port and a `routes:` block only once you actually need
@@ -165,9 +168,12 @@ See `tests/hil/decode-example.yaml` for a worked example, including the
 actually live rather than silently NaN-ing everything.
 
 For raw access to every frame regardless of ID, `on_frame:` on a port is a
-sniffer, not a decode entity — it fires with `can_id`, `data` (a borrowed
-`const uint8_t *`, valid only inside the callback), `dlc`, `extended`, and
-`rtr` bound as lambda variables:
+sniffer, not a decode entity — it fires with `can_id`, `data` (an owning
+eight-byte value), `dlc`, `extended`, and `rtr` bound as lambda variables.
+Each automation retains its own bytes across `delay:` actions, without a
+payload heap allocation. Read only `dlc` bytes. Existing `data[i]` expressions
+and calls taking `const uint8_t *` still work; a separately retained pointer
+borrows the value's lifetime:
 
 ```yaml
 can_gateway:
@@ -182,6 +188,13 @@ can_gateway:
                 ESP_LOGD("sniff", "%s%03X [%u]%s", extended ? "x" : "",
                          (unsigned) can_id, dlc, rtr ? " rtr" : "");
 ```
+
+Decode entities ignore RTR frames even when their DLC is nonzero; raw
+`on_frame` and `last_frame` observation still include those frames. Entities
+without ESPHome filters publish only when the decoded value changes. With
+`filters:` configured, every valid sample enters the filter chain, subject
+to an explicitly configured numeric/text `throttle:`. This lets timeout,
+window and sample-count filters observe a steady signal.
 
 ### 3.3 Bridge two buses — `routes:` and filters
 
@@ -229,7 +242,7 @@ would be nothing for `set_patch` to target.
 
 **Bridging needs two ports on a chip with two on-chip TWAI controllers**
 (C6, P4 — §5); declaring `routes:` on a chip with only one controller, or
-on the ESP32-C5 at all, fails at `esphome config` (§7). `tests/build/
+on the ESP32-C5 at all, fails at `esphome config` (§7). `tests/components/
 can_gateway/common_bridge.yaml` is the minimal always-on two-port bridge —
 deliberately stripped of every diagnostic surface (no `statistics:`, no
 decode entity, no switch) to prove the plain forwarding path compiles clean
@@ -598,10 +611,19 @@ source.
 |---|---|---|
 | `can_gateway.send: {port, can_id, use_extended_id, remote_transmission_request, data}` | — | one-shot TX; `port` omittable with exactly one declared port; `data` accepts a hex list, an ASCII string, or a `!lambda` |
 | `can_gateway.inject` | — | pre-v0.6 name for `can_gateway.send`, identical options, deprecated |
-| `can_gateway.set_patch: {id, can_id, data}` | the target filter rule declared `id:` + `modify:` | runtime-update a rule's `modify` values; only the fields the rule's `modify:` already declared |
+| `can_gateway.set_patch: {id, can_id, data}` | the target filter rule declared `id:` + `modify:` | runtime-update a rule's `modify` values; only the fields the rule's `modify:` already declared; `data` has 1–8 entries with unique byte indices |
 | `can_gateway.set_signal: {id, bit_offset, bit_length, byte_order, value, factor, offset, signed, enabled}` | the rule declares that exact field in `modify.signals` | stamp a physical value into the field, or (`enabled: false` / NaN) restore pass-through |
 | `can_gateway.set_cyclic_data: {id, data}` | — | update a cyclic sender's staged payload |
 | `can_gateway.start_cyclic: <id>` / `can_gateway.stop_cyclic: <id>` | — | start/stop a cyclic sender |
+
+The C++ `GatewayPort::inject()` API is main-loop-task only. Port startup
+records ESPHome's owning task before allocating the TWAI interrupts on that
+pinned core. Calls from other FreeRTOS tasks return `false` with a throttled
+warning before acquiring slots or submitting TX; callers must hand work to
+the main loop. Calls from ISRs are unsupported. This keeps the forwarding
+and TX-completion ISRs free of additional locks. A direct RX ISR hook must
+be registered before port setup and keeps hardware filter offload disabled,
+so it receives route-rejected IDs too.
 
 ### `sensor: platform: can_gateway` — two shapes
 
@@ -631,7 +653,7 @@ Owner is a shared polling hub, `update_interval` default `60s`.
 
 | shape | keys |
 |---|---|
-| bus-off flag | `port_id` + `bus_off:` — `true` on entering bus-off, `false` on recovery |
+| bus-off flag | `port_id` + `bus_off:` — publishes the current state after successful startup, then `true` on entering bus-off and `false` on recovery |
 | decode bit | `port_id`, `can_id`, `use_extended_id`, `bit` (`0`–`63`, whole-frame index) |
 
 ### `text_sensor: platform: can_gateway` — two shapes
@@ -729,12 +751,12 @@ and the log.
   signals come out in the byte form when byte-aligned and in the bit-level
   `byte_order: big` form otherwise; only >32-bit and out-of-frame signals are
   refused. `tests/can_gateway/test_dbc2yaml.py` pins the SNA and Motorola cases.
-- `tests/build/can_gateway/common.yaml` — full-feature worked example:
+- `tests/components/can_gateway/common.yaml` — full-feature worked example:
   routes, cyclic sends, all four decode platforms, statistics, `log_tap`,
   runtime patch, the switch.
-- `tests/build/can_gateway/common_bridge.yaml` — minimal always-on two-port
+- `tests/components/can_gateway/common_bridge.yaml` — minimal always-on two-port
   bridge, diagnostics-free.
-- `tests/build/can_gateway/common_monitor.yaml` /
+- `tests/components/can_gateway/common_monitor.yaml` /
   `common_sniffer.yaml` — single-bus node shapes: decode entities, and a raw
   `on_frame:` sniffer.
 - `tests/hil/mr-orange.yaml` — a real board: `packages:` split, two-port

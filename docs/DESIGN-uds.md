@@ -157,6 +157,9 @@ numbers:
 
 - `max_message_size` smaller than the largest `resp_min_len` among the groups the
   config actually reads → error.
+- A catalog request or static `uds.raw` payload larger than `max_message_size`
+  → error. Templated raw payloads are checked at runtime; permanent capacity
+  refusals are reported once and dropped rather than retried as backpressure.
 - `block_size` or `st_min` differing from the catalog's `CP_BLOCKSIZE_SUG` /
   `CP_STMIN_SUG` → info, not an error. Those are suggestions in the database and
   a slower client is still conforming.
@@ -222,10 +225,17 @@ correct reaction differs:
 `0x31` deserves its own row: polling a DID this ECU does not implement forever
 is how a diagnostic client makes itself a nuisance on a bus.
 
-Timeouts and transport failures come from `isotp` as `IsoTpError`; they feed the
+P2 starts at ISO-TP's `on_sent()` notification after the final request frame is
+accepted by the CAN layer. Queuing, segmentation and CAN backpressure consume
+transport time, not P2. Once a response starts, ISO-TP's receive timeout bounds
+reassembly. Response timeouts are detected by UDS; transport failures arrive
+from `isotp` as `IsoTpError`. They feed the
 same per-group backoff (double from the group interval, capped at 60 s, reset on
 success). After `max_consecutive_failures` the group's entities publish `NaN`, so
 Home Assistant shows unavailable rather than a value that stopped being true.
+Failures set the hub's component warning; the next accepted positive response
+(including a partial response) clears it. Foreign/short responses and NRC 0x78
+do not clear it. Retry counts and exponential backoff are unchanged.
 
 ### 4.1 Decode in the callback, publish from `loop()`
 
@@ -269,7 +279,12 @@ backoff, failure count, flags), so 32 polled groups cost ~512 B of RAM and the
 scan is unmeasurable next to a CAN frame.
 
 `update_interval: never` declares a group that is only read on demand — identity
-DIDs, a wide multi-block capacity read — via `uds.read`.
+DIDs, a wide multi-block capacity read — via `uds.read`. Configuration validation
+limits each hub to 255 distinct polled groups (`uint8_t` scheduler capacity),
+65535 bindings (`uint16_t` binding capacity), and finite polling intervals of at
+most 2147483647 ms (the scheduler's clock-wrap horizon). `never` consumes no poll
+slot. Canonical group names and aliases resolve within the selected ECU, so
+different ECUs may reuse names.
 
 ## 6. Safety
 
@@ -350,7 +365,8 @@ implemented together; the freestanding core below them is already fixed
 - `loop()`: `sched_.poll(now)` for an expired deadline → the failure path;
   `sched_.next(now, p2_ms)` for the next due group → build the request with
   `build_request()` and hand it to `isotp_->send()`, calling
-  `sched_.cancel_in_flight()` when send is refused (backpressure, not failure);
+  `sched_.cancel_in_flight()` on transport backpressure; a permanent permission
+  or request-capacity refusal reports an error and suspends that poll instead;
   then publish at most `PUBLISH_PER_LOOP` dirty bindings (§4.1).
 - `on_message()` (the `IsoTpConsumer` hook, called inside can_gateway's drain):
   `classify_response()`, then per verdict — `ACCEPT` decodes every binding of the
@@ -386,7 +402,7 @@ emitted, because the flashed catalog may legitimately be newer than the firmware
 |---|---|
 | `tests/host` | catalog reader against a truncated-at-every-length blob under ASan, with no out-of-bounds read and no crash; extraction truth table (signed, byteswap, cross-byte, ASCII); scale evaluation incl. sentinel → NaN and no-row-matches → NaN; response validation incl. the identifier-echo and short-response guards; NRC classification; scheduler due order, backoff schedule and one-in-flight |
 | `tests/uds` (pytest) | schema accept **and** reject paths; unknown/ambiguous `field:` diagnostics; the `SAFE_READ` gate; partition sizing; compiler round-trip; byte-identical golden `mini.dcat`; **cross-check of a compiled catalog against a hand-curated reference table for the same ECU, when that private fixture is present locally** |
-| `tests/build/uds` | `embed: true` config compiled by CI (no partition needed) and a partition config compiled beside it |
+| `tests/components/uds` | `embed: true` config compiled by CI (no partition needed) and a partition config compiled beside it |
 | `tests/hil` | a responder rig (§9) proving multi-frame reassembly on our own hardware, then real hardware |
 
 The cross-check is the interesting one, where it can run. Two independent

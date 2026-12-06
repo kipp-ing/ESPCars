@@ -26,6 +26,7 @@
 #include <esp_twai_onchip.h>
 #include <esp_twai_types.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <cmath>
 #if defined(USE_CAN_GATEWAY_ID_STATS) || defined(USE_CAN_GATEWAY_LOG_TAP) || defined(USE_CAN_GATEWAY_ISR_HOOK)
@@ -221,13 +222,13 @@ class GatewayPort {
     this->recovered_callback_.add(std::forward<F>(callback));
   }
 
-  /// Frame injection. Safe from ESPHome loop context or a FreeRTOS task, never
-  /// blocks; it must not be called from an ISR. SlotPool uses atomic claims and
-  /// the task-safe critical section serializes the driver hand-off and
-  /// OutstandingTracker against both TWAI ISRs. `node_` is immutable after
-  /// setup, and each caller owns `data` only until this function returns.
-  /// Returns false (with a throttled warning) when the port cannot transmit
-  /// (listen-only, bus-off), no inject slot is free, or the TX queue is full.
+  /// Frame injection, ESPHome main-loop task only, never from an ISR. Other
+  /// tasks are rejected before touching slots or the driver. setup() records
+  /// the owning task, on whose pinned core both TWAI interrupts are allocated;
+  /// masking interrupts there serializes hand-off/tracker publication without
+  /// adding locks to the ISRs. `data` need only live until this call returns.
+  /// Returns false (with a throttled warning) for a wrong task, unavailable
+  /// port (listen-only, bus-off), exhausted slots, or a full TX queue.
   bool inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len);
 
 #ifdef USE_CAN_GATEWAY_ISR_HOOK
@@ -412,16 +413,17 @@ class GatewayPort {
       record.source = this->index_;
       for (uint8_t i = 0; i < dlc; i++)
         record.data[i] = data[i];
-      if (this->log_tap_ring_->push(record))
+      if (this->log_tap_ring_->push(record)) {
         this->log_tap_rx_accepted_.fetch_add(1, std::memory_order_relaxed);
-      else
+      } else {
         this->log_tap_dropped_.fetch_add(1, std::memory_order_relaxed);
+      }
     }
 #endif
   }
   /// Does any tap on this port have a consumer at all? Constant true once
   /// statistics are built in — bus load is measured for every frame on the
-  /// wire — otherwise one or two null checks. Only the shed path asks: a port
+  /// wire — otherwise null checks. Both route-less and shed paths ask: a port
   /// that consumes nothing must not pay a receive for a frame nobody wants.
   CAN_GATEWAY_CORE_INLINE bool rx_taps_active_() const {
 #ifdef USE_CAN_GATEWAY_STATS
@@ -447,8 +449,8 @@ class GatewayPort {
   }
   /// RX-ISR receive for every frame that is not forwarded into a TX slot:
   /// retrieve into the static staging frame, then tap it. Used by a route-less
-  /// port with an RX consumer — a direct ISR hook, observation ring (A12), or
-  /// datalogger tap ring — and by the shed path.
+  /// port with any RX consumer (statistics, snapshot, observation, datalogger
+  /// or direct ISR hook) and by the shed path.
   void receive_into_staging_(bool shed = false);
   /// RX-ISR shed path: forwarding was declined (disabled / destination bus-off
   /// / no slot), but the frame was on this port's wire all the same, so its
@@ -475,6 +477,7 @@ class GatewayPort {
   uint8_t tx_queue_depth_{8};
 
   twai_node_handle_t node_{nullptr};
+  TaskHandle_t loop_task_{nullptr};  // captured before allocating the TWAI interrupts
   bool hw_filter_engaged_{false};
   /// Written by on_state_change (ISR), read by the fast path (peer bus-off
   /// check) and the control plane (recovery).
@@ -502,7 +505,7 @@ class GatewayPort {
   /// peer's RX ISR, this port's tx_done ISR, and loop context under mux_.
   OutstandingTracker<TxSlot *, CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS> outstanding_{};
   /// Serializes loop-context tracker access against both TWAI ISRs
-  /// (single-core: masking interrupts is sufficient; ISRs never lock).
+  /// (same pinned core: masking interrupts is sufficient; ISRs never lock).
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   /// One eager head-reclaim per bus-off event (loop context only).
   bool bus_off_head_reclaimed_{true};
@@ -742,11 +745,9 @@ class CanGateway : public Component {
 class CanGatewaySwitch : public switch_::Switch, public Component, public Parented<CanGateway> {
  public:
   void setup() override {
-    optional<bool> restored = this->get_initial_state_with_restore_mode();
     // restore_mode: DISABLED yields no value — take no action and publish
     // nothing, leaving the gateway at its boot default (enabled).
-    if (restored.has_value())
-      this->write_state(*restored);
+    this->restore();
   }
   /// Runs before CanGateway::setup() (HARDWARE priority), so a persisted OFF
   /// state is applied before the controllers come up — otherwise frames would
@@ -827,6 +828,15 @@ class CanGatewaySensorHub : public PollingComponent {
 // (B23). Nothing here runs in the ISR or allocates per frame.
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
+/// Owning automation argument: copied across delays like canbus's payload,
+/// with fixed storage instead of a per-frame allocation. Pointer conversion
+/// preserves existing data[i] and pointer-taking lambda calls; a pointer
+/// retained separately still borrows this value's lifetime.
+struct CanGatewayFrameData {
+  uint8_t bytes[MAX_FRAME_DATA_LEN]{};
+  operator const uint8_t *() const { return this->bytes; }
+};
+
 /// `on_frame:` — every received frame on this port, to a YAML automation.
 ///
 /// The one subscriber that does not name an ID: it exists so a config can
@@ -838,16 +848,19 @@ class CanGatewaySensorHub : public PollingComponent {
 /// filter offload off for the port (B25) and routes every frame through the
 /// observation ring, so a port with this trigger pays the full per-frame
 /// observe cost. Fine for diagnostics, deliberately not the default. The
-/// payload is passed as a borrowed pointer + length, never a container, so the
-/// hot path still allocates nothing; a lambda must copy anything it keeps.
-class CanGatewayFrameTrigger : public Trigger<uint32_t, const uint8_t *, uint8_t, bool, bool>,
+/// payload owns its bytes so deferred automation actions keep a valid copy,
+/// without allocating per frame.
+class CanGatewayFrameTrigger : public Trigger<uint32_t, CanGatewayFrameData, uint8_t, bool, bool>,
                                public CanGatewayFrameConsumer {
  public:
   explicit CanGatewayFrameTrigger(GatewayPort *port) {
     port->subscribe_all(&can_gateway_consumer_trampoline, static_cast<CanGatewayFrameConsumer *>(this));
   }
   void on_frame(const FrameView &view) override {
-    this->trigger(view.can_id, view.data, view.dlc, view.extended, view.rtr);
+    CanGatewayFrameData data;
+    for (uint8_t i = 0; i < view.dlc; i++)
+      data.bytes[i] = view.data[i];
+    this->trigger(view.can_id, data, view.dlc, view.extended, view.rtr);
   }
 };
 

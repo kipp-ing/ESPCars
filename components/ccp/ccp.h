@@ -34,7 +34,6 @@ struct DaqReadResult {
 class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
  public:
   explicit CcpHub(can_gateway::GatewayPort *port) : port_(port) {}
-  void setup() override;
   void loop() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA - 1.0f; }
@@ -45,6 +44,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void set_response_timeout(uint32_t timeout) { response_timeout_ = timeout; }
   void set_allow_write(bool allow) { allow_write_ = allow; }
   void set_enabled(bool enabled) { enabled_ = enabled; }
+  // Codegen only: response and DAQ IDs must be registered before gateway setup.
+  void register_receive_id(uint32_t id);
   void set_daq_anchor(uint8_t ext, uint32_t address, const std::vector<uint8_t> &expect) {
     daq_anchor_ = DaqField{static_cast<uint8_t>(expect.size()), ext, address};
     daq_anchor_expect_ = expect;
@@ -59,7 +60,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool get_seed(uint8_t resource);
   bool unlock(const uint8_t *key, uint8_t len);
   bool set_mta(uint8_t mta, uint8_t ext, uint32_t address);
-  bool dnload(const uint8_t *data, uint8_t len);
+  bool dnload(const uint8_t *data, size_t len);
   bool dnload6(const uint8_t *data);
   bool upload(uint8_t size);
   bool short_up(uint8_t size, uint8_t ext, uint32_t address);
@@ -80,7 +81,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool program6(const uint8_t *data);
   bool diag_service(const uint8_t *data, uint8_t len);
   bool action_service(const uint8_t *data, uint8_t len);
-  bool raw(const uint8_t *cro, uint8_t len);
+  bool raw(const uint8_t *cro, size_t len);
   bool read_memory(uint8_t ext, uint32_t address, uint16_t len, std::function<void(std::vector<uint8_t>)> callback);
   bool write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
                     std::function<void(bool)> callback = {});
@@ -103,6 +104,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
  protected:
   using CommandCallback = std::function<void(bool, uint8_t, const uint8_t *, uint8_t)>;
   bool send_(Cro cro, CommandCallback callback = {});
+  bool send_sequence_(Cro cro, CommandCallback callback);
   bool write_allowed_(uint8_t command) const;
   bool has_daq_anchor_() const { return !this->daq_anchor_expect_.empty(); }
   void finish_(bool success, uint8_t code, const uint8_t *data, uint8_t len);
@@ -115,10 +117,12 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void handle_daq_frame_(const uint8_t *frame, uint8_t len);
   void complete_daq_read_(const char *failed_step);
   void teardown_daq_read_();
+  void fail_daq_teardown_(const char *step);
   void fire_daq_read_();
   can_gateway::GatewayPort *port_;
   uint32_t command_id_{0x700};
   uint32_t response_id_{0x701};
+  std::vector<uint32_t> receive_ids_{};
   uint16_t station_address_{0x0001};
   ByteOrder byte_order_{ByteOrder::LITTLE};
   uint32_t response_timeout_{100};
@@ -137,11 +141,11 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   std::vector<uint8_t> write_data_{};
   size_t write_offset_{0};
   std::function<void(bool)> write_callback_{};
-  std::function<void(bool)> connect_callback_{};
   DaqField daq_anchor_{};
   std::vector<uint8_t> daq_anchor_expect_{};
   bool daq_read_active_{false};
   bool daq_collecting_{false};
+  bool daq_cleanup_failed_{false};
   bool daq_anchor_required_{false};
   uint8_t daq_requested_offset_{0};
   uint16_t daq_target_samples_{0};

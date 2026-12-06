@@ -6,17 +6,36 @@ changed in the move.
 ## Layout
 
 - `components/<name>/` — the ESPHome components (Python codegen + C++ runtime)
+- `docs/esphome.io/components/` — MDX component references matching the esphome.io
+  content layout: flat pages for standalone components, folders with `index.mdx`
+  and platform pages otherwise. Existing `docs/<component>-user-guide.md` files
+  remain the longer workflow guides.
+- `CODEOWNERS` — generated from component/platform `CODEOWNERS` lists by
+  `script/build_codeowners.py`; do not edit the generated rules.
 - `tests/<name>/` — pytest schema/codegen suites (`tests/conftest.py` maps
   `esphome.components.<name>` onto `components/`, so suites written in-tree run
   unmodified)
-- `tests/build/<name>/` — complete YAML configs that must `esphome config` and
-  `esphome compile`; `common*.yaml` holds the feature-exercising config,
-  `test.<target>.yaml` wraps it with board/framework/external_components
+- `tests/components/<name>/` — component fixture fragments: `common*.yaml`
+  packages, `test[-variant].<target>-idf.yaml` for compilation, and
+  `validate[-variant].<target>-idf.yaml` for config-only checks.
+- `tests/test_build_components/` — shared platform bases. Run fixtures through
+  `script/test_build_components.py`; it composes the base and fixture with package
+  vars into `.esphome/test_build_components/`, using a unique node name and
+  `.esphome/build/<node>/` for each config. `config` selects all fixtures;
+  `compile` (including `--only-generate`) selects only compile fixtures.
 - `tests/host/` — C++ unit tests for `can_gateway/gateway_core.h`, which is
   ESPHome- and IDF-free precisely so the code that runs in the RX ISR also runs
   on the host. Plain `make`, no CMake, no test framework (`harness.h` is it),
   ASan+UBSan. This is where rule engine, slot pool/tracker, rings and backoff
   are actually tested — the bench cannot reach them.
+  Freestanding core tests share `build/run_tests`. Component glue tests using
+  host stubs must be named `test_glue_<name>.cpp`; each builds and runs in its
+  own `build/glue_<name>` executable with the shared `main.cpp`/`harness.h`,
+  flags and sanitizers. Never link glue tests together: their stubbed
+  `esphome::` types and inline functions can violate the ODR, silently running
+  another test's implementation. Make's `gluecheck` rejects transitive stub
+  header paths (`stubs/`, `*_stubs/`, `*_stubs.h`) and generated glue runtime
+  includes in the core objects' compiler dependency files.
 - `tests/hil/` — the hardware bench; see [`HIL.md`](../tests/hil/HIL.md).
 - `deploy/` — fictional example configs and service units for the host-side
   tools (`deploy/sdlog-fleet/`). Real instance configs live with the deployment.
@@ -27,19 +46,24 @@ changed in the move.
 script/check.sh                                      # pytest + clang-format + config
 .venv/bin/python -m pytest tests/ -q                 # fast (<1s), run always
 make -C tests/host                                   # host C++ tests (~10 s)
-.venv/bin/esphome config tests/build/<c>/<t>.yaml    # fast, run always
-.venv/bin/esphome compile tests/build/<c>/<t>.yaml   # minutes, run when C++ changed
+.venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
+.venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
+.venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always
+.venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml   # minutes, run when C++ changed
 ```
 
 `make -C tests/host FILTER=<substring>` runs a subset; `SAN=` drops the
-sanitizers. If `.venv` is missing:
-`python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt`.
+sanitizers. Default `make` and `compile` build every host binary; default `make`
+runs them all. The filter applies across binaries: an individual binary with
+no matches is ignored, but no matches anywhere fails, as does any test or
+sanitizer failure. If `.venv` is missing:
+`python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt -r requirements_lint.txt`.
 
 ## Definition of done — every change
 
 1. Behavior changes ship with schema tests in `tests/<component>/` (validation
    acceptance AND rejection paths).
-2. New config keys/actions must also appear in a `tests/build/` yaml so CI
+2. New config keys/actions must also appear in a `tests/components/` yaml so CI
    compiles them.
 3. `pytest` green and `esphome config` green on all build yamls before commit.
 4. C++ touched → `esphome compile` at least one affected target locally.
@@ -61,6 +85,24 @@ sanitizers. If `.venv` is missing:
 - CI runs everything `script/check.sh` runs, plus the compile matrix. When you
   add a step to one of them, add it to the other too. Until 2026-10-10 the
   private-data guard ran only in `check.sh`.
+- Ruff, Ruff format, pyupgrade, yamllint, EOF, trailing-whitespace, ci-custom,
+  hook-config and clang-tidy block both `script/check.sh` and CI. Local
+  clang-tidy analyzes available builds and skips missing/stale targets; CI's
+  dedicated Required check uses `--strict` and requires all seven builds.
+  Successful runner compile/codegen writes per-target source hashes to
+  `.esphome/build/<node>/espcars-build-stamp.json` (already covered by `.gitignore`'s
+  `.esphome/` rule), so checkout mtime changes are harmless; unstamped builds use
+  the legacy mtime fallback.
+- Documentation key coverage (`script/check_docs.py`) and generated ownership
+  (`script/build_codeowners.py --check`) also block `check.sh` and the CI lint
+  job. The docs checker imports hub/platform schemas and automation registries
+  in a fresh process, walks nested mappings and validates each automation section.
+  It requires local keys as bold configuration bullets; inherited ESPHome entity,
+  pin and automation options are covered by links to their upstream references.
+  Deprecated aliases count. Key names in examples/comments alone do not count.
+  Missing/unknown keys, missing platform pages and stale owner rules fail.
+- Only no-commit-to-branch remains advisory in `check.sh` and CI: the commit-time
+  hook rejects `main`, including legitimate post-merge CI runs on that branch.
 - Merge with a merge commit, as the history does.
 - If PRs stop getting runs: this repo got its first run ever only from a manual
   `gh workflow run CI --ref <branch>`, and push/PR runs followed only after
@@ -94,7 +136,7 @@ sanitizers. If `.venv` is missing:
   whose *source*, not just its data, hardcodes real field names/DIDs belongs
   in that consuming project, not here.
   `script/check_no_private_data.py` (run from `script/check.sh`) greps
-  tracked files for the known markers of this — extend its pattern list
+  tracked and non-ignored new text files (including MDX) for the known markers of this — extend its pattern list
   rather than silencing a hit.
 
 ## Known sharp edges
@@ -113,7 +155,7 @@ sanitizers. If `.venv` is missing:
 - A shed forward still gets received and tapped, so observation, snapshot and
   bus load survive a shed — except in a build with no diagnostics at all, where
   `CAN_GATEWAY_HAS_RX_TAPS` compiles the whole tap path away. Keep
-  `tests/build/can_gateway/common_bridge.yaml` diagnostics-free; it is the only
+  `tests/components/can_gateway/common_bridge.yaml` diagnostics-free; it is the only
   config compiling that branch.
 
 ## Provenance

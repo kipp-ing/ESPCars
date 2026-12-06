@@ -62,21 +62,24 @@ newest, like that one, is not reached (R4). Clear it by hand: fetch
 `GET /sdlog/f/<name>`, archive the copy, then `POST /sdlog/done/<name>`. Do not
 loosen the collector's "no `#close` = short transfer" rule.
 
-**1.0c `on_shutdown()` can lose `#close` on an OTA reboot. Open, not fixed.** The
-torn file above was most likely the one open across an OTA (timer wake, OTA about
-3 min later). `on_shutdown()` waits at most 20 × 10 ms for the writer, and
-sd_logger has no `teardown()`. So `App.safe_reboot()` →
-`teardown_components(1000 ms)` does not wait for it before `arch_restart()`. The
-writer checks `dying_` only at the end of a full pass, which includes the ring
-drain, retention and `sync_file_()`. Only then does `emergency_close_()` drain
-again and write `#clock`/`#close`, then flush, fsync and unmount. A backlog, an
-fsync or a card stall (1672 ms measured, spec F1h) longer than 200 ms means the restart
-cuts the close. Deep sleep has the same 200 ms, but it survives more often: other
-components' teardown under its 5 s budget lends the writer time, and the bus is
-quiet before sleep. Proposed fix: `bool teardown() override { return
-this->writer_task_ == nullptr; }`, plus `xTaskNotifyGive(writer_task_)` in
-`on_shutdown()`. Bench test: OTA under ring load, then the file shows `close
-clean`. F2c seals what this leaves, but each such file still loses its unsynced tail.
+**1.0c `on_shutdown()` could lose `#close` on an OTA reboot — fixed, bench pending.**
+The sdlog-core-b2 review fix requests close and immediately notifies the writer
+from `on_shutdown()`; it no longer blocks the main loop for 20 × 10 ms. A new
+`teardown()` returns false until a release/acquire completion acknowledgement
+states that the writer finished file/card/server cleanup. Notification and task
+retirement share a lock so a notification cannot target a deleted task. Frozen
+writers also wake on emergency close and leave their wait for format stop.
+
+Verified against the **installed ESPHome 2026.11.0** package, not just the proposed
+fix: `core/application.cpp` calls `run_safe_shutdown_hooks()` (including
+`on_shutdown()`) before `teardown_components()`, which repeatedly polls components
+returning false; `core/component.h` defines true as complete. The application
+still caps safe reboot teardown at **1000 ms** (`core/application.h`), so a card
+operation exceeding that shared deadline can still be cut by restart. Forced
+reboot skips teardown. Host cases reproduce the former premature completion and
+missing wakeup; hardware is still owed: OTA under ring load, freeze plus shutdown,
+and a delayed card operation, then inspect `#close`/tail and timeout diagnostics.
+F2c remains the fallback for a restart that outlasts the framework budget.
 
 **1.1 The ring gate has not run since the beacon move.** `verify.py --seconds 45
 --min-laps 75`, baseline 875 laps / 45 s = 19.4 laps/s, zero errors. A real
@@ -155,6 +158,144 @@ with the extended config (its 3 extra template sensors and 4 nodes, not the feat
 board: a limit crossing advances `seq` and shows `limit` evidence; `switch_off` node goes absent
 when its switch is turned off over the portal; heap with the new page open (largest block ± 1 KB).
 
+**1.9 ESPHome upstream quality — long-running, not urgent.** The plan
+[`PLAN-esphome-quality.md`](PLAN-esphome-quality.md) (decided 2026-11-22) is
+mostly for Codex, one phase per PR. A PR titled `[bench-pending]` waits for
+`verify.py` exit 0. P0 (esphome 2026.11.0, `AGENTS.md`) is in.
+
+  An ESPHome-style review (2026-11-23, upstream's own review prompts) is the
+  queue for the rest: [`REVIEW-esphome-2026-11.md`](REVIEW-esphome-2026-11.md),
+  one row per finding with an ID and a status. Batch 1 (#49–#53) fixed the
+  TX-safety findings and the worst glue bugs; #53 makes `source_address`
+  mandatory for isotp extended addressing. Batch 2 (#55–#61, 2026-11-24) fixed
+  the functional bugs of every component (uds#5/6/8/9/11, ci#4/7/10–13,
+  lin#2–5/7/8/10/19–22, cg#3/5/7/9/11/12/14–16/25, po#3/5–8/10–13/22,
+  sdc#1–7/10–14, sdr#1–4/7–9). All twelve PRs are bench-pending in the P9 ledger.
+
+  **Next is the P9 bench run, not batch 3** (decided with Jan 2026-11-24):
+  [`../tests/hil/P9-RUNBOOK.md`](../tests/hil/P9-RUNBOOK.md) against `cb0db60`.
+  The batches touch hot paths — LIN RX decode, the gateway ring push (depth 48
+  gained five instructions per push), the sd_logger writer and tap drain — so
+  P9 must cover `verify.py` (19.4 laps/s, zero errors), the CAN-only stress rig
+  with M6 loss = 0, LIN wire timing on the scope, a card swap, and the heap floor
+  over a long run. Behaviour changes to expect there: `inject()` refuses callers
+  outside the main loop (cg#3); `bus_off` publishes at startup (cg#16); a queue
+  whose consumer made no progress for 10 min is expired with loss markers
+  (sdc#10 — a streaming queue never expires); LIN `error_rate` counts fault
+  events over observed frames (lin#19); several configs that compiled but were
+  broken now fail validation.
+
+  Open "blocker" rows after batch 2, for after P9:
+  - heap churn on hot paths — a vector or string per frame or action (lin#6,
+    cg#13, ci#6, po#14, sdc#8, sdc#9, sdr#5). Works today; matters for a
+    long-running car config, so let P9's heap-floor numbers rank them.
+  - uds#7: flashed-catalog rebinding checks names and element count only, so a
+    type change in a re-flashed catalog publishes wrong values silently.
+  - upstream-only: cg#1 (`#error` on IDF ≥ 5.6), cg#2 (ISR rings may land in
+    PSRAM — no PSRAM on the C6 boards).
+  - convention/tests: schema extractors (uds#10, cg#10, po#4, sdr#6), `CONF_`
+    redefinitions (lin#12), runtime coverage (lin#13, ci#14 — partly met by the
+    `test_glue_*` binaries).
+  - clang-tidy on the non-CI fixture `sd_logger/test-taponly` still reports two
+    pre-existing findings (redundant `return` in the confine-format path,
+    `tap_translate.h` nested namespaces); CI analyses only each `test.yaml`.
+
+  The convention rows (enum prefixes, `millis()` in `loop()`, bare
+  `mark_failed()`, annotations, schema extractors, `CONF_` redefinitions, `final`,
+  includes) are P1–P8 work; the review's lesson 6 — port upstream's remaining
+  `ci-custom` lints — would make CI catch them.
+
+**1.10 C5 CAN in `can_gateway` (Todo 4, §3.4) — first, before the C5 can run
+any ESPCars CAN code. Findings only (2026-12-06); no code changed.** The next
+session sets a multi-agent plan with Jan first, no fix on the go.
+The rejection's premise is now
+confirmed from documentation, not yet on silicon (detail and sources in §3.4,
+"Re-read 2026-12-06"): on the C5 every frame mounted in hardware gets
+`on_tx_done(is_tx_success=false)` at bus-off, so `loop_()`'s eager
+`reclaim_head()` pops a frame that is still in the driver's software queue and
+will be replayed after recovery. `can_gateway` itself is otherwise C5-ready: it
+uses the `esp_twai` on-chip API, which the OBDC5 bring-up drove successfully;
+PCB-dev's B-108 (stock `esp32_can` does not link for the C5) does not touch it.
+What the plan has to cover:
+  - a contract switch keyed on `SOC_TWAI_SUPPORT_FD`: no eager reclaim on v2,
+    every mounted frame completes through `on_tx_done`; keep `complete()`'s
+    self-healing and the "release only if occupancy changed" guard;
+  - the C5 mounts up to `tx_slot_num` frames at once (the 5.5.6 driver batches
+    into `p_curr_tx[]`), not one — tracker capacity, `tx_queue_depth` accounting
+    and the in-order-completion assumption must hold for a batch;
+  - host cases in `tests/host` for the v2 event model (bus-off with a batch
+    mounted and frames queued; completion before and after the loop's reclaim);
+  - a silicon test: force bus-off on the C5 with frames mounted and queued,
+    recover, and have a witness check the payload sequence — no stale or
+    duplicated frame, no slot leak, no double release (counters);
+  - only then drop `UNVERIFIED_HAL_VARIANTS[VARIANT_ESP32C5]` and the `#error`.
+
+  Bench on 2026-12-06 (enumerated by MAC; boards attached but not ours to
+  touch: Green `F0:F5:BD:0E:DD:50`, the retired Orange `20:6E:F1:0A:D1:E0`, and
+  one non-Espressif modem port):
+  - OBDC5 sample 2, ESP32-C5HR8 rev v1.2, `14:C1:9F:8B:24:FC` — **flash blank**
+    (ROM boot loop, `invalid header: 0xffffffff`), not dead. Sample 1 in
+    PCB-dev's G9 log is `…:24:D8`. Its CAN1 needs a termination on the bench:
+    `R_BIAS1` is DNP, and unterminated CAN1 failed self-test at 500 kbit/s (G9).
+  - a new C6, rev v0.2, `A0:F2:62:45:E0:C0`, 4 MB — unknown ESPHome image
+    (IDF 6.1.1 bootloader, VERBOSE I2C scan). Not yet in `ports.py`.
+  - Purple, confirmed by `esptool chip-id` (`94:B9:7E:E4:80:C0`). `ports.py`
+    matches him on CP2102 serial `0001`, the factory default, so any CP2102
+    board would show as Purple — confirm by chip MAC. His console turns to
+    garbage right after the logger banner (UART0 reconfigured?) — unexplained.
+  - The P9 runbook assumes three C6 adapters (Green, Blue, Orange); this rig
+    (C5, C6, Purple) does not map onto it one-to-one.
+
+**1.11 Rig v2 and the C5 — the multi-agent plan (decided with Jan 2026-12-06).**
+The three-C6 ring (Green/Blue/Orange) is gone from the bench. The ESPCars rig
+is now **the rear Ugreen hub** (`location 2-1.4.4.3.*`), chosen for hardware
+variance: one C6 (TWAI HAL v1), one C5 (TWAI-FD HAL v2) and a classic ESP32
+with an on-chip TWAI *and* an external MCP2515. The front hub (`2-1.4.4.2.*`:
+Green `F0:F5:BD:0E:DD:50`, the old Orange `20:6E:F1:0A:D1:E0`) is not ours —
+never flash or reset it.
+
+| name | chip, MAC | CAN ports | LIN | beacon slots |
+|---|---|---|---|---|
+| **Mr. Cyan** | C6, `A0:F2:62:45:E0:C0` (adapter-board pinout assumed — selftest confirms) | bus0 GPIO2/3, bus1 GPIO10/11 | master | node 0: `0x0C0`/`0x0C1` |
+| **Mr. Yellow** | C5 OBDC5 sample 2, `14:C1:9F:8B:24:FC` | can1 RX GPIO0 / TX GPIO8, can2 RX GPIO12 / TX GPIO11 (UART0 pins) | — | node 1: `0x0C2`/`0x0C3` |
+| **Mr. Purple** | classic ESP32, CP2102 (`94:B9:7E:E4:80:C0`) | twai RX GPIO25 / TX GPIO26, MCP2515 CS GPIO5 | lin0 slave | node 3: `0x0C6`/`0x0C7` (unchanged) |
+| Mr. White | S3, `DC:54:75:E1:B2:8C` | none | — | — |
+
+Target topology, three two-node segments at 125 kbit/s, each terminated at
+both ends (Yellow's CAN1 has `R_BIAS1` DNP — it needs an external 120 Ω):
+
+```
+segA:  Cyan.bus0  ======  Yellow.can1
+segB:  Yellow.can2 =====  Purple.twai
+segC:  Purple.mcp2515 ==  Cyan.bus1
+LIN:   Cyan (master) ---- Purple lin0 (slave)
+token: Cyan.bus0 -> [Yellow can_gateway, v2 HAL] -> segB -> Purple TWAI rx
+       -> relay -> MCP2515 tx -> segC -> Cyan.bus1 rx = lap closed
+```
+
+Every controller type sits in the token path, and both of Yellow's ports have
+a neighbour that can serve as bus-off injector and witness. The old 19.4 laps/s
+baseline belongs to the old ring; the first green `verify.py` run on this ring
+sets the new number, and CLAUDE.md / HIL.md are updated with it.
+
+Work packages. Codex implements (it cannot compile, flash or reach the bench);
+Claude reviews, compiles, runs every bench gate and merges. One branch and
+one PR each, worktrees under `.claude/worktrees/`.
+
+| id | who | branch | depends on | delivers |
+|---|---|---|---|---|
+| R1 | Codex | `codex/rig-v2` | — | `ports.py` (cast above, front hub marked foreign), slot map, `selftest.py` for Cyan/Yellow/Purple, `ring-{cyan,yellow,purple}.yaml`, `verify.py` criteria for the new ring, HIL.md cast/topology/ring rewritten, P9 runbook board mapping |
+| C1 | Codex | `codex/c5-tracker` | — | §1.10: v2 contract in `gateway_core.h`/`can_gateway.cpp` keyed on `SOC_TWAI_SUPPORT_FD`, batch mounting, the untracked-slot counter (§3.4 "left open"), host cases; contract comments reworded to IDF 5.5.6. The C5 stays rejected by default; a temporary bench-only `allow_unverified_hal: true` lets the rig build it |
+| C1r | Claude subagent | — | C1 | independent read-only review of C1 against §3.4, not against the PR's own claims |
+| C2 | Codex | `codex/c5-busoff-gate` | R1, C1 | the silicon gate: a neighbour forces Yellow to bus-off with frames mounted and queued, recovers, a witness checks the numbered payload sequence (no stale, no duplicate), counters show no slot leak and no double release; `script/hil/c5_gate.py` exits 0/1 |
+| B1 | Claude + Jan | — | R1 | Jan cables the topology; selftest all-PASS; `topology.py --expect` |
+| B2 | Claude | — | B1, C2 | C5 gate green on both Yellow ports, then `verify.py` exit 0 on the new ring → new baseline |
+| C3 | Codex | `codex/c5-enable` | B2 | drop `UNVERIFIED_HAL_VARIANTS[ESP32C5]`, the `#error` and `allow_unverified_hal` |
+| K | Claude | — | B2 | everything on main: #66, R1, C1, C2, C3; #25 rebased; #26 after a green `verify.py` on the new ring; #63 finished; #17 closed; every stale branch, local `backup-old-main`/`rescue/*`, the stashes and merged worktrees deleted |
+
+Done = selftest all-PASS, the C5 gate green, `verify.py` exit 0 on the new
+ring, and `main` the only branch.
+
 ## 2. Where the detail lives
 
 | document | what it carries |
@@ -166,6 +307,8 @@ when its switch is turned off over the portal; heap with the new page open (larg
 | [`DESIGN-uds.md`](DESIGN-uds.md), [`uds-catalog-format.md`](uds-catalog-format.md), [`uds-user-guide.md`](uds-user-guide.md) | `uds` design rationale, the normative `.dcat` format, and the how-to |
 | [`can_gateway-user-guide.md`](can_gateway-user-guide.md), [`linbus-user-guide.md`](linbus-user-guide.md) | the how-to for `can_gateway` (bridging, filters, cyclic sends, bus-off recovery) and `linbus` (master/slave/listener, checksum handling, self-test) — no separate design docs for either, the component sources carry the "why" |
 | [`sd_logger-spec.md`](sd_logger-spec.md), [`sdlog-collection-design.md`](sdlog-collection-design.md), [`sdlog-phase-b-wire-contract.md`](sdlog-phase-b-wire-contract.md), [`sd_logger-user-guide.md`](sd_logger-user-guide.md) | the recorder: component spec, collection design, the normative wire contract, and the how-to |
+| [`PLAN-esphome-quality.md`](PLAN-esphome-quality.md), [`../AGENTS.md`](../AGENTS.md) | the road to upstream quality (phases P0–P8, what counts as behavior-neutral) and the agent guide for Codex |
+| [`REVIEW-esphome-2026-11.md`](REVIEW-esphome-2026-11.md) | the ESPHome-style review: every finding with its ID, file, upstream rule and status — the queue behind §1.9 |
 | [`commissioning-mr-purple.md`](commissioning-mr-purple.md), [`hil-rig-spec.md`](hil-rig-spec.md), [`bench-hmi-wiring.md`](bench-hmi-wiring.md), [`TODO-bench-hmi.md`](TODO-bench-hmi.md) | the second platform, the rig, and the board-level SW/HW items |
 
 ## 3. The `can_gateway` findings ledger
@@ -349,6 +492,56 @@ slot is recoverable, handing the same slot to two owners is not.
 not verify it is popping the frame the hardware halted; and C5 support itself —
 teaching the tracker the v2 event model and confirming it on silicon — is future
 work, not a lost cause.
+
+*Re-read 2026-12-06 against ESP-IDF 5.5.6* (ESPHome 2026.11 pins 5.5.6 as
+recommended/latest/dev). Work item: §1.10.
+- **The driver changed since 5.5.4.** `esp_twai_onchip.c` no longer has a
+  `tx_mount_queue` or "one hardware TX buffer": it fills up to `tx_slot_num`
+  hardware slots per batch (`p_curr_tx[TWAI_HAL_TX_BUFFER_SLOT_NUM]`, 8 max in
+  the HAL; `tx_slot_num` = the controller's buffer count), starts the next batch
+  only when every slot of the current one is done and the node is not bus-off,
+  and restarts from the queue on bus-off → error-active. The tracker's contract
+  comment in `gateway_core.h` still describes 5.5.4 and needs rewording.
+- **v1 (C6) still holds the contract.** `twai_hal_v1.c` clears
+  `TX_BUFF_OCCUPIED` on bus-off ("Any TX would have been halted by entering bus
+  off") and raises `TX0_DONE` only on the TX interrupt, so the halted frame gets
+  no `on_tx_done`; on recovery the driver overwrites `p_curr_tx[0]`.
+  `reclaim_head()` is right there. (C6 has one slot.)
+- **v2 (C5): every mounted frame completes, as failed.** `twai_hal_v2.c`
+  `twai_hal_get_events()` sets `TX_DONE_SLOT(i)` for each slot whose status is
+  SUCCESS, FAILED or ABORTED on `TWAIFD_LL_INTR_TX_DONE` (=
+  `TWAIFD_TXBHCI_INT_ST`); the ISR calls `on_tx_done` with
+  `is_tx_success=false` for FAILED/ABORTED and clears the slot. The CTU CAN FD
+  core decides what bus-off does: datasheet v2.7.0 §2.9.6 — with
+  `SETTINGS[TBFBO] = 1`, "All TXT buffers which are in “Ready”, “TX in Progress”
+  or “Abort in Progress” immediately go to “TX failed” state … it is default
+  configuration". The C5 register header (`soc/esp32c5/register/soc/twaifd_struct.h`)
+  gives `tbfbo` default 1 and IDF never writes it. §2.12.3: any move from Ready /
+  TX in progress / Abort in progress to TX OK / Aborted / TX failed raises
+  `TXBHCI` (only a SW abort of a Ready buffer does not). In the same ISR pass the
+  FSM change (bus-off) is handled before the TX completions.
+- **So the failure scenario above is real, and wider:** the halted frames —
+  up to `tx_slot_num` of them — complete and are released through
+  `complete()`; `loop_()` then sees bus-off and `reclaim_head()` pops the next
+  tracked entry, which the driver still holds in its software queue and replays
+  after recovery. With `fail_retry_cnt = -1` the `TBFBO = 0` path (buffer back to
+  Ready, resumes after reintegration — CTU issue #129) is not the one we get,
+  because the bit defaults to 1.
+- **Still to confirm on silicon:** `tx_slot_num` on the C5; that this core
+  revision behaves as datasheet v2.7.0 (CTU issue #331 records an older core
+  that did not raise `TXBHCI` for Ready → TX failed while bus-off); whether
+  completions inside one batch arrive in submission order (default slot
+  priority 0 > 1 > 2 per the driver comment).
+
+Sources:
+[IDF v5.5.6 `twai_hal_v2.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c),
+[`twai_hal_v1.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c),
+[`esp_twai_onchip.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c),
+[`twaifd_ll.h`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/esp32c5/include/hal/twaifd_ll.h),
+[`twaifd_struct.h`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/soc/esp32c5/register/soc/twaifd_struct.h),
+[CTU CAN FD datasheet](https://canbus.pages.fel.cvut.cz/ctucanfd_ip_core/doc/Datasheet.pdf) §2.9.6, §2.12.3,
+[CTU issue #129](https://gitlab.fel.cvut.cz/canbus/ctucanfd_ip_core/issues/129),
+[CTU issue #331](https://gitlab.fel.cvut.cz/canbus/ctucanfd_ip_core/-/issues/331).
 
 ### 3.5 Todo 5 — an unbounded `filters` list truncated to `uint8_t`, failing open
 

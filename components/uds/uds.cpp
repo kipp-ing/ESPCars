@@ -1,13 +1,12 @@
 #include "uds.h"
 
-#include <cstdio>
-
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 namespace esphome::uds {
 
-static const char *const TAG = "uds";
+ESPHOME_LOG_TAG(TAG, "uds");
 
 // -------------------------------------------------------------------------------------------
 // Allocation — all of it, once, from codegen statements that run ahead of App.setup()
@@ -85,8 +84,13 @@ void UdsHub::setup() {
     // or stale catalog is a flashing mistake, and the failure mode has to be "no data", never a
     // decode against bytes we do not understand.
     ESP_LOGE(TAG, "%s: catalog unavailable: %s — this hub will not transmit and its entities stay unavailable",
-             this->log_name_, this->catalog_error_ != nullptr ? this->catalog_error_ : "unknown");
+             this->log_name_, this->catalog_error_ != nullptr ? this->catalog_error_ : LOG_STR_LITERAL("unknown"));
     this->mark_all_unavailable_();
+    // A failed component will not be looped by ESPHome. Flush every unavailable binding now,
+    // including hubs with more than one publication slice.
+    for (uint32_t i = 0; i < this->binding_count_; i += UDS_PUBLISH_PER_LOOP)
+      this->publish_dirty_();
+    this->mark_failed(LOG_STR("catalog or ECU unavailable; transmission disabled"));
     return;
   }
 
@@ -182,11 +186,8 @@ bool UdsHub::resolve_ecu_() {
 
 bool UdsHub::find_group_(const char *name, uint16_t *out) const {
   uint32_t gi = 0;
-  if (name == nullptr || !this->catalog_.find(name, NameKind::GROUP, &gi))
-    return false;
-  // A group belongs to exactly one ECU, and a catalog may hold several. Binding to a group outside
-  // our ECU would put another ECU's request bytes on our address pair.
-  if (this->ecu_valid_ && (gi < this->ecu_.group_first || gi >= this->ecu_.group_first + this->ecu_.group_count))
+  if (!this->ecu_valid_ ||
+      !this->catalog_.find(name, NameKind::GROUP, &gi, this->ecu_.group_first, this->ecu_.group_count))
     return false;
   *out = static_cast<uint16_t>(gi);
   return true;
@@ -244,9 +245,10 @@ void UdsHub::build_poll_table_() {
           e.interval_ms < interval)
         interval = e.interval_ms;
     }
-    if (!this->sched_.add(b.group_index, interval, now))
+    if (!this->sched_.add(b.group_index, interval, now)) {
       ESP_LOGW(TAG, "%s: poll table full at %u groups; '%s' will not be polled", this->log_name_,
                this->sched_.capacity(), b.group_name);
+    }
   }
 }
 
@@ -270,8 +272,8 @@ void UdsHub::log_report_() {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::loop() {
-  if (this->catalog_.is_open()) {
-    const uint32_t now = millis();
+  if (this->catalog_ready()) {
+    const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
     // is mid-reassembly, the answer has started: a multi-block response paced at the granted
     // STmin of 20 ms can easily run past half a second of consecutive frames, every one of them
@@ -288,7 +290,7 @@ void UdsHub::loop() {
         this->own_deadline_ms_ = now + this->p2_ms_;
       }
     }
-    if (this->in_flight_ == InFlight::POLLED) {
+    if (this->response_waiting_ && this->in_flight_ == InFlight::POLLED) {
       // The scheduler owns this deadline, and it is the only signal a silent ECU gives: isotp's
       // N_Bs/N_Cr timers run only during a transfer, so total silence yields no IsoTpError at all.
       const SchedTimeout to = this->sched_.poll(now);
@@ -300,7 +302,8 @@ void UdsHub::loop() {
           this->publish_group_unavailable_(gi);
         this->report_group_error_(gi, "response timeout", 0);
       }
-    } else if (this->in_flight_ != InFlight::NONE && sched_time_reached(now, this->own_deadline_ms_)) {
+    } else if (this->response_waiting_ && this->in_flight_ != InFlight::NONE &&
+               sched_time_reached(now, this->own_deadline_ms_)) {
       const uint16_t gi = this->in_flight_group_;
       this->timeouts_++;
       this->finish_in_flight_();
@@ -316,25 +319,29 @@ void UdsHub::loop() {
 }
 
 void UdsHub::issue_next_(uint32_t now) {
-  // An operator's explicit action outranks the poller; a refused send is backpressure, so the same
-  // bytes are simply re-offered on the next iteration.
+  // An operator's explicit action outranks the poller. Retry only transient backpressure.
   if (this->raw_pending_len_ != 0) {
-    if (!this->isotp_->send(this->raw_pending_, this->raw_pending_len_))
+    const SendResult result = this->send_request_(this->raw_pending_, this->raw_pending_len_, 0xFFFF, true);
+    if (result == SendResult::BUSY)
       return;
+    if (result == SendResult::UNSENDABLE) {
+      this->raw_pending_len_ = 0;
+      return;
+    }
     std::memcpy(this->req_, this->raw_pending_, this->raw_pending_len_);
     this->req_len_ = this->raw_pending_len_;
     this->raw_pending_len_ = 0;
     this->in_flight_ = InFlight::RAW;
     this->in_flight_group_ = 0xFFFF;
     this->in_flight_resp_min_ = 0;
-    this->own_deadline_ms_ = now + this->p2_ms_;
+    this->response_waiting_ = false;
     this->requests_sent_++;
     return;
   }
 
   if (this->ondemand_count_ != 0) {
     const uint16_t gi = this->ondemand_[this->ondemand_head_];
-    const SendResult result = this->send_group_(gi);
+    const SendResult result = this->send_group_(gi, this->ondemand_active_[this->ondemand_head_]);
     if (result == SendResult::BUSY)
       return;  // the identical request is re-offered next iteration
     this->ondemand_head_ = static_cast<uint8_t>((this->ondemand_head_ + 1) % UDS_ONDEMAND_QUEUE);
@@ -342,7 +349,7 @@ void UdsHub::issue_next_(uint32_t now) {
     if (result == SendResult::UNSENDABLE)
       return;  // dropped: retrying would log once per loop and never succeed
     this->in_flight_ = InFlight::ONDEMAND;
-    this->own_deadline_ms_ = now + this->p2_ms_;
+    this->response_waiting_ = false;
     return;
   }
 
@@ -366,27 +373,65 @@ void UdsHub::issue_next_(uint32_t now) {
     this->publish_group_unavailable_(gi);
     return;
   }
+  this->response_waiting_ = false;
   this->in_flight_ = InFlight::POLLED;
   this->in_flight_slot_ = static_cast<uint8_t>(slot);
 }
 
-UdsHub::SendResult UdsHub::send_group_(uint16_t group_index) {
+bool UdsHub::check_ready_() {
+  if (this->catalog_ready())
+    return true;
+  this->status_set_warning();
+  this->report_error_("catalog or ECU unavailable; request refused, no transmission", 0);
+  return false;
+}
+
+UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint16_t group_index, bool allow_active) {
+  // The only call to ISO-TP send: enforce permissions against the flashed catalog and check
+  // transport capacity for polling, queued actions and raw requests alike.
+  if (!this->check_ready_())
+    return SendResult::UNSENDABLE;
+  const char *reason = nullptr;
+  if (group_index != 0xFFFF) {
+    GroupView g;
+    if (group_index < this->ecu_.group_first || group_index >= this->ecu_.group_first + this->ecu_.group_count ||
+        !this->catalog_.group(group_index, &g)) {
+      reason = "group outside resolved ECU; request refused, no transmission";
+    } else if (!allow_active && (g.flags & GROUP_FLAG_SAFE_READ) == 0) {
+      reason = "group is not SAFE_READ; request refused, no transmission";
+    }
+  }
+  if (allow_active && !this->allow_active_services_)
+    reason = "active services disabled; request refused, no transmission";
+  if (len > this->isotp_->get_max_message_size())
+    reason = "request exceeds isotp max_message_size; request refused, no transmission";
+  if (reason != nullptr) {
+    this->status_set_warning();
+    this->report_group_error_(group_index, reason, 0);
+    return SendResult::UNSENDABLE;
+  }
+  return this->isotp_->send(data, len) ? SendResult::SENT : SendResult::BUSY;
+}
+
+UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) {
   GroupView g;
   if (!this->catalog_.group(group_index, &g)) {
-    ESP_LOGE(TAG, "%s: group index %u is outside the catalog", this->log_name_, group_index);
+    this->status_set_warning();
+    this->report_error_("group index outside catalog; request refused, no transmission", 0);
     return SendResult::UNSENDABLE;
   }
   const uint8_t n = build_request(this->catalog_, g, this->req_, sizeof(this->req_));
   if (n == 0) {
     // build_request() also refuses a group whose `sid` disagrees with its first request byte — a
     // compiler bug that response validation would otherwise judge with the wrong SID.
-    ESP_LOGE(TAG, "%s: group '%s' has a %u-byte request this build cannot assemble (limit %u); not asking again",
-             this->log_name_, g.name, g.req_len, static_cast<unsigned>(UDS_MAX_REQUEST));
+    this->status_set_warning();
+    this->report_group_error_(group_index, "request cannot be assembled; request refused, no transmission", 0);
     return SendResult::UNSENDABLE;
   }
-  if (!this->isotp_->send(this->req_, n)) {
+  const SendResult result = this->send_request_(this->req_, n, group_index, allow_active);
+  if (result != SendResult::SENT) {
     this->req_len_ = 0;  // nothing on the wire, so nothing may be matched against these bytes
-    return SendResult::BUSY;
+    return result;
   }
   this->req_len_ = n;
   this->in_flight_group_ = group_index;
@@ -396,8 +441,21 @@ UdsHub::SendResult UdsHub::send_group_(uint16_t group_index) {
   return SendResult::SENT;
 }
 
+void UdsHub::on_sent() {
+  if (this->in_flight_ == InFlight::NONE || this->response_waiting_)
+    return;
+  const uint32_t now = millis();
+  this->response_waiting_ = true;
+  if (this->in_flight_ == InFlight::POLLED) {
+    this->sched_.arm_deadline(now, this->p2_ms_);
+  } else {
+    this->own_deadline_ms_ = now + this->p2_ms_;
+  }
+}
+
 void UdsHub::finish_in_flight_() {
   this->in_flight_ = InFlight::NONE;
+  this->response_waiting_ = false;
   this->req_len_ = 0;
   this->pending_streak_ = 0;
 }
@@ -440,6 +498,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   // failure streak resets exactly as it would for a full response.
   const bool partial = rc.verdict == RespVerdict::PARTIAL;
   this->responses_accepted_++;
+  this->status_clear_warning();
   if (partial)
     this->partial_responses_++;
   if (this->in_flight_ == InFlight::RAW) {
@@ -461,6 +520,7 @@ void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
         this->fail_in_flight_(now, "too many 'response pending' answers", rc.nrc);
         return;
       }
+      this->response_waiting_ = true;
       if (this->in_flight_ == InFlight::POLLED) {
         this->sched_.extend_deadline(now, this->p2_ext_ms_);
       } else {
@@ -554,7 +614,7 @@ void UdsHub::note_uncovered_(UdsBinding &b) {
   if (!b.uncovered_logged) {
     b.uncovered_logged = true;
     ESP_LOGW(TAG, "%s: field '%s'%s is past the end of what this ECU answers for group '%s' — unavailable",
-             this->log_name_, b.field_name, b.element != 0 ? " (an array element)" : "", b.group_name);
+             this->log_name_, b.field_name, b.element != 0 ? LOG_STR_LITERAL(" (an array element)") : "", b.group_name);
   }
 }
 
@@ -568,7 +628,7 @@ void UdsHub::decode_text_(UdsBinding &b, const FieldView &f, const uint8_t *resp
   } else {
     const Decoded d = decode_numeric(this->catalog_, f, resp, resp_len, b.element);
     if (d.text != nullptr)
-      copy_bounded_(b.text, UDS_TEXT_SLOT_CAP, d.text);
+      copy_bounded(b.text, UDS_TEXT_SLOT_CAP, d.text);
     // A matched INVALID row still carries its text ("Signal not available"), and for a text entity
     // that text *is* the honest state — so it publishes, while the decode still counts as
     // unmatched for the diagnostics counter.
@@ -630,6 +690,7 @@ void UdsHub::mark_all_unavailable_() {
 }
 
 void UdsHub::report_error_(const char *what, uint8_t nrc) {
+  this->status_set_warning();
   if (nrc != 0) {
     ESP_LOGW(TAG, "%s: %s (NRC 0x%02X)", this->log_name_, what, nrc);
   } else {
@@ -639,19 +700,23 @@ void UdsHub::report_error_(const char *what, uint8_t nrc) {
 }
 
 void UdsHub::report_group_error_(uint16_t group_index, const char *what, uint8_t nrc) {
+  this->status_set_warning();
   GroupView g;
   if (group_index == 0xFFFF || !this->catalog_.group(group_index, &g)) {
     // uds.raw, or a group the catalog cannot resolve any more: nothing truthful to name.
     this->report_error_(what, nrc);
     return;
   }
-  // Group first: the hub prefix in report_error_ says who was asking, this says for what.
-  char msg[96];
-  snprintf(msg, sizeof(msg), "group '%s': %s", g.name, what);
-  this->report_error_(msg, nrc);
+  // Delayed automations copy UdsError by value: keep its reason static, even across later errors.
+  if (nrc != 0) {
+    ESP_LOGW(TAG, "%s: group '%s': %s (NRC 0x%02X)", this->log_name_, g.name, what, nrc);
+  } else {
+    ESP_LOGW(TAG, "%s: group '%s': %s", this->log_name_, g.name, what);
+  }
+  this->error_callback_.call(UdsError{what, nrc});
 }
 
-void UdsHub::copy_bounded_(char *dst, size_t cap, const char *src) {
+void UdsHub::copy_bounded(char *dst, size_t cap, const char *src) {
   size_t i = 0;
   for (; i + 1 < cap && src[i] != '\0'; i++)
     dst[i] = src[i];
@@ -662,20 +727,20 @@ void UdsHub::copy_bounded_(char *dst, size_t cap, const char *src) {
 // Actions
 // -------------------------------------------------------------------------------------------
 
-bool UdsHub::enqueue_(uint16_t group_index) {
+bool UdsHub::enqueue_(uint16_t group_index, bool allow_active) {
   if (this->ondemand_count_ >= UDS_ONDEMAND_QUEUE) {
     ESP_LOGW(TAG, "%s: on-demand queue full (%u); request dropped", this->log_name_, UDS_ONDEMAND_QUEUE);
     return false;
   }
   const uint8_t tail = static_cast<uint8_t>((this->ondemand_head_ + this->ondemand_count_) % UDS_ONDEMAND_QUEUE);
   this->ondemand_[tail] = group_index;
+  this->ondemand_active_[tail] = allow_active;
   this->ondemand_count_++;
   return true;
 }
 
 bool UdsHub::request_read(const char *group_name) {
-  if (!this->catalog_.is_open()) {
-    ESP_LOGW(TAG, "%s: uds.read ignored: catalog unavailable", this->log_name_);
+  if (!this->check_ready_()) {
     return false;
   }
   uint16_t gi = 0;
@@ -694,12 +759,10 @@ bool UdsHub::request_read(const char *group_name) {
 }
 
 bool UdsHub::request_execute(const char *group_name) {
+  if (!this->check_ready_())
+    return false;
   if (!this->allow_active_services_) {
     ESP_LOGW(TAG, "%s: uds.execute refused: this hub sets allow_active_services: false", this->log_name_);
-    return false;
-  }
-  if (!this->catalog_.is_open()) {
-    ESP_LOGW(TAG, "%s: uds.execute ignored: catalog unavailable", this->log_name_);
     return false;
   }
   uint16_t gi = 0;
@@ -707,10 +770,12 @@ bool UdsHub::request_execute(const char *group_name) {
     ESP_LOGW(TAG, "%s: uds.execute: group '%s' is not in this catalog", this->log_name_, group_name);
     return false;
   }
-  return this->enqueue_(gi);
+  return this->enqueue_(gi, true);
 }
 
 bool UdsHub::send_raw(const uint8_t *data, size_t len) {
+  if (!this->check_ready_())
+    return false;
   if (!this->allow_active_services_) {
     ESP_LOGW(TAG, "%s: uds.raw refused: this hub sets allow_active_services: false", this->log_name_);
     return false;
@@ -718,6 +783,11 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   if (data == nullptr || len == 0 || len > UDS_MAX_REQUEST) {
     ESP_LOGW(TAG, "%s: uds.raw refused: %u bytes is outside 1..%u", this->log_name_, static_cast<unsigned>(len),
              static_cast<unsigned>(UDS_MAX_REQUEST));
+    return false;
+  }
+  if (len > this->isotp_->get_max_message_size()) {
+    this->status_set_warning();
+    this->report_error_("raw request exceeds isotp max_message_size; request refused, no transmission", 0);
     return false;
   }
   if (this->raw_pending_len_ != 0) {
@@ -733,7 +803,7 @@ void UdsHub::set_enabled(bool enabled) {
   if (this->enabled_ == enabled)
     return;
   this->enabled_ = enabled;
-  ESP_LOGI(TAG, "%s: polling %s", this->log_name_, enabled ? "enabled" : "disabled");
+  ESP_LOGI(TAG, "%s: polling %s", this->log_name_, enabled ? LOG_STR_LITERAL("enabled") : LOG_STR_LITERAL("disabled"));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -742,8 +812,9 @@ void UdsHub::set_enabled(bool enabled) {
 
 void UdsHub::dump_config() {
   ESP_LOGCONFIG(TAG, "UDS client '%s':", this->log_name_);
-  if (!this->catalog_.is_open()) {
-    ESP_LOGE(TAG, "  Catalog UNAVAILABLE: %s", this->catalog_error_ != nullptr ? this->catalog_error_ : "unknown");
+  if (!this->catalog_ready()) {
+    ESP_LOGE(TAG, "  Catalog UNAVAILABLE: %s",
+             this->catalog_error_ != nullptr ? this->catalog_error_ : LOG_STR_LITERAL("unknown"));
     ESP_LOGE(TAG, "  This hub sends nothing and every entity stays unavailable.");
     return;
   }
@@ -767,7 +838,7 @@ void UdsHub::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  ECU: '%s', request 0x%03" PRIX32 ", response 0x%03" PRIX32 "%s", this->ecu_.name,
                 this->ecu_.request_id, this->ecu_.response_id,
-                (this->ecu_.flags & ECU_FLAG_EXTENDED_ID) != 0 ? " (29-bit)" : "");
+                (this->ecu_.flags & ECU_FLAG_EXTENDED_ID) != 0 ? LOG_STR_LITERAL(" (29-bit)") : "");
   ESP_LOGCONFIG(TAG, "  Timing: P2 %u ms, P2* %u ms; catalog suggests block size %u, STmin raw 0x%02X", this->p2_ms_,
                 this->p2_ext_ms_, this->ecu_.block_size, this->ecu_.st_min_raw);
   ESP_LOGCONFIG(TAG, "  Catalog holds %u groups and %u fields", this->catalog_.group_count(),
@@ -777,30 +848,34 @@ void UdsHub::dump_config() {
   for (uint8_t i = 0; i < this->sched_.size(); i++) {
     const PollEntry &e = this->sched_.entry(i);
     GroupView g;
-    if (this->catalog_.group(e.group_index, &g))
+    if (this->catalog_.group(e.group_index, &g)) {
       ESP_LOGCONFIG(TAG, "    '%s' (DID 0x%04X, response >= %u B) every %" PRIu32 " ms", g.name, g.did, g.resp_min_len,
                     e.interval_ms);
+    }
   }
   uint16_t uncovered = 0;
   for (uint16_t i = 0; i < this->binding_count_; i++) {
     const UdsBinding &b = this->bindings_[i];
-    if (!b.resolved)
+    if (!b.resolved) {
       ESP_LOGE(TAG, "  UNRESOLVED: field '%s' in group '%s' — this entity stays unavailable", b.field_name,
                b.group_name);
+    }
     if (b.uncovered)
       uncovered = static_cast<uint16_t>(uncovered + 1);
   }
   // Reported even though it is not an error: a config that reads array elements the ECU does not
   // send should say so on every boot, or "unavailable" looks like a wiring fault.
-  if (this->partial_responses_ != 0 || uncovered != 0)
+  if (this->partial_responses_ != 0 || uncovered != 0) {
     ESP_LOGCONFIG(TAG, "  Partial responses: %" PRIu32 " (%u binding(s) never covered)", this->partial_responses_,
                   uncovered);
+  }
   ESP_LOGCONFIG(TAG, "  Max consecutive failures: %u", this->max_failures_);
-  ESP_LOGCONFIG(TAG, "  Active services: %s", this->allow_active_services_ ? "ALLOWED" : "refused");
+  ESP_LOGCONFIG(TAG, "  Active services: %s",
+                this->allow_active_services_ ? LOG_STR_LITERAL("ALLOWED") : LOG_STR_LITERAL("refused"));
 }
 
 #ifdef USE_SENSOR
-void UdsDiagnostics::publish_changed_(sensor::Sensor *s, uint32_t value, uint32_t &last) {
+void UdsDiagnostics::publish_changed(sensor::Sensor *s, uint32_t value, uint32_t &last) {
   if (s == nullptr || value == last)
     return;
   last = value;
@@ -809,15 +884,15 @@ void UdsDiagnostics::publish_changed_(sensor::Sensor *s, uint32_t value, uint32_
 
 void UdsDiagnostics::update() {
   UdsHub *p = this->parent_;
-  publish_changed_(this->requests_sent_sensor_, p->requests_sent(), this->last_requests_sent_);
-  publish_changed_(this->responses_accepted_sensor_, p->responses_accepted(), this->last_responses_accepted_);
-  publish_changed_(this->timeouts_sensor_, p->timeouts(), this->last_timeouts_);
-  publish_changed_(this->negative_responses_sensor_, p->negative_responses(), this->last_negative_responses_);
-  publish_changed_(this->decode_unmatched_sensor_, p->decode_unmatched(), this->last_decode_unmatched_);
-  publish_changed_(this->groups_suspended_sensor_, p->groups_suspended(), this->last_groups_suspended_);
-  publish_changed_(this->partial_responses_sensor_, p->partial_responses(), this->last_partial_responses_);
-  publish_changed_(this->fields_uncovered_sensor_, p->fields_uncovered(), this->last_fields_uncovered_);
-  publish_changed_(this->last_nrc_sensor_, p->last_nrc(), this->last_last_nrc_);
+  publish_changed(this->requests_sent_sensor_, p->requests_sent(), this->last_requests_sent_);
+  publish_changed(this->responses_accepted_sensor_, p->responses_accepted(), this->last_responses_accepted_);
+  publish_changed(this->timeouts_sensor_, p->timeouts(), this->last_timeouts_);
+  publish_changed(this->negative_responses_sensor_, p->negative_responses(), this->last_negative_responses_);
+  publish_changed(this->decode_unmatched_sensor_, p->decode_unmatched(), this->last_decode_unmatched_);
+  publish_changed(this->groups_suspended_sensor_, p->groups_suspended(), this->last_groups_suspended_);
+  publish_changed(this->partial_responses_sensor_, p->partial_responses(), this->last_partial_responses_);
+  publish_changed(this->fields_uncovered_sensor_, p->fields_uncovered(), this->last_fields_uncovered_);
+  publish_changed(this->last_nrc_sensor_, p->last_nrc(), this->last_last_nrc_);
 }
 
 void UdsDiagnostics::dump_config() {

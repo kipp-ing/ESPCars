@@ -15,7 +15,7 @@ the C6. So this is built from scratch, SPI-mode, on our own architecture.
 (SDSPI mount with the H2 settle delay, lock-guarded RAM ring, writer task at
 prio 6, batched `fsync`/rotation, the `sd_logger.log` action, and the VCC ADC
 monitor → emergency close of §7 Layer B). Schema tests (`tests/sd_logger/`,
-V1-V6/V8) and a build yaml (`tests/build/sd_logger/`) are green; the standalone
+V1-V6/V8) and a build yaml (`tests/components/sd_logger/`) are green; the standalone
 image and the Orange integration image both compile on the C6.
 
 **Update (2026-07-26): M0 is closed and M1 is proven on hardware.** The card is
@@ -208,9 +208,9 @@ designed here so the format does not have to change when they land):
   visible.
 - **S3 — native `linbus` source** (later): a registered sink equivalent to S2
   so LIN frames skip the lambda round-trip. The hook point is
-  `LinProtocolHandler::onData`, right after the frame is accepted: that is the
+  `LinProtocolHandler::on_data`, right after the frame is accepted: that is the
   only place where the PID *with* parity, the resolved checksum mode and the
-  fallback flag are still live — none of them survive into `lin_discovered_id_t`,
+  fallback flag are still live — none of them survive into `LinDiscoveredId`,
   and the `on_frame` trigger the logger uses today fires from the **main loop**,
   where frames arriving faster than a loop pass are coalesced away
   (`note_frames_coalesced()`). A LIN log fed through the trigger is therefore
@@ -377,12 +377,12 @@ not change.
   Instead call `f_sync()` on a **bounded cadence** (`sync_interval`, and/or
   every N KB). This makes the **maximum data loss on a hard cut = one batch**,
   which is the knob §7 tunes.
-- **D8 — Timestamps: 32-bit on the producer, 64-bit in the file, stateless in
-  between.** Records carry a uint32 `t_us` — the CAN tap stamps it in the RX ISR
+- **D8 — Timestamps: 32-bit on the producer, 64-bit in the file, bounded in
+  queues.** Records carry a uint32 `t_us` — the CAN tap stamps it in the RX ISR
   (`can_gateway.h`, `run_rx_taps_()`), where 4 bytes matter and a 64-bit read
   does not belong. It wraps every ~71 min, so lines would march backwards in any
-  log that runs longer than that. The writer samples `esp_timer_get_time()` once
-  per drain pass and reconstructs the full value from a **signed** difference:
+  log that runs longer than that. The writer samples `esp_timer_get_time()`
+  at each FIFO pop and reconstructs the full value from a **signed** difference:
 
   ```c
   int32_t age = (int32_t) ((uint32_t) now64 - t32);   // + = older than the sample
@@ -403,8 +403,20 @@ not change.
   full of confident nonsense.
 
   Exact for any record within **±~36 min** of the sample, in either direction
-  (2^31 µs, the range a signed 32-bit delta spans), and records are milliseconds
-  old. **Deliberately not a wrap counter**: a counter desyncs across a quiet
+  (2^31 µs, the range a signed 32-bit delta spans). The writer uses a fresh sample
+  at each FIFO pop so a stalled card call cannot age the pass sample out of range.
+  Recovery and debug freeze can retain queued records for much longer than that.
+  A nonempty queue expires only after its consumer makes **no successful pop for
+  ten minutes**. Every successful pop refreshes its progress timestamp, as does
+  push-into-empty or an observed-empty queue. The tap consumer maintains separate
+  RX/TX timestamps and checks for inactivity while unmounted or backpressured;
+  no ISR push or record layout changes are needed. A continuously nonempty queue
+  with steady consumer progress never expires. A stalled queue's discarded entries
+  remain counted in `card_dropped` and the existing `#drop,…,card` marker, with a
+  warning log. This detects consumer inactivity, not individual record residence
+  time; the signed reconstruction still requires capture time within ±~36 minutes
+  of its pop-time sample.
+  **Deliberately not a wrap counter**: a counter desyncs across a quiet
   period and is fooled by the few-ms out-of-order arrivals between two rings
   (F1f), while this is a pure function of two numbers and host-testable across
   the boundary in three lines.
@@ -810,7 +822,7 @@ eras apart on a card that holds both, without sniffing.
   | I1 | Every file the writer opens — the first after boot (a wake from deep sleep is a boot), every rotation, every file after a recovery remount — carries exactly one `#ident` line, directly after `#sdlog`. It does not depend on config: `id`, `mac`, `date`, `clock`, `build`, `elf` and `cfg` are always there (`-`/`none` when unknown). | host: `ident_*` golden lines; source test `tests/sd_logger/test_ident.py` (the header writer emits it unconditionally, right after `#sdlog`); HIL: `sdlog.py check` on a card after a boot, a rotation and a deep-sleep wake shows an `ident` line for every file |
   | I2 | Field order and spelling exactly as in the table; the untrusted strings (`id`, `project`) go through the F1e escape pass with `,`→`_`; an over-long line is cut with `~` like every other line and stays terminated. `mac` is the six-byte MAC-48 and equals `Local MAC`; `elf` has 16 digits. Both were wrong in the first field test (2026-10-11, ESP32-C6: `mac=20:6e:f1:ff:fe:0a` from the EUI-64, `elf=` 9 digits). | host: golden lines, escaping, truncation, `ident_i2_mac_is_the_six_byte_mac_48`, `ident_i2_elf_is_sixteen_digits_of_the_binary_digest`; source test: the MAC and digest sources (`test_ident.py`); HIL (with I1): `dump_config`'s `ident: mac=` equals the WiFi `Local MAC` |
   | I3 | `date`/`clock` are the header's `#clock` statement at file-open time, rounded down to whole seconds; `est` stays `est`. No statement → `date=-,clock=none`. | host: a golden line per basis; epoch, leap-day and year-end dates |
-  | I4 | Cheap: MAC, ELF digest, config hash, build time and project are captured once in `setup()`, the CID once per mount; the line is built without heap and without `snprintf`. | review; `esphome compile` of `tests/build/sd_logger/*` |
+  | I4 | Cheap: MAC, ELF digest, config hash, build time and project are captured once in `setup()`, the CID once per mount; the line is built without heap and without `snprintf`. | review; `script/test_build_components.py compile` of the sd_logger fixtures |
   | I5 | Readers: `parse_file` exposes it (`Report.idents`) and `sdlog.py check` prints it (`ident` line); a file without `#ident` (written before 2026-10-11) reads exactly as before; unknown keys are kept, not refused; a field without `=` is a malformed line. | `tests/sd_logger/test_sdlog_reader.py` |
 
 - **F2 — Rotation:** new file at `max_file_size` and at each boot. Filename =
@@ -924,7 +936,7 @@ before the rail collapses.
   (same ethos as the repo's ISR-flash-audit discipline). The writer, on seeing
   `dying`: stop accepting records → flush the block-aligned remainder →
   `f_sync` → `f_close` → `unmount` → (optional) de-assert `card_power_pin`.
-  **Every step bounded** (timeouts, like `linbus` `sendBreak`'s 20 ms cap) so
+  **Every step bounded** (timeouts, like `linbus` `send_break`'s 20 ms cap) so
   the path can never outlive the hold-up budget.
 - **Hold-up sizing (HW ask on the PCB repo):**
   `E = ½·C·(V0² − Vmin²)` must cover
@@ -976,6 +988,9 @@ driver's fixed 40 ms (`wait_for_miso`, capped at 127 ms), then CMD12, CMD0 and
 CMD13. It reports the measured busy time and the card's own status byte, which
 are the two numbers that separate "wedged", "merely slower than 40 ms" and
 "absent" — a distinction the bare `mount failed: ESP_ERR_TIMEOUT` never carried.
+The busy budget doubles from the third attempt up to `max_busy_timeout`,
+including the final attempt allowed by `max_attempts` (2 s, 2 s, 4 s, 8 s
+for the first four attempts with the default initial budget).
 
 **Proven on hardware 2026-07-29** (`tests/hil/probe-orange-wedge.yaml`, Mr.
 Orange, log in wedge run (2026-07-29, 12/12, git history)). The control run — the same
@@ -1071,7 +1086,9 @@ New with format v1 (§6). Each still needs both an accept and a reject test:
   **and** `sources` — two wires answering to one label makes every line
   ambiguous, and the file is the only artifact that survives the run.
 - **V14** `sources[].tag` in 0–255 and disjoint from every `can_ports` tag;
-  `kind` ∈ {`can`,`lin`,`user`}. Same reasoning as V11, other direction.
+  `kind` ∈ {`can`,`lin`,`user`}. At most 255 entries across `can_ports` and
+  `sources` together, matching the source table's 8-bit count. Same reasoning
+  as V11, other direction.
 - **V15** `esphome_logs:` requires the `logger:` component — without
   `request_log_listener()` the callback compiles to a **no-op** and capture
   silently does nothing (§4a).
@@ -1140,7 +1157,7 @@ recovery; V21 is likewise a warning.
 
 1. Schema tests in `tests/sd_logger/` — **accept and reject** paths for every
    Vxx in §8.
-2. A `tests/build/sd_logger/` yaml exercising every new key/action so CI runs
+2. A `tests/components/sd_logger/` yaml exercising every new key/action so CI runs
    `esphome config` + `esphome compile` on it (C6 target).
 3. `pytest` green + `esphome config` green on all build yamls before commit.
 4. C++ touched → `esphome compile` at least one C6 target locally.
@@ -1218,7 +1235,7 @@ recovery; V21 is likewise a warning.
      a `text_dropped_` counter surfacing as `#drop,…,text`.
   5. ✅ **Schema**: `can_ports[].label`, `sources:`, `esphome_logs:`; V13–V18 with
      accept and reject tests in `tests/sd_logger/` (48 new cases); every new key
-     exercised in both `tests/build/sd_logger/common*.yaml`. The action's
+     exercised in both `tests/components/sd_logger/common*.yaml`. The action's
      `source:` now also takes a declared label.
   6. ✅ **`script/sdlog.py`** — the counterpart reader: parse-check, report
      `#drop` markers apart, flag a missing `#close`, extract one type as a plain

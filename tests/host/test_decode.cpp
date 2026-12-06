@@ -20,7 +20,9 @@
 #include "gateway_core.h"
 #include "harness.h"
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 using namespace esphome::can_gateway;
@@ -302,6 +304,16 @@ TEST(decode_sign_extend_round_trips_every_width) {
   }
 }
 
+TEST(decode_sign_extend_minimum_width_at_frame_edge) {
+  // The smallest configured bit_length is 1, even at the last bit of the frame.
+  // A short/missing payload still uses that configured width, never width zero.
+  const uint8_t payload[MAX_FRAME_DATA_LEN] = {0, 0, 0, 0, 0, 0, 0, 0x80};
+  CHECK_EQ(sign_extend(extract_bits(payload, 8, 63, 1), 1), -1);
+  CHECK_EQ(sign_extend(extract_bits_be(payload, 8, 63, 1), 1), -1);
+  CHECK_EQ(sign_extend(extract_bits(payload, 7, 63, 1), 1), 0);
+  CHECK_EQ(sign_extend(extract_bits_be(payload, 7, 63, 1), 1), 0);
+}
+
 TEST(decode_sign_extend_composes_with_extraction) {
   // The path the decode sensor actually takes: extract then sign-extend, with
   // the width the sensor derives (bit_length, or 8 * byte length).
@@ -339,9 +351,8 @@ TEST(decode_sna_all_ones_per_width) {
   // the DBC widths the evidence sampled (2, 10), the byte-aligned widths, and
   // the 32-bit edge where the shift would overflow.
   const Row rows[] = {
-      {1, 0x00000001},  {2, 0x00000003},  {3, 0x00000007},  {4, 0x0000000F},  {8, 0x000000FF},
-      {10, 0x000003FF}, {12, 0x00000FFF}, {16, 0x0000FFFF}, {24, 0x00FFFFFF}, {31, 0x7FFFFFFF},
-      {32, 0xFFFFFFFF},
+      {1, 0x00000001},  {2, 0x00000003},  {3, 0x00000007},  {4, 0x0000000F},  {8, 0x000000FF},  {10, 0x000003FF},
+      {12, 0x00000FFF}, {16, 0x0000FFFF}, {24, 0x00FFFFFF}, {31, 0x7FFFFFFF}, {32, 0xFFFFFFFF},
   };
   for (const Row &row : rows) {
     std::string where = std::string("width=") + std::to_string(row.width);
@@ -489,7 +500,8 @@ TEST(decode_bits_motorola_vectors) {
     uint8_t start, length;
     uint32_t expected;
   };
-  const Row rows[] = {{4, 13, 0x0123}, {11, 12, 0x345}, {7, 16, 0x0123}, {7, 32, 0x01234567}, {63, 8, 0xEF}, {62, 3, 6}};
+  const Row rows[] = {{4, 13, 0x0123},     {11, 12, 0x345}, {7, 16, 0x0123},
+                      {7, 32, 0x01234567}, {63, 8, 0xEF},   {62, 3, 6}};
   for (const Row &row : rows) {
     uint32_t got = extract_bits_be(PAYLOAD, 8, row.start, row.length);
     CHECK_EQ_MSG(got, row.expected, tag("extract_bits_be", 8, row.start, row.length));
@@ -572,4 +584,41 @@ TEST(physical_to_raw_scaling_rounding_saturation) {
   CHECK_EQ(physical_to_raw(1e30, 1.0, 0.0, 32, true), 0x7FFFFFFFu);
   CHECK_EQ(physical_to_raw(-1e30, 1.0, 0.0, 32, true), 0x80000000u);
   CHECK_EQ(physical_to_raw(0.0 / 0.0, 1.0, 0.0, 8, false), 0u);
+}
+
+TEST(physical_to_raw_range_edges_every_configured_width) {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (uint8_t width = 1; width <= 32; width++) {
+    const uint32_t unsigned_max = static_cast<uint32_t>((1ull << width) - 1);
+    const uint32_t signed_min_bits = static_cast<uint32_t>(1ull << (width - 1));
+    const uint32_t signed_max = signed_min_bits - 1;
+    const double signed_min = -static_cast<double>(signed_min_bits);
+    CHECK_EQ(physical_to_raw(0.0, 1.0, 0.0, width, false), 0u);
+    CHECK_EQ(physical_to_raw(unsigned_max, 1.0, 0.0, width, false), unsigned_max);
+    CHECK_EQ(physical_to_raw(-inf, 1.0, 0.0, width, false), 0u);
+    CHECK_EQ(physical_to_raw(inf, 1.0, 0.0, width, false), unsigned_max);
+    CHECK_EQ(physical_to_raw(nan, 1.0, 0.0, width, false), 0u);
+    CHECK_EQ(physical_to_raw(signed_min, 1.0, 0.0, width, true), signed_min_bits);
+    CHECK_EQ(physical_to_raw(signed_max, 1.0, 0.0, width, true), signed_max);
+    CHECK_EQ(physical_to_raw(-inf, 1.0, 0.0, width, true), signed_min_bits);
+    CHECK_EQ(physical_to_raw(inf, 1.0, 0.0, width, true), signed_max);
+    CHECK_EQ(physical_to_raw(nan, 1.0, 0.0, width, true), signed_min_bits);
+  }
+}
+
+TEST(physical_to_raw_preserves_double_rounding_at_half_edges) {
+  // The first six cases use exactly representable float inputs to SetSignalAction::play().
+  // Scaling happens in double: offset +/-2^-54 reaches the double just below +/-0.5.
+  // Adding 0.5 rounds its magnitude to 1; lround/llround would instead give zero.
+  CHECK_EQ(physical_to_raw(0.5, 1.0, 0x1p-54, 32, false), 1u);
+  CHECK_EQ(physical_to_raw(-0.5, 1.0, -0x1p-54, 32, true), 0xFFFFFFFFu);
+  CHECK_EQ(physical_to_raw(0.5, 1.0, 0.0, 32, false), 1u);
+  CHECK_EQ(physical_to_raw(-0.5, 1.0, 0.0, 32, true), 0xFFFFFFFFu);
+  // One more double step toward zero stays below the rounding threshold.
+  CHECK_EQ(physical_to_raw(0.5, 1.0, 0x1p-53, 32, false), 0u);
+  CHECK_EQ(physical_to_raw(-0.5, 1.0, -0x1p-53, 32, true), 0u);
+  // Direct helper calls with the adjacent doubles on the other side of each half.
+  CHECK_EQ(physical_to_raw(std::nextafter(0.5, 1.0), 1.0, 0.0, 32, false), 1u);
+  CHECK_EQ(physical_to_raw(std::nextafter(-0.5, -1.0), 1.0, 0.0, 32, true), 0xFFFFFFFFu);
 }

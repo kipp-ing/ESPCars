@@ -1,21 +1,37 @@
 """LIN Bus component for ESPHome."""
 
+import logging
+
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
+from esphome.components.esp32 import get_esp32_variant
+from esphome.components.esp32.const import (
+    VARIANT_ESP32,
+    VARIANT_ESP32C61,
+    VARIANT_ESP32P4,
+    VARIANT_ESP32S3,
+    VARIANT_ESP32S31,
+)
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BAUD_RATE,
+    CONF_HARDWARE_UART,
     CONF_ID,
     CONF_INVERTED,
+    CONF_LOGGER,
     CONF_MODE,
     CONF_NUMBER,
     CONF_TRIGGER_ID,
 )
 
+CONF_UART = "uart"
+
 DOMAIN = "linbus"
 DEPENDENCIES = ["esp32"]
 AUTO_LOAD = ["sensor", "binary_sensor"]
 CODEOWNERS = ["@swifty99"]
+
+_LOGGER = logging.getLogger(__name__)
 
 # A board can carry more than one LIN segment (the CAN_LIN_ESP32 reference board
 # has two), and each segment needs its own UART. Instances are independent: the
@@ -63,12 +79,62 @@ CONF_LINBUS_ID = "linbus_id"
 CHECKSUM_ENUM = {"classic": False, "enhanced": True}
 
 # Mode constants
-MODE_MASTER = "master"
-MODE_SLAVE = "slave"
+MODE_COMMANDER = "commander"
+MODE_RESPONDER = "responder"
 MODE_LISTENER = "listener"
 
+# Released YAML spellings remain aliases for one release cycle.
+_DEPRECATED_MODES = {
+    "master": MODE_COMMANDER,
+    "slave": MODE_RESPONDER,  # NOLINT: released YAML alias, removed after one release cycle.
+}
+_MODE_ENUM = cv.enum(
+    {MODE_COMMANDER: 0, MODE_RESPONDER: 1, MODE_LISTENER: 2}, lower=True
+)
+
+
+def _validate_mode(value):
+    value = cv.string(value).lower()
+    if replacement := _DEPRECATED_MODES.get(value):
+        _LOGGER.warning(
+            "linbus mode: %s is deprecated; use mode: %s. "
+            "The old spelling is supported for one release cycle.",
+            value,
+            replacement,
+        )
+        value = replacement
+    # Only canonical values appear in validation errors and validated configs.
+    return _MODE_ENUM(value)
+
+
 # LIN 2.1 caps the bus at 20 kbit/s; 0 would divide-by-zero in the driver (UPGRADES.md H6).
+UARTPort = cg.global_ns.enum("uart_port_t")
 UART_PORTS = ["UART_NUM_0", "UART_NUM_1", "UART_NUM_2"]
+# Source: ESP-IDF v5.5.6 components/soc/<variant>/include/soc/soc_caps.h,
+# the installed ESPHome 2026.11.0 recommended IDF. S31 is absent there; verified
+# against cached IDF v6.1.1's esp32s31 header instead. SOC_UART_HP_NUM is 3 for
+# ESP32/S3/C61, 5 for P4, 4 for S31, and 2 for S2/C2/C3/C5/C6/H2/H4/H21.
+# Stock uart's IDF allocator checks SOC_UART_NUM in C++. LIN uses HP UARTs
+# (arbitrary GPIO routing), so LP UARTs must not count toward UART2 availability.
+# Keep this allowlist in sync with those per-variant SOC_UART_HP_NUM definitions.
+_UART2_VARIANTS = {
+    VARIANT_ESP32,
+    VARIANT_ESP32C61,
+    VARIANT_ESP32P4,
+    VARIANT_ESP32S3,
+    VARIANT_ESP32S31,
+}
+
+
+def _validate_uart_port(value: str) -> str:
+    value = cv.one_of(*UART_PORTS, upper=True)(value)
+    variant = get_esp32_variant()
+    if value == "UART_NUM_2" and variant not in _UART2_VARIANTS:
+        raise cv.Invalid(
+            f"UART_NUM_2 is not available as an HP UART on {variant}; "
+            "choose UART_NUM_0 or UART_NUM_1"
+        )
+    return value
 
 
 def _validate_interval(value):
@@ -93,7 +159,9 @@ RESPONSE_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_LIN_ID): cv.int_range(min=0, max=63),
         cv.Required(CONF_DATA): cv.All([cv.hex_uint8_t], cv.Length(min=0, max=8)),
-        cv.Optional(CONF_CHECKSUM, default="enhanced"): cv.enum(CHECKSUM_ENUM, lower=True),
+        cv.Optional(CONF_CHECKSUM, default="enhanced"): cv.enum(
+            CHECKSUM_ENUM, lower=True
+        ),
     }
 )
 
@@ -101,7 +169,9 @@ RESPONSE_SCHEMA = cv.Schema(
 def _validate_rx_id_entry(conf):
     # An rx_ids entry with neither length nor checksum would carry no information (V5).
     if CONF_LENGTH not in conf and CONF_CHECKSUM not in conf:
-        raise cv.Invalid("each rx_ids entry needs at least one of 'length' or 'checksum'")
+        raise cv.Invalid(
+            "each rx_ids entry needs at least one of 'length' or 'checksum'"
+        )
     return conf
 
 
@@ -134,34 +204,71 @@ def _no_duplicate_lin_ids(key):
 
 
 def _validate_mode_config(config):
-    mode = config.get(CONF_MODE, MODE_MASTER)
-    if CONF_SCHEDULE in config and mode != MODE_MASTER:
-        raise cv.Invalid("linbus schedule is only valid with mode: master")
+    mode = config.get(CONF_MODE, MODE_COMMANDER)
+    if CONF_SCHEDULE in config and mode != MODE_COMMANDER:
+        raise cv.Invalid("linbus schedule is only valid with mode: commander")
     if CONF_RESPONSES in config and mode == MODE_LISTENER:
         raise cv.Invalid("linbus responses are not valid with mode: listener")
-    # The self-test drives the bus against its own looped-back frames, so it needs a master.
-    if config.get(CONF_SELF_TEST) and mode != MODE_MASTER:
-        raise cv.Invalid("linbus self_test requires mode: master")
+    # The self-test drives the bus against its own looped-back frames, so it needs a commander.
+    if config.get(CONF_SELF_TEST) and mode != MODE_COMMANDER:
+        raise cv.Invalid("linbus self_test requires mode: commander")
+    return config
+
+
+def _validate_uart_pin(schema):
+    def validator(value):
+        if isinstance(value, dict) and any(
+            key in value for key in pins.PIN_SCHEMA_REGISTRY if key != "esp32"
+        ):
+            raise cv.Invalid(
+                "LIN TX/RX require internal ESP32 GPIO pins; expanders are not supported"
+            )
+        value = schema(value)
+        if value[CONF_INVERTED]:
+            raise cv.Invalid("LIN TX/RX pins do not support inverted: true")
+        return value
+
+    return validator
+
+
+def _validate_lengths(config):
+    lengths = {}
+    for key in (CONF_SCHEDULE, CONF_RX_IDS, CONF_ON_FRAME):
+        for item in config.get(key, []):
+            if CONF_LENGTH not in item:
+                continue
+            lin_id, length = item[CONF_LIN_ID], item[CONF_LENGTH]
+            if lin_id in lengths and lengths[lin_id] != length:
+                raise cv.Invalid(f"conflicting length hints for LIN ID {lin_id}")
+            lengths[lin_id] = length
+    for response in config.get(CONF_RESPONSES, []):
+        lin_id, data = response[CONF_LIN_ID], response[CONF_DATA]
+        if data and lin_id in lengths and len(data) != lengths[lin_id]:
+            raise cv.Invalid(
+                f"response length for LIN ID {lin_id} conflicts with explicit length hint"
+            )
     return config
 
 
 # Main configuration schema
 CONFIG_SCHEMA = cv.All(
+    cv.only_on_esp32,
+    cv.only_with_framework("esp-idf"),
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(LinBusComponent),
-            cv.Required(CONF_TX_PIN): pins.gpio_output_pin_schema,
-            cv.Required(CONF_RX_PIN): pins.gpio_input_pin_schema,
+            cv.Required(CONF_TX_PIN): _validate_uart_pin(
+                pins.internal_gpio_output_pin_schema
+            ),
+            cv.Required(CONF_RX_PIN): _validate_uart_pin(
+                pins.internal_gpio_input_pin_schema
+            ),
             cv.Optional(CONF_CS_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_BAUD_RATE, default=19200): cv.int_range(
                 min=1000, max=20000
             ),
-            cv.Optional(CONF_UART_PORT, default="UART_NUM_1"): cv.one_of(
-                *UART_PORTS, upper=True
-            ),
-            cv.Optional(CONF_MODE, default=MODE_MASTER): cv.enum(
-                {MODE_MASTER: 0, MODE_SLAVE: 1, MODE_LISTENER: 2}, lower=True
-            ),
+            cv.Optional(CONF_UART_PORT, default="UART_NUM_1"): _validate_uart_port,
+            cv.Optional(CONF_MODE, default=MODE_COMMANDER): _validate_mode,
             cv.Optional(CONF_SCHEDULE): cv.All(
                 cv.ensure_list(SCHEDULE_SCHEMA),
                 cv.Length(max=16),
@@ -194,6 +301,7 @@ CONFIG_SCHEMA = cv.All(
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_mode_config,
+    _validate_lengths,
 )
 
 
@@ -252,7 +360,38 @@ def _final_validate(config):
     conflicting pair is reported from whichever side the user reads first; the
     message always names the other instance.
     """
-    instances = fv.full_config.get().get(DOMAIN) or []
+    full_config = fv.full_config.get()
+    logger = full_config.get(CONF_LOGGER) or {}
+    hardware_uart = logger.get(CONF_HARDWARE_UART, "UART0")
+    logger_port = None
+    if (
+        logger
+        and logger.get(CONF_BAUD_RATE, 115200) > 0
+        and hardware_uart in ("UART0", "UART1", "UART2")
+    ):
+        logger_port = int(hardware_uart[-1])
+    port = int(config[CONF_UART_PORT][-1])
+    if port == logger_port:
+        raise cv.Invalid(
+            f"uart_port {config[CONF_UART_PORT]} is already used by logger hardware_uart: {hardware_uart}",
+            path=[CONF_UART_PORT],
+        )
+
+    # Stock IDFUARTComponent::setup() allocates sequential ports, skipping an
+    # active hardware logger. Pins do not select the port on ESP-IDF. Mirror
+    # that allocator (ESPHome 2026.11) rather than guessing from GPIO numbers.
+    next_port = 0
+    for uart in full_config.get(CONF_UART, []):
+        if next_port == logger_port:
+            next_port += 1
+        if next_port == port:
+            raise cv.Invalid(
+                f"uart_port {config[CONF_UART_PORT]} is allocated to uart '{uart[CONF_ID]}'; each bus needs its own UART",
+                path=[CONF_UART_PORT],
+            )
+        next_port += 1
+
+    instances = full_config.get(DOMAIN) or []
     if not isinstance(instances, list):
         instances = [instances]
 
@@ -303,7 +442,7 @@ async def to_code(config):
         cg.add(var.set_cs_pin(cs_pin))
 
     # UART port and baud rate
-    cg.add(var.set_uart_port_str(config[CONF_UART_PORT]))
+    cg.add(var.set_uart_port(getattr(UARTPort, config[CONF_UART_PORT])))
     cg.add(var.set_baud_rate(config[CONF_BAUD_RATE]))
 
     # Mode
@@ -322,7 +461,7 @@ async def to_code(config):
         enhanced = getattr(enhanced, "enum_value", enhanced)
         return 1 if enhanced else 0
 
-    # Schedule (master mode)
+    # Schedule (commander mode)
     if CONF_SCHEDULE in config:
         for item in config[CONF_SCHEDULE]:
             cg.add(

@@ -17,6 +17,7 @@ import esphome.final_validate as fv
 
 CODEOWNERS = ["@swifty99"]
 DEPENDENCIES = ["can_gateway"]
+DOMAIN = "isotp"
 MULTI_CONF = True
 
 isotp_ns = cg.esphome_ns.namespace("isotp")
@@ -33,6 +34,7 @@ CONF_RX_ID = "rx_id"
 CONF_SOURCE = "source"
 CONF_TARGET = "target"
 CONF_TARGET_ADDRESS = "target_address"
+CONF_SOURCE_ADDRESS = "source_address"
 CONF_MAX_MESSAGE_SIZE = "max_message_size"
 CONF_BLOCK_SIZE = "block_size"
 CONF_ST_MIN = "st_min"
@@ -128,16 +130,17 @@ def _validate_addressing(config):
                     path=[key],
                 )
 
-    if mode == ADDRESSING_EXTENDED and CONF_TARGET_ADDRESS not in config:
-        raise cv.Invalid(
-            f"'{CONF_TARGET_ADDRESS}' is required with addressing '{mode}'",
-            path=[CONF_TARGET_ADDRESS],
-        )
-    if mode != ADDRESSING_EXTENDED and CONF_TARGET_ADDRESS in config:
-        raise cv.Invalid(
-            f"'{CONF_TARGET_ADDRESS}' is only used with addressing '{ADDRESSING_EXTENDED}'",
-            path=[CONF_TARGET_ADDRESS],
-        )
+    for key in (CONF_TARGET_ADDRESS, CONF_SOURCE_ADDRESS):
+        if mode == ADDRESSING_EXTENDED and key not in config:
+            raise cv.Invalid(
+                f"'{key}' is required with addressing '{mode}'",
+                path=[key],
+            )
+        if mode != ADDRESSING_EXTENDED and key in config:
+            raise cv.Invalid(
+                f"'{key}' is only used with addressing '{ADDRESSING_EXTENDED}'",
+                path=[key],
+            )
 
     # V1: an instance that talks to itself would reassemble its own requests.
     if config[CONF_TX_ID] == config[CONF_RX_ID]:
@@ -148,6 +151,8 @@ def _validate_addressing(config):
 
 
 CONFIG_SCHEMA = cv.All(
+    cv.only_on_esp32,
+    cv.only_with_framework("esp-idf"),
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(IsoTpProtocol),
@@ -161,6 +166,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_SOURCE): cv.hex_uint8_t,
             cv.Optional(CONF_TARGET): cv.hex_uint8_t,
             cv.Optional(CONF_TARGET_ADDRESS): cv.hex_uint8_t,
+            cv.Optional(CONF_SOURCE_ADDRESS): cv.hex_uint8_t,
             cv.Optional(CONF_MAX_MESSAGE_SIZE, default=256): cv.int_range(
                 min=MIN_MESSAGE_SIZE, max=MAX_MESSAGE_SIZE_LIMIT
             ),
@@ -199,6 +205,40 @@ def _find_port_config(full_config, port_id):
     return None
 
 
+def _payload_size(data):
+    return len(data.encode()) if isinstance(data, str) else len(data)
+
+
+def _send_data(value):
+    value = cv.Any(cv.ensure_list(cv.hex_uint8_t), cv.string)(value)
+    if not 1 <= _payload_size(value) <= MAX_MESSAGE_SIZE_LIMIT:
+        raise cv.Invalid("data must contain 1-4095 bytes (strings are UTF-8)")
+    return value
+
+
+def _validate_send_actions(node, config, path=()):
+    """Actions have no final-validation hook; check static sizes against their parent here."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            action_path = (*path, key)
+            if (
+                key == "isotp.send"
+                and isinstance(value, dict)
+                and str(value.get(CONF_ID)) == str(config[CONF_ID])
+                and not isinstance(value[CONF_DATA], core.Lambda)
+                and _payload_size(value[CONF_DATA]) > config[CONF_MAX_MESSAGE_SIZE]
+            ):
+                raise cv.Invalid(
+                    f"isotp.send data exceeds max_message_size limit "
+                    f"{config[CONF_MAX_MESSAGE_SIZE]} bytes for {config[CONF_ID]}",
+                    path=[*action_path, CONF_DATA],
+                )
+            _validate_send_actions(value, config, action_path)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            _validate_send_actions(item, config, (*path, index))
+
+
 def _final_validate(config):
     """V5: the port's observation ring must be able to hold a whole granted block.
 
@@ -206,6 +246,7 @@ def _final_validate(config):
     dropped consecutive frames, which surfaces as intermittent N_Cr timeouts a long way from
     the cause.
     """
+    _validate_send_actions(fv.full_config.get(), config)
     port = _find_port_config(fv.full_config.get(), config[CONF_PORT_ID])
     if port is None:
         # The port id resolved at schema time, so a miss here means an unexpected config shape
@@ -258,6 +299,7 @@ async def to_code(config):
         cg.add(var.set_padding(padding))
     if (target_address := config.get(CONF_TARGET_ADDRESS)) is not None:
         cg.add(var.set_address_extension(target_address))
+        cg.add(var.set_receive_address(config[CONF_SOURCE_ADDRESS]))
 
     # Registration must land before App.setup(), which is where can_gateway freezes the
     # subscriber registry. Codegen statements run in main.cpp ahead of setup(), so this is safe.
@@ -278,12 +320,7 @@ async def to_code(config):
 SEND_ACTION_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_ID): cv.use_id(IsoTpProtocol),
-        cv.Required(CONF_DATA): cv.templatable(
-            cv.Any(
-                cv.All(cv.ensure_list(cv.hex_uint8_t), cv.Length(min=1)),
-                cv.string,
-            )
-        ),
+        cv.Required(CONF_DATA): cv.templatable(_send_data),
     }
 )
 

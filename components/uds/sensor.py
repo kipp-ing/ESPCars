@@ -18,6 +18,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
     CONF_UNIT_OF_MEASUREMENT,
+    CONF_UPDATE_INTERVAL,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
@@ -30,6 +31,7 @@ from . import (
     CONF_UDS_ID,
     UdsHub,
     binding_final_validate,
+    polling_interval,
     register_binding,
     uds_ns,
 )
@@ -72,10 +74,14 @@ def _counter_schema() -> cv.Schema:
     )
 
 
-VALUE_SCHEMA = sensor.sensor_schema(state_class=STATE_CLASS_MEASUREMENT).extend(BINDING_SCHEMA).extend(
-    # `never` is a first-class choice, not a mistake: identity DIDs and a wide capacity block are
-    # read on demand through `uds.read` and must not be polled (design §5).
-    cv.Schema({cv.Optional("update_interval", default="60s"): cv.update_interval})
+VALUE_SCHEMA = (
+    sensor.sensor_schema(state_class=STATE_CLASS_MEASUREMENT)
+    .extend(BINDING_SCHEMA)
+    .extend(
+        # `never` is a first-class choice, not a mistake: identity DIDs and a wide capacity block are
+        # read on demand through `uds.read` and must not be polled (design §5).
+        cv.Schema({cv.Optional(CONF_UPDATE_INTERVAL, default="60s"): polling_interval})
+    )
 )
 
 DIAGNOSTICS_SCHEMA = cv.All(
@@ -96,14 +102,17 @@ DIAGNOSTICS_SCHEMA = cv.All(
 )
 
 
-def CONFIG_SCHEMA(config):  # noqa: N802 - ESPHome's platform entry point
+def CONFIG_SCHEMA(config):  # ESPHome's platform entry point.
     if isinstance(config, dict) and CONF_FIELD in config:
         return VALUE_SCHEMA(config)
-    if isinstance(config, dict) and any(key in config for key in (*COUNTERS, CONF_LAST_NRC)):
+    if isinstance(config, dict) and any(
+        key in config for key in (*COUNTERS, CONF_LAST_NRC)
+    ):
         return DIAGNOSTICS_SCHEMA(config)
     raise cv.Invalid(
         "a 'platform: uds' sensor is either a decoded value — which needs 'field:' — or a block of "
-        "hub diagnostics, which needs at least one of: " + ", ".join((*COUNTERS, CONF_LAST_NRC))
+        "hub diagnostics, which needs at least one of: "
+        + ", ".join((*COUNTERS, CONF_LAST_NRC))
     )
 
 

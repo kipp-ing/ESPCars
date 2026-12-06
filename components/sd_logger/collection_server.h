@@ -52,8 +52,7 @@
 
 #include <esp_http_server.h>
 
-namespace esphome {
-namespace sd_logger {
+namespace esphome::sd_logger {
 
 class SdLogger;
 
@@ -73,10 +72,8 @@ static const uint32_t SD_LOG_HTTPD_STACK_SIZE = 8192;
 
 /// `SO_SNDTIMEO` on the server's sockets, in whole seconds — `httpd_config_t` takes no finer unit.
 /// It is how long a blocked `httpd_send()` can stall the httpd task, and the httpd task is the one
-/// holding a read fd on the card, so it is also the *floor* for `unmount_card_()`'s drain bound in
-/// sd_logger.cpp. Named here, and read there, so the two cannot drift apart: a drain shorter than
-/// this gives up by construction on every stalled socket, which is how the original 500 ms bound
-/// read as "the transfer is wedged" on a case that was merely slow.
+/// holding a read fd on the card, so it is also the floor for the reader-release warning deadline
+/// in sd_logger.cpp. Unmount always waits for release, including after that diagnostic deadline.
 static const uint32_t SD_LOG_SEND_WAIT_S = 2;
 
 /// Ring fill above which a transfer sleeps before the next card read (§6). "Logging always wins":
@@ -119,14 +116,14 @@ class CollectionServer {
 
  protected:
   // The eight routes. `user_ctx` carries the instance, so these stay ordinary members.
-  static esp_err_t index_route_(httpd_req_t *req);
-  static esp_err_t chunk_route_(httpd_req_t *req);
-  static esp_err_t done_route_(httpd_req_t *req);
-  static esp_err_t status_route_(httpd_req_t *req);
-  static esp_err_t fsdebug_route_(httpd_req_t *req);
-  static esp_err_t raw_route_(httpd_req_t *req);
-  static esp_err_t chain_route_(httpd_req_t *req);
-  static esp_err_t spitrace_route_(httpd_req_t *req);
+  static esp_err_t index_route(httpd_req_t *req);
+  static esp_err_t chunk_route(httpd_req_t *req);
+  static esp_err_t done_route(httpd_req_t *req);
+  static esp_err_t status_route(httpd_req_t *req);
+  static esp_err_t fsdebug_route(httpd_req_t *req);
+  static esp_err_t raw_route(httpd_req_t *req);
+  static esp_err_t chain_route(httpd_req_t *req);
+  static esp_err_t spitrace_route(httpd_req_t *req);
 
   esp_err_t serve_index_(httpd_req_t *req);
   esp_err_t serve_chunk_(httpd_req_t *req);
@@ -155,7 +152,6 @@ class CollectionServer {
   char device_[40]{};
 };
 
-}  // namespace sd_logger
-}  // namespace esphome
+}  // namespace esphome::sd_logger
 
 #endif  // USE_SD_LOGGER_COLLECTION_SERVER

@@ -1,11 +1,13 @@
 # CCP schema, action-registration, and externally-emitted define coverage.
 """CCP hub schema, action registration, and externally-emitted observe/write defines."""
+
 from __future__ import annotations
 
 import ast
 import inspect
 
 import pytest
+
 from esphome import automation, config_validation as cv
 
 from .common import hub, setup_c6, validate
@@ -45,18 +47,64 @@ def test_invalid_byte_order_rejected(set_core_config, value) -> None:
 
 
 def test_actions_are_registered() -> None:
-    expected = {"ccp.connect", "ccp.disconnect", "ccp.get_version", "ccp.exchange_id", "ccp.set_mta", "ccp.upload", "ccp.short_upload", "ccp.download", "ccp.select_cal_page", "ccp.read_memory", "ccp.write_memory", "ccp.start_daq", "ccp.stop_daq", "ccp.daq_read", "ccp.raw", "ccp.set_enabled"}
+    expected = {
+        "ccp.connect",
+        "ccp.disconnect",
+        "ccp.get_version",
+        "ccp.exchange_id",
+        "ccp.set_mta",
+        "ccp.upload",
+        "ccp.short_upload",
+        "ccp.download",
+        "ccp.select_cal_page",
+        "ccp.read_memory",
+        "ccp.write_memory",
+        "ccp.start_daq",
+        "ccp.stop_daq",
+        "ccp.daq_read",
+        "ccp.raw",
+        "ccp.set_enabled",
+    }
     assert expected <= set(automation.ACTION_REGISTRY)
 
 
 def test_codegen_emits_observe_and_configured_write_defines() -> None:
-    import esphome.components.ccp as ccp
+    from esphome.components import ccp
 
     tree = ast.parse(inspect.getsource(ccp))
-    fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "to_code")
-    defines = [node.args[0].value for node in ast.walk(fn) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_define" and node.args and isinstance(node.args[0], ast.Constant)]
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "to_code"
+    )
+    defines = [
+        node.args[0].value
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_define"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    ]
     assert "USE_CAN_GATEWAY_OBSERVE" in defines
     assert "USE_CCP_WRITE" in defines
+
+
+@pytest.mark.parametrize("allow_write", [False, True])
+def test_select_cal_page_action_validates_regardless_of_write_permission(
+    set_core_config, allow_write: bool
+) -> None:
+    setup_c6(set_core_config)
+    config = validate(hub(allow_write=allow_write))
+    action = automation.ACTION_REGISTRY["ccp.select_cal_page"].schema(
+        {"id": str(config["id"])}
+    )
+    assert str(action["id"]) == str(config["id"])
+
+
+def test_select_cal_page_action_requires_hub_id() -> None:
+    with pytest.raises(cv.Invalid, match="required key not provided"):
+        automation.ACTION_REGISTRY["ccp.select_cal_page"].schema({})
 
 
 def test_daq_anchor_accepted(set_core_config) -> None:
@@ -72,6 +120,20 @@ def test_daq_anchor_accepted(set_core_config) -> None:
     )
     assert config["daq_anchor"]["address"] == 0x10203050
     assert config["daq_anchor"]["expect"] == [0x01, 0xAD, 0x04, 0x02]
+
+
+def test_daq_receive_ids_accepted(set_core_config) -> None:
+    setup_c6(set_core_config)
+    assert validate(hub(daq_ids=[0, 0x702, 0x7FF]))["daq_ids"] == [0, 0x702, 0x7FF]
+
+
+@pytest.mark.parametrize("ids", [[-1], [0x800], list(range(2048)) + [0]])
+def test_daq_receive_ids_reject_invalid_or_unbounded_lists(
+    set_core_config, ids
+) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid):
+        validate(hub(daq_ids=ids))
 
 
 @pytest.mark.parametrize(
@@ -128,3 +190,80 @@ def test_daq_read_action_rejections(set_core_config, fields, message: str) -> No
     setup_c6(set_core_config)
     with pytest.raises(cv.Invalid, match=message):
         _daq_read_schema()({"id": "bms_ccp", "fields": fields})
+
+
+@pytest.mark.parametrize(("action", "limit"), [("download", 5), ("raw", 8)])
+@pytest.mark.parametrize("size", [0, 9, 257])
+def test_b2_payload_length_rejected(set_core_config, action, limit, size) -> None:
+    setup_c6(set_core_config)
+    validate(hub())
+    with pytest.raises(cv.Invalid, match=rf"1.*{limit}"):
+        automation.ACTION_REGISTRY[f"ccp.{action}"].schema(
+            {"id": "bms_ccp", "data": [1] * size}
+        )
+
+
+@pytest.mark.parametrize(("action", "limit"), [("download", 5), ("raw", 8)])
+def test_b2_payload_length_boundaries_and_lambda_accepted(
+    set_core_config, action, limit
+) -> None:
+    from esphome.core import Lambda
+
+    setup_c6(set_core_config)
+    validate(hub())
+    schema = automation.ACTION_REGISTRY[f"ccp.{action}"].schema
+    for data in ([1], [1] * limit, Lambda("return {1};")):
+        assert schema({"id": "bms_ccp", "data": data})["data"] == data
+    with pytest.raises(cv.Invalid, match=rf"1.*{limit}"):
+        schema({"id": "bms_ccp", "data": [1] * (limit + 1)})
+
+
+@pytest.mark.parametrize("value", [0x80000000, 0xFFFFFFFF])
+def test_b2_collect_timeout_rejects_signed_deadline_overflow(
+    set_core_config, value
+) -> None:
+    setup_c6(set_core_config)
+    validate(hub())
+    with pytest.raises(cv.Invalid, match="2147483647"):
+        _daq_read_schema()(
+            {
+                "id": "bms_ccp",
+                "fields": [{"address": 0x1000, "size": 1}],
+                "collect_timeout": value,
+            }
+        )
+
+
+@pytest.mark.parametrize("value", [1, 5000, 0x7FFFFFFF])
+def test_b2_collect_timeout_supported_boundaries(set_core_config, value) -> None:
+    setup_c6(set_core_config)
+    validate(hub())
+    config = _daq_read_schema()(
+        {
+            "id": "bms_ccp",
+            "fields": [{"address": 0x1000, "size": 1}],
+            "collect_timeout": value,
+        }
+    )
+    assert config["collect_timeout"] == value
+
+
+@pytest.mark.parametrize("value", [0x80000000, 0xFFFFFFFF])
+def test_b2_response_timeout_rejects_signed_deadline_overflow(
+    set_core_config, value
+) -> None:
+    setup_c6(set_core_config)
+    validate(hub())
+    with pytest.raises(cv.Invalid, match="2147483647"):
+        validate(hub(response_timeout=f"{value}ms"))
+
+
+def test_b2_response_timeout_supported_maximum(set_core_config) -> None:
+    setup_c6(set_core_config)
+    validate(hub())
+    assert (
+        validate(hub(response_timeout="2147483647ms"))[
+            "response_timeout"
+        ].total_milliseconds
+        == 0x7FFFFFFF
+    )

@@ -67,6 +67,7 @@ _LOGGER = logging.getLogger(__name__)
 
 CODEOWNERS = ["@swifty99"]
 DEPENDENCIES = ["isotp"]
+DOMAIN = "uds"
 MULTI_CONF = True
 
 uds_ns = cg.esphome_ns.namespace("uds")
@@ -115,6 +116,12 @@ _PARTITION_LABEL_RE = re.compile(r"^[A-Za-z0-9_]+$")
 TEXT_SLOT_CAP = 64
 # Mirrors UDS_MAX_REQUEST in uds.h.
 MAX_REQUEST = 32
+# GroupScheduler capacity and UdsHub::reserve_poll_slots use uint8_t.
+MAX_POLLED_GROUPS = 255
+# GroupScheduler::add requires intervals below the modular clock's 2^31 ms horizon.
+MAX_POLL_INTERVAL_MS = 0x7FFFFFFF
+# UdsHub binding/text counts and reserve_* setters use uint16_t.
+MAX_BINDINGS = 0xFFFF
 
 _SIZE_UNITS = {
     "": 1,
@@ -203,7 +210,10 @@ def resolve_group(ecu: dcat.Ecu, service: str | int) -> dcat.Group:
             return group
     raise cv.Invalid(
         f"unknown service {service!r} in ECU {ecu.name!r}"
-        + _suggest(service, [g.name for g in ecu.groups] + [a for g in ecu.groups for a in g.aliases]),
+        + _suggest(
+            service,
+            [g.name for g in ecu.groups] + [a for g in ecu.groups for a in g.aliases],
+        ),
         path=[CONF_SERVICE],
     )
 
@@ -213,7 +223,9 @@ def _suggest(name: str, universe: list[str]) -> str:
     return " — did you mean: " + ", ".join(close) if close else ""
 
 
-def resolve_field(ecu: dcat.Ecu, field: str, service: str | int | None, element: int) -> tuple[dcat.Group, dcat.Field]:
+def resolve_field(
+    ecu: dcat.Ecu, field: str, service: str | int | None, element: int
+) -> tuple[dcat.Group, dcat.Field]:
     """U5/U6/U8: the field a `field:`/`service:`/`element:` triple addresses.
 
     Format §5.1a makes a group's field names unique, so `service:` is enough to break every tie
@@ -292,10 +304,14 @@ def _partition_size(value: object) -> int:
             raise cv.Invalid(f"expected a size like '256KB' or 262144, got {value!r}")
         unit = match.group(2).lower()
         if unit not in _SIZE_UNITS:
-            raise cv.Invalid(f"unknown size unit {match.group(2)!r}; use B, KB/KiB or MB/MiB")
+            raise cv.Invalid(
+                f"unknown size unit {match.group(2)!r}; use B, KB/KiB or MB/MiB"
+            )
         size = int(match.group(1)) * _SIZE_UNITS[unit]
     if size < PARTITION_ALIGN or size % PARTITION_ALIGN != 0:
-        raise cv.Invalid(f"partition size must be a non-zero multiple of 4 KB (0x1000); got {size}")
+        raise cv.Invalid(
+            f"partition size must be a non-zero multiple of 4 KB (0x1000); got {size}"
+        )
     return size
 
 
@@ -335,8 +351,11 @@ def _validate_catalog(config):
             "(build tests and tiny catalogs)"
         )
     if not has_partition and CONF_SIZE in config:
-        raise cv.Invalid("'size:' belongs to 'partition:'; an embedded catalog is exactly as big "
-                         "as its file", path=[CONF_SIZE])
+        raise cv.Invalid(
+            "'size:' belongs to 'partition:'; an embedded catalog is exactly as big "
+            "as its file",
+            path=[CONF_SIZE],
+        )
 
     _cat, _crc, blob_size = load_catalog(config[CONF_FILE])
 
@@ -370,21 +389,27 @@ CATALOG_SCHEMA = cv.All(
     _validate_catalog,
 )
 
-CONFIG_SCHEMA = cv.Schema(
-    {
-        cv.GenerateID(): cv.declare_id(UdsHub),
-        cv.Required(CONF_ISOTP_ID): cv.use_id(IsoTpProtocol),
-        cv.Required(CONF_CATALOG): CATALOG_SCHEMA,
-        cv.Optional(CONF_ECU): cv.string_strict,
-        # Three failures is the same threshold isotp's own retries settle on: enough that one
-        # missed answer on a busy bus is not an outage, few enough that a real one shows up fast.
-        cv.Optional(CONF_MAX_CONSECUTIVE_FAILURES, default=3): cv.int_range(min=1, max=255),
-        # Never widen this default (design §6). Everything that can change ECU state is behind it.
-        cv.Optional(CONF_ALLOW_ACTIVE_SERVICES, default=False): cv.boolean,
-        cv.Optional(CONF_ON_VALUE): automation.validate_automation(),
-        cv.Optional(CONF_ON_ERROR): automation.validate_automation(),
-    }
-).extend(cv.COMPONENT_SCHEMA)
+CONFIG_SCHEMA = cv.All(
+    cv.only_on_esp32,
+    cv.only_with_framework("esp-idf"),
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.declare_id(UdsHub),
+            cv.Required(CONF_ISOTP_ID): cv.use_id(IsoTpProtocol),
+            cv.Required(CONF_CATALOG): CATALOG_SCHEMA,
+            cv.Optional(CONF_ECU): cv.string_strict,
+            # Three failures is the same threshold isotp's own retries settle on: enough that one
+            # missed answer on a busy bus is not an outage, few enough that a real one shows up fast.
+            cv.Optional(CONF_MAX_CONSECUTIVE_FAILURES, default=3): cv.int_range(
+                min=1, max=255
+            ),
+            # Never widen this default (design §6). Everything that can change ECU state is behind it.
+            cv.Optional(CONF_ALLOW_ACTIVE_SERVICES, default=False): cv.boolean,
+            cv.Optional(CONF_ON_VALUE): automation.validate_automation(),
+            cv.Optional(CONF_ON_ERROR): automation.validate_automation(),
+        }
+    ).extend(cv.COMPONENT_SCHEMA),
+)
 
 
 # --- final validation ------------------------------------------------------------------------
@@ -450,9 +475,11 @@ def _check_transport(config, ecu: dcat.Ecu, groups: list[dcat.Group]) -> None:
     if isotp_conf is None:
         return
     hub = config[CONF_ID]
+    capacity = isotp_conf[CONF_MAX_MESSAGE_SIZE]
+    for group in groups:
+        _check_request_capacity(config, len(group.request), capacity, group.name)
     if groups:
         widest = max(groups, key=lambda g: g.resp_min_len)
-        capacity = isotp_conf[CONF_MAX_MESSAGE_SIZE]
         if capacity < widest.resp_min_len:
             raise cv.Invalid(
                 f"group {widest.name!r} (DID 0x{widest.did:04X}) answers with at least "
@@ -468,12 +495,18 @@ def _check_transport(config, ecu: dcat.Ecu, groups: list[dcat.Group]) -> None:
         _LOGGER.info(
             "uds %s: the catalog suggests block_size %d, isotp %s grants %d — allowed, just slower "
             "or burstier than the database expects",
-            hub, ecu.block_size, config[CONF_ISOTP_ID], isotp_conf[CONF_BLOCK_SIZE],
+            hub,
+            ecu.block_size,
+            config[CONF_ISOTP_ID],
+            isotp_conf[CONF_BLOCK_SIZE],
         )
     if ecu.st_min_raw and isotp_conf[CONF_ST_MIN] != ecu.st_min_raw:
         _LOGGER.info(
             "uds %s: the catalog suggests STmin raw 0x%02X, isotp %s requests 0x%02X",
-            hub, ecu.st_min_raw, config[CONF_ISOTP_ID], isotp_conf[CONF_ST_MIN],
+            hub,
+            ecu.st_min_raw,
+            config[CONF_ISOTP_ID],
+            isotp_conf[CONF_ST_MIN],
         )
     n_cr = isotp_conf[CONF_N_CR_TIMEOUT].total_milliseconds
     if ecu.p2_ext_ms and n_cr < ecu.p2_ext_ms:
@@ -481,7 +514,31 @@ def _check_transport(config, ecu: dcat.Ecu, groups: list[dcat.Group]) -> None:
             "uds %s: the catalog's P2* is %d ms but isotp %s sets n_cr_timeout %d ms. An ECU that "
             "answers 0x78 intends to take longer than that, and the transfer will time out "
             "mid-response.",
-            hub, ecu.p2_ext_ms, config[CONF_ISOTP_ID], n_cr,
+            hub,
+            ecu.p2_ext_ms,
+            config[CONF_ISOTP_ID],
+            n_cr,
+        )
+
+
+def _check_request_capacity(
+    config: dict[str, Any], size: int, capacity: int, name: str
+) -> None:
+    if size > capacity:
+        raise cv.Invalid(
+            f"{name!r} has a {size}-byte request, but isotp id {config[CONF_ISOTP_ID]} sets "
+            f"'{CONF_MAX_MESSAGE_SIZE}: {capacity}'. Raise '{CONF_MAX_MESSAGE_SIZE}' to at least {size}.",
+            path=[CONF_ISOTP_ID],
+        )
+
+
+def _check_polled_group(config: dict[str, Any], group: dcat.Group) -> None:
+    if binding_interval(config) != 0 and not group.safe_read:
+        raise cv.Invalid(
+            f"polling accepts SAFE_READ groups only; group {group.name!r} uses service "
+            f"0x{group.sid:02X}, which can change ECU state. Set 'update_interval: never' and use "
+            f"'uds.execute' with '{CONF_ALLOW_ACTIVE_SERVICES}: true' for an explicit request.",
+            path=[CONF_UPDATE_INTERVAL],
         )
 
 
@@ -519,17 +576,39 @@ def _check_siblings(config) -> None:
 def _final_validate(config):
     _cat, ecu = catalog_of(config)
     groups: dict[str, dcat.Group] = {}
+    polled: set[str] = set()
+    bindings = 0
 
     for _domain, entry in bound_entity_configs(fv.full_config.get(), config[CONF_ID]):
         group, _field = resolve_field(
             ecu, entry[CONF_FIELD], entry.get(CONF_SERVICE), entry.get(CONF_ELEMENT, 0)
         )
+        _check_polled_group(entry, group)
+        bindings += 1
+        if binding_interval(entry) != 0:
+            polled.add(group.name)
         groups[group.name] = group
 
-    for name, action in _walk_actions(fv.full_config.get(), (ACTION_READ, ACTION_EXECUTE, ACTION_RAW)):
+    if len(polled) > MAX_POLLED_GROUPS:
+        raise cv.Invalid(
+            f"hub {config[CONF_ID]} polls {len(polled)} groups; the UDS GroupScheduler "
+            f"uint8_t capacity limit is {MAX_POLLED_GROUPS} polled groups per hub"
+        )
+    if bindings > MAX_BINDINGS:
+        raise cv.Invalid(
+            f"hub {config[CONF_ID]} has {bindings} bindings; the UDS uint16_t binding "
+            f"capacity limit is {MAX_BINDINGS} per hub"
+        )
+
+    for name, action in _walk_actions(
+        fv.full_config.get(), (ACTION_READ, ACTION_EXECUTE, ACTION_RAW)
+    ):
         if action.get(CONF_ID) != config[CONF_ID]:
             continue
-        if name in (ACTION_EXECUTE, ACTION_RAW) and not config[CONF_ALLOW_ACTIVE_SERVICES]:
+        if (
+            name in (ACTION_EXECUTE, ACTION_RAW)
+            and not config[CONF_ALLOW_ACTIVE_SERVICES]
+        ):
             # U11. Sessions, routines, IO control, writes, security access and reset are reachable
             # only through these two actions AND only behind the flag; both are explicit on purpose.
             raise cv.Invalid(
@@ -552,6 +631,17 @@ def _final_validate(config):
         elif name == ACTION_EXECUTE:
             group = resolve_group(ecu, action[CONF_SERVICE])
             groups[group.name] = group
+        elif (
+            name == ACTION_RAW
+            and not isinstance(action[CONF_DATA], core.Lambda)
+            and (transport := _find_isotp_config(config[CONF_ISOTP_ID])) is not None
+        ):
+            _check_request_capacity(
+                config,
+                len(action[CONF_DATA]),
+                transport[CONF_MAX_MESSAGE_SIZE],
+                ACTION_RAW,
+            )
 
     _check_transport(config, ecu, list(groups.values()))
     _check_siblings(config)
@@ -572,7 +662,9 @@ def _emit_blob(config_id: ID, blob: bytes):
     array either way.
     """
     lines = [
-        cg.RawExpression(", ".join(f"0x{byte:02X}" for byte in blob[offset : offset + 16]))
+        cg.RawExpression(
+            ", ".join(f"0x{byte:02X}" for byte in blob[offset : offset + 16])
+        )
         for offset in range(0, len(blob), 16)
     ]
     arr_id = ID(f"{config_id}_catalog", is_declaration=True, type=cg.uint8)
@@ -596,7 +688,10 @@ def _sizes(config) -> tuple[int, int, int]:
             texts += 1
         if binding_interval(entry) != 0:
             group, _field = resolve_field(
-                ecu, entry[CONF_FIELD], entry.get(CONF_SERVICE), entry.get(CONF_ELEMENT, 0)
+                ecu,
+                entry[CONF_FIELD],
+                entry.get(CONF_SERVICE),
+                entry.get(CONF_ELEMENT, 0),
             )
             polled.add(group.name)
     return bindings, texts, len(polled)
@@ -643,9 +738,13 @@ async def to_code(config):
     cg.add(var.set_allow_active_services(config[CONF_ALLOW_ACTIVE_SERVICES]))
 
     for conf in config.get(CONF_ON_VALUE, []):
-        await automation.build_callback_automation(var, "add_on_value_callback", [(UdsValue, "x")], conf)
+        await automation.build_callback_automation(
+            var, "add_on_value_callback", [(UdsValue, "x")], conf
+        )
     for conf in config.get(CONF_ON_ERROR, []):
-        await automation.build_callback_automation(var, "add_on_error_callback", [(UdsError, "x")], conf)
+        await automation.build_callback_automation(
+            var, "add_on_error_callback", [(UdsError, "x")], conf
+        )
 
 
 # --- shared entity plumbing (sensor.py, text_sensor.py) ---------------------------------------
@@ -669,13 +768,22 @@ def binding_final_validate(config, *, want_text: bool):
     """
     hub = hub_config_of(config[CONF_UDS_ID])
     _cat, ecu = catalog_of(hub)
-    group, field = resolve_field(ecu, config[CONF_FIELD], config.get(CONF_SERVICE), config[CONF_ELEMENT])
+    group, field = resolve_field(
+        ecu, config[CONF_FIELD], config.get(CONF_SERVICE), config[CONF_ELEMENT]
+    )
+    _check_polled_group(config, group)
 
     is_text = field.ascii or field.hexdump or field.is_enum
     if is_text != want_text:
         # U9. The catalog knows which of the two an entity has to be, so saying it wrongly is a
         # config error with a one-line fix rather than an entity that publishes nothing useful.
-        kind = "an ASCII" if field.ascii else "a HEXDUMP" if field.hexdump else "an enumerated"
+        kind = (
+            "an ASCII"
+            if field.ascii
+            else "a HEXDUMP"
+            if field.hexdump
+            else "an enumerated"
+        )
         if want_text:
             raise cv.Invalid(
                 f"field {field.name!r} in group {group.name!r} is numeric; declare it under "
@@ -699,7 +807,9 @@ def binding_final_validate(config, *, want_text: bool):
             rendered = field.bit_size // 8
             what = "is"
         else:
-            rendered = max((len(s.text.encode("utf-8")) for s in field.scales), default=0)
+            rendered = max(
+                (len(s.text.encode("utf-8")) for s in field.scales), default=0
+            )
             what = "has a state text of"
         if rendered + 1 > TEXT_SLOT_CAP:
             raise cv.Invalid(
@@ -719,6 +829,18 @@ def binding_final_validate(config, *, want_text: bool):
     config[CONF_RESOLVED_GROUP] = group.name
     config[CONF_RESOLVED_UNIT] = field.unit
     return config
+
+
+def polling_interval(value):
+    """Validate UDS's modular scheduler horizon while preserving explicit `never`."""
+    interval = cv.update_interval(value)
+    ms = interval.total_milliseconds
+    if value != "never" and ms > MAX_POLL_INTERVAL_MS:
+        raise cv.Invalid(
+            f"UDS GroupScheduler update_interval limit is {MAX_POLL_INTERVAL_MS} ms "
+            "(below 2^31 ms for clock wrap safety); use 'never' for on-demand reads"
+        )
+    return interval
 
 
 def binding_interval(config) -> int:
@@ -773,12 +895,16 @@ async def _group_action_to_code(config, action_id, template_arg):
     return var
 
 
-@automation.register_action(ACTION_READ, UdsReadAction, _GROUP_ACTION_SCHEMA, synchronous=True)
+@automation.register_action(
+    ACTION_READ, UdsReadAction, _GROUP_ACTION_SCHEMA, synchronous=True
+)
 async def uds_read_to_code(config, action_id, template_arg, args):
     return await _group_action_to_code(config, action_id, template_arg)
 
 
-@automation.register_action(ACTION_EXECUTE, UdsExecuteAction, _GROUP_ACTION_SCHEMA, synchronous=True)
+@automation.register_action(
+    ACTION_EXECUTE, UdsExecuteAction, _GROUP_ACTION_SCHEMA, synchronous=True
+)
 async def uds_execute_to_code(config, action_id, template_arg, args):
     return await _group_action_to_code(config, action_id, template_arg)
 
@@ -793,7 +919,9 @@ RAW_ACTION_SCHEMA = cv.Schema(
 )
 
 
-@automation.register_action(ACTION_RAW, UdsRawAction, RAW_ACTION_SCHEMA, synchronous=True)
+@automation.register_action(
+    ACTION_RAW, UdsRawAction, RAW_ACTION_SCHEMA, synchronous=True
+)
 async def uds_raw_to_code(config, action_id, template_arg, args):
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])

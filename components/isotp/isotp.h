@@ -38,6 +38,9 @@ class IsoTpConsumer {
   /// Called in loop context with a view valid ONLY for this call (see the lifetime rule below).
   virtual void on_message(const MessageView &msg) = 0;
   virtual void on_error(IsoTpError error) {}
+  /// Called once in loop context after the final request frame is accepted by the CAN layer.
+  /// ISO-TP owns segmentation/backpressure timing; diagnostic P2 starts here.
+  virtual void on_sent() {}
 };
 
 /// One ISO-TP address pair on one can_gateway port.
@@ -75,6 +78,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
     this->cfg_.address_extension_len = 1;
     this->cfg_.target_address = target_address;
   }
+  void set_receive_address(uint8_t address) { this->cfg_.receive_address = address; }
   void set_n_bs_timeout(uint32_t ms) { this->cfg_.n_bs_timeout_ms = ms; }
   void set_n_cr_timeout(uint32_t ms) { this->cfg_.n_cr_timeout_ms = ms; }
   void set_tx_stall_timeout(uint32_t ms) { this->cfg_.tx_stall_timeout_ms = ms; }
@@ -92,7 +96,8 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
   /// Queue a message for transmission. Returns false when a send is already in flight (ISO-TP
   /// has no multiplexing, so the caller serialises requests) or the message exceeds capacity.
-  bool send(const uint8_t *data, uint16_t size);
+  bool send(const uint8_t *data, size_t size);
+  uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
   bool is_busy() const { return this->tx_.is_busy(); }
 
@@ -157,6 +162,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   /// it stalls the peer until N_Cr expires, which turns a busy microsecond into a lost second.
   Frame pending_fc_{};
   bool has_pending_fc_{false};
+  uint32_t pending_fc_started_{0};
 
   uint32_t messages_sent_{0};
   uint32_t messages_received_{0};
@@ -182,7 +188,7 @@ class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol>
  protected:
   /// Publish only on change: these counters are mostly idle, and a diagnostic session should not
   /// generate API traffic in proportion to its poll rate.
-  static void publish_changed_(sensor::Sensor *s, uint32_t value, uint32_t &last);
+  static void publish_changed(sensor::Sensor *s, uint32_t value, uint32_t &last);
 
   sensor::Sensor *messages_sent_sensor_{nullptr};
   sensor::Sensor *messages_received_sensor_{nullptr};
@@ -214,11 +220,11 @@ template<typename... Ts> class SendAction : public Action<Ts...>, public Parente
 
   void play(const Ts &...x) override {
     if (this->is_static_) {
-      this->parent_->send(this->data_static_.data(), static_cast<uint16_t>(this->data_static_.size()));
+      this->parent_->send(this->data_static_.data(), this->data_static_.size());
       return;
     }
     const std::vector<uint8_t> data = this->data_func_(x...);
-    this->parent_->send(data.data(), static_cast<uint16_t>(data.size()));
+    this->parent_->send(data.data(), data.size());
   }
 
  protected:
