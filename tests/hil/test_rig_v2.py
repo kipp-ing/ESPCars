@@ -48,6 +48,8 @@ def test_descriptor_cast_and_foreign_boards_are_passive(monkeypatch):
         "yellow",
         "purple",
         "white",
+        "timing-c5",
+        "timing-c6",
         "foreign-green",
         "foreign-orange",
     }
@@ -56,7 +58,13 @@ def test_descriptor_cast_and_foreign_boards_are_passive(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "mac,name", list(ports.FOREIGN_MACS.items()) + [("DC:54:75:E1:B2:8C", "white")]
+    "mac,name",
+    list(ports.FOREIGN_MACS.items())
+    + [
+        ("DC:54:75:E1:B2:8C", "white"),
+        ("14:C1:9F:8B:24:DC", "timing-c5"),
+        ("AC:EB:E6:D4:00:CC", "timing-c6"),
+    ],
 )
 @pytest.mark.parametrize("selector", ["name", "mac", "port"])
 def test_forbidden_identity_never_reaches_probe(monkeypatch, mac, name, selector):

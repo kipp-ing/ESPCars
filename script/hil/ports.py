@@ -36,6 +36,11 @@ KNOWN_MACS = {
     "14:C1:9F:8B:24:FC": "yellow",
     "94:B9:7E:E4:80:C0": "purple",
     "DC:54:75:E1:B2:8C": "white",
+    # esp_timing's own dev boards (bench contract, docs/PLAN-robustness.md):
+    # owned by the esp_timing session, never a target of these scripts.
+    # timing-c5 differs from Yellow only in the last byte: match full MACs.
+    "14:C1:9F:8B:24:DC": "timing-c5",
+    "AC:EB:E6:D4:00:CC": "timing-c6",
 }
 FOREIGN_MACS = {
     "F0:F5:BD:0E:DD:50": "foreign-green",
@@ -49,7 +54,9 @@ ROLES = {
     "cyan": "ring owner, bus0 segA / bus1 segC, LIN master, 12V PD sink, rig supply",
     "yellow": "OBDC5 sample 2: can1 segA / can2 segB, USB power, AWAKE GPIO9",
     "purple": "TWAI segB / MCP2515 segC, LIN0 slave; bridge candidate until MAC checked",
-    "white": "S3 registered only; no CAN, never a flash/reset target",
+    "white": "esp_timing S3 — never flash or reset",
+    "timing-c5": "esp_timing C5 — never flash or reset",
+    "timing-c6": "esp_timing C6 — never flash or reset",
     **dict.fromkeys(FOREIGN_MACS.values(), "FOREIGN — never flash or reset"),
 }
 

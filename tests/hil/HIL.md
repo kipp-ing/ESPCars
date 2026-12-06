@@ -11,11 +11,13 @@ The retired Green/Blue/Orange ring and its measurements live in git history.
 | Mr. Cyan | C6 / `A0:F2:62:45:E0:C0` | bus0 TX2/RX3; bus1 TX10/RX11 | master TX19/RX18/CS7, UART1 | cyan, GPIO8 WS2812 |
 | Mr. Yellow | OBDC5 sample 2, C5 / `14:C1:9F:8B:24:FC` | bus0 can1 TX8/RX0; bus1 can2 TX11/RX12 | none | yellow, GPIO25, 4 SM16703-compatible LEDs |
 | Mr. Purple | classic ESP32 / `94:B9:7E:E4:80:C0` | bus0 native TX26/RX25; bus1 MCP2515 CLK18/MISO19/MOSI23/CS5, 16MHz | lin0 slave TX12/RX13/CS27, UART1 | n/a; console only |
-| Mr. White | S3 / `DC:54:75:E1:B2:8C` | none | none | registered only |
+| Mr. White | S3 / `DC:54:75:E1:B2:8C` | none | none | esp_timing's board — never flash/reset |
+| timing-c5 | C5 / `14:C1:9F:8B:24:DC` | none | none | esp_timing's board — never flash/reset (differs from Yellow in the last byte) |
+| timing-c6 | C6 / `AC:EB:E6:D4:00:CC` | none | none | esp_timing's board — never flash/reset |
 
 Front-hub boards `F0:F5:BD:0E:DD:50` and `20:6E:F1:0A:D1:E0` are **foreign:
 never flash or reset**. `ports.py` lists them but refuses name, MAC and raw-port
-mutation selection. White and unknown boards are likewise refused. Port paths
+mutation selection. White, the esp_timing boards and unknown boards are likewise refused. Port paths
 renumber on reset; every mutation resolves identity again.
 
 Purple's CP2102 matches VID:PID `10c4:ea60`, serial `0001`. That factory-default
