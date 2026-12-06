@@ -1,0 +1,24 @@
+# Temporary bench-only HAL v2 compile fixture (HANDOVER C1/C2; removed by C3).
+# Never flash to a vehicle bus. No automatic sends; witness traffic drives RX.
+can_gateway:
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      rx_pin: GPIO0
+      tx_pin: GPIO8
+      bit_rate: 125kbps
+      tx_queue_depth: 64
+    - id: can2
+      rx_pin: GPIO12
+      tx_pin: GPIO11
+      bit_rate: 125kbps
+      tx_queue_depth: 64
+  routes:
+    - from: can1
+      to: can2
+      default_action: accept
+    - from: can2
+      to: can1
+      default_action: accept
+  statistics:
+    log_interval: 5s

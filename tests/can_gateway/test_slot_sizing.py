@@ -2,8 +2,8 @@
 
 The pool is what actually bounds how many `inject()` calls can be in flight: a
 slot is held until the TX-done ISR releases it. `inject()` refuses once
-`outstanding_` reaches `tx_queue_depth`, so `tx_queue_depth + 1` is the most
-that can ever be outstanding — sizing to the queue is necessary and sufficient.
+`outstanding_` reaches `tx_queue_depth` (mounted + queued on either HAL), so
+sizing to the queue is sufficient even with a batch mounted.
 
 Why it is worth a test: the burst producer that drives a 500 kbit/s bus to 90 %
 load injects a whole TX queue in one main-loop pass (`cyclic_sends` cannot get

@@ -22,6 +22,7 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
 
+#include <soc/soc_caps.h>
 #include <esp_twai.h>
 #include <esp_twai_onchip.h>
 #include <esp_twai_types.h>
@@ -503,15 +504,34 @@ class GatewayPort {
   /// from the inbound route + own injects), for bus-off orphan reclamation
   /// (see OutstandingTracker's driver-contract comment). Mutated from the
   /// peer's RX ISR, this port's tx_done ISR, and loop context under mux_.
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+  OutstandingTracker<TxSlot *, CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS, true> outstanding_{};
+#else
   OutstandingTracker<TxSlot *, CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS> outstanding_{};
+#endif
   /// Serializes loop-context tracker access against both TWAI ISRs
   /// (same pinned core: masking interrupts is sufficient; ISRs never lock).
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   /// One eager head-reclaim per bus-off event (loop context only).
   bool bus_off_head_reclaimed_{true};
-  /// Return a slot to its owning pool (route forward pool or port inject
-  /// pool). Dissolves into its ISR callers (always_inline, no flash symbol).
-  static CAN_GATEWAY_CORE_INLINE void release_slot(TxSlot *slot) {
+  /// Verify the candidate still belongs to this destination and its original pool.
+  /// This cannot identify the driver's mounted pointer (no public API exposes it),
+  /// but it refuses an invalid index, wrong owner or already-free slot before pop.
+  CAN_GATEWAY_CORE_INLINE bool owns_slot_(const TxSlot *slot) const {
+    if (slot == nullptr)
+      return false;
+    if (slot->route != nullptr) {
+      return slot->route->to_ == this && slot->index < CAN_GATEWAY_TX_SLOTS &&
+             &slot->route->slots_[slot->index] == slot && slot->route->pool_.is_used(slot->index);
+    }
+    return slot->port == this && slot->index < CAN_GATEWAY_INJECT_SLOTS && &this->inject_slots_[slot->index] == slot &&
+           this->inject_pool_.is_used(slot->index);
+  }
+  CAN_GATEWAY_CORE_INLINE void release_slot(TxSlot *slot) {
+    if (!this->owns_slot_(slot)) {
+      count(this->counters_.double_release_refusals);
+      return;
+    }
     if (slot->route != nullptr) {
       slot->route->pool_.release(slot->index);
     } else {
