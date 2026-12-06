@@ -457,8 +457,13 @@ def test_p9_flash_records_manifest(held, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("script", ["flash.sh", "flash-perf.sh"])
 def test_flash_sh_refuses_without_token(script):
+    # Pin the interpreter: CI has no .venv, so the scripts' default would not exist.
     result = subprocess.run(
-        ["bash", str(SCRIPTS / script)], capture_output=True, text=True, check=False
+        ["bash", str(SCRIPTS / script)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "ESPCARS_PYTHON": sys.executable},
     )
     assert result.returncode == 3
     assert (

@@ -13,6 +13,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# The bench runs .venv; CI has no .venv and puts its interpreter on PATH as python3.
+py=${ESPCARS_PYTHON:-.venv/bin/python}
+[ -x "$py" ] || py=python3
+
 boards=("$@")
 [ ${#boards[@]} -eq 0 ] && boards=(cyan yellow purple)
 
@@ -20,8 +24,8 @@ for x in "${boards[@]}"; do
   case "$x" in cyan|yellow|purple) ;; *) echo "Not a rig CAN board: $x" >&2; exit 1 ;; esac
 done
 # Validate the complete selection before the first upload.
-.venv/bin/python script/hil/bench_lock.py check "${boards[@]}"
+"$py" script/hil/bench_lock.py check "${boards[@]}"
 for x in "${boards[@]}"; do
-  .venv/bin/python script/hil/hil_flash.py "$x" "tests/hil/ring-perf-$x.yaml"
+  "$py" script/hil/hil_flash.py "$x" "tests/hil/ring-perf-$x.yaml"
 done
 echo "All flashed (PERF)."
