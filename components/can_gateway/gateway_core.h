@@ -307,7 +307,9 @@ template<uint8_t N> class SlotPool {
   /// Return a slot to the pool (on_tx_done, or immediately after a filter drop).
   CAN_GATEWAY_CORE_INLINE void release(uint8_t index) { this->used_[index].store(false, std::memory_order_release); }
 
-  bool is_used(uint8_t index) const { return this->used_[index].load(std::memory_order_relaxed); }
+  CAN_GATEWAY_CORE_INLINE bool is_used(uint8_t index) const {
+    return this->used_[index].load(std::memory_order_relaxed);
+  }
 
   static constexpr uint8_t capacity() { return N; }
 
@@ -414,7 +416,7 @@ template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTrack
     return true;
   }
 
-  uint8_t size() const { return this->count_; }
+  CAN_GATEWAY_CORE_INLINE uint8_t size() const { return this->count_; }
 
  private:
   // Invariant coupling: items_[head_ .. head_+count_) is the FIFO of in-driver frames, oldest
