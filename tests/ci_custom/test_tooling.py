@@ -62,7 +62,10 @@ def test_readme_names_pinned_esphome():
     pins = (ROOT / "requirements_test.txt").read_text(encoding="utf-8").splitlines()
     esphome_pin = next(line for line in pins if line.startswith("esphome=="))
     version = esphome_pin.removeprefix("esphome==")
-    assert f"ESPHome {version}" in (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    expected = f"tested against ESPHome {version} (pinned in `requirements_test.txt`)"
+    assert readme.count(expected) == 2
+    assert "or later" not in readme
 
 
 def test_hook_revisions_match_shared_pins():
