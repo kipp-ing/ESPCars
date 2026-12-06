@@ -77,6 +77,9 @@ sanitizer failure. If `.venv` is missing:
 
 ## CI and `main`
 
+- `script/vendor_skills.py verify` blocks and `drift` is report-only in both
+  `script/check.sh` and the CI `upstream-lint` job; CI appends drift to its summary.
+
 - `main` takes changes only through a PR, and the ruleset `main-protection`
   requires a green `Required checks`, pinned to the GitHub Actions app. That job
   in `.github/workflows/ci.yml` collects all the others. Add a new job to its

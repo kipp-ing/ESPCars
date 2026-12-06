@@ -1,0 +1,45 @@
+{
+  "repo": "https://github.com/esphome/esphome",
+  "branch": "dev",
+  "commit": "884448b9ff45dc98ecaa1ec7c6fd701fb8623f4b",
+  "commit_date": "2026-12-05T09:46:37-06:00",
+  "vendored_date": "2026-12-06",
+  "vendored": {
+    "code-review": {
+      "SKILL.md": "44cf5dd1e375888f7a4667a40e0d73addfa954e46cdd7d21264724c71ce9147b"
+    },
+    "silent-failure-review": {
+      "SKILL.md": "ebf91cec1bc269870e632e80355194b6d02992d90a067cd4bd87dbe2418c1ca9"
+    },
+    "component-codegen": {
+      "SKILL.md": "5cd970d86bcba67ef0e534c03769d007dc517723508028305f5e0f035cee5adf"
+    },
+    "config-validation": {
+      "SKILL.md": "b01e58464bde2c8576fc7ad70a272f194942572858d34de43c315fcf57c8f066"
+    },
+    "component-tests": {
+      "SKILL.md": "34b9bf6e75307319c399161cea3f5789f0632abb4df75b30dbe5418004cfa899"
+    },
+    "embedded-memory": {
+      "SKILL.md": "71197cbac8cdd9f5db60577f846e7ee2cb97669ca63d50dacb4674d2512ba67f"
+    },
+    "automations": {
+      "SKILL.md": "1fd95524b1223e9fec1665d42b91513b4bcbeea616d8bd5c54f846bb3ca10827"
+    },
+    "breaking-changes": {
+      "SKILL.md": "ec554c89a8a6d890f2ee0e117d2ccea04a9bac12c04166de99952cf95d50bda0"
+    }
+  },
+  "excluded": {
+    "hardware-test": "Large upstream board scripts compete with ESPCars selftest.py/verify.py, MAC identity and bench locking.",
+    "display-test": "Requires hardware-test/scripts; ESPCars has no displays.",
+    "mipi-display-review": "ESPCars has no displays.",
+    "pr-workflow": "Targets esphome/esphome dev and its PR template; AGENTS.md governs ESPCars PRs."
+  },
+  "excluded_trees": {
+    "hardware-test": "553548bd1a9b879ec2a8608661fa9c3dd0b41925",
+    "display-test": "5710ed49be3835af50d9c702d3c89149525f27f7",
+    "mipi-display-review": "b4c511196f16067f7f76ef2103bec4cad8a908df",
+    "pr-workflow": "076b1586b3f62b6f544a081b5dd4494f2e641fd5"
+  }
+}

@@ -133,18 +133,27 @@ Agents share the limit, about four Codex jobs at once **across both sessions**.
 
 ### Review prompts (D2)
 
-- **Source of the prompts.** F6 vendors upstream ESPHome's agent skills into
-  `.agents/skills/`, pinned to an esphome commit. Upstream ships 11:
-  `code-review`, `silent-failure-review`, `component-codegen`, `config-validation`,
-  `component-tests`, `embedded-memory`, `automations`, `breaking-changes`,
-  `hardware-test`, `pr-workflow`, `display-test`. They are mirrored to `.claude/skills/`
-  for Claude. A provenance note records the commit; the license matches, MIT.
-- **Local skills.** ESPCars-specific rules go into separate `espcars-*` skills, never
-  into the upstream copies: TX safety, ISR/IRAM, the no-private-data rule, and the
-  LED rule.
-- **Recorded on the PR.** Each round posts the skill names and versions, the
-  findings, the verdicts and the fix commits as one review comment.
-- **Stays current.** A drift check compares the vendored skills with upstream `dev`.
+- **Source of the prompts.** Upstream ships 12 skills at
+  `884448b9ff45dc98ecaa1ec7c6fd701fb8623f4b`. F6 vendors the eight needed by
+  review rounds byte-identically into `.agents/skills/`: `code-review`,
+  `silent-failure-review`, `component-codegen`, `config-validation`,
+  `component-tests`, `embedded-memory`, `automations`, `breaking-changes`.
+  Exclude `hardware-test` (large board tooling conflicts with the ESPCars bench
+  contract), `display-test` (depends on it; no displays), `mipi-display-review`
+  (no displays), and `pr-workflow` (upstream repository and PR rules).
+  `.agents/upstream.json` classifies all 12 and records hashes;
+  `.agents/UPSTREAM.md` records provenance, the MIT notice and bump procedure.
+  `.claude/skills` is one directory symlink to `../.agents/skills`.
+- **Local skills.** Five separate skills adapt the upstream rules without
+  editing their copies: `espcars-review-context`, `espcars-tx-safety`,
+  `espcars-isr-iram`, `espcars-no-private-data`, `espcars-led-rule`.
+- **Recorded on the PR.** AGENTS.md §Review rounds assigns skill order and
+  independent inputs to A, B and the Verifier, and supplies the record template.
+  Each round posts skill versions, findings, verdicts and fix commits.
+- **Stays current.** `script/vendor_skills.py verify` blocks offline in both
+  `check.sh` and CI; `drift` compares all 12 with upstream `dev`, report-only,
+  with a total network deadline of 15 seconds. `update --from <checkout>` bumps
+  from a clean checkout after every new upstream skill has been classified.
 
 ## The loop, per work package
 
@@ -180,7 +189,7 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 | F2 | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
 | F4 | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | |
 | F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Part done in the docs purge: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93; HANDOVER is bench state only. Ledger rows, P9 rows, gap reports and the PR template remain |
-| F6 | Review prompts: vendor the upstream skills (pinned), add the `espcars-*` skills and a drift check; AGENTS.md says which skill runs in which round | S | |
+| F6 | Review prompts: 12 upstream skills classified, 8 vendored at the pin, 5 local skills; `.agents/upstream.json` and `.agents/UPSTREAM.md`; blocking offline verify, report-only drift and mechanical update; AGENTS.md review rounds | S | Tooling + docs, mechanical; #98 |
 
 ### Phase 1: architecture
 

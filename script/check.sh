@@ -18,6 +18,12 @@ echo "== documentation schema coverage =="
 echo "== generated CODEOWNERS =="
 "$PY" script/build_codeowners.py --check
 
+echo "== vendored skills =="
+"$PY" script/vendor_skills.py verify
+
+echo "== upstream skills drift (report-only) =="
+"$PY" script/vendor_skills.py drift
+
 echo "== pytest =="
 "$PY" -m pytest -q
 

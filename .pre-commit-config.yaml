@@ -9,6 +9,7 @@ ci:
 # Mutating hooks must preserve catalogs, golden wire data and served HTML bytes.
 exclude: |
   (?x)^(
+    \.agents/skills/(code-review|silent-failure-review|component-codegen|config-validation|component-tests|embedded-memory|automations|breaking-changes)/.*|
     tests/uds/fixtures/.*|
     tests/sd_logger/fixtures/.*|
     tests/portal/fixtures/envelopes/.*|
