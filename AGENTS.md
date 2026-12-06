@@ -5,7 +5,9 @@ applies to every agent, not only Claude. Its hard rules hold here too, above
 all: TX on a vehicle bus is safety-relevant, stay external-component-safe, and
 never commit real vehicle data (`script/check_no_private_data.py` guards it).
 
-Currently running work: [`docs/PLAN-esphome-quality.md`](docs/PLAN-esphome-quality.md),
+Currently running work: the rig v2 / C5 plan, [`docs/HANDOVER.md`](docs/HANDOVER.md) §1.11 —
+your task names its work package (R1, C1, C2, C3). Long-running:
+[`docs/PLAN-esphome-quality.md`](docs/PLAN-esphome-quality.md),
 which brings the repo up to ESPHome's upstream quality standard. Take one phase
 per branch and per PR, in the order listed there.
 

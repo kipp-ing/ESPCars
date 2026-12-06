@@ -246,6 +246,56 @@ What the plan has to cover:
   - The P9 runbook assumes three C6 adapters (Green, Blue, Orange); this rig
     (C5, C6, Purple) does not map onto it one-to-one.
 
+**1.11 Rig v2 and the C5 — the multi-agent plan (decided with Jan 2026-12-06).**
+The three-C6 ring (Green/Blue/Orange) is gone from the bench. The ESPCars rig
+is now **the rear Ugreen hub** (`location 2-1.4.4.3.*`), chosen for hardware
+variance: one C6 (TWAI HAL v1), one C5 (TWAI-FD HAL v2) and a classic ESP32
+with an on-chip TWAI *and* an external MCP2515. The front hub (`2-1.4.4.2.*`:
+Green `F0:F5:BD:0E:DD:50`, the old Orange `20:6E:F1:0A:D1:E0`) is not ours —
+never flash or reset it.
+
+| name | chip, MAC | CAN ports | LIN | beacon slots |
+|---|---|---|---|---|
+| **Mr. Cyan** | C6, `A0:F2:62:45:E0:C0` (adapter-board pinout assumed — selftest confirms) | bus0 GPIO2/3, bus1 GPIO10/11 | master | node 0: `0x0C0`/`0x0C1` |
+| **Mr. Yellow** | C5 OBDC5 sample 2, `14:C1:9F:8B:24:FC` | can1 RX GPIO0 / TX GPIO8, can2 RX GPIO12 / TX GPIO11 (UART0 pins) | — | node 1: `0x0C2`/`0x0C3` |
+| **Mr. Purple** | classic ESP32, CP2102 (`94:B9:7E:E4:80:C0`) | twai RX GPIO25 / TX GPIO26, MCP2515 CS GPIO5 | lin0 slave | node 3: `0x0C6`/`0x0C7` (unchanged) |
+| Mr. White | S3, `DC:54:75:E1:B2:8C` | none | — | — |
+
+Target topology, three two-node segments at 125 kbit/s, each terminated at
+both ends (Yellow's CAN1 has `R_BIAS1` DNP — it needs an external 120 Ω):
+
+```
+segA:  Cyan.bus0  ======  Yellow.can1
+segB:  Yellow.can2 =====  Purple.twai
+segC:  Purple.mcp2515 ==  Cyan.bus1
+LIN:   Cyan (master) ---- Purple lin0 (slave)
+token: Cyan.bus0 -> [Yellow can_gateway, v2 HAL] -> segB -> Purple TWAI rx
+       -> relay -> MCP2515 tx -> segC -> Cyan.bus1 rx = lap closed
+```
+
+Every controller type sits in the token path, and both of Yellow's ports have
+a neighbour that can serve as bus-off injector and witness. The old 19.4 laps/s
+baseline belongs to the old ring; the first green `verify.py` run on this ring
+sets the new number, and CLAUDE.md / HIL.md are updated with it.
+
+Work packages. Codex implements (it cannot compile, flash or reach the bench);
+Claude reviews, compiles, runs every bench gate and merges. One branch and
+one PR each, worktrees under `.claude/worktrees/`.
+
+| id | who | branch | depends on | delivers |
+|---|---|---|---|---|
+| R1 | Codex | `codex/rig-v2` | — | `ports.py` (cast above, front hub marked foreign), slot map, `selftest.py` for Cyan/Yellow/Purple, `ring-{cyan,yellow,purple}.yaml`, `verify.py` criteria for the new ring, HIL.md cast/topology/ring rewritten, P9 runbook board mapping |
+| C1 | Codex | `codex/c5-tracker` | — | §1.10: v2 contract in `gateway_core.h`/`can_gateway.cpp` keyed on `SOC_TWAI_SUPPORT_FD`, batch mounting, the untracked-slot counter (§3.4 "left open"), host cases; contract comments reworded to IDF 5.5.6. The C5 stays rejected by default; a temporary bench-only `allow_unverified_hal: true` lets the rig build it |
+| C1r | Claude subagent | — | C1 | independent read-only review of C1 against §3.4, not against the PR's own claims |
+| C2 | Codex | `codex/c5-busoff-gate` | R1, C1 | the silicon gate: a neighbour forces Yellow to bus-off with frames mounted and queued, recovers, a witness checks the numbered payload sequence (no stale, no duplicate), counters show no slot leak and no double release; `script/hil/c5_gate.py` exits 0/1 |
+| B1 | Claude + Jan | — | R1 | Jan cables the topology; selftest all-PASS; `topology.py --expect` |
+| B2 | Claude | — | B1, C2 | C5 gate green on both Yellow ports, then `verify.py` exit 0 on the new ring → new baseline |
+| C3 | Codex | `codex/c5-enable` | B2 | drop `UNVERIFIED_HAL_VARIANTS[ESP32C5]`, the `#error` and `allow_unverified_hal` |
+| K | Claude | — | B2 | everything on main: #66, R1, C1, C2, C3; #25 rebased; #26 after a green `verify.py` on the new ring; #63 finished; #17 closed; every stale branch, local `backup-old-main`/`rescue/*`, the stashes and merged worktrees deleted |
+
+Done = selftest all-PASS, the C5 gate green, `verify.py` exit 0 on the new
+ring, and `main` the only branch.
+
 ## 2. Where the detail lives
 
 | document | what it carries |
