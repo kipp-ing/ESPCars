@@ -205,6 +205,47 @@ mostly for Codex, one phase per PR. A PR titled `[bench-pending]` waits for
   includes) are P1–P8 work; the review's lesson 6 — port upstream's remaining
   `ci-custom` lints — would make CI catch them.
 
+**1.10 C5 CAN in `can_gateway` (Todo 4, §3.4) — first, before the C5 can run
+any ESPCars CAN code. Findings only (2026-12-06); no code changed.** The next
+session sets a multi-agent plan with Jan first, no fix on the go.
+The rejection's premise is now
+confirmed from documentation, not yet on silicon (detail and sources in §3.4,
+"Re-read 2026-12-06"): on the C5 every frame mounted in hardware gets
+`on_tx_done(is_tx_success=false)` at bus-off, so `loop_()`'s eager
+`reclaim_head()` pops a frame that is still in the driver's software queue and
+will be replayed after recovery. `can_gateway` itself is otherwise C5-ready: it
+uses the `esp_twai` on-chip API, which the OBDC5 bring-up drove successfully;
+PCB-dev's B-108 (stock `esp32_can` does not link for the C5) does not touch it.
+What the plan has to cover:
+  - a contract switch keyed on `SOC_TWAI_SUPPORT_FD`: no eager reclaim on v2,
+    every mounted frame completes through `on_tx_done`; keep `complete()`'s
+    self-healing and the "release only if occupancy changed" guard;
+  - the C5 mounts up to `tx_slot_num` frames at once (the 5.5.6 driver batches
+    into `p_curr_tx[]`), not one — tracker capacity, `tx_queue_depth` accounting
+    and the in-order-completion assumption must hold for a batch;
+  - host cases in `tests/host` for the v2 event model (bus-off with a batch
+    mounted and frames queued; completion before and after the loop's reclaim);
+  - a silicon test: force bus-off on the C5 with frames mounted and queued,
+    recover, and have a witness check the payload sequence — no stale or
+    duplicated frame, no slot leak, no double release (counters);
+  - only then drop `UNVERIFIED_HAL_VARIANTS[VARIANT_ESP32C5]` and the `#error`.
+
+  Bench on 2026-12-06 (enumerated by MAC; boards attached but not ours to
+  touch: Green `F0:F5:BD:0E:DD:50`, the retired Orange `20:6E:F1:0A:D1:E0`, and
+  one non-Espressif modem port):
+  - OBDC5 sample 2, ESP32-C5HR8 rev v1.2, `14:C1:9F:8B:24:FC` — **flash blank**
+    (ROM boot loop, `invalid header: 0xffffffff`), not dead. Sample 1 in
+    PCB-dev's G9 log is `…:24:D8`. Its CAN1 needs a termination on the bench:
+    `R_BIAS1` is DNP, and unterminated CAN1 failed self-test at 500 kbit/s (G9).
+  - a new C6, rev v0.2, `A0:F2:62:45:E0:C0`, 4 MB — unknown ESPHome image
+    (IDF 6.1.1 bootloader, VERBOSE I2C scan). Not yet in `ports.py`.
+  - Purple, confirmed by `esptool chip-id` (`94:B9:7E:E4:80:C0`). `ports.py`
+    matches him on CP2102 serial `0001`, the factory default, so any CP2102
+    board would show as Purple — confirm by chip MAC. His console turns to
+    garbage right after the logger banner (UART0 reconfigured?) — unexplained.
+  - The P9 runbook assumes three C6 adapters (Green, Blue, Orange); this rig
+    (C5, C6, Purple) does not map onto it one-to-one.
+
 ## 2. Where the detail lives
 
 | document | what it carries |
@@ -401,6 +442,56 @@ slot is recoverable, handing the same slot to two owners is not.
 not verify it is popping the frame the hardware halted; and C5 support itself —
 teaching the tracker the v2 event model and confirming it on silicon — is future
 work, not a lost cause.
+
+*Re-read 2026-12-06 against ESP-IDF 5.5.6* (ESPHome 2026.11 pins 5.5.6 as
+recommended/latest/dev). Work item: §1.10.
+- **The driver changed since 5.5.4.** `esp_twai_onchip.c` no longer has a
+  `tx_mount_queue` or "one hardware TX buffer": it fills up to `tx_slot_num`
+  hardware slots per batch (`p_curr_tx[TWAI_HAL_TX_BUFFER_SLOT_NUM]`, 8 max in
+  the HAL; `tx_slot_num` = the controller's buffer count), starts the next batch
+  only when every slot of the current one is done and the node is not bus-off,
+  and restarts from the queue on bus-off → error-active. The tracker's contract
+  comment in `gateway_core.h` still describes 5.5.4 and needs rewording.
+- **v1 (C6) still holds the contract.** `twai_hal_v1.c` clears
+  `TX_BUFF_OCCUPIED` on bus-off ("Any TX would have been halted by entering bus
+  off") and raises `TX0_DONE` only on the TX interrupt, so the halted frame gets
+  no `on_tx_done`; on recovery the driver overwrites `p_curr_tx[0]`.
+  `reclaim_head()` is right there. (C6 has one slot.)
+- **v2 (C5): every mounted frame completes, as failed.** `twai_hal_v2.c`
+  `twai_hal_get_events()` sets `TX_DONE_SLOT(i)` for each slot whose status is
+  SUCCESS, FAILED or ABORTED on `TWAIFD_LL_INTR_TX_DONE` (=
+  `TWAIFD_TXBHCI_INT_ST`); the ISR calls `on_tx_done` with
+  `is_tx_success=false` for FAILED/ABORTED and clears the slot. The CTU CAN FD
+  core decides what bus-off does: datasheet v2.7.0 §2.9.6 — with
+  `SETTINGS[TBFBO] = 1`, "All TXT buffers which are in “Ready”, “TX in Progress”
+  or “Abort in Progress” immediately go to “TX failed” state … it is default
+  configuration". The C5 register header (`soc/esp32c5/register/soc/twaifd_struct.h`)
+  gives `tbfbo` default 1 and IDF never writes it. §2.12.3: any move from Ready /
+  TX in progress / Abort in progress to TX OK / Aborted / TX failed raises
+  `TXBHCI` (only a SW abort of a Ready buffer does not). In the same ISR pass the
+  FSM change (bus-off) is handled before the TX completions.
+- **So the failure scenario above is real, and wider:** the halted frames —
+  up to `tx_slot_num` of them — complete and are released through
+  `complete()`; `loop_()` then sees bus-off and `reclaim_head()` pops the next
+  tracked entry, which the driver still holds in its software queue and replays
+  after recovery. With `fail_retry_cnt = -1` the `TBFBO = 0` path (buffer back to
+  Ready, resumes after reintegration — CTU issue #129) is not the one we get,
+  because the bit defaults to 1.
+- **Still to confirm on silicon:** `tx_slot_num` on the C5; that this core
+  revision behaves as datasheet v2.7.0 (CTU issue #331 records an older core
+  that did not raise `TXBHCI` for Ready → TX failed while bus-off); whether
+  completions inside one batch arrive in submission order (default slot
+  priority 0 > 1 > 2 per the driver comment).
+
+Sources:
+[IDF v5.5.6 `twai_hal_v2.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c),
+[`twai_hal_v1.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c),
+[`esp_twai_onchip.c`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c),
+[`twaifd_ll.h`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/esp32c5/include/hal/twaifd_ll.h),
+[`twaifd_struct.h`](https://github.com/espressif/esp-idf/blob/v5.5.6/components/soc/esp32c5/register/soc/twaifd_struct.h),
+[CTU CAN FD datasheet](https://canbus.pages.fel.cvut.cz/ctucanfd_ip_core/doc/Datasheet.pdf) §2.9.6, §2.12.3,
+[CTU issue #129](https://gitlab.fel.cvut.cz/canbus/ctucanfd_ip_core/issues/129),
+[CTU issue #331](https://gitlab.fel.cvut.cz/canbus/ctucanfd_ip_core/-/issues/331).
 
 ### 3.5 Todo 5 — an unbounded `filters` list truncated to `uint8_t`, failing open
 
