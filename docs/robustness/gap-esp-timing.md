@@ -197,9 +197,9 @@ import map to all test files).
 ## 4. Engineering quality
 
 **Tests.** 6,068 tests in 224 files (`tests/`), process rule "spec owner, programmer, tester are different agents;
-proof is a test" (AGENTS.md, D-109). Full host run on 2026-12-06: **RESULT_PLACEHOLDER**.
-Known: README/review: "since the 2026-11-27 cleanup 10 host tests fail (+7 errors), they need deleted local raws"
-(D-102 T); collecting from the repo root fails on `examples/rmt_reference/host_test.py` (stale header assertion),
+proof is a test" (AGENTS.md, D-109). Full host run on 2026-12-06 (19 min): **5,862 passed, 205 skipped, 1 failed**. The one failure: esp_timing's vendored
+copy of ESPCars `can_gateway` no longer matches ESPCars' `__init__.py` (drift, see improvement 12).
+The "10 host tests fail (+7 errors)" that README/`review.md` still report (D-102 T) are gone; collecting from the repo root fails on `examples/rmt_reference/host_test.py` (stale header assertion),
 there is no `testpaths` in `pyproject.toml`. Target ("done = integration test on real target") is respected in
 the ledger but many rows are explicitly *unverified on target* (D-107 W0–W4, D-107 F, D-109).
 

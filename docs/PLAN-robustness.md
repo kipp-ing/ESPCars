@@ -96,7 +96,7 @@ Sizes: S is under half a day of agent work, M is about a day, L is several days.
 |---|---|---|---|---|
 | F1 | Land #67 (C1) and #68 (rig v2), record the rig v2 baseline in HIL.md and CLAUDE.md | ESPCars | S | first clear up the open laps/s A/B: 10–12/s old, 7–9/s new. Use esp_timing; this is the first measurement case |
 | F2 | **Bench ownership contract**: one lock shared by `script/hil/*` and `esp_timing/core/bench_lock.py`; esp_timing resolves boards by ESPCars `ports.py` names; the ESPCars image is restored after a run | both | M | needs Jan's ownership decision (Q1) |
-| F3 | esp_timing green baseline: D-102 T, `testpaths`, a fast tier (< 2 min) for agents | esp_timing | S | agents must be able to tell their own breakage from old breakage |
+| F3 | esp_timing green baseline: fix the 1 failing test (vendored `can_gateway` drifted from ESPCars), review the 205 skips, `testpaths`, a fast tier (< 2 min) for agents | esp_timing | S | agents must be able to tell their own breakage from old breakage |
 | F4 | Pin esphome exactly, pin test dependencies, fix the `CONVENTIONS.md` claim | ESPCars | S | |
 | F5 | One tracking queue: HANDOVER §1 + review ledger + P9 ledger + issues → GitHub issues with labels (`bench-pending`, `spec`, `arch`, …); a PR template carrying the DoD | ESPCars | S | process owner = orchestrator |
 
