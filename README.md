@@ -6,7 +6,7 @@ ESPCars connects an ESP32 to a vehicle's CAN and LIN buses. It decodes bus
 traffic and diagnostic data into ESPHome entities, records frames to an SD card,
 and can forward or modify frames between two CAN segments. Everything is
 configured in ESPHome YAML. The components load through `external_components:`
-and run against stock ESPHome (2026.11 or later).
+and run against stock ESPHome; tested against ESPHome 2026.11.0 (pinned in `requirements_test.txt`).
 
 ![System overview: CAN/LIN and a local browser connect to components on the ESP32; a host collects, archives and decodes recordings](docs/figures/system-overview.svg)
 
@@ -94,7 +94,7 @@ the wire is understood. See the safety model in the
 | [`sd_logger`](docs/sd_logger-user-guide.md) | Frame and log recording | — | ESP32-C6 |
 | [`portal`](docs/portal-user-guide.md) | Local web page and state API | HTTP/JSON | ESP32 (ESP-IDF), tested on C6 |
 
-Framework: ESP-IDF. Requires ESPHome 2026.11.0 or later. Test packages for every
+Framework: ESP-IDF; tested against ESPHome 2026.11.0 (pinned in `requirements_test.txt`). Test packages for every
 feature are in [`tests/components/`](tests/components/). Compose them with their
 shared platform base using `.venv/bin/python script/test_build_components.py
 config` or `compile`, optionally followed by fixture paths.

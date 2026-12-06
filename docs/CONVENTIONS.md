@@ -122,8 +122,13 @@ sanitizer failure. If `.venv` is missing:
   release cycle (see `can_gateway.inject` → `can_gateway.send`).
 - TX on a vehicle bus is safety-relevant: keep examples/docs observe-first, and
   never widen a default that causes transmission.
-- Version against pinned esphome in `requirements_test.txt`; bump deliberately
-  and run the full matrix when you do.
+- Pin esphome and every direct test dependency exactly (`==`) in
+  `requirements_test.txt`; `tests/ci_custom/test_tooling.py` rejects any other
+  specifier. The esphome pin also fixes PlatformIO, esptool and the ESP-IDF
+  version (no platform base sets one). Transitive deps of the test tools are not
+  locked. Bump esphome in its own PR: full `compile` matrix, `clang-tidy` n/n,
+  README's tested version, and `verify.py` exit 0 when the bump changes the IDF
+  version or component behavior.
 - **Real, bench-specific diagnostic data never goes in this repo.** A DID, a
   tester address, a field name, a catalog format — all fine as generic or
   fictional examples (the `mini` fixture in `tests/uds/fixtures/` is the

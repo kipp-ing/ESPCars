@@ -20,7 +20,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements_test.txt
+          cache-dependency-path: |
+            requirements_test.txt
+            requirements_lint.txt
+      - run: pip install -r requirements_test.txt -r requirements_lint.txt
+      - run: pip check
+      - run: pip show esphome
       # The data-hygiene hard rule (CLAUDE.md): check.sh runs it locally, but
       # only this step holds it for a push from a machine that never did.
       - name: No private data
@@ -100,6 +105,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - name: Cache PlatformIO
         uses: actions/cache@v4
