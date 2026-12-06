@@ -191,7 +191,7 @@ Three facts follow from the table:
 |---|---|---|---|---|
 | (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:214-215` → `linbus/lin_protocol_handler.cpp:208-237`) | `mode: commander` (`linbus/__init__.py:271`); `schedule:` only in commander (`:208`); bus idle (`linbus/lin_protocol_handler.cpp:224`). No enable. | **on**: commander is the default |
 | (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:54-72`) | listener refused at runtime (`:56`); `responses:` rejected in listener (`linbus/__init__.py:210`) | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:283-296` → `linbus/lin_communication.cpp:301-360`). That widens the TX set without config. Listener mode still refuses at (b). | → #TBD-linbus-update-response |
+| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:283-296` → `linbus/lin_communication.cpp:301-360`). That widens the TX set without config. Listener mode still refuses at (b). | → [#155](https://github.com/kipp-ing/ESPCars/issues/155) |
 | (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only (`linbus/__init__.py:213`; runtime `linbus/lin_communication.cpp:480`). Installs its own schedule and responses (`:531`), restores them after (`:444-458`). | off |
 
 `mode: listener` transmits nothing.
