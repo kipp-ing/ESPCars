@@ -59,7 +59,7 @@ jobs:
           # no-RX-taps branch and try_hw_filter_offload_. See common_bridge.yaml.
           - tests/components/can_gateway/test-bridge.esp32-c6-idf.yaml
           # Classic ESP32: one TWAI controller, so this is the single-
-          # controller code path (and the target of docs/commissioning-mr-purple.md).
+          # controller code path (Mr. Purple's native TWAI shape on rig v2).
           - tests/components/can_gateway/test-monitor.esp32-idf.yaml
           # Sniffer: `on_frame:` is the only observation subscriber, so it is the
           # only config where USE_CAN_GATEWAY_OBSERVE (and with it
@@ -68,8 +68,8 @@ jobs:
           - tests/components/can_gateway/test-sniffer.esp32-c6-idf.yaml
           # Tap-only: `log_tap:` is the ports' only receive consumer — no
           # routes, no on_frame, no decode entities. The shape no config
-          # compiled while it silently never received (HANDOVER-guest-bms.md
-          # §8). See common_taponly.yaml.
+          # compiled while it silently never received (found on the bench
+          # 2026-07-29). See common_taponly.yaml.
           - tests/components/sd_logger/test-taponly.esp32-c6-idf.yaml
           - tests/components/linbus/test.esp32-idf.yaml
           - tests/components/linbus/test.esp32-c3-idf.yaml

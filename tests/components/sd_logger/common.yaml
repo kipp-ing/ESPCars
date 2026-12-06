@@ -60,8 +60,8 @@ sd_logger:
   collection:
     enabled: true           # the card half: chunk index, retention, the `#gap` line
     serve: true             # the network half: the Phase B server, and what V22/V25
-    # are about. `serve: false` is the shape the bench runs
-    # (tests/hil/stress-orange-sdrotate.yaml) — it keeps
+    # are about. `serve: false` is the shape the retired SD
+    # stress rig ran (git history) — it keeps
     # retention without asking for WiFi. Spelled out here so
     # CI compiles the key; the false branch is pinned in
     # tests/sd_logger/test_schema.py, where it decides

@@ -14,7 +14,7 @@
 # that rig's own published numbers and nothing else moved:
 #
 #   packages:
-#     dut:  !include mr-orange.yaml
+#     dut:  !include ring-cyan.yaml
 #     wifi: !include wifi_probe.yaml
 #
 # NEEDS tests/hil/secrets.yaml (gitignored; copy secrets.yaml.example). Without it `esphome
@@ -27,7 +27,7 @@
 #
 #   Checksum Errors / framing   linbus statistics dump. A `lin_uart_evt` preempted long enough to
 #                               overrun the UART FIFO shows up here, and nowhere else.
-#   Frames RX (window)          same dump. 20/s at Green's 50 ms schedule. A shortfall is a frame
+#   Frames RX (window)          same dump. 20/s at a 50 ms LIN schedule. A shortfall is a frame
 #                               the listener never assembled.
 #   laps/s                      verify.py, end to end across LIN and both gateway directions.
 #

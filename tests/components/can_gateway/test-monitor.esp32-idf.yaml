@@ -1,5 +1,5 @@
 # Single-bus monitor on a classic ESP32 — one TWAI controller, no routes.
-# This is the target Mr. Purple's phase P4 runs (docs/commissioning-mr-purple.md);
+# This is Mr. Purple's native-TWAI shape (rig v2, tests/hil/HIL.md);
 # it exists so CI keeps compiling can_gateway for a single-controller variant,
 # not just the two-controller C6.
 substitutions:

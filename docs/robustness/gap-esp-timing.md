@@ -138,11 +138,11 @@ the bytes, per-task stack margin) are only partly served:
 and the C6-built front end acceptance (`acceptance-contract-c6-*`) all need a C5 port + matrix (Q0/Q3/cost runs, per
 `port-single-core-v1.json:334`). Note `support` is not enforced in code (`target_profile.lookup()` only refuses
 `riscv_smp`), so a C5 build may get further than it should before failing — a refusal is needed first.
-ESPCars-side C5 CAN itself is still gated (`HANDOVER.md` §1.10/1.11, C1–C3).
+ESPCars-side C5 CAN itself is still gated (C1–C3; C2/C3 are ESPCars issue #70).
 
 **3.2 Bench ownership collides with ESPCars rig v2.** esp_timing's three bench boards are exactly ESPCars rig v2
 boards: C6 `A0:F2:62:45:E0:C0` (43 matrix entries) = **Mr. Cyan**, S3 `DC:54:75:E1:B2:8C` (47) = **Mr. White**,
-ESP32 `94:b9:7e:e4:80:c0` (35) = **Mr. Purple** (`firmware/matrix-*.json` vs `ESPCars/docs/HANDOVER.md` §1.11).
+ESP32 `94:b9:7e:e4:80:c0` (35) = **Mr. Purple** (`firmware/matrix-*.json` vs `ESPCars/tests/hil/HIL.md`).
 The esp_timing matrix reflashes them with its own images. `add-rig-and-field-targets` still names the old rig
 (Orange/Green, `data/rig-targets-v1.json`), and its rule "one port owner per run, known image before/after" is
 specified but not built (0/13). A shared lock/handover between `ESPCars/script/hil/*` and `esp_timing/core/bench_lock.py`

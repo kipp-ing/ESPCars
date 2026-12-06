@@ -289,8 +289,8 @@ dedup and the archive; the ECU only ever answers "what exists and what state
 is it in"):
 
 ```bash
-script/sdlog_collect.py index http://mr-orange.local:8080
-script/sdlog_collect.py pull  http://mr-orange.local:8080 --into ~/sdlog-archive
+script/sdlog_collect.py index http://my-logger.local:8080
+script/sdlog_collect.py pull  http://my-logger.local:8080 --into ~/sdlog-archive
 ```
 
 `pull` fetches every SEALED chunk, verifies it locally with the same reader
@@ -337,9 +337,9 @@ automations); a package carries the logging config, reusable across any
 board wired the same way.
 
 ```yaml
-# tests/hil/mr-orange-sdlog.yaml — layers sd_logger onto a proven board config
+# my-board-sdlog.yaml — layers sd_logger onto a proven board config
 packages:
-  orange: !include mr-orange.yaml   # the board: CAN gateway, LIN, its own automations, untouched
+  board: !include my-board.yaml   # the board: CAN gateway, LIN, its own automations, untouched
 
 sd_logger:
   id: sd_log
@@ -350,8 +350,7 @@ sd_logger:
 This is worth doing even for a single board: it keeps a change to the
 logging setup (a new `max_file_seconds`, a `collection:` block) from ever
 touching the file that proves the board's core behavior still works, and
-keeps the reverse true too — see `tests/hil/mr-orange-sdlog.yaml` for the
-worked example this guide's §3 examples are drawn from, and
+keeps the reverse true too. See
 `tests/components/sd_logger/common.yaml` / `common_cantap.yaml` for the two
 minimal, fully-annotated configs (action-only, and native CAN-tap) that CI
 compiles on every change.
@@ -505,7 +504,7 @@ being deliberate about anyway:
 | `collection:` config error about `wifi:` | `serve: true` (the default) needs a `wifi:` block (V22) — set `serve: false` to keep the card-side index/retention/`#gap` without a server |
 | `collection.port` config error | collides with `web_server`'s port (V25) — give one of them a different port |
 | `UNCALIBRATED estimate` at setup, `vcc_monitor` | the chip has no eFuse ADC curve; the threshold is a rough estimate — verify against a meter before trusting it |
-| `/sdlog/status` times out mid-transfer | known open item — the server is single-threaded, so a status poll can't get in while a pull is streaming (`docs/HANDOVER.md` §1.6) |
+| `/sdlog/status` times out mid-transfer | known open item — the server is single-threaded, so a status poll can't get in while a pull is streaming ([#84](https://github.com/kipp-ing/ESPCars/issues/84)) |
 
 ## 8. Going deeper
 
@@ -527,6 +526,3 @@ being deliberate about anyway:
 - `tests/components/sd_logger/common.yaml` (action-only) + `common_cantap.yaml`
   (native CAN tap) — minimal, fully-annotated worked examples of every
   config key.
-- `tests/hil/mr-orange-sdlog.yaml` — a full real-world configuration:
-  `sd_logger` layered over a proven board config via `packages:`, on real
-  bus load.

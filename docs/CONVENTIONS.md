@@ -141,17 +141,16 @@ sanitizer failure. If `.venv` is missing:
 
 ## Known sharp edges
 
-- Issue #2 is the open bug: `cyclic_sends` intervals are floored by the
-  main-loop period (~16 ms) — high aggregate load needs many cyclic IDs.
-  Issue #1 (a healthy TWAI port delivering no RX while its sibling cycles
-  bus-off recovery) was fixed on 2026-07-25 but is **not yet re-run on the
-  bench**; its repro config is the regression test. Both have full handovers in
-  [`HANDOVER.md`](HANDOVER.md), which also tracks what the same session left
-  half-closed.
+- `cyclic_sends` intervals are floored by the main-loop period (~16 ms) —
+  high aggregate load needs many cyclic IDs ([#78](https://github.com/kipp-ing/ESPCars/issues/78)). A healthy TWAI port
+  delivering no RX while its sibling cycles bus-off was fixed on 2026-07-25, but
+  its bus-off entry path has **not yet run on the bench** ([#77](https://github.com/kipp-ing/ESPCars/issues/77)). Open
+  work is tracked in GitHub issues, not in docs.
 - The ESP32-C5 stays rejected by default at config time (V27) and by an
   `#error`: its TWAI-FD HAL v2 contract is host-tested but still silicon-pending.
-  C1 adds temporary `allow_unverified_hal: true` for the C2 bench only; C3 removes
-  the bypass and rejection after the silicon gate. Don't delete the guard early.
+  C1 (#67) added the temporary `allow_unverified_hal: true` for the bench only;
+  C3 removes the bypass and rejection after the silicon gate C2
+  ([#70](https://github.com/kipp-ing/ESPCars/issues/70)). Don't delete the guard early.
 - A shed forward still gets received and tapped, so observation, snapshot and
   bus load survive a shed — except in a build with no diagnostics at all, where
   `CAN_GATEWAY_HAS_RX_TAPS` compiles the whole tap path away. Keep

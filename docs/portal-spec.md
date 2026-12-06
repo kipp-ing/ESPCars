@@ -58,7 +58,7 @@ this repository may name that project, its boards, MACs, IPs or captures
 |---|---|
 | implementer | `components/portal/**` (Python, C++, `index.html`) |
 | tester | `tests/portal/**`, `tests/host/*portal*`, `tests/components/portal/**`, `script/portal_schema.py`, `tests/host/Makefile` (include path only), `.github/workflows/ci.yml` (compile-matrix entries only) |
-| spec owner | `docs/portal-spec.md`, `docs/**` for the portal, `README.md` component list, `docs/HANDOVER.md` portal entry |
+| spec owner | `docs/portal-spec.md`, `docs/**` for the portal, `README.md` component list, the `portal` GitHub issues |
 
 Commit only your own paths: `git commit <paths>`; never `git add -A` / `git commit -a`.
 Questions go to the team board; behaviour changes land here first (§11).
@@ -804,7 +804,7 @@ Tier legend: **py** pytest (schema/codegen/asset/tool), **host** `make -C tests/
 |---|---|---|
 | PS-M4-01 | `tests/components/portal/test.esp32-c6-idf.yaml`: fictional vehicle (bus, device, logger nodes), values of all three entity kinds, a series, all four action kinds (template entities, nothing on a vehicle bus), `auth:`, `wifi: ap:` + `captive_portal`; cfg + cc green | cfg, cc |
 | PS-M4-02 | `tests/components/portal/test-asset.esp32-c6-idf.yaml` with `web_asset:` passes cfg + cc | cfg, cc |
-| PS-M4-03 | `docs/portal-user-guide.md`, README component list, `docs/HANDOVER.md` entry for open bench items exist | rev |
+| PS-M4-03 | `docs/portal-user-guide.md`, README component list, a `portal` + `bench-pending` issue for open bench items exist | rev |
 
 ### M5 — bench
 

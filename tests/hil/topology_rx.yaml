@@ -2,7 +2,7 @@
 # Bench only: these unconditional high-priority transmissions never belong in
 # a vehicle config, an example or tests/components/.
 #
-# ID = 0x0C0 + node*2 + bus, binding HANDOVER §1.11 map:
+# ID = 0x0C0 + node*2 + bus, binding map in tests/hil/HIL.md:
 #   slot 0/1: node0 cyan   can1 TX2/RX3, can2 TX10/RX11   0x0C0/0x0C1
 #   slot 2/3: node1 yellow can1 TX8/RX0, can2 TX11/RX12   0x0C2/0x0C3
 #   slot 4/5: node2 reserved (no transmitter)            0x0C4/0x0C5

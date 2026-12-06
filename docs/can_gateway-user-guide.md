@@ -371,7 +371,7 @@ can_gateway:
 config validation accepts any positive interval, but two configured 4 ms and
 10 ms streams both measured at ~62 f/s (≈16 ms effective) on the bench; the
 main loop, not the configured `interval:`, is the real pacing source. This
-is a known open item (Issue #2, `docs/HANDOVER.md` §3.2) — plan aggregate
+is a known open item ([#78](https://github.com/kipp-ing/ESPCars/issues/78)) — plan aggregate
 cyclic load in frames/second against the loop period, not against the sum of
 configured intervals, and reach for many cyclic IDs (proven to ~2000 f/s
 aggregate with ~100 IDs) rather than one very fast one.
@@ -525,15 +525,19 @@ package carries the `can_gateway:` block and its entities, reusable across
 any board wired the same way.
 
 ```yaml
-# tests/hil/mr-orange.yaml — layers can_gateway (+ linbus) onto hil_common.yaml
+# tests/hil/ring-cyan.yaml — layers can_gateway (+ linbus) onto hil_common.yaml
 packages:
-  common: !include hil_common.yaml   # board bring-up: power, LED, wifi/api/logger
+  base: !include 'hil_common.yaml'   # board bring-up: LED, logger
+  power: !include 'cyan_power.yaml'  # this board's USB-PD sink
+  rail: !include 'rail_check.yaml'   # this board's supply measurement
 ```
 
-`tests/hil/mr-orange.yaml` is the real worked example: a two-port bridge
-plus a decode sensor plus route/port diagnostic sensors, alongside a
-`linbus:` listener on the same board — proving the two components coexist
-in one firmware without either needing to know about the other.
+`tests/hil/ring-cyan.yaml` is the real worked example: two ports with
+cyclic sends and diagnostic sensors, alongside a `linbus:` commander on the
+same board — proving the two components coexist in one firmware without
+either needing to know about the other. `tests/hil/ring-yellow.yaml` is the
+forwarding counterpart: a two-port bridge whose routes pass only the ring's
+token and load IDs.
 `tests/hil/decode-example.yaml` is the worked example for the other end of
 the spectrum: a genuinely passive single-port decode config, with its own
 header comment spelling out exactly why it cannot transmit (§6).
@@ -759,11 +763,13 @@ and the log.
 - `tests/components/can_gateway/common_monitor.yaml` /
   `common_sniffer.yaml` — single-bus node shapes: decode entities, and a raw
   `on_frame:` sniffer.
-- `tests/hil/mr-orange.yaml` — a real board: `packages:` split, two-port
-  bridge, decode + diagnostic sensors, alongside `linbus`.
+- `tests/hil/ring-cyan.yaml` / `tests/hil/ring-yellow.yaml` — real bench
+  boards: `packages:` split, two ports, diagnostic sensors, `linbus` alongside
+  (Cyan), and a filtered two-port bridge (Yellow).
 - `tests/hil/decode-example.yaml` — a passive single-port decode config,
   with the `sna:` control-sensor pattern and the "why this can't transmit"
   rationale spelled out in its header.
-- `docs/CONVENTIONS.md` §"Known sharp edges" and `docs/HANDOVER.md` §3 — the
-  full Issue #1–#4 findings ledger (bus-off/shed-path fix, the cyclic-send
-  floor, the C5 HAL contract, and more), with bench verdicts.
+- `docs/CONVENTIONS.md` §"Known sharp edges" and the GitHub issues labelled
+  `can_gateway` — the open findings (cyclic-send floor [#78](https://github.com/kipp-ing/ESPCars/issues/78), bus-off
+  entry paths [#77](https://github.com/kipp-ing/ESPCars/issues/77), the C5 HAL contract [#70](https://github.com/kipp-ing/ESPCars/issues/70), and more). The closed 2026-07 findings
+  ledger is in git history (`docs/HANDOVER.md` §3 at `0ace418`).

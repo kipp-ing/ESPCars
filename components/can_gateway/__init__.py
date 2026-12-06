@@ -403,7 +403,7 @@ TWAI_CONTROLLERS = {
 }
 
 # C5 remains unverified on silicon under IDF 5.5.6. The temporary, explicit
-# bench-only bypass and matching build define are removed by HANDOVER C3.
+# bench-only bypass and matching build define are removed by C3 (issue #70).
 CONF_ALLOW_UNVERIFIED_HAL = "allow_unverified_hal"
 UNVERIFIED_HAL_VARIANTS = {
     VARIANT_ESP32C5: (
@@ -425,7 +425,7 @@ def _validate_hal_variant(config):
     if reason is not None and not config[CONF_ALLOW_UNVERIFIED_HAL]:
         raise cv.Invalid(
             f"can_gateway: the {variant} is not supported — it {reason}. "
-            "See docs/HANDOVER.md Todo 4. Temporary bench-only bypass: "
+            "See docs/CONVENTIONS.md, Known sharp edges. Temporary bench-only bypass: "
             "allow_unverified_hal: true (removed by C3)."
         )
     return config

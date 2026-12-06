@@ -23,7 +23,7 @@
 # routing table, not merely the absence of a `cyclic_sends:` block.
 #
 #   .venv/bin/esphome run tests/hil/decode-example.yaml \
-#     --device "$(.venv/bin/python script/hil/ports.py orange)"
+#     --device "$(.venv/bin/python script/hil/ports.py cyan)"
 #
 # ## Reading the output
 #

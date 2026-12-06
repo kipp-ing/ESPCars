@@ -244,7 +244,7 @@ do not clear it. Retry counts and exponential backoff are unchanged.
 "expected to be brief: parse and buffer, act on the next tick". A single wide
 response decoded and published straight from that callback could push dozens of
 entity states through the API/MQTT/logger stack in one drain — the same
-unbounded-work shape as `HANDOVER.md` Todo 7, and it would stretch a loop
+unbounded-work shape as the gateway's own drain ([#79](https://github.com/kipp-ing/ESPCars/issues/79)), and it would stretch a loop
 iteration in proportion to how much the ECU said.
 
 So the two halves are split:

@@ -1,7 +1,7 @@
 # The tap-only shape: `log_tap: true` is the ports' ONLY receive consumer.
 # No `routes:`, no decode entities, no `on_frame:` — sd_logger draining a
-# gateway that forwards nothing. This is tests/hil/soak-orange-guest.yaml, the
-# passive dual-segment recorder.
+# gateway that forwards nothing: the passive dual-segment recorder shape of the
+# retired guest-soak rig (git history).
 #
 # This file exists because the shape was compiled by no config and it hid a
 # silent field bug (private/notes/HANDOVER-guest-bms.md §8): the RX ISR's

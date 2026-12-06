@@ -5,7 +5,7 @@
 # always answer "which board is this?" at a glance:
 #
 #   healthy + traffic   identity color, brightness flipping 20% <-> 35% per
-#                       token event (~10 Hz at the 19 laps/s baseline)
+#                       token event
 #   healthy, idle       identity color, steady 20%
 #   fault               identity color, one 35% blip per second against dark
 #

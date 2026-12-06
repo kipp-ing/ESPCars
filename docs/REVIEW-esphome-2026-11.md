@@ -17,8 +17,10 @@ editing its status in the PR that fixes it. Line numbers are as reviewed at
 
 **sev** is the reviewer's: `blocker` would stop an upstream PR, `should` is a
 requested change, `nit` is optional. A "blocker" here is often a convention
-(`CONF_` redefinition, schema extraction), not a bug; the functional bugs are
-summarised in [`HANDOVER.md`](HANDOVER.md) §1.9.
+(`CONF_` redefinition, schema extraction), not a bug. The functional bugs were
+fixed in batches 1 and 2 (the status column names the PR); the blocker rows
+still open after batch 2 are grouped in issue
+[#93](https://github.com/kipp-ing/ESPCars/issues/93).
 
 ## What the review taught
 

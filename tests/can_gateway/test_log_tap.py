@@ -64,7 +64,7 @@ def _brace_block(source: str, opener: str) -> str:
 
 
 def test_tap_only_port_accepted(set_core_config) -> None:
-    """The exact shape of tests/hil/soak-orange-guest.yaml: both ports tap,
+    """The exact shape of the retired guest-soak rig (git history): both ports tap,
     nothing routes, decodes or triggers. This is the rig that found the bug —
     it must never need a decoy consumer to validate."""
     setup_c6(set_core_config)

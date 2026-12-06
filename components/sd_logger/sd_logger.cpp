@@ -726,7 +726,7 @@ float SdLogger::vcc_rail_volts_(int raw) const {
   // The calibrated path is the correct one. Uncalibrated, `raw / 4095 * full_scale` reads ~26 %
   // low on the C6 — measured 8.94 V for a rail an esphome `adc:` on the same pin put at 12.07 V
   // — which is below any threshold worth setting, so the monitor fires at boot and latches
-  // logging off for the whole run (docs/HANDOVER.md).
+  // logging off for the whole run (docs/sd_logger-spec.md, vcc_monitor).
   if (this->adc_cali_ != nullptr) {
     int mv = 0;
     if (adc_cali_raw_to_voltage(this->adc_cali_, raw, &mv) == ESP_OK)

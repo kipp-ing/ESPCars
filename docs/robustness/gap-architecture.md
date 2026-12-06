@@ -190,11 +190,11 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
 - **Transport is bound to the concrete TWAI class.** isotp/ccp/sd_logger take
   `can_gateway::GatewayPort *` and inherit `CanGatewayFrameConsumer`. No frame-port interface
   exists, so isotp/uds/ccp cannot run on ESPHome's `canbus` (the rig's own MCP2515 board uses
-  stock `canbus:` — `tests/hil/mr-purple-mcp2515.yaml:63`), and every consumer recompiles
+  stock `canbus:` — `tests/hil/purple_common.yaml:19`), and every consumer recompiles
   against the 1122-line gateway header with its 7 feature defines.
 - **The gateway core mirrors driver internals.** `OutstandingTracker` mirrors the TWAI driver
   FIFO and its bus-off semantics (`gateway_core.h:335-354`); an IDF/HAL variant change is an
-  `#error` (`can_gateway.cpp:27,49-51`) and a multi-PR plan (HANDOVER §1.11 C1–C3). That is a
+  `#error` (`can_gateway.cpp:27,49-51`) and a multi-PR plan (C1–C3, issue #70). That is a
   conscious choice, but it should be a named, isolated "driver contract" module, not spread
   over the core and the glue.
 - **Public extension points without an in-repo consumer**: the RX-ISR hook

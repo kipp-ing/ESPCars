@@ -2,6 +2,13 @@
 
 Read-only analysis of `ESPCars`, main at `2d48162`, 2026-12-06.
 Nothing was edited, committed, flashed or touched on the bench.
+
+**Status note (docs purge, later on 2026-12-06):** gap 13's split tracking is
+resolved — the open items of `HANDOVER.md` §1/§3, `HANDOVER-m6-headroom.md`,
+`ROADMAP.md` and `TODO-bench-hmi.md` became issues [#70](https://github.com/kipp-ing/ESPCars/issues/70)–[#93](https://github.com/kipp-ing/ESPCars/issues/93),
+those files were deleted (`HANDOVER.md` now holds bench state only), and the
+rig v2 baseline (8.3 laps/s) is recorded. References below to those files and
+sections are to the tree this report analysed.
 Upstream reference: esphome `dev` `.github/workflows/ci.yml` and `script/ci-custom.py`, fetched on 2026-12-06
 (https://github.com/esphome/esphome/tree/dev/.github/workflows,
 https://github.com/esphome/esphome/blob/dev/script/ci-custom.py).
@@ -198,7 +205,7 @@ Concrete hotspots:
 What exists:
 - **Heap and loop on device:**
   - `tests/hil/heap_loop_probe.yaml` (free, largest and min-since-boot heap; loop max µs and >50 ms gaps)
-  - `cpu_stats.yaml`; `p9_probe.yaml` / `p9_loaded_probe.yaml`
+  - `cpu_stats.yaml`; `p9_probe.yaml` (the loaded variant is in git history)
   - parsed by `script/hil/p9_measure.py` (HEAP/LOOP regex) and compared by `p9_compare.py`
 - **Wire timing:** `script/hil/p9_scope*.py`, PicoScope 3203D. RX-wire EOF → forwarded SOF, LIN break/sync/response windows, cyclic intervals. All of it is offline analysis of a captured trace.
 - **sd_logger internals:** writer stack HWM, card stall instrumentation, `MountFailureFacts` heap snapshot, the `/sdlog/status` JSON.
