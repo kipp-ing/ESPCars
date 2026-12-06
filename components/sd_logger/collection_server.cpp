@@ -5,6 +5,7 @@
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
 
 #include "sd_logger.h"
+#include "espcars_task_priorities.h"
 #include "sd_diagnostics.h"
 
 #include "esphome/core/application.h"
@@ -36,6 +37,8 @@
 #endif
 
 namespace esphome::sd_logger {
+
+using espcars::SD_COLLECTION_HTTPD_PRIORITY;
 
 ESPHOME_LOG_TAG(TAG, "sd_logger.collect");
 
@@ -303,16 +306,18 @@ bool CollectionServer::start(uint16_t port) {
   // The handler reads the card and formats JSON on this stack. The 8 KiB budget is independently
   // measured by the completed-response high-water mark below; the staging block stays on the heap.
   config.stack_size = SD_LOG_HTTPD_STACK_SIZE;
-  // Below the writer task (6), far below `lin_uart_evt` (18) and the WiFi tasks (~23). Serving must
+  // SD_COLLECTION_HTTPD_PRIORITY is below SD_WRITER_PRIORITY, far below LIN_UART_EVT_PRIORITY and WiFi. Serving must
   // never preempt logging or bus timing — §6's whole rule is that logging wins.
   //
   // **Set, not assumed.** This is the same value as the IDF default (`tskIDLE_PRIORITY + 5`), and
   // asserting that in a comment is what the previous version did — which leaves the one relationship
   // this component actually depends on, `httpd < writer`, resting on a constant in someone else's
-  // header. An IDF bump that raised the default to 7 would silently invert it, and the symptom
+  // header. An IDF bump that raised the default above SD_WRITER_PRIORITY would silently invert it, and the symptom
   // would be a collection run that steals SPI time from the writer under load: dropped records on a
   // board nobody was collecting from at the time the ring filled.
-  config.task_priority = tskIDLE_PRIORITY + 5;
+  static_assert(tskIDLE_PRIORITY + 5 == SD_COLLECTION_HTTPD_PRIORITY,
+                "SD collection httpd priority must equal the pre-A2 tskIDLE_PRIORITY + 5 expression");
+  config.task_priority = SD_COLLECTION_HTTPD_PRIORITY;
   config.uri_match_fn = httpd_uri_match_wildcard;
 
   httpd_handle_t handle = nullptr;

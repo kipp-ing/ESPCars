@@ -1,4 +1,5 @@
 #include "lin_communication.h"
+#include "espcars_task_priorities.h"
 #include "esphome/core/log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -12,6 +13,8 @@
 #include <cinttypes>
 
 namespace esphome::linbus {
+
+using espcars::LIN_UART_EVT_PRIORITY;
 
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
 
@@ -96,7 +99,8 @@ esp_err_t LINCommunication::start() {
   // LIN at <=20 kbit/s needs low latency, not maximum priority. Running above esp_timer /
   // Wi-Fi / BT (configMAX_PRIORITIES - 1) can starve the system. Use a high-but-bounded
   // priority instead. See UPGRADES.md H9.
-  UBaseType_t task_prio = (configMAX_PRIORITIES > 19) ? 18 : (UBaseType_t) (configMAX_PRIORITIES - 2);
+  UBaseType_t task_prio = (configMAX_PRIORITIES > LIN_UART_EVT_PRIORITY + 1) ? LIN_UART_EVT_PRIORITY
+                                                                             : (UBaseType_t) (configMAX_PRIORITIES - 2);
   BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", 4096, this, task_prio,
                                           &this->uart_event_task_handle_, tskNO_AFFINITY);
   if (ok != pdPASS) {

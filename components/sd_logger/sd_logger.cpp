@@ -1,4 +1,5 @@
 #include "sd_logger.h"
+#include "espcars_task_priorities.h"
 #include "sd_diagnostics.h"
 #include "esphome/core/log.h"
 // ESPHOME_VERSION, for the `#sdlog` header line: a card should say which
@@ -42,6 +43,10 @@ extern "C" {
 }
 
 namespace esphome::sd_logger {
+
+using espcars::SD_TAP_DRAIN_PRIORITY;
+using espcars::SD_VCC_MONITOR_PRIORITY;
+using espcars::SD_WRITER_PRIORITY;
 
 // Whether the system clock is a reading or has run through a deep sleep since its last sync (clock
 // spec §3). RTC memory, not NVS: it must survive exactly what the RTC timer survives — deep sleep
@@ -112,7 +117,7 @@ static const int CARD_RESET_CLOCK_HZ = 400000;
 // Bytes clocked between yields during the reset. At 400 kHz a byte is 20 µs, so this is ~2.5 ms of
 // uninterrupted polling: long enough that the busy poll is not mostly context switches, short
 // enough that a ten-second wait does not starve the idle task into a watchdog reset. The writer
-// task runs at priority 6, above the main loop, so nothing else would get in.
+// task runs at SD_WRITER_PRIORITY, above the main loop, so nothing else would get in.
 static const uint32_t CARD_RESET_YIELD_BYTES = 128;
 // How often the writer asks the card how full it is. Not every pass: card fill only moves at
 // rotation speed (a chunk every few seconds at best), while esp_vfs_fat_info() is a FATFS call on
@@ -588,15 +593,15 @@ void SdLogger::setup() {
     this->recovery_.arm(millis());
   }
 
-  // Writer task: below LIN (18) and the TWAI ISR so bus timing always wins,
-  // above the esphome main loop (1) so draining is steady (spec D5). Started even with no card,
+  // Writer task at SD_WRITER_PRIORITY: below LIN_UART_EVT_PRIORITY and the TWAI ISR so bus timing always wins,
+  // above ESPHOME_LOOP_TASK_PRIORITY so draining is steady (spec D5). Started even with no card,
   // because it is also what drives recovery.
   this->publish_runtime_status_();
   this->writer_task_.store(nullptr, std::memory_order_relaxed);
   this->writer_stopped_.store(false, std::memory_order_release);
   TaskHandle_t writer_task = nullptr;
-  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, 6, &writer_task,
-                              tskNO_AFFINITY) != pdPASS) {
+  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, SD_WRITER_PRIORITY,
+                              &writer_task, tskNO_AFFINITY) != pdPASS) {
     this->writer_task_ = nullptr;
     ESP_LOGE(TAG, "writer task could not be created (%" PRIu32 " B stack) — logging is off for this run",
              static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
@@ -613,18 +618,18 @@ void SdLogger::setup() {
   portEXIT_CRITICAL(&this->writer_mux_);
 
 #ifdef USE_SD_LOGGER_CAN_TAP
-  // Tap drain: one step above the writer, so a writer stuck inside a card call (sdspi busy-polls a
-  // card's internal stall at full CPU, FATFS mutex held) cannot take the tap consumer down with it
-  // — that coupling is what §4.3 measured as 4765 tap records lost in 6 stall-shaped bursts. Still
-  // far below LIN (18), whose wire timing always wins. Static stack: see TAP_DRAIN_STACK_BYTES.
+  // Tap drain at SD_TAP_DRAIN_PRIORITY: above SD_WRITER_PRIORITY, so a writer stuck inside a card call (sdspi
+  // busy-polls a card's internal stall at full CPU, FATFS mutex held) cannot take the tap consumer down with it — that
+  // coupling is what §4.3 measured as 4765 tap records lost in 6 stall-shaped bursts. Still far below
+  // LIN_UART_EVT_PRIORITY, whose wire timing always wins. Static stack: see TAP_DRAIN_STACK_BYTES.
   if (this->can_tap_count_ > 0) {
     this->tap_drain_task_ = xTaskCreateStatic(&SdLogger::tap_drain_trampoline, "sdlog_tap", TAP_DRAIN_STACK_WORDS, this,
-                                              7, tap_drain_stack, &tap_drain_tcb);
+                                              SD_TAP_DRAIN_PRIORITY, tap_drain_stack, &tap_drain_tcb);
   }
 #endif
 
-  // VCC monitor task (optional): high priority so the sag is caught promptly,
-  // but below LIN so it can never starve the bus.
+  // VCC monitor task (optional) at SD_VCC_MONITOR_PRIORITY: high priority so the sag is caught promptly,
+  // but below LIN_UART_EVT_PRIORITY so it can never starve the bus.
   if (this->vcc_adc_gpio_ >= 0) {
     adc_oneshot_unit_init_cfg_t init_cfg = {};
     init_cfg.unit_id = ADC_UNIT_1;
@@ -646,8 +651,8 @@ void SdLogger::setup() {
                  esp_err_to_name(err));
       } else {
         this->init_vcc_calibration_(channel);
-        if (xTaskCreatePinnedToCore(&SdLogger::monitor_trampoline, "sdlog_vcc", 3072, this, 17, &this->monitor_task_,
-                                    tskNO_AFFINITY) != pdPASS) {
+        if (xTaskCreatePinnedToCore(&SdLogger::monitor_trampoline, "sdlog_vcc", 3072, this, SD_VCC_MONITOR_PRIORITY,
+                                    &this->monitor_task_, tskNO_AFFINITY) != pdPASS) {
           this->monitor_task_ = nullptr;
           this->vcc_monitor_unavailable_ = true;
           this->status_set_warning();
@@ -1477,8 +1482,8 @@ void SdLogger::confine_format(const std::string &confirmation) {
   this->writer_task_.store(nullptr, std::memory_order_relaxed);
   this->writer_stopped_.store(false, std::memory_order_release);
   TaskHandle_t writer_task = nullptr;
-  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, 6, &writer_task,
-                              tskNO_AFFINITY) != pdPASS) {
+  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, SD_WRITER_PRIORITY,
+                              &writer_task, tskNO_AFFINITY) != pdPASS) {
     this->writer_task_ = nullptr;
     ESP_LOGE(TAG, "writer task could not be created (%" PRIu32 " B stack) — logging is off for this run",
              static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
@@ -2326,7 +2331,7 @@ class SpiCardResetIo : public CardResetIo {
   void cs(bool assert) override { gpio_set_level(this->cs_pin_, assert ? 0 : 1); }
 
   uint8_t xfer(uint8_t out) override {
-    // Yield on a fixed byte count, not on elapsed time: this runs in the writer task at priority 6,
+    // Yield on a fixed byte count, not on elapsed time: this runs in the writer task at SD_WRITER_PRIORITY,
     // so a multi-second busy poll that never blocks starves the idle task and the watchdog reboots
     // the board — turning a recoverable card into a reset, which is how it got wedged in the first
     // place.

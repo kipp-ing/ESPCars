@@ -704,12 +704,14 @@ class CyclicSend {
 /// plane. The data plane never enters this class after setup().
 class CanGateway : public Component {
  public:
+  static constexpr float SETUP_PRIORITY = setup_priority::HARDWARE;
+
   explicit CanGateway(uint8_t interrupt_priority) : interrupt_priority_(interrupt_priority) {}
 
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::HARDWARE; }
+  float get_setup_priority() const override { return SETUP_PRIORITY; }
 
   void add_port(GatewayPort *port) { this->ports_.push_back(port); }
   void add_route(GatewayRoute *route) { this->routes_.push_back(route); }
