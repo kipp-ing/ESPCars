@@ -27,28 +27,21 @@
 #error "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x"
 #endif
 
-// ...and the same contract is HAL-VARIANT specific, which the version bound
-// above does not cover. esp_driver_twai sits on two different HALs (IDF's
-// components/hal/CMakeLists.txt selects by SOC_TWAI_SUPPORT_FD):
-//   twai_hal_v1.c — every TWAI target except the C5. Bus-off clears the
-//     TX-occupied state flag WITHOUT raising TWAI_HAL_EVENT_TX_BUFF_FREE
-//     ("Any TX would have been halted by entering bus off"), so the halted
-//     frame never reaches on_tx_done. That is the contract OutstandingTracker
-//     is written against, and reclaim_head() is safe.
-//   twai_hal_v2.c — SOC_TWAI_SUPPORT_FD targets (only the ESP32-C5 in IDF
-//     5.5.4). twai_hal_get_events() derives TX_BUFF_FREE from
-//     TWAIFD_LL_INTR_TX_DONE, the TXT-buffer hardware-command interrupt
-//     documented as "Transmit finish (ok or error)" — it is not suppressed by
-//     bus-off, so the halted frame DOES complete and pops itself out of the
-//     tracker. loop_()'s eager reclaim_head() then frees the NEXT entry, a
-//     frame the driver still holds a pointer to and replays after recovery:
-//     the slot gets re-acquired and overwritten, putting a wrong ID/payload on
-//     a vehicle bus, and its later completion is a double release.
-// Rejecting the build is the only safe answer until the tracker is taught the
-// v2 event model and it is verified on C5 silicon. See docs/HANDOVER.md Todo 4.
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+// IDF 5.5.6: v1 (C6/classic ESP32) has one mounted frame, halted silently at
+// bus-off: eager reclaim + complete() self-healing remain required. v2 (C5)
+// mounts batches up to tx_slot_num; TBFBO=1 fails every mounted frame with a
+// callback, including while bus-off. Never eagerly reclaim on v2 and never
+// infer an orphan from completion order inside a batch. Both retain queued
+// pointers and restart them on recovery. Sources and synchronization contract:
+// OutstandingTracker in gateway_core.h; driver FSM precedes TX callbacks:
+// https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
+// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
+// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c
+// Temporary bench-only bypass emitted by allow_unverified_hal; removed by C3
+// only after C2 proves the hardware contract. C5 remains rejected by default.
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD && !defined(USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL)
 #error \
-    "can_gateway: unsupported TWAI HAL variant. This target has SOC_TWAI_SUPPORT_FD and builds twai_hal_v2.c, where a frame halted by bus-off still raises TX_BUFF_FREE and completes; the OutstandingTracker bus-off contract assumes it never completes, so the eager head reclaim would release a slot the driver still owns (wrong frame on the wire, then a double release). Only the ESP32-C5 is affected in ESP-IDF 5.5.4. See docs/HANDOVER.md Todo 4."
+    "can_gateway: unverified TWAI-FD HAL; C5 requires temporary bench-only allow_unverified_hal: true (HANDOVER C1-C3)"
 #endif
 
 namespace esphome::can_gateway {
@@ -330,11 +323,13 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // of _node_queue_tx reports through ESP_RETURN_ON_FALSE -> ESP_LOGE, and
       // that path does take a lock -- newlib's lock_acquire_generic sees
       // xPortCanYield() == false inside a critical section, treats it as ISR
-      // context and abort()s (a device reset). outstanding_ mirrors the driver
-      // FIFO, so size() >= tx_queue_depth_ means the driver would reject and
-      // log -- skip the call in that case and shed the frame ourselves. May
-      // conservatively shed one frame the driver would still accept (dequeued
-      // but not yet tx-done); shedding under saturation beats an abort.
+      // context and abort()s (a device reset). outstanding_ counts mounted +
+      // queued pointers; keeping that total below tx_queue_depth_ guarantees
+      // spare queue capacity before calling the driver. This conservatively
+      // sheds mounted capacity the driver could still accept:
+      // one slot on v1, up to tx_slot_num on v2. Keep the SAME total limit on
+      // both HALs: mounted + queued <= tx_queue_depth_. A batch was already
+      // tracked at submission, so it needs no extra tracker/pool capacity.
       portENTER_CRITICAL(&this->mux_);
       bool bus_off = this->is_bus_off();
       bool accepted = false;
@@ -391,6 +386,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
     }
   }
 
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
   if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && !this->bus_off_head_reclaimed_) {
     // The frame mounted on hardware when bus-off struck will never get
     // on_tx_done (see OutstandingTracker's driver contract) — free its slot
@@ -402,12 +398,20 @@ void GatewayPort::loop_(uint32_t now_ms) {
     portENTER_CRITICAL(&this->mux_);
     if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
       TxSlot *orphan = nullptr;
-      if (this->outstanding_.reclaim_head(orphan))
-        this->reclaim_orphan_(orphan);
+      if (this->outstanding_.peek_head(orphan)) {
+        if (this->owns_slot_(orphan)) {
+          this->outstanding_.reclaim_head(orphan);
+          this->reclaim_orphan_(orphan);
+        } else {
+          count(this->counters_.double_release_refusals);
+        }
+      }
     }
     this->bus_off_head_reclaimed_ = true;
     portEXIT_CRITICAL(&this->mux_);
   }
+
+#endif  // HAL v1 only: every mounted v2 frame completes through on_tx_done.
 
   if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms)) {
     twai_node_recover(this->node_);
@@ -533,6 +537,20 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
                this->counters_.tx_fail.load(std::memory_order_relaxed), tec, rec);
     }
   }
+  // With traffic stopped, these MUST drain to zero; retained ownership exposes
+  // missing callbacks/slot leaks. Samples during traffic are diagnostics only.
+  portENTER_CRITICAL(&this->mux_);
+  uint8_t tracked = this->outstanding_.size();
+  uint8_t inject_used = this->inject_pool_.in_use();
+  // There is at most one inbound route per destination (schema invariant).
+  // Its pool is found below by the gateway's route stats, not from a possibly
+  // empty tracker; this port line reports inject occupancy + retained pointers.
+  portEXIT_CRITICAL(&this->mux_);
+  ESP_LOGI(TAG,
+           "Port %u TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32
+           ", outstanding %u, inject_pool_used %u",
+           this->index_, this->counters_.untracked_completions.load(std::memory_order_relaxed),
+           this->counters_.double_release_refusals.load(std::memory_order_relaxed), tracked, inject_used);
   this->log_seeded_ = true;
   this->last_log_rx_bits_ = rx;
   this->last_log_tx_bits_ = tx;
@@ -811,30 +829,23 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
 #endif
   // frame is the first member of TxSlot (static_assert above).
   auto *slot = reinterpret_cast<TxSlot *>(const_cast<twai_frame_t *>(edata->done_tx_frame));
-  // Completions arrive in submission order (see OutstandingTracker): any
-  // tracked entry older than this one was orphaned by a bus-off the loop
-  // never got to handle — reclaim those first (lazy self-healing).
-  //
-  // Release ONLY what the tracker actually owned. complete() mutates nothing
-  // when `slot` is untracked and always removes at least the completed entry
-  // when it is tracked, so the occupancy delta is the "was it tracked?" answer.
-  // Untracked means the slot was already reclaimed by the eager bus-off path,
-  // and by now it may have been re-acquired and refilled by another frame:
-  // releasing it a second time would hand the same slot to two owners and
-  // corrupt the pool. Dropping the release leaks at most that one slot, which
-  // is recoverable; a double release is not. This cannot happen under the
-  // driver contract the component compiles against (the top of this file
-  // rejects the HAL variant where it could) — it is the belt to that braces.
+  // v1: complete() self-heals older bus-off orphans. v2: remove only this
+  // pointer; earlier members of the mounted batch can still be driver-owned.
+  // Retain the occupancy-delta guard: untracked callbacks never free a slot.
   uint8_t tracked_before = this->outstanding_.size();
   this->outstanding_.complete(slot, [this](TxSlot *orphan) { this->reclaim_orphan_(orphan); });
-  if (this->outstanding_.size() != tracked_before)
-    release_slot(slot);
+  if (this->outstanding_.size() != tracked_before) {
+    this->release_slot_(slot);
+  } else {
+    count(this->counters_.untracked_completions);
+    count(this->counters_.double_release_refusals);
+  }
 }
 
 void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
   // A frame the driver halted at bus-off and will never complete: its
   // transmission failed on the wire, so it counts as tx_fail on this port.
-  release_slot(orphan);
+  this->release_slot_(orphan);
   count(this->counters_.tx_fail);
 }
 
@@ -931,6 +942,10 @@ void CanGateway::loop() {
     this->last_stats_log_ms_ = now;
     for (auto *port : this->ports_)
       port->log_statistics_(now);
+    for (auto *route : this->routes_) {
+      ESP_LOGI(TAG, "Route %u->%u TX ownership: forward_pool_used %u", route->from_->index_, route->to_->index_,
+               route->pool_.in_use());
+    }
   }
 #ifdef USE_CAN_GATEWAY_ID_STATS
   // Continue the per-ID timing dump the interval tick armed — a few lines per

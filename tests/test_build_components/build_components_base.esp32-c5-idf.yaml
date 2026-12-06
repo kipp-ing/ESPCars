@@ -1,0 +1,23 @@
+# C5 bench compilation only; can_gateway still requires its explicit HAL bypass.
+esphome:
+  name: $node_name
+  build_path: $component_build_path
+
+esp32:
+  variant: esp32c5
+  framework:
+    type: esp-idf
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: $repo_root/components
+
+packages:
+  component_under_test: !include
+    file: $component_test_file
+    vars:
+      component_dir: $component_dir
+      repo_root: $repo_root

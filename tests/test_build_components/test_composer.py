@@ -20,9 +20,9 @@ def test_ci_coverage_and_unique_builds():
     matrix = jobs["compile"]["strategy"]["matrix"]["config"]
     compiled = runner.list_targets()
     all_targets = runner.list_targets(include_validate=True)
-    assert len(matrix) == 17
-    assert len(compiled) == 18
-    assert len(all_targets) == 21
+    assert len(matrix) == 18
+    assert len(compiled) == 19
+    assert len(all_targets) == 22
     assert set(compiled) == set(matrix) | set(tidy.DEFAULT_TARGETS)
     assert len({runner.node_name(target) for target in all_targets}) == len(all_targets)
     assert len({runner.build_path(target) for target in all_targets}) == len(
@@ -237,3 +237,9 @@ def test_stamp_hashes_all_tracked_active_component_sources(tmp_path):
         "not tracked", encoding="utf-8"
     )
     assert runner.component_hashes(source_root, root=tmp_path) == expected
+
+
+def test_c5_fixture_uses_its_own_platform_base():
+    target = "tests/components/can_gateway/test.esp32-c5-idf.yaml"
+    assert runner.target_parts(target) == ("can_gateway", "test", "esp32-c5-idf")
+    assert target in runner.list_targets()

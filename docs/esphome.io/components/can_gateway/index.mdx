@@ -55,6 +55,9 @@ can_gateway:
   - **on_bus_off** (*Optional*, automation): Runs when this controller enters bus-off.
   - **on_recovered** (*Optional*, automation): Runs after controller recovery.
   - **on_frame** (*Optional*, automation): Raw observation of all frames; disables hardware filter offload.
+- **allow_unverified_hal** (*Optional*, boolean): Temporary bench-only bypass for an unverified TWAI HAL
+  (ESP32-C5). Defaults to `false`; C5 is rejected without it. Use only for the C2 silicon gate, never on a
+  vehicle bus. Removed by work package C3 after the gate passes.
 - **interrupt_priority** (*Optional*, int): TWAI interrupt priority, 1–3. Defaults to `2`.
 - **log_tap_queue_depth** (*Optional*, int): Per-port receive tap slots, 64–8192. Defaults to `1024`.
 - **log_tap_tx_queue_depth** (*Optional*, int): Per-port transmit tap slots, 16–8192. Defaults to `128`.
@@ -333,6 +336,14 @@ Warning: routes and enabled cyclic senders transmit on the CAN bus, beginning at
 Configure transmit-capable ports only after passive observation. A gateway switch controls forwarding only;
 it does not gate send actions, cyclic senders or CAN acknowledgments. Cyclic intervals have a main-loop floor
 of roughly 16 ms, so a requested short interval is not a timing guarantee.
+
+The periodic `statistics.log_interval` log includes `untracked_completions`,
+`double_release_refusals`, `outstanding` and `inject_pool_used` per port, plus
+`forward_pool_used` per route. After traffic stops and recovery finishes, all
+occupancies must drain to zero; retained entries expose missing callbacks or
+slot leaks. An untracked callback increments both the untracked and refusal
+counters. An invalid or already-free pool owner increments the refusal counter.
+These are monotonic diagnostics; occupancy during traffic is only a snapshot.
 
 ## See Also
 

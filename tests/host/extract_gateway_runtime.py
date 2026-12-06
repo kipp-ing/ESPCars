@@ -27,6 +27,8 @@ for filename, marker in (
     (BUILD / filename).write_text(extract(HEADER, marker, r"^};"))
 
 for name, signature in (
+    ("owns_slot_", "bool owns_slot_(const TxSlot *slot) const {"),
+    ("release_slot", "void release_slot_(TxSlot *slot) {"),
     ("rx_taps_active_", "bool rx_taps_active_() const {"),
     ("run_rx_taps_", "void run_rx_taps_(uint32_t can_id,"),
 ):
@@ -47,6 +49,8 @@ for name, marker in (
     ("inject", "bool GatewayPort::inject("),
     ("port_loop", "void GatewayPort::loop_("),
     ("setup", "void CanGateway::setup()"),
+    ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
+    ("reclaim", "void IRAM_ATTR GatewayPort::reclaim_orphan_("),
     ("decode_sensor", "void CanGatewayDecodeSensor::on_frame("),
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),
     ("decode_text", "void CanGatewayDecodeTextSensor::on_frame("),

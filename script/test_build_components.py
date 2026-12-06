@@ -96,7 +96,7 @@ def target_parts(target):
             f"Expected tests/components/<component>/<fixture>.yaml: {target}"
         )
     match = re.fullmatch(
-        r"((?:test|validate)(?:-[\w-]+)?)\.(esp32(?:-c[36])?-idf)\.yaml", path.name
+        r"((?:test|validate)(?:-[\w-]+)?)\.(esp32(?:-c[356])?-idf)\.yaml", path.name
     )
     if match is None or re.fullmatch(r"[a-z][a-z0-9_]*", path.parent.name) is None:
         raise ValueError(f"Unsupported component fixture: {target}")
