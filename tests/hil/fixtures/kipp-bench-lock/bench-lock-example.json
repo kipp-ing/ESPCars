@@ -1,0 +1,32 @@
+{
+  "schema": "kipp-bench-lock/1",
+  "held": [
+    {
+      "token": "3f9c2a7d10b4e6f1",
+      "owner": "espcars/verify",
+      "purpose": "rig v2 verify.py",
+      "started_utc": "2026-12-06T17:05:00+00:00",
+      "boards": ["14:C1:9F:8B:24:FC", "94:B9:7E:E4:80:C0", "A0:F2:62:45:E0:C0"],
+      "host": "bench-mac",
+      "pid": 41234
+    },
+    {
+      "token": "a1b2c3d4e5f60718",
+      "owner": "esp_timing/target_matrix",
+      "purpose": "matrix-fixtures.json s3,c5",
+      "started_utc": "2026-12-06T17:06:12+00:00",
+      "boards": ["14:C1:9F:8B:24:DC", "DC:54:75:E1:B2:8C"],
+      "host": "bench-mac",
+      "pid": 41301
+    }
+  ],
+  "left": {
+    "AC:EB:E6:D4:00:CC": {
+      "owner": "esp_timing/target_matrix",
+      "released_utc": "2026-12-06T16:40:03+00:00",
+      "image": "firmware/c6/c6_cost.yaml",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "commit": "esp_timing@c57a83cc"
+    }
+  }
+}

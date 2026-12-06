@@ -11,10 +11,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
 
 # CLI scripts also need to work when loaded by pytest via importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_lock
 from p9_build import REPO, sha256
 from ports import CHIPS, KNOWN_MACS, enumerate_boards, mutation_board, resolve_board
 from verify import CRITERIA, assess, capture
@@ -201,6 +201,8 @@ def flash_image(entry: dict, manifest: Path) -> dict:
         factory = manifest.parent / factory
     if entry.get("flash_offset") != "0x0":
         raise ValueError("expected a factory image with bootloader/partitions at 0x0")
+    bench_lock.require_held(entry["board"])
+    bench_lock.record_flash(entry["board"])
     board = mutation_board(entry["board"])
     subprocess.run(
         [
@@ -219,6 +221,13 @@ def flash_image(entry: dict, manifest: Path) -> dict:
         ],
         check=True,
         stdout=sys.stderr,
+    )
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    bench_lock.record_flash(
+        entry["board"],
+        image=entry["yaml"],
+        sha256=entry["flash_sha256"],
+        commit="ESPCars@" + data["sha"][:8],
     )
     return board
 
@@ -249,6 +258,7 @@ def measure(
         images.append(entries[0])
     if len({entry["board"] for entry in images}) != len(images):
         raise ValueError("cannot measure two images on one board simultaneously")
+    bench_lock.require_held(*(entry["board"] for entry in images))
     # Validate all target identities before the first upload.
     for entry in images:
         select_board(entry["board"], enumerate_boards())
@@ -277,7 +287,7 @@ def measure(
         for entry in images
     }
     threads = [
-        threading.Thread(
+        bench_lock.HardwareThread(
             target=capture,
             args=(identities[entry["role"]]["port"], seconds, logs, entry["role"]),
         )
@@ -287,6 +297,7 @@ def measure(
         thread.start()
     for thread in threads:
         thread.join()
+    bench_lock.check_threads(threads)
     for entry in images:
         role = entry["role"]
         result["runs"][role] = {
@@ -303,6 +314,7 @@ def measure(
     return result
 
 
+@bench_lock.cli_guard
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)

@@ -27,9 +27,12 @@ ledger, and the retired three-C6 ring's configs and measurements are there too.
 - **No SD-capable board is on the rig.** Cyan's GPIO0/21/22 belong to its
   USB-PD sink, so every `sd_logger` bench item waits for one (issues labelled
   `sd_logger` + `bench-pending`).
-- Reflash the rig images before `selftest.py` / `verify.py`: under the bench
-  contract nobody restores an image on handback, so a shared board may carry
-  whatever the esp_timing session left on it.
+- `verify.py` refuses unless this held session flashed all three matching
+  `ring-*.yaml` or all three matching `ring-perf-*.yaml` images. Selftest flashes
+  its quiet images by default; `--no-flash` requires this session's selftest
+  records. Nobody restores images on handback: the shared lock's `left` map
+  reports what the previous holder left. Bench lock acceptance B1–B3 (#100)
+  remains owed by the orchestrator.
 
 ## 2. Cast
 
@@ -62,12 +65,15 @@ token: Cyan.bus0 -> Yellow can_gateway -> segB -> Purple TWAI rx
 ## 4. Crib
 
 ```bash
-.venv/bin/python script/hil/ports.py                 # identify by MAC, never by port path
-script/hil/flash.sh [cyan|yellow|purple ...]         # default: all three ring images
-.venv/bin/python script/hil/selftest.py              # START HERE; writes tests/hil/BENCH-STATE.md
-.venv/bin/python script/hil/topology.py \
-  --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1
-.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75   # baseline 8.3 laps/s
+.venv/bin/python script/hil/ports.py --json          # passive MAC inventory
+.venv/bin/python script/hil/bench_lock.py status
+.venv/bin/python script/hil/bench_lock.py run --purpose "bench gates" cyan yellow purple -- sh -c '
+  .venv/bin/python script/hil/selftest.py &&
+  script/hil/flash.sh &&
+  .venv/bin/python script/hil/topology.py \
+    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1 &&
+  .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+'
 ```
 
 - Cyan's measured `rail` gate must pass before any CAN result means anything.

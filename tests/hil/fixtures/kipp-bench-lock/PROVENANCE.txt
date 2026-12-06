@@ -1,0 +1,9 @@
+Repository: esp_timing
+Commit: 759ce3ca
+Original paths:
+  data/bench-lock-v1.json
+  data/bench-lock-example.json
+Copied verbatim; format kipp-bench-lock/1 (REQ-ESPCARS-1, #96).
+SHA256:
+  668a4f1e00ef35e9322157c6214ccc6a379f1d67c8ff01bc358b862bd6fa9370  bench-lock-v1.json
+  10be11c3be98433a686b042ec21f4c80bcdb3a1f322305a0e3871ae8fbba79e2  bench-lock-example.json

@@ -18,9 +18,9 @@ boards=("$@")
 for x in "${boards[@]}"; do
   case "$x" in cyan|yellow|purple) ;; *) echo "Not a rig CAN board: $x" >&2; exit 1 ;; esac
 done
+# Validate the complete selection before the first upload.
+.venv/bin/python script/hil/bench_lock.py check "${boards[@]}"
 for x in "${boards[@]}"; do
-  port="$(.venv/bin/python script/hil/ports.py "$x")"
-  echo "== Flashing mr-$x (PERF) on $port =="
-  .venv/bin/esphome run --no-logs "tests/hil/ring-perf-$x.yaml" --device "$port"
+  .venv/bin/python script/hil/hil_flash.py "$x" "tests/hil/ring-perf-$x.yaml"
 done
 echo "All flashed (PERF)."

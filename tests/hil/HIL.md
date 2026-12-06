@@ -30,11 +30,71 @@ timeout, ambiguous bridge, or wrong hub refuses upload. Inspection is passive:
 ```bash
 .venv/bin/python script/hil/ports.py --json
 # Explicitly probe ONLY the selected rear-hub CP2102, verify MAC, then hard-reset it:
-.venv/bin/python script/hil/ports.py --confirm-purple
+.venv/bin/python script/hil/bench_lock.py run --purpose "confirm Purple" purple -- \
+  .venv/bin/python script/hil/ports.py --confirm-purple
 ```
 
-A positional `ports.py purple` performs the same confirmation because shell
-flash helpers use its output. Cyan/Yellow descriptor resolution needs no reset.
+A positional `ports.py purple` performs the same confirmation and requires the
+session token. Cyan/Yellow descriptor resolution needs no reset.
+
+## Bench lock
+
+Both repos share `~/.local/state/kipp-bench/bench.lock` and its separate
+`bench.lock.mutex`. The fixed format is `kipp-bench-lock/1`, pinned from
+esp_timing@`759ce3ca`: [format rules](fixtures/kipp-bench-lock/bench-lock-v1.json),
+[example](fixtures/kipp-bench-lock/bench-lock-example.json) and
+[provenance](fixtures/kipp-bench-lock/PROVENANCE.txt). Writers take an exclusive
+`flock` on the mutex and atomically replace the lock file; disjoint holders coexist.
+
+**Every ESPCars hardware step requires the board held by the entry whose token
+is `BENCH_LOCK_TOKEN`, including when the board is free.** This covers probes,
+flashes, resets and console opens. Name/MAC selectors are checked before USB
+enumeration, and Purple before esptool opens the bridge. Passive `ports.py` /
+`ports.py --json` stay lock-free. Lock refusals exit **3**, name the holder or
+missing ownership and print a `run` command. Invalid lock files fail closed.
+A multi-board command checks all targets before opening the first port.
+
+Use one outer session for reflash → selftest → ring flash → verify; scripts do
+not take or release for themselves. `run` takes only Cyan/Yellow/Purple (names
+or MACs), exports the token to its child, waits, then releases in `finally`.
+SIGINT/SIGTERM are forwarded to the child's process group; SIGINT returns 130.
+Nested sessions refuse. SIGKILL leaves the entry for a human to inspect.
+
+```bash
+.venv/bin/python script/hil/bench_lock.py status
+.venv/bin/python script/hil/bench_lock.py status --json
+.venv/bin/python script/hil/bench_lock.py run --purpose "quiet selftest" cyan yellow purple -- \
+  .venv/bin/python script/hil/selftest.py
+# Manual multi-command session (take prints only an export line on stdout):
+eval "$(.venv/bin/python script/hil/bench_lock.py take --owner espcars/manual --purpose 'bench gates' cyan yellow purple)"
+.venv/bin/python script/hil/selftest.py
+script/hil/flash.sh
+.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+.venv/bin/python script/hil/bench_lock.py release
+unset BENCH_LOCK_TOKEN
+# Human-only recovery: requires a TTY, a reason and typing the full board MAC.
+.venv/bin/python script/hil/bench_lock.py break --board cyan --reason "previous session stopped"
+```
+
+Owners must start with `espcars/`. Status hides tokens and shows owner, purpose,
+start, boards/names, host, PID (liveness only on this host), and the `left` map.
+There is no TTL or automatic liveness break. Breaking removes the whole holding
+entry and records `unknown` plus the reason for every board in that entry.
+
+Every upload first invalidates its session record to `unknown`. A successful
+upload records the repo-relative YAML, `ESPCars@<commit>` (`+dirty` for tracked
+changes), factory-image SHA256 when exactly one fresh factory binary is known,
+and flash time in `x_espcars.flashed[MAC]`. Release writes each board's `left`
+record from that session evidence, otherwise carries forward the previous
+`left` image/hash/commit, otherwise uses `unknown`/null. Nobody restores images.
+`verify.py` refuses unless this session flashed all three matching `ring-*.yaml`
+or all three matching `ring-perf-*.yaml`; it prints the records before capture.
+`selftest.py --no-flash` requires each target's selftest image in this session.
+
+Tests set `ESPCARS_TEST_BENCH_LOCK_DIR` to an isolated temporary directory for
+both files and clear `BENCH_LOCK_TOKEN`. Every take and hardware check announces
+`bench lock: TEST override <dir>` on stderr when this override is set. This is
+test-only: do not set it for bench work, because it hides the shared lock.
 
 ## Power and bring-up order
 
@@ -71,8 +131,11 @@ measured PD pin assignment call it GPIO22↔FUSB_SCL. Do not decide a solder-jum
 ## Selftest — one command, all three CAN boards
 
 ```bash
-.venv/bin/python script/hil/selftest.py
-.venv/bin/python script/hil/selftest.py --board purple
+.venv/bin/python script/hil/bench_lock.py run --purpose "selftest" cyan yellow purple -- \
+  .venv/bin/python script/hil/selftest.py
+.venv/bin/python script/hil/bench_lock.py run --purpose "Purple selftest" purple -- \
+  .venv/bin/python script/hil/selftest.py --board purple
+# Within a held session that already flashed the target selftest images:
 .venv/bin/python script/hil/selftest.py --no-flash --seconds 35 --report /tmp/bench-state.md
 ```
 
@@ -173,10 +236,13 @@ Yellow test/ring configs set C1's (#67) bench-only `allow_unverified_hal: true`;
 C3 removes that opt-in after the C5 silicon gate ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 
 ```bash
-script/hil/flash.sh
-.venv/bin/python script/hil/topology.py \
-  --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1
-.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/hil
+.venv/bin/python script/hil/bench_lock.py run --purpose "ring gates" cyan yellow purple -- sh -c '
+  .venv/bin/python script/hil/selftest.py &&
+  script/hil/flash.sh &&
+  .venv/bin/python script/hil/topology.py \
+    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1 &&
+  .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/hil
+'
 ```
 
 `verify.py` captures all three consoles concurrently. Cyan needs increasing lap
@@ -226,6 +292,9 @@ Yellow uses SM16703 timing on GPIO25 with four LEDs and ≥1ms refresh spacing
 (B-037 requires ≥80us reset). Purple has no LED and reports through its console.
 
 ## Bench hygiene
+
+A held board is not a reach fault: lock refusals write no selftest report or
+reach row. Acquire ownership before diagnosing reach.
 
 Clear DTR/RTS **before opening** a console. Native USB boot controls and CP2102
 reset lines must not be asserted by a read-only capture. All readers here use

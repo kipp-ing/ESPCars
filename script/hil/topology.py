@@ -44,12 +44,12 @@ import json
 from pathlib import Path
 import re
 import sys
-import threading
 import time
 
 import serial
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_lock
 from ports import enumerate_boards
 
 # Which bus index each board's port ids map to, matching the fixed slot map in
@@ -78,6 +78,7 @@ def capture(port: str, seconds: float, out: dict, key: str) -> None:
     open, which can park the chip in the ROM download stub. Same pattern as
     verify.py — copy it into anything new that opens a bench port.
     """
+    bench_lock.require_port(port)
     try:
         s = serial.Serial()
         s.port = port
@@ -138,6 +139,7 @@ def expect_problems(ports, expectations):
     return problems
 
 
+@bench_lock.cli_guard
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=25)
@@ -151,6 +153,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    bench_lock.require_held("cyan", "yellow", "purple")
     boards = [
         b for b in enumerate_boards() if b["name"] in {"cyan", "yellow", "purple"}
     ]
@@ -160,7 +163,7 @@ def main() -> int:
 
     logs: dict[str, str] = {}
     threads = [
-        threading.Thread(
+        bench_lock.HardwareThread(
             target=capture, args=(b["port"], args.seconds, logs, b["name"])
         )
         for b in boards
@@ -174,6 +177,7 @@ def main() -> int:
         t.start()
     for t in threads:
         t.join()
+    bench_lock.check_threads(threads)
 
     # slot -> what that port heard; and the inverse, who heard that slot.
     ports: dict[str, dict] = {}
