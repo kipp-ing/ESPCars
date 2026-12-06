@@ -2,11 +2,12 @@
 
 ESPHome external components for automotive buses (CAN, LIN, ISO-TP), pulled via
 `external_components:` — so the repo must work untouched against stock esphome.
-Detail lives in three docs; read the one you need rather than guessing:
+Detail lives in four docs; read the one you need rather than guessing:
 
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — layout, commands, definition of done, hard rules, sharp edges
 - [`tests/hil/HIL.md`](tests/hil/HIL.md) — the bench: the boards, the gates, topology, hygiene
 - [`docs/HANDOVER.md`](docs/HANDOVER.md) — bench state: rig v2 cast, topology, crib, last gate result; open work is in GitHub issues
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — as-is architecture: component graph, layers, execution contexts, resource ownership, the TX gate matrix, task priorities
 
 ```bash
 script/check.sh                                    # pytest + clang-format + config — before every commit
