@@ -1,0 +1,278 @@
+# Plan: robustness push, December 2026
+
+**Goal:** over the next several days, bring ESPCars from "conventions fixed" to
+"engineered". That means a written architecture, specs with traceability, measured
+timing and heap, recorded reviews held to the ESPHome guidelines, and real gates.
+No small-fix work: every package goes through the loop below.
+
+Jan decided on 2026-12-06 to run this strongly multi-agent, with explicit roles and
+review rounds, and to use esp_timing often for timing and heap. The
+[decisions](#decisions-jan-2026-12-06) are recorded below.
+
+This plan rests on three read-only gap reports from 2026-12-06:
+
+- [`robustness/gap-architecture.md`](robustness/gap-architecture.md): the architecture is
+  sound, with no cycles, pure cores and bounded rings. It has no written contract
+  across components. §4 proposes ten rules and ranks ten refactorings.
+- [`robustness/gap-process.md`](robustness/gap-process.md) ranks 15 gaps: hardware
+  debt, unrecorded reviews, missing specs, no coverage, thin glue tests, heap churn,
+  unpinned dependencies, no releases, and missing measurement.
+- [`robustness/gap-esp-timing.md`](robustness/gap-esp-timing.md) covers what the tool
+  can do today, including heap levels H0–H6. It lists what blocks routine use (C5, the
+  bench collision, the host pin, IRAM) and ranks 12 improvements. **That repo's own
+  session owns this report.** See [Two sessions](#two-sessions-two-contexts).
+
+This push builds on earlier quality work: [`PLAN-esphome-quality.md`](PLAN-esphome-quality.md)
+(P0–P7 done) and [`REVIEW-esphome-2026-11.md`](REVIEW-esphome-2026-11.md)
+(171 rows, 80 fixed, 91 open).
+
+## Findings that shape the plan
+
+1. **Hardware debt.** 111 commits since the P9 reference have not run on hardware.
+   P9 is written for boards that have left the bench. Rig v2 is green for the first
+   time on `codex/rig-v2` (#68), so a reference rig exists again from there on.
+2. **No ESPCars PR has a recorded review.** The review process exists only as
+   prose in `AGENTS.md`. The ESPHome RMT driver work used upstream's own agent skills
+   (`.agents/skills/code-review`, `silent-failure-review` and nine more). This repo
+   has none of them.
+3. **No architecture document, and nobody owns the rules that span components.**
+   The rules affected are task priorities, setup order, TX gating, failure
+   propagation and hardware ownership:
+   - The gateway switch gates only forwarding.
+   - A failed component does not propagate its failure.
+   - Hardware ownership is not checked.
+4. **Coverage is not measured.** can_gateway is the safety-relevant TX/ISR component,
+   and it has no spec in this repo.
+5. **esp_timing's bench boards are rig v2 boards.** Its C6 is Cyan, its ESP32 is
+   Purple, and its S3 is White. Its rule is "leave the latest test image
+   installed, never restore". The rig needs the opposite. Without a contract, each
+   repo breaks the other's bench.
+6. **esp_timing's heap analysis targets crash forensics.** Routine numbers must
+   come from the untraced product image, because a traced image costs up to about 94 KB
+   of heap and can lose CAN frames.
+
+## Decisions (Jan, 2026-12-06)
+
+| # | Question | Decision |
+|---|---|---|
+| D1 | Bench | **One shared rig, one lock, separate boards for tool development.** See [Bench contract](#bench-contract). |
+| D2 | Reviews | **Codex + Claude are enough; Copilot is not needed.** The point is *known prompts* and the ESPHome guidelines met as strictly as for the RMT driver PRs. The prompts are upstream's agent skills, vendored and pinned (F6). |
+| D3 | TX defaults | Left to us. **Keep the defaults**: `listen_only: false` matches ESPHome `canbus`, and changing it breaks configs. Make every TX path explicit in the TX gate matrix (A1). Make the config-time checks errors (A3). Decide the switch semantics in A5. The hard rule stays: never widen a TX default. |
+| D4 | Tracking | **Fold everything in, then work it off step by step.** ESPCars: all open items become GitHub issues (F5). esp_timing keeps its own ledger. |
+| D5 | esp_timing scope | **Two multi-agent sessions with fully separate contexts.** ESPCars *uses* esp_timing and never develops it. esp_timing answers ESPCars' requests and improves itself, working its own backlog. |
+| D6 | Bench-gated refactorings | Left to us. **Allowed in this push**, one at a time, after the F1 baseline exists. Each needs verify.py before and after, plus an esp_timing measurement. H1 (P9 remap) is not a precondition. |
+
+## Two sessions, two contexts
+
+| | ESPCars session | esp_timing session |
+|---|---|---|
+| Repo | `kipp-ing/ESPCars` (GitHub) | `git.kipp.ing/jan/esp_timing` |
+| Kickoff | this plan, [prompt below](#kickoff-prompt-espcars-session) | `esp_timing/docs/handover-2026-12-06-espcars-robustness.md` |
+| Owns | components, specs, architecture, rig v2 images, verify/selftest | the tool, its specs/ledger, its dev boards, its matrix |
+| Never | edits esp_timing, opens an esp_timing worktree | edits ESPCars, flashes a rig board without the lock |
+| Uses the other | runs esp_timing from a **pinned esp_timing commit** (recorded per measurement) | builds ESPCars YAMLs read-only from a recorded ESPCars commit |
+
+**Request protocol.** The two sessions talk via `SendMessage` (`ListAgents` shows the
+other local session). A request is one message in this form:
+
+```
+REQ-ESPCARS-<n>: <one-line need>
+why:       <which ESPCars package needs it>
+example:   <yaml + board + command the answer must make work>
+done when: <observable result in ESPCars>
+```
+
+The esp_timing session records each request in its own ledger. When it has an
+answer, it replies with the esp_timing commit and the exact command. ESPCars logs
+the request and the reply in its tracking issue (`label: esp_timing`). Neither session
+reads the other's files to find out what happened, so the contexts stay separate.
+
+## Bench contract
+
+- **Boards.**
+  - Rig v2 is **Cyan (C6), Yellow (C5) and Purple (ESP32)**, plus foreign
+    Green/Orange (never touched). The ESPCars session owns the rig.
+  - **Tool development uses its own boards**, so its matrix can keep its own
+    "leave the image installed" rule. Since 2026-12-06 these are **White (S3)
+    `DC:54:75:E1:B2:8C`, timing-c5 `14:C1:9F:8B:24:DC` and timing-c6 `AC:EB:E6:D4:00:CC`**.
+    ESPCars' `ports.py` refuses all three. timing-c5 differs from Yellow only in the last byte.
+  - esp_timing has no classic ESP32 of its own. ESP32 runs use Purple under the lock until a devkit is added.
+- **Lock.** One lock file both repos honour: `~/.local/state/kipp-bench/bench.lock`,
+  in the JSON form of `esp_timing/core/bench_lock.py`
+  (`owner`, `purpose`, `token`, `started_utc`, plus `boards`, `image_left`).
+  - **The lock is per board.** The esp_timing matrix on its own boards does not block `verify.py`.
+  - ESPCars' `script/hil/*` refuses to flash or open a locked board.
+  - esp_timing refuses rig boards unless the lock names them.
+- **Handback.** Nobody restores the previous image as cleanup. Whoever takes a
+  board flashes what they need. On release, the lock entry records `image_left`. The
+  ESPCars bench lead always reflashes the rig image before `selftest`/`verify`.
+- **Board names.** For rig boards, esp_timing resolves `--board cyan|yellow|purple`
+  through ESPCars' `script/hil/ports.py` (read-only, by MAC).
+
+F2 (ESPCars side) and the esp_timing session's first package implement this.
+
+## Roles (ESPCars session)
+
+Each role is a separate agent with a short brief: under about 150k context, one
+package per run, no anchoring conclusion. The orchestrator holds the plan.
+Agents share the limit, about four Codex jobs at once **across both sessions**.
+
+| Role | Played by | Owns | Must not |
+|---|---|---|---|
+| **Orchestrator** | main Claude session | plan, dispatch, merge order, gates, talking to Jan and to the esp_timing session | implement packages itself |
+| **Architect** | Claude agent | `docs/ARCHITECTURE.md`, layer and context rules, ADRs (`docs/adr/NNNN-*.md`), architecture check on every PR | write production code |
+| **Spec owner** | Claude agent | specs per component with requirement IDs, acceptance criteria **before** the engineer starts, traceability table (requirement → test) | judge code by the PR's own claims |
+| **Engineer** | Codex (`codex exec -s workspace-write`, worktree per package) | implementation against the spec | widen a TX default, edit esphome core, add real vehicle data |
+| **Test engineer** | Claude agent (not the engineer) | tests from spec and data, not from code; glue tests, fault injection, fuzz, TSan, never-compiled config shapes | weaken an existing assertion |
+| **Reviewer A** | Codex, read-only | review with the vendored upstream skills | fix what it reviews |
+| **Reviewer B** | fresh Claude agent | the same skills, independently, given the diff and spec, never the PR body or A's verdict | see A's findings first |
+| **Verifier** | fresh Claude agent | confirms or refutes each A/B finding against the code; disagreements and blockers only | |
+| **Code-quality owner** | Claude agent → Codex | CI and tooling: pins, coverage, ci-custom parity, RAM/flash delta, clang-tidy targets, TSan job | make a check blocking before it reaches zero findings |
+| **Measurement owner** | Claude agent | esp_timing runs (pinned tool commit) before and after every hot-path package; sends requests to the esp_timing session | develop esp_timing; supply the laps/s gate from a traced image |
+| **Bench lead** | orchestrator | lock, `selftest.py`, `verify.py`, scope, the bench-pending queue | infer a wiring fault from symptoms |
+
+### Review prompts (D2)
+
+- **Source of the prompts.** F6 vendors upstream ESPHome's agent skills into
+  `.agents/skills/`, pinned to an esphome commit. Upstream ships 11:
+  `code-review`, `silent-failure-review`, `component-codegen`, `config-validation`,
+  `component-tests`, `embedded-memory`, `automations`, `breaking-changes`,
+  `hardware-test`, `pr-workflow`, `display-test`. They are mirrored to `.claude/skills/`
+  for Claude. A provenance note records the commit; the license matches, MIT.
+- **Local skills.** ESPCars-specific rules go into separate `espcars-*` skills, never
+  into the upstream copies: TX safety, ISR/IRAM, the no-private-data rule, and the
+  LED rule.
+- **Recorded on the PR.** Each round posts the skill names and versions, the
+  findings, the verdicts and the fix commits as one review comment.
+- **Stays current.** A drift check compares the vendored skills with upstream `dev`.
+
+## The loop, per work package
+
+```
+ 1 Spec owner      acceptance criteria + req IDs  ─┐ behavior change? → Jan approves
+ 2 Measurement     baseline (timing + heap) if the package touches a hot path
+ 3 Engineer        implement in .claude/worktrees/<branch>; Test engineer writes tests
+ 4 Gates           script/check.sh, make -C tests/host, compile matrix, tidy target n/n
+ 5 Review round    A (Codex) + B (Claude) with the vendored skills → Verifier → Engineer fixes
+                   repeat until zero confirmed blockers; at most 3 rounds, then Jan
+ 6 Measurement     after: compare vs baseline (regression = finding, back to 3)
+ 7 Bench           take lock → verify.py exit 0 for any behavior change (else bench-pending)
+ 8 Merge           orchestrator; issue closed in the same PR; review recorded on the PR
+```
+
+**Definition of done for a package:**
+- The acceptance criteria are covered by tests named in the traceability table.
+- All gates are green.
+- There are zero confirmed blockers.
+- The measurement shows no regression.
+- The review is recorded on the PR.
+
+## Work packages (ESPCars), in order
+
+Sizes: S is less than half a day of agent work, M is about a day, L is several days.
+**B** means bench-gated.
+
+### Phase 0: foundation
+
+| ID | Package | Size | Notes |
+|---|---|---|---|
+| F1 | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
+| F2 | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
+| F4 | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | |
+| F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | |
+| F6 | Review prompts: vendor the upstream skills (pinned), add the `espcars-*` skills and a drift check; AGENTS.md says which skill runs in which round | S | |
+
+### Phase 1: architecture
+
+| ID | Package | Size | B |
+|---|---|---|---|
+| A1 | `docs/ARCHITECTURE.md` covering 5 layers, context tags, dependency rules, the TX gate matrix and the priority table (gap-architecture §4) | S | |
+| A2 | A central task-priority header with `static_assert`s | S | |
+| A3 | Config-time errors for: isotp/ccp/uds on a `listen_only` port, SPI2/ADC1 clashes, and subscribe-after-setup | S–M | |
+| A4 | Health propagation: dependent components see a failed or bus-off port | S–M | marginal |
+| A5 | Switch semantics: the switch either gates every TX path, or it is renamed or documented to say exactly what it gates (D3) | M | B |
+
+### Phase 2: specs and traceability
+
+| ID | Package | Size |
+|---|---|---|
+| S1 | can_gateway spec (TX/ISR first), requirement IDs, traceability table | M |
+| S2 | linbus spec, including `no_responses` and the LIN fault budget | S–M |
+| S3 | isotp + ccp specs | M |
+| S4 | Traceability for sd_logger (V4 and V9 have no tests citing them), uds, portal | S |
+
+### Phase 3: measurement as a routine (ESPCars side only)
+
+| ID | Package | Size | Needs from esp_timing |
+|---|---|---|---|
+| M1 | Routine heap and stack numbers through esp_timing's untraced gauge, replacing the regex heap lines in `p9_measure.py` | S | REQ: untraced heap and stack gauge, trend and gate |
+| M2 | `script/hil/timing.py <board> <yaml> --component X --ladder`: one command, boards by MAC, takes the lock | M | REQ: `--board` resolution via ports.py |
+| M3 | First full timing and heap baseline on Cyan and Purple, recorded with the tool commit | S | |
+| M4 | TWAI RX ISR → forward latency | S | REQ: IRAM-safe callback endpoint hook |
+
+The tool work behind these REQs, including the C5 port, the context-light build
+and per-caller heap, belongs to the esp_timing session.
+
+### Phase 4: robustness fixes (measured before and after)
+
+| ID | Package | Size | B |
+|---|---|---|---|
+| R1 | Heap-churn blockers: the per-frame vector in linbus, the ccp packet and DAQ vectors, the 7 ledger rows, and #64 | M | B |
+| R2 | Bounded waits: `portMAX_DELAY` in linbus (8), portal and sd_logger becomes a timeout plus a counter | S–M | B |
+| R3 | Re-arm after a VCC trip (logging stays off after one brown-out) | S | B |
+| R4 | No user automations inside another component's drain (isotp `on_message`, ccp, gateway decode) | M | B |
+| R5 | One shared ring core; the sd record and text rings move onto it | M | B |
+| R6 | Boot mount moves off the main loop | M | boot timing |
+
+### Phase 5: quality gates (report-only until zero, then blocking)
+
+| ID | Package | Size |
+|---|---|---|
+| Q1 | Coverage: host C++ (llvm-cov) + pytest-cov, per PR | S–M |
+| Q2 | ThreadSanitizer build for the 10 threaded host binaries | S |
+| Q3 | Fuzz targets for the 8 parsers of bus and network input | M |
+| Q4 | ci-custom parity (36 → 48 checks); the schema dumper in CI | S–M |
+| Q5 | A RAM/flash delta job per PR; more clang-tidy targets (variants, taponly) | S–M |
+| Q6 | The open ledger rows, as one package per component | M each |
+
+### Phase 6: hardware truth
+
+| ID | Package | Size |
+|---|---|---|
+| H1 | Remap P9 to Cyan/Yellow/Purple and run it for everything bench-pending. The sd_logger, uds and portal checks become automated exit-code gates | L |
+
+### Later
+
+- Split `sd_logger.cpp` (4414 lines) along its five contexts. L, B.
+- Add a frame-port interface, so isotp, uds and ccp also run on stock `canbus:` (MCP2515).
+  Do this after C1–C3. M–L, B.
+- Move `cyclic_sends` off the main loop. M, B; needs a TX-safety review.
+- C2 and C3 (the C5 bus-off gate, then removing the C5 rejection), as planned in HANDOVER §1.11.
+
+## Suggested days (ESPCars session)
+
+| Day | Morning | Afternoon |
+|---|---|---|
+| 1 | F1, F4, F6 | F2, F5, A1 draft |
+| 2 | A1 review round, S1 | A2, A3, M1 (once the gauge REQ is answered) |
+| 3 | S2, S3, M2 | M3 baseline; R1 |
+| 4 | R2, R3, A4 | Q1, Q2 |
+| 5 | R4, R5 (B) | Q3, Q4, Q5; H1 for everything bench-pending so far |
+
+## Bench state at handover (2026-12-06)
+
+- The esp_timing boards are plugged in and registered (`0c7f983` on #68).
+- After a full power cycle and a reflash, Purple is healthy. `verify.py` passes ALL GREEN:
+  8.3 laps/s, LIN 2.5 % / 3.2 % within budget, 0 unaccounted.
+- 8.3 laps/s is below the old firmware's 10–12/s. Jan accepts it for now; explaining it comes later.
+
+## Kickoff prompt (ESPCars session)
+
+> Read `docs/PLAN-robustness.md`, then CLAUDE.md, AGENTS.md, `tests/hil/HIL.md`
+> and the memory index. The decisions are made (§Decisions). Do not re-ask them.
+> You are the orchestrator of the ESPCars session. A separate esp_timing session
+> runs in parallel. Talk to it only through the request protocol, and never edit
+> or develop esp_timing. Start Phase 0 with the role loop: one worktree per package
+> under `.claude/worktrees/`, Codex as the engineer, review rounds A/B plus the
+> verifier using the vendored skills (F6 first), and gates plus the bench lock before every
+> merge. Report per package: spec IDs covered, gates, review verdicts, measurement delta.
