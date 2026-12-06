@@ -136,6 +136,17 @@ jobs:
         run: python script/check_docs.py
       - name: Check generated CODEOWNERS
         run: python script/build_codeowners.py --check
+      - name: Verify vendored skills
+        run: python script/vendor_skills.py verify
+      - name: Report upstream skills drift
+        shell: bash
+        run: |
+          close_fence() {
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap close_fence EXIT
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python script/vendor_skills.py drift | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check source and hook configuration without modifying source files
         run: python script/lint_report.py --only ruff ruff-format pyupgrade yamllint end-of-file-fixer trailing-whitespace hook-config ci-custom --summary
       # A push to main checks out main; this commit-time hook rejects that
