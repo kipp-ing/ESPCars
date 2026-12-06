@@ -9,19 +9,20 @@ Currently running work: the robustness push,
 [`docs/PLAN-robustness.md`](docs/PLAN-robustness.md) — your task names its work
 package (F1, A1, S1, …). Open items are GitHub issues, labelled per component
 and `bench-pending` where a bench run is owed. The bench state is
-[`docs/HANDOVER.md`](docs/HANDOVER.md). The earlier upstream-quality plan,
-[`docs/PLAN-esphome-quality.md`](docs/PLAN-esphome-quality.md), keeps the
-behavior-neutrality rules and the P9 ledger cited below.
+[`docs/HANDOVER.md`](docs/HANDOVER.md). The behavior-neutrality rules cited
+below are in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md#behavior-neutrality);
+the bench debt is the `bench-pending` issue label, with H1
+([#132](https://github.com/kipp-ing/ESPCars/issues/132)) as its umbrella.
 
 ## What differs for an agent without the bench
 
 - **You cannot run `verify.py`.** The HIL bench is not reachable from your
   sandbox, and it may be offline. So a change must be either
-  *mechanical* (behavior-neutral) or *bench-pending*, as defined in the plan
-  (section "Behavior neutrality"). Mark a bench-pending PR with
-  `[bench-pending]` in its title, and add a row for it to the P9 ledger in
-  the plan: what could differ, and how P9 checks it. It is merged after
-  review; the bench check happens once, in P9.
+  *mechanical* (behavior-neutral) or *bench-pending*, as defined in
+  `docs/CONVENTIONS.md` (section "Behavior neutrality"). Mark a bench-pending
+  PR with `[bench-pending]` in its title, and label the PR's issue
+  `bench-pending` (open one if none) with what could differ and the bench
+  check. It is merged after review; the bench check happens once, in H1.
 - **Gates you can run:** `script/check.sh` (pytest, host C++ tests, clang-format,
   `esphome config` on all build YAMLs) and `script/test_build_components.py compile` on the affected
   `tests/components/` fixtures. CI runs the full compile matrix. `script/check.sh`
@@ -34,21 +35,17 @@ behavior-neutrality rules and the P9 ledger cited below.
 ## The PR description is your report
 
 A reviewer (Claude) reads the PR, not your session, so the description must
-stand on its own:
-
-1. **Phase**: which plan phase this is, e.g. `P1a`, and whether it is
-   *mechanical* or *bench-pending*.
-2. **What changed**, and what was deliberately left out, with the reason.
-3. **Gates run**: the exact commands and their results (pass/fail, counts).
-   Name a gate you could not run, and say why.
-4. **Finding counts** before and after, for every lint or tidy tool the
-   phase touches.
-5. **Behavior**: anything that could differ at runtime, even if it is
-   near-identical (see the plan's "Behavior neutrality").
-6. **Questions**: decisions you need from someone. Then stop. Don't guess.
+stand on its own: fill the template,
+[`.github/pull_request_template.md`](.github/pull_request_template.md). Its
+sections carry the work package and kind (*mechanical*, *bench-pending* or
+behavior change), what changed and what was left out with the reason, the
+exact gate commands with their results (name a gate you could not run, and
+say why), finding counts before and after, what could differ at runtime (see
+`docs/CONVENTIONS.md` "Behavior neutrality"), and your questions. Ask them,
+then stop. Don't guess.
 
 If the plan is wrong or no longer matches upstream, fix the plan in the same
-PR and say so under 2.
+PR and say so under "What changed / left out".
 
 ## Working rules
 
@@ -66,7 +63,7 @@ and the work-package spec. Run at most 3 rounds, then Jan decides.
 |---|---|---|---|
 | Reviewer A (Codex) | Diff against `origin/main` plus spec | Load order below, then applicable detail skills | Independent findings with skill §, severity and file:line |
 | Reviewer B (Claude) | Diff against `origin/main` plus spec; never the PR body or A's findings | Same load order as A | Independent findings with skill §, severity and file:line |
-| Verifier (Claude) | Diff against `origin/main` plus spec and A/B findings; never the PR body | `espcars-review-context`, then the skill each finding cites | confirmed, partial, style or refuted, per `docs/REVIEW-esphome-2026-11.md` |
+| Verifier (Claude) | Diff against `origin/main` plus spec and A/B findings; never the PR body | `espcars-review-context`, then the skill each finding cites | confirmed, partial, style or refuted, as in [the 2026-11 review](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md#L9) |
 
 A and B load these skills **in order**:
 

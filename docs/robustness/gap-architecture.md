@@ -1,7 +1,11 @@
 # ESPCars — architecture assessment (2026-12-06, read-only, branch `codex/rig-v2` @ 2d48162)
 
+> **Frozen snapshot (2026-12-06).** Do not update this file; its items are tracked in GitHub issues.
+> §1 and §4 are the input to A1 ([#109](https://github.com/kipp-ing/ESPCars/issues/109)),
+> which writes `docs/ARCHITECTURE.md` and deletes this file.
+
 Scope: component boundaries, dependencies, layering, threading, resource ownership, TX safety,
-robustness. Style and convention items are already in `docs/REVIEW-esphome-2026-11.md` and are
+robustness. Style and convention items are already in [the 2026-11 review ledger](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md) and are
 not repeated here; where a finding there matters architecturally it is cited by its ID.
 ESPHome reference: https://developers.esphome.io/architecture/components/ and
 https://developers.esphome.io/architecture/components/advanced/ (loop must not block; 50 ms

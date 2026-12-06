@@ -86,7 +86,8 @@ preceding uploads must be retained if used to supply it.
 Old C6 SD/gateway/500kbps stress roles have no equivalent proven OBDC5 fixture.
 They are removed from the supported build/flash role map rather than silently
 reassigned. Their SD rotation/collection, listener and detailed timing evidence
-remains open in the P9 ledger. R1's ring covers Cyan LIN master, Purple LIN0
+remains open in the component `bench-pending` issues (H1,
+[#132](https://github.com/kipp-ing/ESPCars/issues/132)). R1's ring covers Cyan LIN master, Purple LIN0
 slave, Yellow forwarding and all controller types; it does not claim those
 additional gates or the future phased sequencer.
 
@@ -102,4 +103,4 @@ from descriptive timing tolerances.
 IRAM callback context; wire EOF→SOF latency includes arbitration/queueing and
 cannot replace that metric. No trace wrapper or component instrumentation is
 added here. Detailed LIN finalization/timeout, teardown and observation-shed
-checks in the quality-plan ledger still need dedicated compatible exercises.
+checks in the component `bench-pending` issues still need dedicated compatible exercises.

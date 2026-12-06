@@ -35,9 +35,9 @@ that base and the package spec; follow [AGENTS.md](../../../AGENTS.md) §Review 
   the `repos/esphome/esphome` endpoint. Reviewers A and B skip this step entirely
   to preserve independence under AGENTS.md §Review rounds: no PR body and no
   earlier A findings; only the Verifier may read earlier round records.
-- PR hygiene means AGENTS.md §The PR description is your report. Upstream's
-  `[tag]` titles and `.github/PULL_REQUEST_TEMPLATE.md` do not apply until F5
-  adds a local template; use that local template when present.
+- PR hygiene means AGENTS.md §The PR description is your report: the local
+  [PR template](../../../.github/pull_request_template.md), filled in. Upstream's
+  `[tag]` titles and `.github/PULL_REQUEST_TEMPLATE.md` do not apply.
 
 ## Findings format
 
@@ -45,5 +45,5 @@ Use the verbatim record in AGENTS.md §Review rounds: ID, by, skill §, sev,
 file:line, finding, verdict, fix. Severity is blocker, should or nit. Keep a
 `silent-failure-review` HIGH, MEDIUM or LOW in the finding text. Verifier verdicts
 are confirmed, partial, style or refuted, as in
-[the review](../../../docs/REVIEW-esphome-2026-11.md).
+[the 2026-11 review](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md#L9).
 `fix` is a commit SHA, `—` or `won't fix: <reason>`.

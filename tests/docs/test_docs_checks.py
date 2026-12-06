@@ -315,3 +315,103 @@ def test_yaml_examples_parse_and_open_with_passive_configuration(path):
 
     for example in examples:
         check_references(example)
+
+
+PR_TEMPLATE = ROOT / ".github" / "pull_request_template.md"
+PR_HEADINGS = [
+    "Package",
+    "Spec IDs covered",
+    "What changed / left out",
+    "Gates run",
+    "Finding counts",
+    "Measurement delta",
+    "Review rounds",
+    "Bench",
+    "Behavior / TX",
+    "Questions",
+]
+LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+
+
+def markdown_prose(text: str) -> str:
+    """Markdown with HTML comments and fenced code blocks blanked out."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    lines, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if not fenced:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def pr_headings(text: str) -> list[str]:
+    """Level-2 headings of a PR description or template, in order."""
+    return re.findall(r"^## (.+?)\s*$", markdown_prose(text), flags=re.MULTILINE)
+
+
+def broken_md_links(root: Path, files: list[str]) -> list[str]:
+    """Relative links to .md files that do not resolve, as `file: target`."""
+    broken = []
+    for name in files:
+        path = root / name
+        if not path.is_file():
+            continue
+        for target in LINK.findall(markdown_prose(path.read_text(encoding="utf-8"))):
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target, flags=re.IGNORECASE):
+                continue
+            file_part = target.split("#", 1)[0].split("?", 1)[0]
+            if not file_part.endswith(".md"):
+                continue
+            base = root if file_part.startswith("/") else path.parent
+            if not (base / file_part.lstrip("/")).is_file():
+                broken.append(f"{name}: {target}")
+    return broken
+
+
+def tracked_markdown(root: Path) -> list[str]:
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.md"],
+        capture_output=True,
+        check=True,
+        cwd=root,
+    )
+    return [name for name in result.stdout.decode().split("\0") if name]
+
+
+def test_pr_template_headings_in_order():
+    assert PR_TEMPLATE.is_file()
+    assert pr_headings(PR_TEMPLATE.read_text(encoding="utf-8")) == PR_HEADINGS
+
+
+def test_pr_heading_check_rejects_reorder_and_omission():
+    text = PR_TEMPLATE.read_text(encoding="utf-8")
+    swapped = text.replace("## Bench\n", "## TEMP\n").replace(
+        "## Review rounds\n", "## Bench\n"
+    )
+    swapped = swapped.replace("## TEMP\n", "## Review rounds\n")
+    assert pr_headings(swapped) != PR_HEADINGS
+    assert pr_headings(text.replace("## Questions\n", "")) != PR_HEADINGS
+    assert pr_headings("<!--\n## Package\n-->\n```\n## Bench\n```\n") == []
+
+
+def test_relative_md_links_resolve():
+    files = tracked_markdown(ROOT)
+    assert "docs/CONVENTIONS.md" in files
+    assert broken_md_links(ROOT, files) == []
+
+
+def test_broken_md_link_is_reported(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "here.md").write_text("# here\n", encoding="utf-8")
+    (tmp_path / "docs" / "a.md").write_text(
+        "[ok](here.md#top) [ok](../docs/here.md) [web](https://x.invalid/gone.md)\n"
+        "[anchor](#local) [gone](gone.md) [up](../GONE.md#x)\n"
+        "```\n[fenced](fenced.md)\n```\n<!-- [hidden](hidden.md) -->\n",
+        encoding="utf-8",
+    )
+    assert broken_md_links(tmp_path, ["docs/a.md"]) == [
+        "docs/a.md: gone.md",
+        "docs/a.md: ../GONE.md#x",
+    ]
