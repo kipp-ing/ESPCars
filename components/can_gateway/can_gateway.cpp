@@ -138,6 +138,9 @@ void GatewayRoute::set_last_rule_e2e(uint8_t crc_index, uint8_t first, uint8_t l
 
 bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gateway_enabled,
                          uint8_t interrupt_priority) {
+#ifdef USE_CAN_GATEWAY_OBSERVE
+  this->observation_built_ = true;
+#endif
   this->loop_task_ = xTaskGetCurrentTaskHandle();
   this->gateway_enabled_ = gateway_enabled;
   for (uint8_t i = 0; i < CAN_GATEWAY_INJECT_SLOTS; i++) {
@@ -477,6 +480,26 @@ void GatewayPort::loop_(uint32_t now_ms) {
 }
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
+void GatewayPort::subscribe(uint32_t can_id, bool extended, FrameCallbackFn fn, void *ctx) {
+  if (this->observation_built_) {
+    ESP_LOGE(TAG, "Port %u CAN ID 0x%" PRIX32 ": subscriptions must be registered at codegen, before setup",
+             this->index_, can_id);
+    return;
+  }
+  this->subscribers_.push_back(FrameSubscriber{can_id, extended, false, fn, ctx});
+  this->observed_ = true;
+}
+
+void GatewayPort::subscribe_all(FrameCallbackFn fn, void *ctx) {
+  if (this->observation_built_) {
+    ESP_LOGE(TAG, "Port %u CAN ID all: subscriptions must be registered at codegen, before setup", this->index_);
+    return;
+  }
+  this->subscribers_.push_back(FrameSubscriber{0, false, true, fn, ctx});
+  this->observe_all_ = true;
+  this->observed_ = true;
+}
+
 void GatewayPort::build_observation_(GatewayRoute *route_out) {
   if (!this->observed_)
     return;  // no consumer: no set, no ring, byte-identical fast path (B26)
