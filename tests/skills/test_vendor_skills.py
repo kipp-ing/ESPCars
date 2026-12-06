@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 import yaml
@@ -332,8 +333,10 @@ def test_drift_git_option_error_is_blocking(mirror, monkeypatch, capsys):
 
 def test_git_timeout_terminates_helpers(tmp_path):
     git(tmp_path, "init", "-q")
+    started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         vendor.git(tmp_path, "-c", "alias.pause=!sleep 5", "pause", timeout=0.05)
+    assert time.monotonic() - started < 1
 
 
 def snapshot(root):
@@ -405,6 +408,11 @@ def test_wiring_parity():
         assert text.index("script/vendor_skills.py verify") < text.index(
             "script/vendor_skills.py drift"
         )
+    verify_line = next(
+        line for line in check.splitlines() if "script/vendor_skills.py verify" in line
+    )
+    assert "||" not in verify_line
+    assert re.search(r"^set -[a-z]*e[a-z]*(?:\s|$)", check, re.MULTILINE)
     assert 'tee -a "$GITHUB_STEP_SUMMARY"' in commands
     drift_step = next(
         step for step in job["steps"] if "vendor_skills.py drift" in step.get("run", "")
@@ -438,3 +446,143 @@ def test_verify_cli(mirror):
     )
     assert result.returncode == 0, result.stderr
     assert "verify: 0 findings" in result.stdout
+
+
+def test_context_maps_pr_comments():
+    context = (ROOT / ".agents/skills/espcars-review-context/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "esphome/esphome/pulls" in context
+    assert "repos/kipp-ing/ESPCars/pulls/<n>/comments" in context
+    assert "gh pr view <n> --comments" in context
+    assert "Reviewers A and B skip" in context
+    assert "only the Verifier may read earlier round records" in context
+
+
+def test_verify_ignores_desktop_metadata(mirror, capsys):
+    for directory in (mirror / ".agents/skills", mirror / ".agents/skills/code-review"):
+        (directory / ".DS_Store").write_bytes(b"desktop metadata")
+    assert invoke(mirror, "verify") == 0
+    assert "verify: 0 findings" in capsys.readouterr().out
+    (mirror / ".agents/skills/code-review/extra.txt").write_bytes(b"extra\n")
+    assert invoke(mirror, "verify") == 1
+    assert ".agents/skills/code-review/extra.txt: added" in capsys.readouterr().out
+
+
+def test_verify_top_level_classifies_directories_only(mirror):
+    (mirror / ".agents/skills/README.md").write_bytes(b"metadata\n")
+    assert invoke(mirror, "verify") == 0
+
+
+def test_drift_missing_branch(mirror, upstream, capsys):
+    assert (
+        invoke(mirror, "drift", "--upstream", str(upstream), "--branch", "nosuch") == 1
+    )
+    assert "Remote branch nosuch not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("classification", ["vendored", "excluded"])
+def test_update_classified_new_skill(mirror, upstream, capsys, classification):
+    skill = upstream / ".agents/skills/new-skill/SKILL.md"
+    skill.parent.mkdir()
+    skill.write_bytes(b"new upstream skill\n")
+    commit(upstream)
+    manifest_path = mirror / ".agents/upstream.json"
+    manifest = vendor.load_manifest(mirror)
+    manifest[classification]["new-skill"] = (
+        {} if classification == "vendored" else "Not needed here."
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    # Placeholders are allowed only while preparing an update.
+    assert invoke(mirror, "verify") == 1
+    assert invoke(mirror, "drift", "--upstream", str(upstream)) == 1
+    assert invoke(mirror, "update", "--from", str(upstream)) == 0
+    completed = vendor.load_manifest(mirror)
+    assert completed["commit"] == git(upstream, "rev-parse", "HEAD")
+    if classification == "vendored":
+        assert completed["vendored"]["new-skill"] == vendor.file_hashes(skill.parent)
+        assert (
+            mirror / ".agents/skills/new-skill/SKILL.md"
+        ).read_bytes() == skill.read_bytes()
+    else:
+        assert completed["excluded_trees"]["new-skill"] == git(
+            upstream, "rev-parse", "HEAD:.agents/skills/new-skill"
+        )
+        assert not (mirror / ".agents/skills/new-skill").exists()
+    assert invoke(mirror, "verify") == 0
+    capsys.readouterr()
+    assert invoke(mirror, "drift", "--upstream", str(upstream)) == 0
+    assert "drift: 0 findings" in capsys.readouterr().out
+    note = (mirror / ".agents/UPSTREAM.md").read_text(encoding="utf-8")
+    assert f"The {len(completed['vendored'])} vendored directories" in note
+    assert f"The {len(completed['excluded'])} excluded skills" in note
+    assert (
+        "add the name to `vendored` as `{}` or to `excluded` with a reason, then update"
+        in note
+    )
+
+
+def test_vendor_functions_have_annotations():
+    import ast
+
+    module = ast.parse((ROOT / "script/vendor_skills.py").read_text(encoding="utf-8"))
+    functions = [node for node in ast.walk(module) if isinstance(node, ast.FunctionDef)]
+    assert functions
+    for node in functions:
+        arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        if node.args.vararg:
+            arguments.append(node.args.vararg)
+        if node.args.kwarg:
+            arguments.append(node.args.kwarg)
+        assert node.returns is not None, node.name
+        assert all(arg.annotation is not None for arg in arguments), node.name
+
+
+def test_isr_links_are_final():
+    text = (ROOT / ".agents/skills/espcars-isr-iram/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "live URL checks remain required" not in text
+    assert (
+        "v5.5.6/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers"
+        in text
+    )
+    assert "v5.5.6/esp32/api-guides/external-ram.html#restrictions" in text
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_ci_drift_summary_fenced(tmp_path, status):
+    import os
+
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step = next(
+        step
+        for step in ci["jobs"]["upstream-lint"]["steps"]
+        if "vendor_skills.py drift" in step.get("run", "")
+    )
+    executable = tmp_path / "python"
+    executable.write_text(
+        f"#!/bin/sh\nprintf 'fixture drift report\\n'\nexit {status}\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    summary = tmp_path / "summary.md"
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status
+    assert summary.read_text(encoding="utf-8") == "```text\nfixture drift report\n```\n"
+
+
+def test_upstream_md_is_generated():
+    note = (ROOT / ".agents/UPSTREAM.md").read_text(encoding="utf-8")
+    license_text = note.split("## MIT License\n\n", 1)[1]
+    assert note == vendor.provenance(vendor.load_manifest(ROOT), license_text)

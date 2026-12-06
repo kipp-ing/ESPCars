@@ -5,7 +5,7 @@ Commit: `884448b9ff45dc98ecaa1ec7c6fd701fb8623f4b`
 Commit date: `2026-12-05T09:46:37-06:00`
 Date vendored: `2026-12-06`
 
-The eight vendored directories are byte-identical upstream copies:
+The 8 vendored directories are byte-identical upstream copies:
 
 - `code-review`
 - `silent-failure-review`
@@ -16,7 +16,7 @@ The eight vendored directories are byte-identical upstream copies:
 - `automations`
 - `breaking-changes`
 
-The four excluded skills remain classified and watched by their Git tree hashes:
+The 4 excluded skills remain classified and watched by their Git tree hashes:
 
 - `hardware-test`: Large upstream board scripts compete with ESPCars selftest.py/verify.py, MAC identity and bench locking.
 - `display-test`: Requires hardware-test/scripts; ESPCars has no displays.
@@ -26,8 +26,9 @@ The four excluded skills remain classified and watched by their Git tree hashes:
 `.claude/skills` points to `../.agents/skills`; local `espcars-*` adaptations
 live beside the upstream copies. Never edit vendored files directly.
 
-To bump: use a clean upstream checkout, review new skills and classify them in
-`.agents/upstream.json`, run `python script/vendor_skills.py update --from <checkout>`,
+To bump: use a clean upstream checkout and review new skills. In `.agents/upstream.json`,
+add the name to `vendored` as `{}` or to `excluded` with a reason, then update
+with `python script/vendor_skills.py update --from <checkout>`,
 then `python script/vendor_skills.py verify`, then review the entire bump
 (including the license, exclusions, reference mappings and skill frontmatter).
 `verify` blocks offline; `drift` is report-only and has a total 15-second network

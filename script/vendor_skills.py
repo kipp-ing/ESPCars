@@ -14,16 +14,28 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 NETWORK_TIMEOUT = 15
+
+
+class Manifest(TypedDict):
+    repo: str
+    branch: str
+    commit: str
+    commit_date: str
+    vendored_date: str
+    vendored: dict[str, dict[str, str]]
+    excluded: dict[str, str]
+    excluded_trees: dict[str, str]
 
 
 class SkillsError(Exception):
     """Invalid manifest, source checkout, or local tool operation."""
 
 
-def git(checkout, *args, timeout=None):
+def git(checkout: Path | str, *args: str, timeout: float | None = None) -> str:
     command = ["git", "-C", str(checkout), *args]
     with subprocess.Popen(
         command,
@@ -48,12 +60,16 @@ def git(checkout, *args, timeout=None):
         return stdout.strip()
 
 
-def valid_name(value):
-    return isinstance(value, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value)
+def valid_name(value: object) -> bool:
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value)
+    )
 
 
-def load_manifest(root):
-    manifest = json.loads((root / ".agents/upstream.json").read_text(encoding="utf-8"))
+def load_manifest(root: Path, *, allow_incomplete: bool = False) -> Manifest:
+    manifest: Manifest = json.loads(
+        (root / ".agents/upstream.json").read_text(encoding="utf-8")
+    )
     if not isinstance(manifest, dict):
         raise SkillsError(".agents/upstream.json: expected an object")
     for key in ("repo", "branch", "commit", "commit_date", "vendored_date"):
@@ -62,18 +78,26 @@ def load_manifest(root):
     if not re.fullmatch(r"[0-9a-f]{40}", manifest["commit"]):
         raise SkillsError(".agents/upstream.json: invalid commit")
     for key in ("vendored", "excluded", "excluded_trees"):
-        if not isinstance(manifest.get(key), dict) or not manifest[key]:
+        if not isinstance(manifest.get(key), dict) or (
+            not manifest[key] and not (key == "excluded_trees" and allow_incomplete)
+        ):
             raise SkillsError(f".agents/upstream.json: invalid {key}")
         if any(not valid_name(name) for name in manifest[key]):
             raise SkillsError(f".agents/upstream.json: invalid skill name in {key}")
     if set(manifest["vendored"]) & set(manifest["excluded"]):
         raise SkillsError(".agents/upstream.json: overlapping classifications")
-    if set(manifest["excluded_trees"]) != set(manifest["excluded"]):
+    tree_names = set(manifest["excluded_trees"])
+    excluded_names = set(manifest["excluded"])
+    if tree_names - excluded_names or (
+        not allow_incomplete and tree_names != excluded_names
+    ):
         raise SkillsError(
             ".agents/upstream.json: excluded tree hashes missing or extra"
         )
     for name, hashes in manifest["vendored"].items():
-        if not isinstance(hashes, dict) or "SKILL.md" not in hashes:
+        if not isinstance(hashes, dict) or (
+            "SKILL.md" not in hashes and not (allow_incomplete and not hashes)
+        ):
             raise SkillsError(f".agents/upstream.json: invalid file map for {name}")
         for path, digest in hashes.items():
             if (
@@ -92,6 +116,8 @@ def load_manifest(root):
             raise SkillsError(
                 f".agents/upstream.json: missing exclusion reason for {name}"
             )
+        if allow_incomplete and name not in manifest["excluded_trees"]:
+            continue
         digest = manifest["excluded_trees"][name]
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{40}", digest):
             raise SkillsError(
@@ -100,7 +126,7 @@ def load_manifest(root):
     return manifest
 
 
-def file_hashes(directory):
+def file_hashes(directory: Path) -> dict[str, str]:
     if directory.is_symlink() or not directory.is_dir():
         raise SkillsError(f"{directory}: missing directory or unexpected symlink")
     result = {}
@@ -108,13 +134,16 @@ def file_hashes(directory):
         if path.is_symlink():
             raise SkillsError(f"{path}: unexpected symlink")
         if path.is_file():
+            # Finder metadata is ignored by Git and is not part of a skill.
+            if path.name == ".DS_Store":
+                continue
             result[path.relative_to(directory).as_posix()] = hashlib.sha256(
                 path.read_bytes()
             ).hexdigest()
     return result
 
 
-def verify(root, manifest):
+def verify(root: Path, manifest: Manifest) -> bool:
     skills = root / ".agents/skills"
     findings = []
     for name, expected in manifest["vendored"].items():
@@ -136,6 +165,8 @@ def verify(root, manifest):
                 )
                 findings.append(f".agents/skills/{name}/{path}: {state}")
     for path in sorted(skills.iterdir()):
+        if not path.is_dir():
+            continue
         if path.name in manifest["excluded"]:
             findings.append(f".agents/skills/{path.name}: excluded skill present")
         elif path.name not in manifest["vendored"] and not path.name.startswith(
@@ -148,7 +179,7 @@ def verify(root, manifest):
     return bool(findings)
 
 
-def upstream_skills(checkout):
+def upstream_skills(checkout: Path) -> set[str]:
     skills = checkout / ".agents/skills"
     if not skills.exists():
         return set()
@@ -157,25 +188,25 @@ def upstream_skills(checkout):
     return {path.name for path in skills.iterdir() if path.is_dir()}
 
 
-def tree_hash(checkout, commit, name):
+def tree_hash(checkout: Path, commit: str, name: str) -> str:
     return git(checkout, "rev-parse", f"{commit}:.agents/skills/{name}")
 
 
-def is_transport_failure(error):
+def is_transport_failure(error: subprocess.CalledProcessError) -> bool:
     """Only unavailable remote data is advisory; local Git/tool errors block."""
     return bool(
         re.search(
-            r"does not exist|not found|does not appear to be a git repository|"
+            r"does not exist|does not appear to be a git repository|"
             r"could not read from remote|could not resolve|unable to access|"
             r"failed to connect|connection|network|remote end hung up|early eof|"
-            r"cannot fetch|could not fetch|fetch-pack|remote branch .* not found",
+            r"cannot fetch|could not fetch|fetch-pack",
             error.stderr or "",
             re.IGNORECASE,
         )
     )
 
 
-def drift(manifest, upstream, branch):
+def drift(manifest: Manifest, upstream: str, branch: str) -> int:
     # The deadline covers clone + sparse checkout + checkout, not each command.
     if os.environ.get("ESPCARS_SKILLS_OFFLINE") == "1" and not Path(upstream).exists():
         print("drift: skipped (ESPCARS_SKILLS_OFFLINE=1; network unavailable)")
@@ -255,7 +286,7 @@ def drift(manifest, upstream, branch):
     return 0
 
 
-def provenance(manifest, license_text):
+def provenance(manifest: Manifest, license_text: str) -> str:
     vendored = "\n".join(f"- `{name}`" for name in manifest["vendored"])
     excluded = "\n".join(
         f"- `{name}`: {reason}" for name, reason in manifest["excluded"].items()
@@ -267,19 +298,20 @@ Commit: `{manifest["commit"]}`
 Commit date: `{manifest["commit_date"]}`
 Date vendored: `{manifest["vendored_date"]}`
 
-The eight vendored directories are byte-identical upstream copies:
+The {len(manifest["vendored"])} vendored directories are byte-identical upstream copies:
 
 {vendored}
 
-The four excluded skills remain classified and watched by their Git tree hashes:
+The {len(manifest["excluded"])} excluded skills remain classified and watched by their Git tree hashes:
 
 {excluded}
 
 `.claude/skills` points to `../.agents/skills`; local `espcars-*` adaptations
 live beside the upstream copies. Never edit vendored files directly.
 
-To bump: use a clean upstream checkout, review new skills and classify them in
-`.agents/upstream.json`, run `python script/vendor_skills.py update --from <checkout>`,
+To bump: use a clean upstream checkout and review new skills. In `.agents/upstream.json`,
+add the name to `vendored` as `{{}}` or to `excluded` with a reason, then update
+with `python script/vendor_skills.py update --from <checkout>`,
 then `python script/vendor_skills.py verify`, then review the entire bump
 (including the license, exclusions, reference mappings and skill frontmatter).
 `verify` blocks offline; `drift` is report-only and has a total 15-second network
@@ -294,7 +326,7 @@ skills, are MIT licensed. The MIT notice below is verbatim from upstream `LICENS
 """
 
 
-def update(root, manifest, checkout):
+def update(root: Path, manifest: Manifest, checkout: Path) -> int:
     if root.resolve() == checkout.resolve():
         raise SkillsError("update: source checkout must differ from destination")
     if git(checkout, "status", "--porcelain", "--untracked-files=all"):
@@ -351,7 +383,7 @@ def update(root, manifest, checkout):
     return 0
 
 
-def main(argv=None, *, root=ROOT):
+def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("verify")
@@ -362,7 +394,7 @@ def main(argv=None, *, root=ROOT):
     update_parser.add_argument("--from", dest="checkout", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        manifest = load_manifest(root)
+        manifest = load_manifest(root, allow_incomplete=args.command == "update")
         if args.command == "verify":
             return int(verify(root, manifest))
         if args.command == "update":
@@ -384,6 +416,8 @@ def main(argv=None, *, root=ROOT):
         IndexError,
     ) as error:
         print(f"{args.command}: error: {error}", file=sys.stderr)
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            print(error.stderr.strip(), file=sys.stderr)
         return 1
 
 

@@ -27,6 +27,14 @@ that base and the package spec; follow [AGENTS.md](../../../AGENTS.md) §Review 
   AGENTS.md. The excluded skills `hardware-test`, `pr-workflow`,
   `mipi-display-review` and `display-test` are not available; ignore them.
   Use ESPCars' bench rules, MAC identity, locks and selftest instead.
+- The closing PR-review/comment step in `silent-failure-review` uses
+  `gh pr view <n> --comments` and
+  `gh api repos/esphome/esphome/pulls/<n>/comments`. The repository is
+  `kipp-ing/ESPCars`; use `gh pr view <n> --repo kipp-ing/ESPCars --comments`
+  and `gh api --paginate repos/kipp-ing/ESPCars/pulls/<n>/comments`, never
+  the `repos/esphome/esphome` endpoint. Reviewers A and B skip this step entirely
+  to preserve independence under AGENTS.md §Review rounds: no PR body and no
+  earlier A findings; only the Verifier may read earlier round records.
 - PR hygiene means AGENTS.md §The PR description is your report. Upstream's
   `[tag]` titles and `.github/PULL_REQUEST_TEMPLATE.md` do not apply until F5
   adds a local template; use that local template when present.

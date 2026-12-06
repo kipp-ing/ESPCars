@@ -17,8 +17,7 @@ ESPHome 2026.11.0 uses ESP-IDF 5.5.6 (recorded in review cg#1). Keep the
 versioned references for
 [IRAM-safe interrupt handlers](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers)
 and [external-RAM restrictions](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-guides/external-ram.html#restrictions).
-The version matches the pinned framework; live URL checks remain required
-when network access is available.
+The version matches the pinned framework.
 
 ## Checklist
 
