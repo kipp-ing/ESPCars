@@ -188,6 +188,14 @@ def main():
     boards = enumerate_boards()
     if args.board or args.confirm_purple:
         try:
+            if args.board and not args.confirm_purple:
+                # A printed port feeds a manual upload (quiet-c6, decode-example):
+                # drop this session's flash proof first. Never write x_espcars
+                # into a foreign holder's entry.
+                name = resolve_board(args.board, boards)["name"]
+                entry = bench_lock.holder(bench_lock.read())
+                if entry["owner"].startswith("espcars/"):
+                    bench_lock.record_flash(name, image="unknown")
             # Printing a port is used by shell flash tools: apply the same guard
             # even without a separate --flash option.
             board = mutation_board(args.board or "purple", boards)

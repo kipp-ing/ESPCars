@@ -152,7 +152,11 @@ def assess(name, text, min_laps):
 
 
 def capture(port: str, seconds: float, out: dict, key: str) -> None:
-    bench_lock.require_port(port)
+    try:
+        bench_lock.require_port(port)
+    except ValueError as e:  # renumbered away since main resolved it: a failed open
+        out[key] = f"__CAPTURE_ERROR__ {e}"
+        return
     try:
         # Deassert DTR/RTS *before* the port is opened, not after. On the C6's
         # USB-Serial-JTAG these two lines are the boot-mode controls (DTR drives
@@ -196,14 +200,15 @@ def main() -> int:
         )
         for prefix in ("ring", "ring-perf")
     ]
-    if not any(variants):
-        raise bench_lock.LockError(
-            "reflash all three matching ring images in this session (no mixed PERF)"
-        )
+    # Print before refusing, so a refusal shows which record is wrong.
     for name in ("cyan", "yellow", "purple"):
         record = records[bench_lock.board_id(name)]
         print(
             f"Image {name}: image={record.get('image')} commit={record.get('commit')} sha256={record.get('sha256')}"
+        )
+    if not any(variants):
+        raise bench_lock.LockError(
+            "reflash all three matching ring images in this session (no mixed PERF)"
         )
 
     bench = yaml.safe_load((REPO / "tests/hil/bench.yaml").read_text())["boards"]

@@ -40,7 +40,8 @@ confirmation; White is registered only. All mutation entry points use ports.py.
    runbook once merged. R1 does not implement that gate or enable C5 by default.
    Restore the ring images and recheck topology after C2's test firmware.
 
-5. `.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/p9/first-green`
+5. Inside one held session (`bench_lock.py run … --` or `take`):
+   `.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/p9/first-green`
    must exit 0. The rig v2 baseline is 8.3 laps/s (HIL.md, first green run
    2026-12-06); the retired ring's rate is not comparable.
 
@@ -65,7 +66,8 @@ explicit; do not compare different rigs. Preserve equal YAML hashes/tool/window.
 
 `--config-only` produces no flashable images. Build off-bench; measurement tools
 flash hashed factory images at 0x0 with the correct chip (C6/C5/classic ESP32),
-resolve identities anew, and confirm Purple before mutation. For each manifest:
+resolve identities anew, and confirm Purple before mutation. For each manifest,
+inside one held session (`bench_lock.py run … --` or `take`):
 
 ```bash
 M=/tmp/p9/ref/manifest.json

@@ -550,6 +550,7 @@ def test_p9_factory_upload_cannot_bypass_foreign_guard(monkeypatch, tmp_path):
     )
     upload = Mock()
     monkeypatch.setattr(measure.subprocess, "run", upload)
-    with pytest.raises(ValueError, match="never flash or reset"):
+    # A non-rig board is a lock refusal (CLI exit 3), not a reach failure.
+    with pytest.raises(measure.bench_lock.LockError, match="never flash or reset"):
         measure.flash_image(entry, tmp_path / "manifest.json")
     upload.assert_not_called()

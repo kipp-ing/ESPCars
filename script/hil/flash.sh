@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Flash HIL bench boards over USB (sequential — shared hub bandwidth).
+# Flash HIL bench boards over USB (sequential — shared hub bandwidth); uploads via
+# hil_flash.py (lock check, identity, record).
 # Usage: script/hil/flash.sh [cyan|yellow|purple ...]   (default: all three)
 #
 # Ports are resolved by board identity at run time via script/hil/ports.py and

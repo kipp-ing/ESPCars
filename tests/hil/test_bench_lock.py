@@ -147,12 +147,19 @@ def test_fail_closed(reason, content, capsys):
         ("pid", "123"),
         ("started_utc", "yesterday"),
         ("host", None),
+        ("purpose", ""),
+        ("host", ""),
     ],
 )
 def test_invalid_entry_fails_closed(field, value):
     data = example()
     data["held"][0][field] = value
     write(data)
+    if value == "":
+        # Only token, owner and started_utc must be nonempty; purpose and host
+        # merely have to be strings, so a foreign entry with them empty is valid.
+        assert lock.read()["held"][0][field] == ""
+        return
     with pytest.raises(lock.LockError):
         lock.require_held("cyan")
     with pytest.raises(lock.LockError):
@@ -278,7 +285,7 @@ def test_fixture_round_trip_keeps_unknown_keys(monkeypatch):
     assert after["x_foreign"] == data["x_foreign"]
     assert after["held"] == [data["held"][1]]
     assert after["left"]["AC:EB:E6:D4:00:CC"] == data["left"]["AC:EB:E6:D4:00:CC"]
-    assert after["left"][CYAN]["x_left"] == 42
+    assert "x_left" not in after["left"][CYAN]
 
 
 @pytest.mark.parametrize("source", ["recorded", "carried", "unknown"])
@@ -331,6 +338,20 @@ def test_break_writes_unknown_for_whole_entry(monkeypatch):
             and record["commit"] is None
         )
         assert record["reason"] == "operator stopped session"
+
+
+def test_release_after_break_drops_reason(monkeypatch):
+    lock.take(["cyan"], purpose="broken")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: CYAN)
+    lock.break_board("cyan", "operator stopped session")
+    assert lock.read()["left"][CYAN]["reason"] == "operator stopped session"
+    monkeypatch.setenv(lock.TOKEN_ENV, lock.take(["cyan"], purpose="after break"))
+    lock.record_flash("cyan", image="tests/hil/ring-cyan.yaml")
+    lock.release()
+    left = lock.read()["left"][CYAN]
+    assert "reason" not in left
+    assert left["image"] == "tests/hil/ring-cyan.yaml"
 
 
 @pytest.mark.parametrize("json_flag", [[], ["--json"]])
@@ -416,7 +437,15 @@ def start_sleep(tmp_path):
     return process, int(ready.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("signum,code", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+@pytest.mark.parametrize(
+    "signum,code",
+    [
+        (signal.SIGINT, 130),
+        (signal.SIGTERM, 143),
+        (signal.SIGHUP, 129),
+        (signal.SIGQUIT, 131),
+    ],
+)
 def test_run_releases_on_sigint(tmp_path, signum, code):
     process, child = start_sleep(tmp_path)
     try:
@@ -523,14 +552,24 @@ def test_human_break_can_recover_foreign_entry(monkeypatch):
         assert lock.read()["left"][mac]["image"] == "unknown"
 
 
-def test_run_releases_when_interrupted_during_take():
+def test_run_releases_when_interrupted_during_take(tmp_path):
     # Interrupt after the atomic take, before it returns to the wrapper. The
-    # wrapper must already own the signal handlers in this acquisition window.
+    # wrapper must already own the signal handlers in this acquisition window,
+    # and must not start CMD once a signal has arrived.
+    marker = tmp_path / "popen-called"
     script = f"""
 import os, signal, sys
+from pathlib import Path
 sys.path.insert(0, {str(SCRIPTS)!r})
 import bench_lock
 original_take = bench_lock.take
+original_popen = bench_lock.subprocess.Popen
+
+def marking_popen(*args, **kwargs):
+    Path({str(marker)!r}).write_text("started", encoding="utf-8")
+    return original_popen(*args, **kwargs)
+
+bench_lock.subprocess.Popen = marking_popen
 
 def interrupted_take(*args, **kwargs):
     token = original_take(*args, **kwargs)
@@ -549,3 +588,4 @@ sys.exit(bench_lock.run(["cyan"], ["/bin/sleep", "30"], owner="espcars/test", pu
     )
     assert result.returncode == 130
     assert not lock.read()["held"]
+    assert not marker.exists()

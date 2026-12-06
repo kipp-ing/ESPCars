@@ -89,7 +89,7 @@ def board_id(board):
         return names[board.lower()]
     if board.upper() in names.values():
         return board.upper()
-    raise ValueError(f"{board}: not a rig CAN board — never flash or reset")
+    raise LockError(f"{board}: not a rig CAN board — never flash or reset")
 
 
 def precheck(selectors):
@@ -124,9 +124,12 @@ def validate(data):
         if not isinstance(entry, dict):
             raise ValueError("held entry is not an object")
         # Foreign entries are opaque secrets. The pinned valid example has a
-        # 17-character foreign token; generate 16 lower hex, accept nonempty strings.
-        for field in ("token", "owner", "purpose", "started_utc", "host"):
+        # 16-character foreign token; generate 16 lower hex, accept nonempty strings.
+        for field in ("token", "owner", "started_utc"):
             if not isinstance(entry.get(field), str) or not entry[field]:
+                raise ValueError(f"held entry missing/invalid {field}")
+        for field in ("purpose", "host"):
+            if not isinstance(entry.get(field), str):
                 raise ValueError(f"held entry missing/invalid {field}")
         started = datetime.fromisoformat(entry["started_utc"])
         if started.utcoffset() is None:
@@ -283,7 +286,6 @@ def release(token=None):
                 "left"
             ].get(mac, {})
             data["left"][mac] = {
-                **data["left"].get(mac, {}),
                 "owner": entry["owner"],
                 "released_utc": now(),
                 "image": record.get("image", "unknown"),
@@ -312,7 +314,6 @@ def break_board(board, reason):
             raise LockError(f"{mac}: no holder to break")
         for held_mac in entry["boards"]:
             data["left"][held_mac] = {
-                **data["left"].get(held_mac, {}),
                 "owner": entry["owner"],
                 "released_utc": now(),
                 "image": "unknown",
@@ -361,11 +362,14 @@ def run(boards, command, *, owner, purpose):
                 os.killpg(child.pid, signum)
 
     try:
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             previous[signum] = signal.signal(signum, forward)
         # Install handlers before acquisition: an interrupt after os.replace
         # must not strand an entry before take returns its token.
         token = take(boards, owner=owner, purpose=purpose)
+        if caught is not None:
+            # Interrupted during acquisition: never start CMD; finally releases.
+            return 130 if caught == signal.SIGINT else 128 + caught
         child = subprocess.Popen(
             command, env={**os.environ, TOKEN_ENV: token}, start_new_session=True
         )

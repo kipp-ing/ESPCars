@@ -90,7 +90,7 @@ def reset_all(names):
     for name, board in authorized:
         try:
             _pulse_en(board["port"], uses_usb=CHIPS[name] != "esp32")
-        except (OSError, serial.SerialException):
+        except (OSError, serial.SerialException, ValueError):
             failed.append(name)
     return failed
 
@@ -153,7 +153,11 @@ def capture(port, seconds, sink):
     the chip in the ROM download stub — a board that then looks dead on a bench
     that is in fact fine. Same guard as topology.py and verify.py.
     """
-    bench_lock.require_port(port)
+    try:
+        bench_lock.require_port(port)
+    except ValueError as e:  # renumbered away since main resolved it: a failed open
+        sink.append(f"!! could not open {port}: {e}")
+        return
     try:
         s = serial.Serial()
         s.port = port

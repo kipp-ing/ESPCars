@@ -71,7 +71,12 @@ def reader(
     open, which can park the chip in the ROM download stub — a board that then
     runs no firmware and reads on the bench as dead. Same pattern as verify.py.
     """
-    bench_lock.require_port(port)
+    try:
+        bench_lock.require_port(port)
+    except ValueError as exc:  # renumbered away since main resolved it: a failed open
+        with lock:
+            sink.append(("error", board, str(exc)))
+        return
     try:
         s = serial.Serial()
         s.port = port

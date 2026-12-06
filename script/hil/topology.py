@@ -78,7 +78,11 @@ def capture(port: str, seconds: float, out: dict, key: str) -> None:
     open, which can park the chip in the ROM download stub. Same pattern as
     verify.py — copy it into anything new that opens a bench port.
     """
-    bench_lock.require_port(port)
+    try:
+        bench_lock.require_port(port)
+    except ValueError as exc:  # renumbered away since main resolved it: a failed open
+        out[key] = f"__CAPTURE_ERROR__ {exc}"
+        return
     try:
         s = serial.Serial()
         s.port = port

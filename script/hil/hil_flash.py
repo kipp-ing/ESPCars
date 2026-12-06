@@ -61,6 +61,7 @@ def flash(board, yaml):
     # Probe can reset Purple too: invalidate the old proof before any mutation.
     bench_lock.record_flash(board)
     identity = mutation_board(board)
+    print(f"== Flashing {board} ({image}) on {identity['port']} ==", flush=True)
     started = time.time()
     result = subprocess.run(
         [str(ESPHOME), "run", "--no-logs", str(config), "--device", identity["port"]],

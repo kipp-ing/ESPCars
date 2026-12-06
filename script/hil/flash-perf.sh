@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Flash the token ring built at PERF (-O2) — the A/B twin of flash.sh.
+# Flash the token ring built at PERF (-O2) — the A/B twin of flash.sh; uploads via
+# hil_flash.py (lock check, identity, record).
 # Usage: script/hil/flash-perf.sh [cyan|yellow|purple ...]   (default: all three)
 #
 # Same identity resolution and same `run` (not `upload`) reasoning as flash.sh; the only

@@ -57,8 +57,10 @@ A multi-board command checks all targets before opening the first port.
 Use one outer session for reflash → selftest → ring flash → verify; scripts do
 not take or release for themselves. `run` takes only Cyan/Yellow/Purple (names
 or MACs), exports the token to its child, waits, then releases in `finally`.
-SIGINT/SIGTERM are forwarded to the child's process group; SIGINT returns 130.
-Nested sessions refuse. SIGKILL leaves the entry for a human to inspect.
+SIGINT/SIGTERM/SIGHUP/SIGQUIT are forwarded to the child's process group;
+SIGINT returns 130, the others 128+signal. A signal during acquisition never
+starts the command. Nested sessions refuse. SIGKILL leaves the entry for a
+human to inspect.
 
 ```bash
 .venv/bin/python script/hil/bench_lock.py status
@@ -80,11 +82,17 @@ Owners must start with `espcars/`. Status hides tokens and shows owner, purpose,
 start, boards/names, host, PID (liveness only on this host), and the `left` map.
 There is no TTL or automatic liveness break. Breaking removes the whole holding
 entry and records `unknown` plus the reason for every board in that entry.
+`pid_alive` is meaningful for `run`; a manual `take` records the exiting take
+process, so `false` is expected — judge by owner/purpose/started and ask before
+`break`.
 
 Every upload first invalidates its session record to `unknown`. A successful
 upload records the repo-relative YAML, `ESPCars@<commit>` (`+dirty` for tracked
 changes), factory-image SHA256 when exactly one fresh factory binary is known,
-and flash time in `x_espcars.flashed[MAC]`. Release writes each board's `left`
+and flash time in `x_espcars.flashed[MAC]`. `sha256: null` = no fresh build this
+upload (unchanged ESPHome build). Positional `ports.py` (e.g. `ports.py cyan`)
+marks the board `unknown`, because its printed port feeds a manual upload.
+Release writes each board's `left`
 record from that session evidence, otherwise carries forward the previous
 `left` image/hash/commit, otherwise uses `unknown`/null. Nobody restores images.
 `verify.py` refuses unless this session flashed all three matching `ring-*.yaml`
@@ -198,6 +206,8 @@ C2/C3, node2 C4/C5 is reserved, Purple node3 C6/C7. Beacons remain segment-local
 Yellow forwards only ring token/load IDs. Native ports include `topology_rx.yaml`
 and `topology_tx.yaml`; stock MCP uses `topology_mcp.yaml` with the same slots
 and `[topo]` format. Byte5 rolls so decode-on-change refreshes timestamps.
+
+Run inside one held session (`bench_lock.py run … --` or `take`):
 
 ```bash
 .venv/bin/python script/hil/topology.py \

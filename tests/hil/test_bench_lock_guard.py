@@ -315,7 +315,7 @@ def test_passive_ports_stays_lock_free(monkeypatch, flags):
     assert not lock.directory().exists()
 
 
-def test_flash_records_unknown_then_image(held, monkeypatch):
+def test_flash_records_unknown_then_image(held, monkeypatch, capsys):
     held("cyan")
     fake_inventory(monkeypatch)
     seen = []
@@ -339,6 +339,21 @@ def test_flash_records_unknown_then_image(held, monkeypatch):
     assert record["image"] == "tests/hil/selftest-master.yaml"
     assert record["sha256"] == "b" * 64 and record["commit"] == "ESPCars@12345678+dirty"
     assert record["flashed_utc"]
+    assert (
+        "== Flashing cyan (tests/hil/selftest-master.yaml) on fake-cyan =="
+        in capsys.readouterr().out
+    )
+
+
+def test_hil_flash_non_rig_board_exits_3(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["hil_flash.py", "white", "tests/hil/ring-cyan.yaml"]
+    )
+    spies = hardware_spies(monkeypatch)
+    assert hil_flash.main() == 3
+    assert "Traceback" not in capsys.readouterr().err
+    for spy in spies:
+        spy.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["exit", "interrupt", "exception", "probe"])
@@ -453,6 +468,12 @@ def test_flash_sh_refuses_without_token(script):
     text = (SCRIPTS / script).read_text(encoding="utf-8")
     assert "script/hil/hil_flash.py" in text
     assert ".venv/bin/esphome run" not in text
+    # The whole selection is checked before the first upload. The header comment
+    # names hil_flash.py too, so compare the commands only.
+    code = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert code.index("bench_lock.py check") < code.index("hil_flash.py")
 
 
 def ring_records(perf=False):
@@ -466,7 +487,7 @@ def ring_records(perf=False):
 
 
 @pytest.mark.parametrize("records", ["none", "old-session", "one", "unknown", "wrong"])
-def test_verify_requires_ring_images_this_session(held, monkeypatch, records):
+def test_verify_requires_ring_images_this_session(held, monkeypatch, capsys, records):
     if records == "old-session":
         held(*NAMES)
         ring_records()
@@ -488,6 +509,15 @@ def test_verify_requires_ring_images_this_session(held, monkeypatch, records):
     assert verify.main() == 3
     for spy in spies:
         spy.assert_not_called()
+    # A refusal shows which record is wrong.
+    output = capsys.readouterr().out
+    records = lock.require_held(*NAMES)
+    for name in NAMES:
+        record = records[lock.board_id(name)]
+        assert (
+            f"Image {name}: image={record.get('image')} "
+            f"commit={record.get('commit')} sha256={record.get('sha256')}"
+        ) in output
 
 
 def test_verify_refuses_mixed_perf(held, monkeypatch):
@@ -606,3 +636,135 @@ def test_worker_lock_refusal_reaches_cli_without_report(
         assert report.read_text(encoding="utf-8") == "previous evidence"
     for spy in spies:
         spy.assert_not_called()
+
+
+def test_positional_ports_invalidates_flash_record(held, monkeypatch, capsys):
+    held(*NAMES)
+    ring_records()
+    fake_inventory(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["ports.py", "cyan"])
+    assert ports.main() == 0
+    assert capsys.readouterr().out.strip() == "fake-cyan"
+    # A manual `esphome run ... --device fake-cyan` may follow: no ring proof survives.
+    record = lock.require_held("cyan")[lock.board_id("cyan")]
+    assert (
+        record["image"] == "unknown"
+        and record["sha256"] is None
+        and record["commit"] is None
+    )
+    monkeypatch.setattr(sys, "argv", ["verify.py"])
+    spies = hardware_spies(monkeypatch)
+    assert verify.main() == 3
+    for spy in spies:
+        spy.assert_not_called()
+
+
+def test_positional_ports_leaves_foreign_entry_untouched(monkeypatch, capsys):
+    token = "0123456789abcdef"
+    data = {
+        "schema": lock.SCHEMA,
+        "held": [
+            {
+                "token": token,
+                "owner": "esp_timing/x",
+                "purpose": "foreign session",
+                "started_utc": lock.now(),
+                "boards": [lock.board_id("cyan")],
+                "host": "fictional-host",
+                "pid": 4242,
+            }
+        ],
+        "left": {},
+    }
+    lock.directory().mkdir(parents=True, exist_ok=True)
+    (lock.directory() / "bench.lock").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv(lock.TOKEN_ENV, token)
+    fake_inventory(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["ports.py", "cyan"])
+    assert ports.main() == 0
+    assert capsys.readouterr().out.strip() == "fake-cyan"
+    assert lock.read() == data
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize(
+    "entry", ["verify.main", "topology.main", "selftest.main", "topo-watch.main"]
+)
+def test_worker_port_vanish_is_capture_failure(
+    entry, held, monkeypatch, tmp_path, capsys
+):
+    held(*NAMES)
+    ring_records()
+    fake_inventory(monkeypatch)
+    function = entry_call(entry, monkeypatch, tmp_path)
+    report = tmp_path / "report.md"
+    if entry == "selftest.main":
+        for name in NAMES:
+            lock.record_flash(
+                name, image="tests/hil/" + selftest.PROFILES[name]["config"]
+            )
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["selftest.py", "--no-flash", "--seconds", "0", "--report", str(report)],
+        )
+    elif entry == "verify.main":
+        # verify divides laps by --seconds; keep the capture short but nonzero.
+        monkeypatch.setattr(sys, "argv", ["verify.py", "--seconds", "0.01"])
+    elif entry == "topo-watch.main":
+        # --seconds 0 means "forever"; one polling round prints the sink.
+        monkeypatch.setattr(sys, "argv", ["topo-watch.py", "--seconds", "1"])
+
+    # Purple renumbers away between the main thread's resolution and the
+    # worker's own passive re-resolution in require_port.
+    resolve = ports.resolve_board
+
+    def vanishing(want, boards=None):
+        if want == "fake-purple":
+            raise ValueError(f"{want}: expected one identity, found 0")
+        return resolve(want, boards)
+
+    monkeypatch.setattr(ports, "resolve_board", vanishing)
+    opened = []
+
+    class QuietSerial:
+        def __init__(self, *_args, **_kwargs):
+            self.port = None
+
+        def open(self):
+            opened.append(self.port)
+
+        def read(self, _size=1):
+            time.sleep(0.01)
+            return b""
+
+        def readline(self):
+            return b""
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(verify.serial, "Serial", QuietSerial)
+    code = function()
+    output = capsys.readouterr()
+    assert "fake-purple" not in opened and "fake-cyan" in opened
+    if entry == "verify.main":
+        assert code == 1
+        assert "capture failed" in output.out
+    elif entry == "topology.main":
+        assert "WARNING purple" in output.err
+    elif entry == "selftest.main":
+        assert code == 1
+        assert report.exists()
+        monkeypatch.setattr(
+            ports.subprocess,
+            "run",
+            Mock(
+                return_value=SimpleNamespace(
+                    returncode=0, stdout=f"MAC: {ports.PURPLE_MAC}"
+                )
+            ),
+        )
+        assert selftest.reset_all(["purple"]) == ["purple"]
+    else:
+        assert f"{watch.RED}!{watch.RESET} purple:" in output.out
