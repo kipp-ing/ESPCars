@@ -1646,8 +1646,8 @@ def test_v26_max_chunks_accepts_the_string_form(set_core_config, value: str) -> 
 
     `max_chunks: ${chunk_index}` hands the validator the *string* `'256'`, never the
     int — substitution is textual and runs before validation. Every bench rig sizes
-    its collection block through substitutions (`retention_at` in
-    tests/hil/stress-orange-sdrotate.yaml), so this is the spelling that actually
+    its collection block through substitutions (`retention_at` in the retired
+    SD rotation rig, git history), so this is the spelling that actually
     reaches the schema on hardware, and V23 already had to learn it the hard way.
     """
     setup_c6(set_core_config)
@@ -1768,7 +1768,7 @@ def test_v26_no_collection_block_means_no_max_chunks(set_core_config) -> None:
 def test_v26_max_chunks_survives_the_serve_false_shape(set_core_config) -> None:
     """The bench shape, and the one that matters most for this key.
 
-    `serve: false` is how tests/hil/stress-orange-sdrotate.yaml soaks rotation and
+    `serve: false` is how the retired SD rotation rig soaked rotation and
     retention without WiFi (whose tasks sit above the LIN task's priority, design
     §9.1). That is also the run that found the index full at the first of 29
     rotations — so if `max_chunks` were only honoured in the serving shape, the one

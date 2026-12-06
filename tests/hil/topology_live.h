@@ -11,7 +11,7 @@
 // script/hil/ports.py uses over USB, so the bench names boards identically over
 // both transports.
 //
-// IDs follow HANDOVER §1.11: base 0x0C0 + node*2 + bus.
+// IDs follow tests/hil/HIL.md (Topology and beacons): base 0x0C0 + node*2 + bus.
 // Full MAC payloads are a separate wire format from topology_rx.yaml.
 // Do not mix the two beacon firmwares on a segment. Cyan and Purple both end
 // in C0, so deriving an ID from the last MAC byte would collide on rig v2.

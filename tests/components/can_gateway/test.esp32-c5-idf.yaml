@@ -1,4 +1,4 @@
-# Temporary bench-only HAL v2 compile fixture (HANDOVER C1/C2; removed by C3).
+# Temporary bench-only HAL v2 compile fixture (C1/C2; removed by C3, issue #70).
 # Never flash to a vehicle bus. No automatic sends; witness traffic drives RX.
 can_gateway:
   allow_unverified_hal: true

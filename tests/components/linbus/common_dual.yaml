@@ -1,6 +1,6 @@
 # Two LIN segments on one chip — the CAN_LIN_ESP32 ("Mr. Purple") layout.
 # LIN0 responder on UART1, LIN1 listener on UART2, no shared pin, no shared UART.
-# See docs/commissioning-mr-purple.md (W1, phase P3).
+# Pinout: tests/hil/HIL.md (Mr. Purple) and tests/hil/purple_common.yaml.
 #
 # This is also the shape of the P3 bring-up config: a responder that answers the C6
 # partner's poll on 0x20, and a listener sniffing the same wire.

@@ -1,5 +1,5 @@
 # Classic ESP32: CP2102/esptool, GPIO6-11 are flash pins. No LED hardware.
-# MCP2515 crystal 16MHz and SPI pins reused from mr-purple-mcp2515.yaml.
+# MCP2515: 16MHz crystal, SPI CLK18/MISO19/MOSI23, CS GPIO5 (tests/hil/HIL.md).
 esphome:
   name: mr-purple
 esp32:

@@ -3,7 +3,7 @@
 # Usage: script/hil/flash-perf.sh [cyan|yellow|purple ...]   (default: all three)
 #
 # Same identity resolution and same `run` (not `upload`) reasoning as flash.sh; the only
-# difference is the config set, tests/hil/ring-perf-*.yaml, which is mr-*.yaml plus
+# difference is the config set, tests/hil/ring-perf-*.yaml, which is ring-*.yaml plus
 # tests/hil/opt_perf.yaml.
 #
 # Flash ALL THREE before gating. A ring with one board at -O2 and two at -Os measures nothing,

@@ -7,7 +7,7 @@
 
 namespace hil {
 // Bench only, before stock SPI/MCP2515 setup. No partner or probe connection.
-// Bit-banged SPI mode 0, same wiring as mr-purple-mcp2515-probe.yaml.
+// Bit-banged SPI mode 0, same wiring as purple_common.yaml's stock MCP2515.
 inline uint8_t mcp_echo() {
   for (auto pin : {GPIO_NUM_5, GPIO_NUM_18, GPIO_NUM_23}) {
     gpio_set_level(pin, pin == GPIO_NUM_5 ? 1 : 0);

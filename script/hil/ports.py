@@ -30,7 +30,7 @@ import sys
 
 from serial.tools import list_ports
 
-# Binding cast: docs/HANDOVER.md §1.11. Descriptor reads never reset a board.
+# Binding cast: tests/hil/HIL.md. Descriptor reads never reset a board.
 KNOWN_MACS = {
     "A0:F2:62:45:E0:C0": "cyan",
     "14:C1:9F:8B:24:FC": "yellow",

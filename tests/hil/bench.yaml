@@ -1,4 +1,4 @@
-# Rig v2, binding cast/topology: docs/HANDOVER.md §1.11.
+# Rig v2, binding cast/topology: tests/hil/HIL.md.
 boards:
   - name: mr-cyan
     config: tests/hil/ring-cyan.yaml

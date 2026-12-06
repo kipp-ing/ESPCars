@@ -13,10 +13,11 @@
 # bench LED grammar — so a silenced board stays identifiable and visibly alive,
 # and the console prints a heartbeat line every 10 s.
 #
-#   .venv/bin/esphome -s node_name quiet-blue -s id_b "100%" run tests/hil/quiet-c6.yaml \
-#     --device "$(.venv/bin/python script/hil/ports.py blue)"
-#   .venv/bin/esphome -s node_name quiet-green -s id_g "100%" run tests/hil/quiet-c6.yaml \
-#     --device "$(.venv/bin/python script/hil/ports.py green)"
+#   .venv/bin/esphome -s node_name quiet-cyan -s id_g "100%" -s id_b "100%" \
+#     run tests/hil/quiet-c6.yaml --device "$(.venv/bin/python script/hil/ports.py cyan)"
+#
+# Cyan is the only C6 adapter on rig v2. Reflash its ring image and re-run
+# selftest before reading any CAN result afterwards.
 #
 # Distinct node_name per board on purpose: esphome keys the build dir by the
 # name, and a shared name uploads whatever the last compile left there.

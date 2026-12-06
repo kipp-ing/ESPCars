@@ -256,7 +256,7 @@ TEST(tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings) {
 }
 
 // ---------------------------------------------------------------------------
-// Consumer-stall tolerance — the arithmetic docs/HANDOVER-m6-headroom.md §11 measured
+// Consumer-stall tolerance — the arithmetic the M6 headroom bench run measured (git history)
 // ---------------------------------------------------------------------------
 //
 // §4.3 on the bench: two segments at 88.8 % of 500 kbit/s (~7000 f/s) against a

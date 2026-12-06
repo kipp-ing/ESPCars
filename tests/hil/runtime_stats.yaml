@@ -38,7 +38,7 @@
 # **This one perturbs what it measures — keep it out of baseline and gate runs.** It puts two
 # micros() reads around every component dispatch on every loop pass; at ~1000 loop passes/s and a
 # handful of components that is thousands of timer reads per second that the gate run does not
-# have. `verify.py`'s 19.4 laps/s baseline and the CPU figures in M2 stress run (2026-07-26, git history) were
+# have. `verify.py`'s rig-v2 baseline (8.3 laps/s) and every recorded CPU figure were
 # measured without it, and stay comparable only against configs that also omit it.
 #
 # 30 s rather than the component's 60 s default: a bench run is minutes, and the period block is

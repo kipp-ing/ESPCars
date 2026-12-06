@@ -17,13 +17,12 @@
 # so every probe should print this line before anything else is believed.
 #
 # CALIBRATION. This uses stock ESPHome's `adc` platform, which applies the
-# eFuse `adc_cali` curve. Do NOT reuse `sd_logger`'s `vcc_monitor` number for
-# this: its `monitor_loop_()` converts raw counts linearly with no calibration
-# and reads ~26 % low on the C6 (raw 1087 -> 8.94 V computed vs 12.07 V actual),
-# which is the open bug in docs/HANDOVER.md. That is also why `divider` here is
-# the PHYSICAL 10.8673 and not the per-chip 14.67 stopgap that
-# legacy SD configs carried — a calibrated read needs no fudge factor, and
-# the fudge factor does not port between chips anyway.
+# eFuse `adc_cali` curve. `sd_logger`'s `vcc_monitor` once converted raw counts
+# linearly and read ~26 % low on the C6 (raw 1087 -> 8.94 V vs 12.07 V actual);
+# it calibrates with `adc_cali` too now. That is why `divider` here is the
+# PHYSICAL 10.8673 and not the per-chip 14.67 stopgap legacy SD configs
+# carried — a calibrated read needs no fudge factor, and the fudge factor does
+# not port between chips anyway.
 substitutions:
   # 12 V sense divider on the C6 adapter: GPIO6, ratio 10.8673.
   rail_adc_pin: GPIO6

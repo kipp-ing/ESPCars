@@ -6,7 +6,7 @@ minimal valid base configs that individual tests copy and mutate.
 
 The target here is the **classic ESP32** rather than the C6, because that is the
 chip with three UARTs and therefore the one that can actually host two LIN
-segments — see ``docs/commissioning-mr-purple.md``.
+segments — see Mr. Purple in ``tests/hil/HIL.md``.
 """
 
 from __future__ import annotations

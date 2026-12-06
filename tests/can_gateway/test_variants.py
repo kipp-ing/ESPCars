@@ -205,11 +205,13 @@ def test_v27_c5_rejected_for_unverified_hal(set_core_config) -> None:
         validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
 
 
-def test_v27_rejection_names_the_reason_and_the_handover(set_core_config) -> None:
+def test_v27_rejection_names_the_reason_and_the_pointer(set_core_config) -> None:
     """A bare "not supported" would read as an oversight rather than a hazard."""
     setup_variant(set_core_config, VARIANT_ESP32C5)
 
-    with pytest.raises(cv.Invalid, match=r"TWAI-FD HAL.*HANDOVER\.md Todo 4"):
+    with pytest.raises(
+        cv.Invalid, match=r"TWAI-FD HAL.*CONVENTIONS\.md, Known sharp edges"
+    ):
         validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
 
 

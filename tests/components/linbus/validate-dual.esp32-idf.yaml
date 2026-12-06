@@ -1,5 +1,5 @@
 substitutions:
-  # CAN_LIN_ESP32 ("Mr. Purple") pinout — docs/commissioning-mr-purple.md §1.
+  # CAN_LIN_ESP32 ("Mr. Purple") pinout — tests/hil/HIL.md.
   # GPIO12 is the MTDI strapping pin on this board; that is finding H1, a
   # hardware hazard, not a config error, so it is exercised here on purpose.
   lin0_tx_pin: GPIO12
