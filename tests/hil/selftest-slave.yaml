@@ -1,3 +1,0 @@
-# Purple slave selftest compatibility entry point.
-packages:
-  selftest: !include 'selftest-purple.yaml'
