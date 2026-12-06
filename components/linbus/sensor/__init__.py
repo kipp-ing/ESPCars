@@ -24,6 +24,7 @@ CONF_CHECKSUM_FALLBACK = "checksum_fallback"
 CONF_PID_ERRORS = "pid_errors"
 CONF_FRAMING_ERRORS = "framing_errors"
 CONF_COLLISIONS = "collisions"
+CONF_NO_RESPONSES = "no_responses"
 CONF_FRAMES_COALESCED = "frames_coalesced"
 CONF_SEND_FAILURES = "send_failures"
 CONF_BUS_LOAD = "bus_load"
@@ -60,6 +61,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_PID_ERRORS): _count_sensor("errors"),
             cv.Optional(CONF_FRAMING_ERRORS): _count_sensor("errors"),
             cv.Optional(CONF_COLLISIONS): _count_sensor("collisions"),
+            cv.Optional(CONF_NO_RESPONSES): _count_sensor("frames"),
             cv.Optional(CONF_FRAMES_COALESCED): _count_sensor("frames"),
             cv.Optional(CONF_SEND_FAILURES): _count_sensor("failures"),
             cv.Optional(CONF_BUS_LOAD): sensor.sensor_schema(
@@ -120,6 +122,10 @@ async def to_code(config):
     if conf := config.get(CONF_COLLISIONS):
         sens = await sensor.new_sensor(conf)
         cg.add(parent.set_collisions_sensor(sens))
+
+    if conf := config.get(CONF_NO_RESPONSES):
+        sens = await sensor.new_sensor(conf)
+        cg.add(parent.set_no_responses_sensor(sens))
 
     if conf := config.get(CONF_FRAMES_COALESCED):
         sens = await sensor.new_sensor(conf)

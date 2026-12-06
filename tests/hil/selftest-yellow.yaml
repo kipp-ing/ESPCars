@@ -1,0 +1,68 @@
+# Requires C1 allow_unverified_hal; bench only. No LIN and no 12V rail connection.
+# GPIO9 is asserted and settled by yellow_common before CAN/LED setup.
+substitutions:
+  node_name: mr-yellow
+  port_a_id: can1
+  port_b_id: can2
+  echo_settle_us: '10000'
+  echo_channels: '{GPIO_NUM_8, GPIO_NUM_0, &id(g_xcvr_a)}, {GPIO_NUM_11, GPIO_NUM_12, &id(g_xcvr_b)}'
+  rail_gate: '0'
+  rail_detail: USB_only_KL30_unconnected_AWAKE_high
+  rail_arg: ''
+  bus_measure: |-
+    static bool have_prev = false;
+    static uint32_t prev_a = 0, prev_b = 0;
+    const uint32_t a = id(${port_a_id})->counters().bus_err.load() + id(${port_a_id})->counters().tx_fail.load();
+    const uint32_t b = id(${port_b_id})->counters().bus_err.load() + id(${port_b_id})->counters().tx_fail.load();
+    uint16_t ta=0, ra=0, tb=0, rb=0;
+    bool measured = id(${port_a_id})->read_error_counters(ta, ra) && id(${port_b_id})->read_error_counters(tb, rb);
+    int bus = (xa != 1 || xb != 1 || !have_prev || !measured) ? 3 :
+              ((a > prev_a || b > prev_b || ta || ra || tb || rb) ? 2 : 1);
+    prev_a=a; prev_b=b; have_prev=true;
+  lin_expected: 'false'
+  lin_selftest: 'false'
+  sd_expected: 'false'
+  sd_reason: no_card_required_by_R1
+  echo_b_detail: physical_echo
+  health_action: id(healthy) = worst == 1; if (id(healthy)) id(led_health).execute(); else id(led_fault).execute();
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include 'yellow_common.yaml'
+  echo: !include 'selftest_echo.yaml'
+  report: !include 'selftest_report.yaml'
+  topo_rx_can1: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C2'
+  topo_tx_can1: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C2'
+  topo_rx_can2: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C3'
+  topo_tx_can2: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C3'
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  statistics:
+    log_interval: 10s
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+    - id: can2
+      tx_pin: GPIO11
+      rx_pin: GPIO12
+      bit_rate: 125kbps

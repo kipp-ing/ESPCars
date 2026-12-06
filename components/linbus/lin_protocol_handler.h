@@ -69,6 +69,7 @@ struct LinStatistics {
   uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode (see UPGRADES.md C2)
   uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors", UPGRADES.md C3)
   uint32_t collisions;         // TX readback mismatch — competing publisher on a shared ID (N5)
+  uint32_t no_responses;       // commander header whose slot closed with nothing decodable (0-1 bytes)
   uint32_t frames_coalesced;   // on_frame drops when frames arrive faster than the loop drains (H3)
   uint32_t uart_breaks;        // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
 
@@ -82,6 +83,7 @@ struct LinStatistics {
   uint32_t pid_errors_total;
   uint32_t frame_errors_total;
   uint32_t collisions_total;
+  uint32_t no_responses_total;
   uint32_t checksum_fallback_total;
   uint32_t frames_coalesced_total;
   uint32_t uart_breaks_total;
@@ -216,6 +218,13 @@ class LinProtocolHandler {
   uint8_t echo_count_ = 0;
 
   void echo_count_collision_();  // retained atomic delta; merged by statistics readers
+
+  // A header slot closed with fewer than two bytes (nothing a checksum can judge). Only the
+  // commander counts it: it sent the header, so a response was owed. Listener and responder
+  // cannot tell a silent responder from a legitimately unanswered sporadic frame. A response this
+  // node failed to write is already a send failure — one cause, one counter (N6).
+  void note_empty_slot_();
+  bool response_send_failed_ = false;  // event task only; set by on_id(), cleared per header
   void echo_clear_() {
     echo_head_ = 0;
     echo_count_ = 0;
@@ -239,6 +248,7 @@ class LinProtocolHandler {
   // under that mutex. Fault paths allocate nothing and never wait for the
   // table mutex; ESP-IDF supplies atomic helpers on targets without HW atomics.
   mutable std::atomic<uint32_t> pending_collisions_{0};
+  mutable std::atomic<uint32_t> pending_no_responses_{0};
   mutable std::atomic<uint32_t> pending_pid_errors_{0};
   mutable std::atomic<uint32_t> pending_frame_errors_{0};
   mutable std::atomic<uint32_t> pending_uart_breaks_{0};

@@ -3,15 +3,14 @@
 
 Usage: .venv/bin/python script/hil/verify.py [--seconds 30] [--min-laps 50] [--outdir DIR]
 
-The ring (see tests/hil/HIL.md): Green owns lap N on LIN, Blue relays it to
-CAN, Orange gateways it between the CAN segments, Green closes the lap and
-advances — under high-priority cyclic load on both CAN segments.
+Rig v2: Cyan bus0 -> Yellow gateway -> Purple TWAI -> MCP2515 -> Cyan bus1.
+Cyan closes each lap only after both CAN return and Purple's LIN lap echo.
+Every segment carries cyclic background load. See tests/hil/HIL.md.
 
-Green criteria per board over the capture window:
-  mr-green   "RING lap N closed" progressing by >= --min-laps; no "TOKEN LOST"
-  mr-blue    "RING relay" and "RING ack" present; no "BLUE degraded"
-  mr-orange  "RING gw" and "LIN sniff 48" present; no "ORANGE degraded"
-  all        no "bus-off" anywhere
+LIN on this bench is lossy hardware (scope, 2026-12-06: Purple's U6 drops
+dominant bits, Purple misses ~2 % of headers). The gate therefore demands
+that the receiver *detects* every loss and that losses stay within a budget,
+not that the wire is clean. See "LIN fault budget" in tests/hil/HIL.md.
 
 Exit 0 iff every criterion on every board passes.
 """
@@ -34,16 +33,122 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ports import enumerate_boards  # noqa: E402  — sibling script, not a package
 
 CRITERIA = {
-    "mr-green": {"need": ["RING lap"], "forbid": ["TOKEN LOST", "bus-off"]},
-    "mr-blue": {
-        "need": ["RING relay", "RING ack"],
-        "forbid": ["BLUE degraded", "bus-off"],
+    "mr-cyan": {
+        "need": ["RING lap", "RING LIN echo"],
+        "forbid": ["TOKEN LOST", "degraded", "bus-off"],
     },
-    "mr-orange": {
-        "need": ["RING gw", "LIN sniff 48"],
-        "forbid": ["ORANGE degraded", "bus-off"],
+    "mr-yellow": {
+        "need": ["RING gw"],
+        "forbid": ["TOKEN LOST", "degraded", "bus-off", "LIN error:"],
+    },
+    "mr-purple": {
+        "need": ["RING relay"],
+        "forbid": ["TOKEN LOST", "degraded", "bus-off"],
     },
 }
+
+# Failed LIN transactions allowed, as a fraction of the window's requests
+# (Cyan) or answers (Purple). Measured 2-5 %; a dead slave or a wrong baud
+# rate is ~100 %.
+LIN_FAULT_BUDGET = 0.10
+# Snapshot skew: a statistics block may land between a header and its
+# response, so up to one transaction per window end is still in flight.
+LIN_IN_FLIGHT = 2
+LIN_STAT_RE = re.compile(
+    r"\]: (Commander Requests|ID Answers|Frames RX|Checksum Errors|No Responses"
+    r"|Framing Errors|PID Errors): \d+ \| (\d+)"
+)
+
+
+def lin_window(text):
+    """Lifetime LIN counters, last statistics block minus the first one.
+
+    None when the capture holds fewer than two complete blocks. One linbus
+    instance per board is assumed — the ring images run exactly one.
+    """
+    blocks, current = [], None
+    for line in text.splitlines():
+        if "LIN Bus Statistics" in line:
+            current = {}
+            blocks.append(current)
+        elif current is not None and (match := LIN_STAT_RE.search(line)):
+            current[match[1]] = int(match[2])
+    blocks = [b for b in blocks if "Frames RX" in b]
+    if len(blocks) < 2:
+        return None
+    first, last = blocks[0], blocks[-1]
+    return {k: last[k] - first[k] for k in last if k in first}
+
+
+def lin_gate(name, text):
+    """(ok, note) for one board's LIN evidence; boards without LIN pass."""
+    if name == "mr-yellow":
+        return True, ""
+    d = lin_window(text)
+    if d is None:
+        return False, "LIN: fewer than two statistics blocks"
+    detected_keys = ("Checksum Errors", "Framing Errors", "PID Errors")
+    if name == "mr-cyan":
+        if "No Responses" not in d:
+            return False, "LIN: no 'No Responses' line - firmware predates it, reflash"
+        requests = d.get("Commander Requests", 0)
+        if requests <= 0:
+            return False, "LIN: commander sent no requests"
+        lost = requests - d.get("Frames RX", 0)
+        detected = d["No Responses"] + sum(d.get(k, 0) for k in detected_keys)
+        unaccounted = lost - detected
+        ok = lost <= LIN_FAULT_BUDGET * requests and unaccounted <= LIN_IN_FLIGHT
+        return ok, (
+            f"LIN: {lost}/{requests} lost ({100 * lost / requests:.1f} %, budget "
+            f"{100 * LIN_FAULT_BUDGET:.0f} %), {detected} detected, {unaccounted} unaccounted"
+        )
+    answers = d.get("ID Answers", 0)
+    if answers <= 0:
+        return False, "LIN: slave answered nothing"
+    faults = sum(d.get(k, 0) for k in detected_keys)
+    ok = faults <= LIN_FAULT_BUDGET * answers
+    return ok, (
+        f"LIN: {faults} faults on {answers} answers ({100 * faults / answers:.1f} %, "
+        f"budget {100 * LIN_FAULT_BUDGET:.0f} %)"
+    )
+
+
+def assess(name, text, min_laps):
+    """Judge captured evidence without hardware; missing/reset evidence fails."""
+    criteria = CRITERIA[name]
+    need_hits = {p: p in text for p in criteria["need"]}
+    forbid_hits = {p: p.lower() in text.lower() for p in criteria["forbid"]}
+    # TEC/REC are gauges. bus_err/tx_fail are lifetime counters: compare
+    # windows per port, so a sequential-flash transient cannot poison the rig.
+    gauges = [int(value) for value in re.findall(r"\b(?:TEC|REC)[ =](\d+)", text)]
+    previous, moved = {}, False
+    port = "unknown"
+    for line in text.splitlines():
+        if match := re.search(r"Port (\d+) stats:", line):
+            port = match[1]
+        for counter, value in re.findall(r"\b(bus_err|tx_fail)[ =](\d+)", line):
+            key = (port, counter)
+            count = int(value)
+            moved |= key in previous and count > previous[key]
+            previous[key] = count
+    progress = 0
+    laps = [int(value) for value in re.findall(r"RING lap (\d+) closed", text)]
+    monotonic = len(laps) >= 2 and all(
+        b > a for a, b in zip(laps, laps[1:], strict=False)
+    )
+    if monotonic:
+        progress = laps[-1] - laps[0]
+    ok = (
+        all(need_hits.values())
+        and not any(forbid_hits.values())
+        and not text.startswith("__CAPTURE_ERROR__")
+        and not any(gauges)
+        and not moved
+    )
+    if name == "mr-cyan":
+        ok &= monotonic and progress >= min_laps
+    ok &= lin_gate(name, text)[0]
+    return ok, need_hits, forbid_hits, progress
 
 
 def capture(port: str, seconds: float, out: dict, key: str) -> None:
@@ -122,21 +227,13 @@ def main() -> int:
     all_ok = True
     for b in bench:
         name, text = b["name"], logs[b["name"]]
-        crit = CRITERIA[name]
         err = text.startswith("__CAPTURE_ERROR__")
-
-        need_hits = {p: (p in text) for p in crit["need"]}
-        forbid_hits = {p: (p in text) for p in crit["forbid"]}
-        ok = all(need_hits.values()) and not any(forbid_hits.values()) and not err
-
+        ok, need_hits, forbid_hits, progress = assess(name, text, args.min_laps)
         lap_note = ""
-        if name == "mr-green" and not err:
-            laps = [int(m) for m in re.findall(r"RING lap (\d+) closed", text)]
-            progress = (max(laps) - min(laps)) if len(laps) >= 2 else 0
+        if name == "mr-cyan":
             rate = progress / args.seconds
-            lap_note = f"  laps: progress={progress} (~{rate:.1f}/s, logged every 25th)"
+            lap_note = f"  laps: progress={progress} (~{rate:.1f}/s; new baseline TBD on first green run)"
             if progress < args.min_laps:
-                ok = False
                 lap_note += f"  << below --min-laps {args.min_laps}"
 
         all_ok &= ok
@@ -151,6 +248,9 @@ def main() -> int:
                 print(f"  HIT  forbidden {p!r}")
         if lap_note:
             print(lap_note)
+        lin_ok, lin_note = lin_gate(name, text)
+        if lin_note:
+            print(f"  {'ok  ' if lin_ok else 'FAIL'} {lin_note}")
         if not ok:
             tail = "\n    ".join(text.splitlines()[-12:])
             print(f"  log tail:\n    {tail}")

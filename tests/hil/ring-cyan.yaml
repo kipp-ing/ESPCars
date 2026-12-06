@@ -1,0 +1,148 @@
+# Rig v2 owner. Token retransmits every 50ms on segA, returns on segC.
+# Purple stages the same lap on LIN0; CAN AND LIN are required to close each lap.
+# GPIO0/21/22 are used only by cyan_power; SD never probes them.
+substitutions:
+  node_name: mr-cyan
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+  sd_expected: 'false'
+packages:
+  base: !include 'hil_common.yaml'
+  power: !include 'cyan_power.yaml'
+  rail: !include 'rail_check.yaml'
+  topo_rx_can1: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C0'
+  topo_tx_can1: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C0'
+  topo_rx_can2: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C1'
+  topo_tx_can2: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C1'
+globals:
+  - id: lap_n
+    type: uint16_t
+    initial_value: '1'
+  - id: can_return
+    type: uint16_t
+    initial_value: '0'
+  - id: lin_return
+    type: uint16_t
+    initial_value: '0'
+  - id: last_lap_ms
+    type: uint32_t
+    initial_value: '0'
+can_gateway:
+  id: gw
+  ports:
+    - id: can1
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("ring", "CAN bus-off");
+    - id: can2
+      tx_pin: GPIO10
+      rx_pin: GPIO11
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("ring", "CAN bus-off");
+  cyclic_sends:
+    - id: load_fast
+      port: can1
+      can_id: 336
+      interval: 4ms
+      data:
+        - 222
+        - 173
+        - 190
+        - 239
+        - 1
+        - 2
+        - 3
+        - 4
+    - id: load_slow
+      port: can1
+      can_id: 352
+      interval: 10ms
+      data:
+        - 202
+        - 254
+        - 186
+        - 190
+        - 5
+        - 6
+        - 7
+        - 8
+  statistics:
+    log_interval: 10s
+linbus:
+  id: lin
+  tx_pin: GPIO19
+  rx_pin: GPIO18
+  cs_pin: GPIO7
+  baud_rate: 19200
+  uart_port: UART_NUM_1
+  mode: master
+  schedule:
+    - lin_id: 48
+      interval: 50ms
+      length: 4
+  on_frame:
+    - lin_id: 48
+      length: 4
+      checksum: enhanced
+      then:
+        - lambda: 'id(lin_return) = ((uint16_t)data[0] << 8) | data[1];
+
+            if (id(lin_return) % 25 == 0) ESP_LOGI("ring", "RING LIN echo %u", id(lin_return));'
+  on_error:
+    - lambda: 'ESP_LOGE("ring", "LIN error: %s", x.c_str());'
+sensor:
+  - platform: can_gateway
+    port_id: can2
+    can_id: 944
+    offset: 0
+    length: 2
+    byte_order: big
+    id: token_return
+    internal: true
+    on_value:
+      - lambda: id(can_return) = (uint16_t)x;
+interval:
+  - interval: 50ms
+    then:
+      - if:
+          condition:
+            lambda: return id(rail_ok);
+          then:
+            - can_gateway.send:
+                port: can1
+                can_id: 944
+                data: !lambda |-
+                  return {(uint8_t)(id(lap_n) >> 8), (uint8_t)id(lap_n)};
+  - interval: 10ms
+    then:
+      - lambda: "// Both CAN and LIN must return THIS lap before advancing. Stale echoes cannot close it.\nif (id(rail_ok)\
+          \ && id(can_return) == id(lap_n) && id(lin_return) == id(lap_n)) {\n  id(last_lap_ms) = millis();\n  if\
+          \ (id(lap_n) % 25 == 0) ESP_LOGI(\"ring\", \"RING lap %u closed\", id(lap_n));\n  id(lap_n)++;\n  if (id(lap_n)\
+          \ == 0) id(lap_n) = 1;\n  id(led_token).execute();\n}"
+  - interval: 1s
+    then:
+      - lambda: "const bool ok = id(rail_ok) && id(last_lap_ms) && millis() - id(last_lap_ms) < 3000;\nif (ok) id(led_health).execute();\n\
+          else {\n  id(led_fault).execute();\n  if (millis() > 15000) ESP_LOGE(\"ring\", \"TOKEN LOST at lap %u\"\
+          , id(lap_n));\n}"

@@ -1,0 +1,93 @@
+# Purple: no LED; rail GPIO36 x11, native TWAI GPIO26/25, stock MCP2515 SPI.
+# MCP echo deliberately transmits on isolated segC for <=300ms, then ABAT/reset.
+# TXREQ sampled before abort distinguishes ACK from cancellation; TEC=128 must plateau.
+substitutions:
+  node_name: mr-purple
+  port_a_id: can0
+  port_b_id: mcp2515
+  echo_settle_us: '10000'
+  echo_channels: '{GPIO_NUM_26, GPIO_NUM_25, &id(g_xcvr_a)}'
+  rail_gate: 'id(rail_ok) ? 1 : 2'
+  rail_detail: '%.2fV'
+  rail_arg: ', id(rail_v)'
+  lin_expected: 'true'
+  lin_selftest: 'false'
+  sd_expected: 'false'
+  sd_reason: no_SD_in_R1
+  echo_b_detail: bounded_fault_confinement
+  health_action: // No LED on Purple.
+  bus_measure: |-
+    static bool have_prev = false;
+    static uint32_t prev = 0;
+    const auto &c = id(can0)->counters();
+    const uint32_t errs = c.bus_err.load() + c.tx_fail.load();
+    uint16_t tec=0, rec=0;
+    bool measured = id(can0)->read_error_counters(tec, rec);
+    const auto mcp_status = id(mcp).get_status();
+    int bus = (xa != 1 || xb != 1 || !have_prev || !measured || id(mcp).is_failed()) ? 3 :
+              ((errs > prev || tec || rec || mcp_status.bus_off || mcp_status.tx_error_counter || mcp_status.rx_error_counter) ? 2 : 1);
+    prev=errs; have_prev=true;
+packages:
+  base: !include 'purple_common.yaml'
+  echo: !include 'selftest_echo.yaml'
+  report: !include 'selftest_report.yaml'
+  mcp_topo: !include 'topology_mcp.yaml'
+  topo_rx_can0: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can0
+      beacon_id: '0x0C6'
+  topo_tx_can0: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can0
+      beacon_id: '0x0C6'
+esphome:
+  includes:
+    - mcp_echo.h
+    - hil_gate_logic.h
+  on_boot:
+    - priority: 1100
+      then:
+        - lambda: id(g_xcvr_b) = hil::mcp_echo();
+can_gateway:
+  id: gw
+  statistics:
+    log_interval: 10s
+  ports:
+    - id: can0
+      tx_pin: GPIO26
+      rx_pin: GPIO25
+      bit_rate: 125kbps
+linbus:
+  id: lin
+  tx_pin: GPIO12
+  rx_pin: GPIO13
+  cs_pin: GPIO27
+  baud_rate: 19200
+  uart_port: UART_NUM_1
+  mode: slave
+  responses:
+    - lin_id: 48
+      data:
+        - 83
+        - 84
+        - 0
+        - 0
+      checksum: enhanced
+sensor:
+  - platform: linbus
+    linbus_id: lin
+    frames_received:
+      id: lin_rx
+      internal: true
+      on_value:
+        - lambda: id(lin_frames) = (uint32_t)x;
+    checksum_errors:
+      id: lin_err
+      internal: true
+      on_value:
+        - lambda: id(lin_errors) = (uint32_t)x;
+esp32:
+  framework:
+    log_level: INFO

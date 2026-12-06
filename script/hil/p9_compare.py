@@ -20,9 +20,9 @@ def verdict(metric: str, ref: float | None, now: float | None) -> tuple[str, str
         return "REVIEW", "missing/non-finite evidence"
     if metric == "ring.laps_per_s":
         return (
-            ("PASS", ">= reference and >= 19.4/s")
-            if now >= ref and now >= 19.4
-            else ("FAIL", "requires >= reference and >= 19.4/s")
+            ("PASS", ">= positive rig-v2 reference")
+            if now >= ref > 0
+            else ("FAIL", "requires >= positive rig-v2 reference")
         )
     if metric == "ring.laps":
         return ("PASS", ">= 75 laps") if now >= 75 else ("FAIL", "requires >= 75 laps")
@@ -91,7 +91,7 @@ def compare(ref: dict, now: dict, *, scope_ref=None, scope_now=None) -> tuple[st
                         None,
                         None,
                         status,
-                        "verify.py criteria, including 75-lap progress on green",
+                        "verify.py criteria, including 75-lap progress on cyan",
                     )
                 )
         metrics = (
@@ -100,7 +100,7 @@ def compare(ref: dict, now: dict, *, scope_ref=None, scope_now=None) -> tuple[st
             | left.get("missing", {}).keys()
             | right.get("missing", {}).keys()
         )
-        if role == "ring-green":
+        if role == "ring-cyan":
             metrics |= {"ring.laps_per_s", "ring.laps"}
         metrics |= {"errors.events"}
         for metric in sorted(metrics):

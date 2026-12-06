@@ -389,3 +389,83 @@ TEST(linbus_self_test_preserves_initial_classic_rx_preference) {
   h.on_data(response.id, response.responseData, response.dataLength);
   CHECK_EQ(h.get_statistics().checksum_fallback_total, 1);
 }
+
+// A commander's header that closes with nothing decodable behind it (0 or 1 byte) is a
+// missed response. Until 2026-12-06 it vanished: requests != frames + faults, on_error stayed
+// silent and the error rate read 0.51 % on a bench whose scope showed ~3 % silent slaves.
+TEST(linbus_commander_counts_every_unanswered_header_once) {
+  reset();
+  LINCommunication comm(UART_NUM_1, 4, 5);
+  CHECK_EQ(comm.init(LIN_MODE_COMMANDER, 19200), ESP_OK);
+  auto &h = *comm.lin_protocol_handler_;
+  header(h, 0x12);
+  h.on_inter_byte_timeout();  // silent slave
+  header(h, 0x12);
+  h.receive_decode(0x07, 0);
+  h.on_inter_byte_timeout();  // a lone byte is not a response either
+  header(h, 0x12);
+  h.on_uart_break();          // the next break closes an empty slot too
+  h.on_inter_byte_timeout();  // ...and the idle gap after it must not count it again
+  frame(h, 0x12, {1, 2});     // answered
+  h.on_inter_byte_timeout();  // idle bus, no header in flight
+  const auto &s = h.get_statistics();
+  CHECK_EQ(s.no_responses_total, 3);
+  CHECK_EQ(s.frames_received_total, 1);
+  linbus_test::now_us += 10'000'000;
+  h.update_statistics();
+  CHECK_EQ(h.get_statistics().error_rate_percent, 75.0f);
+  CHECK_EQ(h.get_statistics().no_responses, 0);  // windowed counter reset with the window
+  CHECK_EQ(h.get_statistics().no_responses_total, 3);
+}
+
+// Only the commander knows a response was owed. A listener or responder sees headers for
+// IDs another node may legitimately leave unanswered (sporadic / event-triggered frames).
+TEST(linbus_listener_and_responder_never_count_no_response) {
+  reset();
+  for (auto mode : {LIN_MODE_LISTENER, LIN_MODE_RESPONDER}) {
+    LINCommunication comm(UART_NUM_1, 4, 5);
+    CHECK_EQ(comm.init(mode, 19200), ESP_OK);
+    auto &h = *comm.lin_protocol_handler_;
+    header(h, 0x12);
+    h.on_inter_byte_timeout();
+    CHECK_EQ(h.get_statistics().no_responses_total, 0);
+  }
+}
+
+TEST(linbus_no_response_fires_on_error_once_per_new_count) {
+  reset();
+  Bus bus;
+  bus.setup();
+  LinErrorTrigger trigger;
+  std::vector<std::string> kinds;
+  trigger.callback = [&](std::string kind) { kinds.push_back(kind); };
+  bus.register_error_trigger(&trigger);
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  bus.loop();
+  CHECK_EQ(kinds.size(), 0u);
+  header(h, 0x12);
+  h.on_inter_byte_timeout();
+  bus.loop();
+  CHECK_EQ(kinds.size(), 1u);
+  CHECK(kinds[0] == "no_response");
+  bus.loop();
+  CHECK_EQ(kinds.size(), 1u);
+}
+
+// N6: a response this commander failed to write is one send failure, not also a no-response.
+TEST(linbus_own_failed_response_is_not_also_a_no_response) {
+  reset();
+  Bus bus;
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  linbus_test::fail_write = true;
+  header(h, 0x12);
+  h.on_inter_byte_timeout();
+  linbus_test::fail_write = false;
+  CHECK_EQ(h.get_statistics().commander_send_failures_total, 1);
+  CHECK_EQ(h.get_statistics().no_responses_total, 0);
+  header(h, 0x34);  // the next empty slot counts again: the flag is per header
+  h.on_inter_byte_timeout();
+  CHECK_EQ(h.get_statistics().no_responses_total, 1);
+}

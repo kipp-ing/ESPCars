@@ -1,0 +1,546 @@
+"""Rig v2 host guards and evidence gates; no board, socket or reset required."""
+
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "script/hil"
+sys.path.insert(0, str(SCRIPTS))
+ports = __import__("ports")
+selftest = __import__("selftest")
+topology = __import__("topology")
+verify = __import__("verify")
+
+
+def board(name, mac="", port=None, location="2-1.4.4.3.2"):
+    return {
+        "name": name,
+        "mac": mac,
+        "port": port or f"fictional-{name}",
+        "location": location,
+        "vid_pid": "0x10c4:0xea60" if name == "purple" else "0x303a:0x1001",
+        "usb_serial": "0001" if name == "purple" else mac,
+    }
+
+
+def test_descriptor_cast_and_foreign_boards_are_passive(monkeypatch):
+    devices = [
+        SimpleNamespace(
+            device=f"fictional-{i}",
+            vid=0x303A,
+            pid=0x1001,
+            serial_number=mac.lower(),
+            location="rear",
+            product="test",
+        )
+        for i, mac in enumerate(ports.KNOWN_MACS | ports.FOREIGN_MACS)
+    ]
+    monkeypatch.setattr(ports.list_ports, "comports", lambda: devices)
+    reset = Mock(side_effect=AssertionError("enumeration must never reset"))
+    monkeypatch.setattr(ports.subprocess, "run", reset)
+    found = ports.enumerate_boards()
+    assert {b["name"] for b in found} == {
+        "cyan",
+        "yellow",
+        "purple",
+        "white",
+        "timing-c5",
+        "timing-c6",
+        "foreign-green",
+        "foreign-orange",
+    }
+    assert sum(b["foreign"] for b in found) == 2
+    reset.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mac,name",
+    list(ports.FOREIGN_MACS.items())
+    + [
+        ("DC:54:75:E1:B2:8C", "white"),
+        ("14:C1:9F:8B:24:DC", "timing-c5"),
+        ("AC:EB:E6:D4:00:CC", "timing-c6"),
+    ],
+)
+@pytest.mark.parametrize("selector", ["name", "mac", "port"])
+def test_forbidden_identity_never_reaches_probe(monkeypatch, mac, name, selector):
+    item = board(name, mac)
+    reset = Mock()
+    monkeypatch.setattr(ports.subprocess, "run", reset)
+    with pytest.raises(ValueError, match="never flash or reset"):
+        ports.mutation_board(item[selector], [item])
+    reset.assert_not_called()
+
+
+def test_unknown_or_ambiguous_names_do_not_select_an_arbitrary_port():
+    cyan = board("cyan", "A0:F2:62:45:E0:C0")
+    for targets in ([], [cyan, cyan], [board(None)]):
+        with pytest.raises(ValueError):
+            ports.resolve_board("cyan", targets)
+
+
+@pytest.mark.parametrize("location", ["", "2-1.4.4.2.1"])
+def test_purple_wrong_hub_never_resets(monkeypatch, location):
+    probe = Mock()
+    monkeypatch.setattr(ports.subprocess, "run", probe)
+    with pytest.raises(ValueError, match="rear rig hub"):
+        ports.mutation_board("purple", [board("purple", location=location)])
+    probe.assert_not_called()
+
+
+def test_duplicate_factory_serial_never_resets(monkeypatch):
+    probe = Mock()
+    monkeypatch.setattr(ports.subprocess, "run", probe)
+    with pytest.raises(ValueError):
+        ports.mutation_board("purple", [board("purple"), board("purple", port="other")])
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "output,code,passes",
+    [
+        ("MAC: 94:b9:7e:e4:80:c0", 0, True),
+        ("MAC: 02:00:00:00:00:01", 0, False),
+        ("MAC: 94:b9:7e:e4:80:c0", 1, False),
+        ("no MAC", 0, False),
+    ],
+)
+def test_purple_targeted_chip_confirmation(monkeypatch, output, code, passes):
+    probe = Mock(return_value=SimpleNamespace(stdout=output, returncode=code))
+    monkeypatch.setattr(ports.subprocess, "run", probe)
+    purple = board("purple")
+    attached = [purple, board("foreign-green", next(iter(ports.FOREIGN_MACS)))]
+    if passes:
+        confirmed = ports.mutation_board("purple", attached)
+        assert confirmed["mac"] == ports.PURPLE_MAC
+        assert confirmed["port"] == purple["port"]
+        assert confirmed["chip_confirmed"]
+    else:
+        with pytest.raises(ValueError, match="MAC not confirmed"):
+            ports.mutation_board("purple", attached)
+    assert probe.call_count == 1
+    command = probe.call_args.args[0]
+    assert command[command.index("--port") + 1] == purple["port"]
+    assert command[-1] == "read-mac"
+    assert "write-flash" not in command
+
+
+def test_slot_map_and_bidirectional_target():
+    assert topology.PORT_BUS is selftest.PORT_BUS
+    for name, a, b in (
+        ("cyan", "can1", "can2"),
+        ("yellow", "can1", "can2"),
+        ("purple", "can0", "mcp2515"),
+    ):
+        assert topology.slot_of(name, a) == f"{name}.bus0"
+        assert topology.slot_of(name, b) == f"{name}.bus1"
+    reports = {}
+    for spec in selftest.TARGET:
+        a, b = spec.split("=")
+        reports[a] = {"heard": [{"slot": b}]}
+        reports[b] = {"heard": [{"slot": a}]}
+    assert not topology.expect_problems(reports, selftest.TARGET)
+    reports["purple.bus1"]["heard"] = []
+    assert topology.expect_problems(reports, selftest.TARGET) == [
+        "expected purple.bus1 to hear cyan.bus1, it does not"
+    ]
+    assert topology.expect_problems(reports, ["cyan.bus0=cyan.bus0", "invalid"])
+
+
+def good_result(name):
+    gates = dict.fromkeys(("rail", "bus", "lin", "sd"), ("PASS", "measured"))
+    gates["sd"] = ("SKIP", "not_fitted")
+    if name == "yellow":
+        gates["rail"] = gates["lin"] = ("SKIP", "not_applicable")
+    if name == "cyan":
+        gates["lin.selftest"] = ("PASS", "schedule_on_time")
+    topo = {}
+    for (node, port), bus in topology.PORT_BUS.items():
+        if node != name:
+            continue
+        gates[f"xcvr.{port}"] = ("PASS", "physical_echo")
+        slot = f"{name}.bus{bus}"
+        for spec in selftest.TARGET:
+            a, b = spec.split("=")
+            if slot in (a, b):
+                topo[port] = {"heard": [b if slot == a else a], "flags": []}
+    return gates, topo, ("PASS", "none")
+
+
+def test_selftest_requires_missing_board_gates_verdict_and_topology():
+    results = {name: good_result(name) for name in selftest.PROFILES}
+    assert all(selftest.result_passes(name, result) for name, result in results.items())
+    assert not selftest.wiring_problems(results)
+    assert "| **yellow** | PASS | n/a" in selftest.render(results, [])
+    assert selftest.wiring_problems({"cyan": results["cyan"]})
+    gates, topo, verdict = results["purple"]
+    assert not selftest.result_passes("purple", (gates, topo, None))
+    del gates["bus"]
+    assert not selftest.result_passes("purple", (gates, topo, verdict))
+
+
+def test_failed_xcvr_and_unqualified_peer_never_get_wiring_verdict():
+    results = {name: good_result(name) for name in selftest.PROFILES}
+    results["purple"][0]["xcvr.mcp2515"] = ("FAIL", "no_echo")
+    report = selftest.render(results, [])
+    assert "`purple.bus1` (`mcp2515`) — xcvr gate FAIL" in report
+    assert "| `purple.bus1` |" not in report
+    cyan_line = next(
+        line for line in report.splitlines() if line.startswith("| `cyan.bus1` |")
+    )
+    assert "purple.bus1" not in cyan_line
+    assert selftest.wiring_problems(results)
+    results["cyan"][0]["rail"] = ("FAIL", "5V")
+    assert "| `cyan.bus0` |" not in selftest.render(results, [])
+
+
+def lin_stats(**lifetime):
+    """One linbus statistics block as the firmware logs it (window | lifetime)."""
+    lines = ["[I][linbus:176]: === LIN Bus Statistics (10s window | lifetime) ==="]
+    for key, value in lifetime.items():
+        lines.append(f"[I][linbus:177]: {key.replace('_', ' ')}: 0 | {value}")
+    return "\n".join(lines) + "\n"
+
+
+GOOD_LIN = {
+    # 400 requests, 12 lost: 3 % within budget, every one of them detected.
+    "mr-cyan": lin_stats(
+        Commander_Requests=100,
+        Frames_RX=97,
+        Checksum_Errors=1,
+        No_Responses=2,
+        Framing_Errors=0,
+        PID_Errors=0,
+    )
+    + lin_stats(
+        Commander_Requests=500,
+        Frames_RX=485,
+        Checksum_Errors=4,
+        No_Responses=10,
+        Framing_Errors=1,
+        PID_Errors=0,
+    ),
+    "mr-purple": lin_stats(
+        ID_Answers=100, Frames_RX=98, Checksum_Errors=2, Framing_Errors=0, PID_Errors=0
+    )
+    + lin_stats(
+        ID_Answers=490,
+        Frames_RX=478,
+        Checksum_Errors=14,
+        Framing_Errors=0,
+        PID_Errors=0,
+    ),
+    "mr-yellow": "",
+}
+
+
+@pytest.mark.parametrize("name", list(verify.CRITERIA))
+def test_verify_accepts_only_complete_new_cast_evidence(name):
+    log = (
+        "\n".join(verify.CRITERIA[name]["need"])
+        + "\nRING lap 25 closed\nRING lap 100 closed\n"
+        + GOOD_LIN[name]
+        + "[E][ring:071]: LIN error: checksum\n"
+    )
+    assert verify.assess(name, log, 75)[0] == (name != "mr-yellow")
+    log = log.replace("[E][ring:071]: LIN error: checksum\n", "")
+    assert verify.assess(name, log, 75)[0]
+    assert not verify.assess(name, "", 75)[0]
+    for problem in (
+        "TOKEN LOST",
+        "YELLOW degraded",
+        "bus-off",
+        "TEC 1",
+        "REC=1",
+        "Port 0 stats: bus_err 0\nPort 0 stats: bus_err 1",
+        "__CAPTURE_ERROR__",
+    ):
+        bad = problem + "\n" + log if problem == "__CAPTURE_ERROR__" else log + problem
+        assert not verify.assess(name, bad, 75)[0]
+
+
+def cyan_log(first, last):
+    return (
+        "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+        + lin_stats(**first)
+        + lin_stats(**last)
+    )
+
+
+BASE = {
+    "Commander_Requests": 100,
+    "Frames_RX": 100,
+    "Checksum_Errors": 0,
+    "No_Responses": 0,
+    "Framing_Errors": 0,
+    "PID_Errors": 0,
+}
+
+
+def test_verify_lin_budget_and_accounting():
+    def later(**delta):
+        return {k: v + delta.get(k, 0) for k, v in BASE.items()}
+
+    # 2 of 400 still in flight at the window ends: tolerated.
+    assert verify.assess(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=398)), 75
+    )[0]
+    # Within budget, but losses nobody counted: the receiver missed them.
+    ok, note = verify.lin_gate(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=390))
+    )
+    assert not ok and "10 unaccounted" in note
+    # Every loss detected, but over the 10 % budget: a real fault, not bench noise.
+    assert not verify.assess(
+        "mr-cyan",
+        cyan_log(BASE, later(Commander_Requests=400, Frames_RX=350, No_Responses=50)),
+        75,
+    )[0]
+    # A dead slave: everything detected, nothing answered.
+    assert not verify.assess(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, No_Responses=400)), 75
+    )[0]
+    # Firmware that predates the no-response counter cannot prove accounting.
+    old = {k: v for k, v in BASE.items() if k != "No_Responses"}
+    ok, note = verify.lin_gate(
+        "mr-cyan", cyan_log(old, {**old, "Commander_Requests": 500, "Frames_RX": 500})
+    )
+    assert not ok and "reflash" in note
+    # One block is no window.
+    assert not verify.lin_gate("mr-cyan", lin_stats(**BASE))[0]
+
+
+def test_verify_purple_lin_budget():
+    first = {
+        "ID_Answers": 100,
+        "Frames_RX": 100,
+        "Checksum_Errors": 0,
+        "Framing_Errors": 0,
+        "PID_Errors": 0,
+    }
+    assert not verify.lin_gate(
+        "mr-purple",
+        lin_stats(**first)
+        + lin_stats(**{**first, "ID_Answers": 500, "Checksum_Errors": 41}),
+    )[0]
+    assert not verify.lin_gate("mr-purple", lin_stats(**first) + lin_stats(**first))[0]
+
+
+def test_verify_rejects_reset_or_insufficient_laps():
+    for laps in ("25\n", "100\n25\n", "25\n50\n"):
+        log = (
+            GOOD_LIN["mr-cyan"]
+            + "RING LIN echo 25\n"
+            + "\n".join(f"RING lap {n} closed" for n in laps.splitlines())
+        )
+        assert not verify.assess("mr-cyan", log, 75)[0]
+
+
+def test_foreign_explicit_selftest_selector_does_not_fall_back(monkeypatch):
+    item = board("foreign-green", "F0:F5:BD:0E:DD:50")
+    monkeypatch.setattr(selftest, "enumerate_boards", lambda: [item])
+    monkeypatch.setattr(sys, "argv", ["selftest.py", "--port", item["port"]])
+    flash = Mock()
+    monkeypatch.setattr(selftest, "flash", flash)
+    with pytest.raises(SystemExit) as exc:
+        selftest.main()
+    assert exc.value.code == 2
+    flash.assert_not_called()
+
+
+def test_reset_authorizes_all_then_bursts_and_refuses_foreign(monkeypatch):
+    order = []
+    monkeypatch.setattr(
+        selftest, "mutation_board", lambda n: order.append(("auth", n)) or board(n)
+    )
+    pulse = Mock(side_effect=lambda port, uses_usb: order.append(("pulse", uses_usb)))
+    monkeypatch.setattr(selftest, "_pulse_en", pulse)
+    assert not selftest.reset_all(["cyan", "yellow", "purple"])
+    # every identity is settled before the first pulse: the burst stays tight
+    assert [o[0] for o in order] == ["auth"] * 3 + ["pulse"] * 3
+    # native USB-JTAG for the C6/C5, the CP2102 EN line for the classic ESP32
+    assert [o[1] for o in order[3:]] == [True, True, False]
+    monkeypatch.setattr(selftest, "mutation_board", ports.mutation_board)
+    monkeypatch.setattr(
+        ports, "enumerate_boards", lambda: [board("foreign-green", "F0:F5:BD:0E:DD:50")]
+    )
+    pulse.reset_mock()
+    assert selftest.reset_all(["foreign-green"]) == ["foreign-green"]
+    pulse.assert_not_called()
+
+
+def test_reset_failure_keeps_other_boards(monkeypatch):
+    monkeypatch.setattr(selftest, "mutation_board", board)
+
+    def pulse(port, uses_usb):
+        if not uses_usb:
+            raise selftest.serial.SerialException("gone")
+
+    monkeypatch.setattr(selftest, "_pulse_en", pulse)
+    assert selftest.reset_all(["cyan", "yellow", "purple"]) == ["purple"]
+
+
+def test_live_friendly_names_follow_current_cast():
+    spec = importlib.util.spec_from_file_location(
+        "topo_watch", SCRIPTS / "topo-watch.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.nice("A0:F2:62:45:E0:C0") == "cyan"
+    assert module.nice("94:B9:7E:E4:80:C0") == "purple"
+    assert module.nice("02:00:00:00:00:01") == "02:00:00:00:00:01"
+
+
+def test_absent_cast_retains_all_reach_rows_and_writes_report(monkeypatch, tmp_path):
+    path = tmp_path / "report.md"
+    monkeypatch.setattr(selftest, "enumerate_boards", list)
+    monkeypatch.setattr(sys, "argv", ["selftest.py", "--report", str(path)])
+    flash = Mock()
+    monkeypatch.setattr(selftest, "flash", flash)
+    assert selftest.main() == 1
+    flash.assert_not_called()
+    report = path.read_text()
+    for name in selftest.PROFILES:
+        assert f"**{name}** | FAIL" in report
+    assert "first broken: `reach`" in report
+
+
+def test_purple_name_without_bridge_descriptor_never_probes(monkeypatch):
+    candidate = board("purple")
+    candidate["vid_pid"] = "0x303a:0x1001"
+    probe = Mock()
+    monkeypatch.setattr(ports.subprocess, "run", probe)
+    with pytest.raises(ValueError):
+        ports.mutation_board("purple", [candidate])
+    probe.assert_not_called()
+
+
+def test_board_configs_keep_binding_power_pins_and_probe_order():
+    # Inspect literal hardware assignments, independent of the unavailable C1 schema.
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        return loader.construct_scalar(node)
+
+    for tag in ("!include", "!lambda", "!extend"):
+        Loader.add_constructor(tag, tagged)
+    root = Path(__file__).parent
+
+    def read(name):
+        return yaml.load((root / name).read_text(), Loader=Loader)
+
+    power = read("cyan_power.yaml")
+    assert power["usb_pd"]["voltage"] == "12V"
+    assert power["usb_pd"]["max_current"] == "2A"
+    assert power["usb_pd"]["interrupt_pin"] == "GPIO0"
+    assert power["i2c"]["sda"] == "GPIO21" and power["i2c"]["scl"] == "GPIO22"
+    for name in ("selftest.yaml", "ring-cyan.yaml"):
+        config = read(name)
+        assert config["packages"]["power"] == "cyan_power.yaml"
+        assert config["substitutions"]["sd_expected"] == "false"
+        assert "GPIO_NUM_21" not in (root / name).read_text()
+        assert "GPIO_NUM_22" not in (root / name).read_text()
+    yellow = read("yellow_common.yaml")
+    assert yellow["logger"]["hardware_uart"] == "USB_SERIAL_JTAG"
+    assert yellow["light"][0]["num_leds"] == 4
+    assert yellow["light"][0]["chipset"] == "SM16703"
+    awake = yellow["esphome"]["on_boot"][0]
+    assert awake["priority"] > 850
+    assert "GPIO_NUM_9" in awake["then"][0]["lambda"]
+    assert "10000" in awake["then"][0]["lambda"]
+    purple = read("selftest-purple.yaml")
+    # Raw SPI probe must run BEFORE SPI bus setup (1000), not just MCP setup (800).
+    assert purple["esphome"]["on_boot"][0]["priority"] > 1000
+    assert "light" not in read("purple_common.yaml")
+    for name in ("selftest-yellow.yaml", "ring-yellow.yaml"):
+        assert read(name)["can_gateway"]["allow_unverified_hal"] is True
+
+
+def test_verify_lifetime_scars_are_not_current_faults():
+    log = (
+        GOOD_LIN["mr-cyan"]
+        + "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+    )
+    assert verify.assess(
+        "mr-cyan",
+        log + "Port 0 stats: bus_err 5 tx_fail 3\nPort 0 stats: bus_err 5 tx_fail 3",
+        75,
+    )[0]
+    assert not verify.assess(
+        "mr-cyan", log + "Port 0 stats: tx_fail 3\nPort 0 stats: tx_fail 4", 75
+    )[0]
+
+
+@pytest.mark.parametrize(
+    "vid,pid,serial_number,expected",
+    [
+        (0x10C4, 0xEA60, "0001", ["purple"]),
+        (0x10C4, 0xEA60, "0002", [None]),
+        (0x10C4, 0xEA61, "0001", [None]),
+        (0x1234, 0xEA60, "0001", []),
+    ],
+)
+def test_bridge_matching_requires_vid_pid_and_factory_serial(
+    monkeypatch, vid, pid, serial_number, expected
+):
+    device = SimpleNamespace(
+        device="fictional-bridge",
+        vid=vid,
+        pid=pid,
+        serial_number=serial_number,
+        location="2-1.4.4.3.2",
+        product="test",
+    )
+    monkeypatch.setattr(ports.list_ports, "comports", lambda: [device])
+    assert [item["name"] for item in ports.enumerate_boards()] == expected
+
+
+def test_topology_parser_uses_new_names_and_latest_window():
+    parsed = topology.parse(
+        "purple",
+        "[I][topo:20]: can0 <- yellow.bus1 (500 ms)\n"
+        "[W][topo:20]: can0 <- nothing\n"
+        "[I][topo:20]: mcp2515 <- cyan.bus1 (400 ms)\n",
+    )
+    assert parsed["can0"]["slot"] == "purple.bus0"
+    assert not parsed["can0"]["heard"]
+    assert parsed["mcp2515"]["heard"] == [{"slot": "cyan.bus1", "age_ms": 400}]
+    gates, _topo, verdict = selftest.parse(
+        [
+            "[I][bench:10]: gate=xcvr.mcp2515 state=PASS detail=bounded_fault_confinement",
+            "[I][bench:11]: verdict=PASS first_broken=none",
+        ]
+    )
+    assert gates["xcvr.mcp2515"][0] == "PASS" and verdict == ("PASS", "none")
+
+
+def test_p9_factory_upload_cannot_bypass_foreign_guard(monkeypatch, tmp_path):
+    measure = __import__("p9_measure")
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(b"fictional-firmware")
+    entry = {
+        "role": "retired",
+        "board": "foreign-green",
+        "image": str(image),
+        "sha256": measure.sha256(image),
+        "flash_image": str(image),
+        "flash_sha256": measure.sha256(image),
+        "flash_offset": "0x0",
+    }
+    monkeypatch.setattr(
+        ports, "enumerate_boards", lambda: [board("foreign-green", "F0:F5:BD:0E:DD:50")]
+    )
+    upload = Mock()
+    monkeypatch.setattr(measure.subprocess, "run", upload)
+    with pytest.raises(ValueError, match="never flash or reset"):
+        measure.flash_image(entry, tmp_path / "manifest.json")
+    upload.assert_not_called()

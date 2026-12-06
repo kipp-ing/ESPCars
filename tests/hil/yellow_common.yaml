@@ -1,0 +1,38 @@
+# OBDC5 sample 2; USB supply only, J4.1 KL30_CAN unconnected.
+# CAN2 owns UART0. No sleep actions: AWAKE stays high (B-037). CAN1 needs external 120 ohms.
+esphome:
+  name: mr-yellow
+  on_boot:
+    - priority: 900
+      then:
+        - lambda: 'gpio_set_direction(GPIO_NUM_9, GPIO_MODE_OUTPUT);
+
+            gpio_set_level(GPIO_NUM_9, 1);
+
+            esp_rom_delay_us(10000);  // OBDC5 B-037: switched rail and SD settled before use.'
+esp32:
+  variant: ESP32C5
+  framework:
+    type: esp-idf
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  level: INFO
+external_components:
+  - source:
+      type: local
+      path: ../../components
+substitutions:
+  id_r: 100%
+  id_g: 100%
+  id_b: 0%
+packages:
+  led: !include 'rig_led.yaml'
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_led
+    pin: GPIO25
+    chipset: SM16703
+    num_leds: 4
+    rgb_order: GRB
+    max_refresh_rate: 1ms
+    default_transition_length: 0s

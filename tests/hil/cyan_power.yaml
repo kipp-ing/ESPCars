@@ -1,0 +1,27 @@
+# Cyan only. Bench-local default; override with esphome -s usb_pd_components DIR.
+# These are the FUSB302 pins, never SD/GPIO probes. Fixed 12V ceiling, no voltage action.
+substitutions:
+  usb_pd_components: /Users/jan/dev/repos/esphome-usb-pd/esphome/components
+external_components:
+  - source:
+      type: local
+      path: ${usb_pd_components}
+    components:
+      - usb_pd
+i2c:
+  id: pd_i2c
+  scl: GPIO22
+  sda: GPIO21
+  frequency: 400kHz
+usb_pd:
+  id: cyan_pd
+  type: fusb302
+  i2c_id: pd_i2c
+  address: 34
+  interrupt_pin: GPIO0
+  voltage: 12V
+  max_current: 2A
+  on_contract:
+    - lambda: ESP_LOGI("power", "PD contract %.1fV %.1fA", voltage, current);
+  on_contract_lost:
+    - lambda: ESP_LOGE("power", "PD contract lost (%u); rail gate blocks CAN verdicts", (unsigned) reason);

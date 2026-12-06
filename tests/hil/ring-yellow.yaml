@@ -1,0 +1,108 @@
+# Requires C1: allow_unverified_hal is bench-only opt-in for C5.
+# segA can1 -> segB can2. Beacons MUST stay local; forward only token and segA load.
+# This config can validate only after C1. No LIN/12V/SD pin assumptions from C6.
+packages:
+  base: !include 'yellow_common.yaml'
+  topo_rx_can1: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C2'
+  topo_tx_can1: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can1
+      beacon_id: '0x0C2'
+  topo_rx_can2: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C3'
+  topo_tx_can2: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can2
+      beacon_id: '0x0C3'
+globals:
+  - id: last_token_ms
+    type: uint32_t
+    initial_value: '0'
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("ring", "CAN bus-off");
+    - id: can2
+      tx_pin: GPIO11
+      rx_pin: GPIO12
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("ring", "CAN bus-off");
+  routes:
+    - id: to_purple
+      from: can1
+      to: can2
+      default_action: drop
+      filters:
+        - can_id: 944
+          action: accept
+        - can_id: 336
+          action: accept
+        - can_id: 352
+          action: accept
+  cyclic_sends:
+    - id: load_fast
+      port: can2
+      can_id: 337
+      interval: 4ms
+      data:
+        - 222
+        - 173
+        - 190
+        - 239
+        - 1
+        - 2
+        - 3
+        - 4
+    - id: load_slow
+      port: can2
+      can_id: 353
+      interval: 10ms
+      data:
+        - 202
+        - 254
+        - 186
+        - 190
+        - 5
+        - 6
+        - 7
+        - 8
+  statistics:
+    log_interval: 10s
+sensor:
+  - platform: can_gateway
+    port_id: can1
+    can_id: 944
+    offset: 0
+    length: 2
+    byte_order: big
+    id: token
+    internal: true
+    on_value:
+      - lambda: 'id(last_token_ms) = millis();
+
+          if ((uint16_t)x % 25 == 0) ESP_LOGI("ring", "RING gw %u", (unsigned)x);
+
+          id(led_token).execute();'
+interval:
+  - interval: 1s
+    then:
+      - lambda: "if (id(last_token_ms) && millis() - id(last_token_ms) < 3000) id(led_health).execute();\nelse {\n\
+          \  id(led_fault).execute();\n  if (millis() > 15000) ESP_LOGE(\"ring\", \"YELLOW degraded\");\n}"

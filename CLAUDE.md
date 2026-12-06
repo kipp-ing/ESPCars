@@ -18,7 +18,7 @@ make -C tests/host                                 # host C++ (~10 s) — when g
 
 Five things that do not bend — each has already cost a session or ships a hazard:
 
-- **`verify.py` exit 0 gates every component-behavior change.** Baseline 19.4 laps/s, zero errors. The bench needs 12 V on J8; on USB alone every transceiver looks like broken wiring.
+- **`verify.py` exit 0 gates every component-behavior change.** The old three-C6 ring baseline was 19.4 laps/s, zero errors. Rig v2 baseline is TBD by its first green run. Cyan negotiates the bench 12 V via USB-PD; require its measured rail gate before reading CAN results.
 - **TX on a vehicle bus is safety-relevant.** Keep examples and docs observe-first; never widen a default that causes transmission.
 - **Stay external-component-safe** — never require an edit to esphome core.
 - **Never infer a wiring fault from symptoms.** An unpowered transceiver reproduces every one of them, so run `selftest.py` and read its report — it refuses to give a wiring verdict for a port whose transceiver gate failed, and a board it cannot reach at all fails the `reach` gate rather than silently skewing the rest. Identify boards by MAC (`script/hil/ports.py`), never by port path.

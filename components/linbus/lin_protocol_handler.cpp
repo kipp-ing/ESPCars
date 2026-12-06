@@ -52,6 +52,7 @@ void LinProtocolHandler::unlock_data_() const {
 }
 
 void LinProtocolHandler::on_id(uint8_t id) {
+  this->response_send_failed_ = false;
   if (!this->serial_ || this->mode_ == LIN_MODE_LISTENER) {
     this->current_frame_bytes_ = this->expected_frame_bytes_(id);
     return;
@@ -64,6 +65,7 @@ void LinProtocolHandler::on_id(uint8_t id) {
   for (size_t i = 0; i < LIN_MAX_RESPONSES; ++i) {
     if (responses_[i].id == id && responses_[i].dataLength) {
       if (!this->serial_->write_bytes(this->responses_[i].responseData, this->responses_[i].dataLength)) {
+        this->response_send_failed_ = true;
         this->statistics_.commander_send_failures++;
         this->statistics_.commander_send_failures_total++;
         this->unlock_data_();
@@ -344,6 +346,11 @@ void LinProtocolHandler::note_coalesced(uint32_t n) {
 
 void LinProtocolHandler::echo_count_collision_() { this->pending_collisions_.fetch_add(1, std::memory_order_relaxed); }
 
+void LinProtocolHandler::note_empty_slot_() {
+  if (this->mode_ == LIN_MODE_COMMANDER && !this->response_send_failed_)
+    this->pending_no_responses_.fetch_add(1, std::memory_order_relaxed);
+}
+
 void LinProtocolHandler::echo_begin_tx_() {
   // Leftover expectations at the start of a new TX mean the previous echo never fully
   // returned although the write succeeded — count ONE collision and start clean (N6: one
@@ -390,6 +397,8 @@ void LinProtocolHandler::on_inter_byte_timeout() {
     // If we already have at least 2 bytes (payload+checksum min) finalize
     if (current_data_count_ >= 2) {
       on_data(current_pid_with_parity_, current_data_, current_data_count_);
+    } else {
+      note_empty_slot_();
     }
     reset_decode_state_();
   }
@@ -409,8 +418,12 @@ void LinProtocolHandler::on_uart_break() {
   // A hardware BREAK deterministically ends the previous frame slot and starts a new
   // header. Finalize any complete pending frame, then wait for the sync byte. This is the
   // authoritative resync and removes the "ghost header" collision risk. See UPGRADES.md C3.
-  if (state_ == READ_STATE_DATA && current_data_count_ >= 2) {
-    on_data(current_pid_with_parity_, current_data_, current_data_count_);
+  if (state_ == READ_STATE_DATA) {
+    if (current_data_count_ >= 2) {
+      on_data(current_pid_with_parity_, current_data_, current_data_count_);
+    } else {
+      note_empty_slot_();
+    }
   }
   current_data_count_ = 0;
   state_ = READ_STATE_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated in SYNC
@@ -566,6 +579,7 @@ uint8_t LinProtocolHandler::get_id_from_pid_(uint8_t pid) {
 // Statistics implementation
 void LinProtocolHandler::merge_pending_statistics_() const {
   const auto collisions = this->pending_collisions_.exchange(0, std::memory_order_relaxed);
+  const auto no_responses = this->pending_no_responses_.exchange(0, std::memory_order_relaxed);
   const auto pid = this->pending_pid_errors_.exchange(0, std::memory_order_relaxed);
   const auto framing = this->pending_frame_errors_.exchange(0, std::memory_order_relaxed);
   const auto breaks = this->pending_uart_breaks_.exchange(0, std::memory_order_relaxed);
@@ -574,6 +588,8 @@ void LinProtocolHandler::merge_pending_statistics_() const {
   this->statistics_.frames_coalesced_total += coalesced;
   this->statistics_.collisions += collisions;
   this->statistics_.collisions_total += collisions;
+  this->statistics_.no_responses += no_responses;
+  this->statistics_.no_responses_total += no_responses;
   this->statistics_.pid_errors += pid;
   this->statistics_.pid_errors_total += pid;
   this->statistics_.frame_errors += framing;
@@ -626,12 +642,13 @@ void LinProtocolHandler::update_statistics() {
 
     // Calculate error rates
     // Fault-event fraction: accepted frames versus transport faults observed
-    // in this window. Works for passive listeners as well as publishing nodes;
-    // fallback/coalescing are not wire faults. Multiple fault events may refer
-    // to one damaged transaction, so this is not a failed-transaction ratio.
+    // in this window (a commander's unanswered header included). Works for passive listeners as well as publishing
+    // nodes; fallback/coalescing are not wire faults. Multiple fault events may refer to one damaged transaction, so
+    // this is not a failed-transaction ratio.
     int64_t total_errors = static_cast<int64_t>(this->statistics_.commander_send_failures) +
                            this->statistics_.pid_errors + this->statistics_.checksum_errors +
-                           this->statistics_.frame_errors + this->statistics_.collisions;
+                           this->statistics_.frame_errors + this->statistics_.collisions +
+                           this->statistics_.no_responses;
     int64_t total_transactions = this->statistics_.frames_received + total_errors;
     statistics_.error_rate_percent =
         (total_transactions > 0) ? (double) total_errors / total_transactions * 100.0 : 0.0;
@@ -648,6 +665,7 @@ void LinProtocolHandler::update_statistics() {
     statistics_.checksum_fallback = 0;
     statistics_.frame_errors = 0;
     statistics_.collisions = 0;
+    statistics_.no_responses = 0;
     statistics_.frames_coalesced = 0;
     statistics_.uart_breaks = 0;
     statistics_.total_bus_bytes = 0;

@@ -14,21 +14,20 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
-REFERENCE = "cb0db60"
 ROLES = {
-    **{f"ring-{b}": (b, f"p9-ring-{b}.yaml") for b in ("green", "blue", "orange")},
+    **{f"ring-{b}": (b, f"ring-{b}.yaml") for b in ("cyan", "yellow", "purple")},
     **{
-        f"selftest-{b}": (b, f"p9-selftest-{b}.yaml")
-        for b in ("green", "blue", "orange")
+        f"selftest-{b}": (b, config)
+        for b, config in (
+            ("cyan", "selftest-master.yaml"),
+            ("yellow", "selftest-yellow.yaml"),
+            ("purple", "selftest-purple.yaml"),
+        )
     },
     **{
-        f"profile-{b}": (b, f"p9-profile-{b}.yaml") for b in ("green", "blue", "orange")
+        f"profile-{b}": (b, f"p9-profile-{b}.yaml")
+        for b in ("cyan", "yellow", "purple")
     },
-    "load-green": ("green", "p9-load-green.yaml"),
-    "load-blue": ("blue", "p9-load-blue.yaml"),
-    "gateway-orange": ("orange", "p9-gateway-orange.yaml"),
-    "rotate-orange": ("orange", "p9-rotate-orange.yaml"),
-    "collect-orange": ("orange", "p9-collect-orange.yaml"),
 }
 
 
@@ -120,22 +119,19 @@ def build(
     yaml_source: Path | None = None,
     secrets: Path | None = None,
     config_only: bool = False,
+    reference: str,
 ) -> Path:
     out = out.resolve()
     if out.is_relative_to(repo.resolve()):
         raise ValueError("P9 artifacts and bench data must live outside the repository")
     if out.exists() and any(out.iterdir()):
         raise ValueError("output directory must be empty (immutable image set)")
-    if not config_only and secrets is None:
-        raise ValueError(
-            "build needs --secrets outside the repo for the collection image; --config-only needs none"
-        )
     if secrets and secrets.resolve().is_relative_to(repo.resolve()):
         raise ValueError("keep real credentials outside the repository")
     out.mkdir(parents=True, exist_ok=True)
     sha = run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=repo)
     head = run(["git", "rev-parse", "HEAD"], cwd=repo)
-    baseline = run(["git", "rev-parse", REFERENCE], cwd=repo)
+    baseline = run(["git", "rev-parse", reference], cwd=repo)
     frozen = out / "yaml"
     yaml_hash = snapshot(yaml_source or repo / "tests/hil", frozen)
     python = str(repo / ".venv/bin/python")
@@ -229,6 +225,11 @@ def main() -> int:
         help="external WiFi secrets file; never stored with the public snapshot",
     )
     parser.add_argument("--config-only", action="store_true")
+    parser.add_argument(
+        "--reference",
+        required=True,
+        help="compatible rig-v2 green reference SHA; old ring is not comparable",
+    )
     args = parser.parse_args()
     out = args.out or Path(tempfile.mkdtemp(prefix="p9-images-"))
     try:
@@ -239,6 +240,7 @@ def main() -> int:
                 yaml_source=args.yaml_source,
                 secrets=args.secrets,
                 config_only=args.config_only,
+                reference=args.reference,
             )
         )
     except (OSError, ValueError, RuntimeError) as exc:

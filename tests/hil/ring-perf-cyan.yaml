@@ -1,0 +1,4 @@
+# Rig v2 PERF variant; flash all three together.
+packages:
+  ring: !include 'ring-cyan.yaml'
+  perf: !include 'opt_perf.yaml'

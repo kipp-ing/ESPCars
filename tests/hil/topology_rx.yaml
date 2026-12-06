@@ -1,120 +1,32 @@
-# Topology beacon + permanent receiver — "which board is on this wire?", answered
-# by the bench itself, on every run, without flashing a probe.
+# Slot topology receiver; pair topology_tx.yaml once per native CAN port.
+# Bench only: these unconditional high-priority transmissions never belong in
+# a vehicle config, an example or tests/components/.
 #
-# THE PROBLEM THIS ENDS. Three sessions were spent deciding which board was on
-# which segment, from indirect evidence: an idle port and a disconnected port
-# read identically, ACK proves *somebody* is there but never *who*, and every
-# answer went stale the next time a connector moved. So:
+# ID = 0x0C0 + node*2 + bus, binding HANDOVER §1.11 map:
+#   slot 0/1: node0 cyan   can1 TX2/RX3, can2 TX10/RX11   0x0C0/0x0C1
+#   slot 2/3: node1 yellow can1 TX8/RX0, can2 TX11/RX12   0x0C2/0x0C3
+#   slot 4/5: node2 reserved (no transmitter)            0x0C4/0x0C5
+#   slot 6/7: node3 purple can0 TX26/RX25, MCP2515       0x0C6/0x0C7
+# Purple's stock SPI controller uses topology_mcp.yaml with this SAME format.
 #
-#   every node transmits, on every CAN port it owns, a 1 Hz frame that says
-#   "I am <node>, this is my bus <n>" — and every node permanently subscribes to
-#   all of those frames on all of its ports, and prints what it heard.
+# Example (Cyan bus0):
+# packages:
+#   rx: !include {file: topology_rx.yaml, vars: {port_id: can1, beacon_id: "0x0C0"}}
+#   tx: !include {file: topology_tx.yaml, vars: {port_id: can1, beacon_id: "0x0C0"}}
 #
-# The result is one greppable line per port, every 10 s, in every bench config:
+# One ID per (node,bus) avoids data-field collisions and reveals SAME-WIRE:
+# hearing another port of one's own node means the wires are joined. ECHO
+# means one's own slot came back. A missing beacon is an observation, never
+# a wiring cause; consult the rail/xcvr gates first (HIL.md).
+# IDs 0x0Cx outrank all ring/load IDs, at one frame/s/port. Forwarding rules
+# MUST keep them segment-local. No beacon may use another node's ID.
 #
-#   [topo] seg1 <- green.bus0 (912 ms)
-#   [topo] seg2 <- purple.bus0 (1004 ms)
-#
-# That is the topology, measured, named, and current. No guessing, no probe
-# flash, no decoder ring.
-#
-# ---------------------------------------------------------------------------
-# HOW TO INCLUDE IT — two packages per CAN port, this one (receive + report) and
-# `topology_tx.yaml` (the 1 Hz beacon), both taking the same two vars:
-#
-#   packages:
-#     base:         !include hil_common.yaml
-#     topo_rx_seg1: !include { file: topology_rx.yaml, vars: { port_id: seg1, beacon_id: "0x0C4" } }
-#     topo_tx_seg1: !include { file: topology_tx.yaml, vars: { port_id: seg1, beacon_id: "0x0C4" } }
-#     topo_rx_seg2: !include { file: topology_rx.yaml, vars: { port_id: seg2, beacon_id: "0x0C5" } }
-#     topo_tx_seg2: !include { file: topology_tx.yaml, vars: { port_id: seg2, beacon_id: "0x0C5" } }
-#
-# They are separate packages rather than one with an `enabled:` flag because a
-# `cyclic_send` targeting a listen-only port is rejected at config time whatever
-# its enabled state — correctly, since an action could enable it at runtime. So
-# a listen-only or observe-only config includes the RX half alone and still gets
-# the full topology line: it just does not announce itself. `probe-orange-links`
-# does exactly that, and beacons from its own inject lambda instead.
-#
-# SLOT MAP — fixed, and the only thing anyone has to look up. slot = node*2 + bus,
-# beacon id = 0x0C0 + slot, so the id decodes by eye: 0x0C5 is node 2 bus 1.
-#
-# MOVED 2026-07-30, from base 0x0F0 to 0x0C0. A real device attached to the
-# bench for testing transmits in the same range at 50 Hz, on what was slot 2 —
-# Blue's bus0 — on Blue's own segment. Two senders on one id means the same
-# arbitration field with different data, i.e. a bit error for both of them,
-# and it also made `topology.py` misread that device as Blue and report a
-# phantom link. Worst of all it blocked `verify.py`: the release gate needs
-# Blue's beacon, and Blue's only cabled port was on that device's wire, so the
-# gate could not run at all while it was attached.
-#
-# The WHOLE BLOCK moved, not just slot 2, because `base + node*2 + bus` is the
-# property that makes an id decodable by eye — relocating one board would trade a
-# collision for a lookup table. 0x0C0-0x0C7 is clear of everything that device
-# transmits, including its diagnostic pair, and being *lower* than 0x0F0 it is
-# strictly better on the priority axis the note below cares about.
-#
-#   | slot | id    | node   | bus  | port on that board            |
-#   |------|-------|--------|------|-------------------------------|
-#   | 0    | 0x0C0 | green  | bus0 | can1  (GPIO2/3)               |
-#   | 1    | 0x0C1 | green  | bus1 | CAN2  (GPIO10/11, M1)         |
-#   | 2    | 0x0C2 | blue   | bus0 | can1  (GPIO2/3)               |
-#   | 3    | 0x0C3 | blue   | bus1 | —                             |
-#   | 4    | 0x0C4 | orange | bus0 | seg1  (GPIO2/3)               |
-#   | 5    | 0x0C5 | orange | bus1 | seg2  (GPIO10/11)             |
-#   | 6    | 0x0C6 | purple | bus0 | can0  (native TWAI 26/25)     |
-#   | 7    | 0x0C7 | purple | bus1 | MCP2515 (stock canbus, M1)    |
-#
-# Every port subscribes to all eight, including its own — see ECHO below. Slots
-# for hardware that does not exist yet cost one entity each and nothing else.
-#
-# ---------------------------------------------------------------------------
-# WHAT THE LINE TELLS YOU, including the two faults it names outright:
-#
-#   seg1 <- green.bus0 (912 ms)        the wire Orange's seg1 is on carries Green's
-#                                      CAN1. That is the whole answer.
-#   seg1 <- nothing                    nobody else is beaconing on this wire: it is
-#                                      unterminated, unplugged, or every other node
-#                                      on it is unpowered / in the ROM stub.
-#   seg1 <- orange.bus1 SAME-WIRE      seg1 and seg2 are the SAME PHYSICAL WIRE.
-#                                      Under two routes that is a forwarding loop.
-#                                      A node never receives its own transmissions,
-#                                      so this can mean nothing else.
-#   seg1 <- orange.bus0 ECHO           this port received its own beacon: something
-#                                      is repeating frames back at it.
-#
-# The SAME-WIRE case is the reason every port subscribes to its own node's slots.
-# It used to need a deliberate two-partners-powered-down experiment; now it is
-# just a warning in the normal log.
-#
-# ---------------------------------------------------------------------------
-# DESIGN NOTES, so the next change does not break a property this depends on:
-#
-# * ONE BEACON ID PER (node, bus), never a shared id. Two nodes transmitting the
-#   same id with different payloads collide in the data field — arbitration only
-#   separates *identifiers* — and the bench's release gate is "zero errors on
-#   every counter". Distinct ids also make SAME-WIRE detectable instead of
-#   destructive: on a shared wire the two beacons simply both arrive.
-# * 0x0C0-0x0C7 is chosen for PRIORITY and for being unoccupied. Under a 91 % load of
-#   0x200-0x20F flood frames, a low-priority beacon loses arbitration for
-#   seconds at a time and the topology line would go stale exactly when the bench
-#   is busiest. 0x0Cx wins against everything the bench transmits (probe 0x100,
-#   flood 0x200+, ring 0x3A0/0x3B0, isotp 0x6A0/0x6A1, PHASE/STATUS 0x70x/0x71x)
-#   and costs 1 frame/s per port — 0.03 % of a loaded segment. It also loses to
-#   nothing that matters on that device's wire: its own frames sit well above
-#   this range, so a beacon here does not delay the traffic we are measuring.
-# * BENCH ONLY. High-priority ids and unconditional TX are both wrong on a
-#   vehicle bus; this package must never appear in tests/components/, in an example,
-#   or in a car config. CLAUDE.md: "never widen a default that causes
-#   transmission".
-# * Subscribing decode entities marks the port observed, which allocates its
-#   observation ring and keeps the hardware filter offload off (B25). On a port
-#   with a default-drop + single-rule route that offload would otherwise engage,
-#   so a config measuring RX cost with and without it must say the beacon is on.
-#   The per-frame cost added to the RX ISR is one binary search over 8 ids.
-# * The receiver deliberately does NOT touch the status LED: each config owns its
-#   own health/identity scheme (CLAUDE.md), and a package fighting it would make
-#   the LED lie.
+# Byte5 is the rolling counter. can_gateway decodes publish on CHANGE, so a
+# fixed byte would fire once then expire forever. All eight slots are observed
+# (including own/reserved slots), keeping hardware filter offload disabled;
+# account for that diagnostic cost in performance comparisons.
+# The bounded report buffer clamps snprintf's would-have-written length before
+# another append, even when all eight slots are heard. No LED changes here.
 substitutions:
   # How long a beacon stays "current". 5 s = five missed beacons; long enough
   # that a busy log interval never blinks a healthy link out of the table.
@@ -225,7 +137,7 @@ interval:
       - lambda: |-
           // One line per port. Own slot derived from this include's beacon id,
           // so the package needs no separate "which node am I" variable.
-          static const char *const NODES[4] = {"green", "blue", "orange", "purple"};
+          static const char *const NODES[4] = {"cyan", "yellow", "reserved", "purple"};
           const int my_slot = ${beacon_id} - 0x0C0;
           const uint32_t now = millis();
           // Eight entries at ~30 chars each can outgrow any fixed buffer, and

@@ -11,16 +11,10 @@
 // script/hil/ports.py uses over USB, so the bench names boards identically over
 // both transports.
 //
-// The id is derived from the MAC and therefore carries identity by itself:
-//
-//     can_id = 0x100 | (mac[5] << 2) | (bus & 0x03)      -> 0x100-0x4FF
-//
-// Stable (a board always beacons on the same id) and collision-free for
-// distinct final MAC bytes, which holds on this bench: 0x50 green, 0xE0 orange,
-// 0xF0 blue, 0xC0 purple. Two nodes sharing an id would corrupt each other's
-// payloads — arbitration separates ids, not data — so the receiver compares the
-// full 6-byte MAC and warns if one id ever arrives carrying two different MACs.
-// That warning is the thing that turns a silent collision into a visible one.
+// IDs follow HANDOVER §1.11: base 0x0C0 + node*2 + bus.
+// Full MAC payloads are a separate wire format from topology_rx.yaml.
+// Do not mix the two beacon firmwares on a segment. Cyan and Purple both end
+// in C0, so deriving an ID from the last MAC byte would collide on rig v2.
 #pragma once
 
 #include <cstdint>
@@ -84,7 +78,18 @@ inline Port *port_for(const char *name, uint8_t bus) {
 inline void own_mac(uint8_t out[6]) { esp_read_mac(out, ESP_MAC_WIFI_STA); }
 
 inline uint32_t beacon_id(const uint8_t mac[6], uint8_t bus) {
-  return 0x100u | (static_cast<uint32_t>(mac[5]) << 2) | (bus & 0x03u);
+  static const uint8_t macs[3][6] = {
+      {0xA0, 0xF2, 0x62, 0x45, 0xE0, 0xC0},
+      {0x14, 0xC1, 0x9F, 0x8B, 0x24, 0xFC},
+      {0x94, 0xB9, 0x7E, 0xE4, 0x80, 0xC0},
+  };
+  static const uint8_t nodes[] = {0, 1, 3};
+  if (bus > 1)
+    return 0;
+  for (uint8_t i = 0; i < 3; i++)
+    if (std::memcmp(mac, macs[i], 6) == 0)
+      return 0x0C0u + nodes[i] * 2u + bus;
+  return 0;  // unknown/foreign: caller must refuse TX
 }
 
 /// Build this node's beacon payload: full MAC, bus index, rolling counter.
@@ -113,7 +118,7 @@ inline uint32_t fill_beacon(const char *port_name, uint8_t out[8], uint8_t bus, 
 /// scan of at most 8 slots and no allocation.
 inline void observe(const char *port_name, uint8_t bus, uint32_t can_id, const uint8_t *data, uint8_t dlc,
                     bool extended, bool rtr) {
-  if (extended || rtr || dlc != 8 || can_id < 0x100u || can_id > 0x4FFu)
+  if (extended || rtr || dlc != 8 || can_id < 0x0C0u || can_id > 0x0C7u)
     return;
   // Self-consistency: the id must be the one this payload's MAC would produce.
   // Rejects ordinary traffic that happens to land in the range, without needing
