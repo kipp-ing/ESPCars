@@ -45,4 +45,4 @@ scope rather than presenting them as PASS.
 The earlier proposed rule-engine/isotp/negative-control sequence
 ([#88](https://github.com/kipp-ing/ESPCars/issues/88)), dual-LIN listener evidence, SD stress/collection and
 ISR-entry→forward-call measurement remain separate unimplemented work. R1 does
-not close those P9 ledger items.
+not close those items in the `bench-pending` issues.

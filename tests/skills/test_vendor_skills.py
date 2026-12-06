@@ -238,7 +238,9 @@ def test_agents_md_round_table():
         .read_text(encoding="utf-8")
         .split("## Review rounds\n", 1)[1]
     )
-    names = set(re.findall(r"`([a-z]+(?:-[a-z]+)*)`", section)) - {"sev", "fix"}
+    # Column names and severity values of the round record, not skills.
+    record_words = {"sev", "fix", "blocker", "should", "nit"}
+    names = set(re.findall(r"`([a-z]+(?:-[a-z]+)*)`", section)) - record_words
     directories = {
         path.name for path in (ROOT / ".agents/skills").iterdir() if path.is_dir()
     }

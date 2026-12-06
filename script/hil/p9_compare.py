@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare P9 run records and emit Markdown evidence for the ledger."""
+"""Compare P9 run records and emit Markdown evidence for a bench-pending issue."""
 
 from __future__ import annotations
 
@@ -172,7 +172,7 @@ def render(ref, now, rows):
         )
     lines += [
         "",
-        "Do not close a ledger row until its scope/trace and SD decode/rotation/collection evidence is also attached. REVIEW is not a bench pass.",
+        "Do not close a bench-pending issue until its scope/trace and SD decode/rotation/collection evidence is also attached. REVIEW is not a bench pass.",
         "",
     ]
     return "\n".join(lines), (

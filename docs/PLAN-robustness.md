@@ -14,7 +14,8 @@ This plan rests on three read-only gap reports from 2026-12-06:
 - [`robustness/gap-architecture.md`](robustness/gap-architecture.md): the architecture is
   sound, with no cycles, pure cores and bounded rings. It has no written contract
   across components. §4 proposes ten rules and ranks ten refactorings.
-- [`robustness/gap-process.md`](robustness/gap-process.md) ranks 15 gaps: hardware
+- [The process gap report](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/robustness/gap-process.md) (deleted in F5; its
+  items are GitHub issues) ranks 15 gaps: hardware
   debt, unrecorded reviews, missing specs, no coverage, thin glue tests, heap churn,
   unpinned dependencies, no releases, and missing measurement.
 - [`robustness/gap-esp-timing.md`](robustness/gap-esp-timing.md) covers what the tool
@@ -22,9 +23,12 @@ This plan rests on three read-only gap reports from 2026-12-06:
   bench collision, the host pin, IRAM) and ranks 12 improvements. **That repo's own
   session owns this report.** See [Two sessions](#two-sessions-two-contexts).
 
-This push builds on earlier quality work: [`PLAN-esphome-quality.md`](PLAN-esphome-quality.md)
-(P0–P7 done) and [`REVIEW-esphome-2026-11.md`](REVIEW-esphome-2026-11.md)
-(171 rows, 80 fixed, 91 open).
+This push builds on earlier quality work, deleted in F5 and now tracked in issues:
+the [upstream-quality plan](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/PLAN-esphome-quality.md) (P0–P7 done; P8 is
+[#92](https://github.com/kipp-ing/ESPCars/issues/92); the P9 bench run is H1 [#132](https://github.com/kipp-ing/ESPCars/issues/132), with one `bench-pending` issue per
+component, [#140](https://github.com/kipp-ing/ESPCars/issues/140)–[#145](https://github.com/kipp-ing/ESPCars/issues/145), plus [#70](https://github.com/kipp-ing/ESPCars/issues/70) for the C5 bus-off gate (P9-01)) and the [2026-11 review ledger](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md)
+(171 rows, 80 fixed; the 91 open rows are R1 [#64](https://github.com/kipp-ing/ESPCars/issues/64), [#72](https://github.com/kipp-ing/ESPCars/issues/72) and the Q6 issues
+[#133](https://github.com/kipp-ing/ESPCars/issues/133)–[#139](https://github.com/kipp-ing/ESPCars/issues/139)).
 
 ## Findings that shape the plan
 
@@ -166,7 +170,8 @@ Agents share the limit, about four Codex jobs at once **across both sessions**.
                    repeat until zero confirmed blockers; at most 3 rounds, then Jan
  6 Measurement     after: compare vs baseline (regression = finding, back to 3)
  7 Bench           take lock → verify.py exit 0 for any behavior change (else bench-pending)
- 8 Merge           orchestrator; issue closed in the same PR; review recorded on the PR
+ 8 Merge           orchestrator; review recorded on the PR; `Closes #N` closes the issue,
+                   but a bench-pending PR says `Refs #N`, not `Closes #N` (open until H1)
 ```
 
 **Definition of done for a package:**
@@ -183,79 +188,79 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 
 ### Phase 0: foundation
 
-| ID | Package | Size | Notes |
-|---|---|---|---|
-| F1 | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
-| F2 | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
-| F4 | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | |
-| F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Part done in the docs purge: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93; HANDOVER is bench state only. Ledger rows, P9 rows, gap reports and the PR template remain |
-| F6 | Review prompts: 12 upstream skills classified, 8 vendored at the pin, 5 local skills; `.agents/upstream.json` and `.agents/UPSTREAM.md`; blocking offline verify, report-only drift and mechanical update; AGENTS.md review rounds | S | Tooling + docs, mechanical; #98 |
+| ID | Issue | Package | Size | Notes |
+|---|---|---|---|---|
+| F1 | done: [#67](https://github.com/kipp-ing/ESPCars/pull/67), [#68](https://github.com/kipp-ing/ESPCars/pull/68) | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
+| F2 | [#100](https://github.com/kipp-ing/ESPCars/issues/100) | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
+| F4 | [#97](https://github.com/kipp-ing/ESPCars/issues/97), done: [#101](https://github.com/kipp-ing/ESPCars/pull/101) | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | Done |
+| F5 | [#99](https://github.com/kipp-ing/ESPCars/issues/99), done with this PR | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Done: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93 in the docs purge; the ledger rows, P9 rows and gap reports became #64, #70, #72, #92 and #109–#152; the PR template is `.github/pull_request_template.md`. HANDOVER is bench state only |
+| F6 | [#98](https://github.com/kipp-ing/ESPCars/issues/98), done: [#103](https://github.com/kipp-ing/ESPCars/pull/103) | Review prompts: 12 upstream skills classified, 8 vendored at the pin, 5 local skills; `.agents/upstream.json` and `.agents/UPSTREAM.md`; blocking offline verify, report-only drift and mechanical update; AGENTS.md review rounds | S | Done; tooling + docs, mechanical |
 
 ### Phase 1: architecture
 
-| ID | Package | Size | B |
-|---|---|---|---|
-| A1 | `docs/ARCHITECTURE.md` covering 5 layers, context tags, dependency rules, the TX gate matrix and the priority table (gap-architecture §4) | S | |
-| A2 | A central task-priority header with `static_assert`s | S | |
-| A3 | Config-time errors for: isotp/ccp/uds on a `listen_only` port, SPI2/ADC1 clashes, and subscribe-after-setup | S–M | |
-| A4 | Health propagation: dependent components see a failed or bus-off port | S–M | marginal |
-| A5 | Switch semantics: the switch either gates every TX path, or it is renamed or documented to say exactly what it gates (D3) | M | B |
+| ID | Issue | Package | Size | B |
+|---|---|---|---|---|
+| A1 | [#109](https://github.com/kipp-ing/ESPCars/issues/109) | `docs/ARCHITECTURE.md` covering 5 layers, context tags, dependency rules, the TX gate matrix and the priority table (gap-architecture §4) | S | |
+| A2 | [#110](https://github.com/kipp-ing/ESPCars/issues/110) | A central task-priority header with `static_assert`s | S | |
+| A3 | [#111](https://github.com/kipp-ing/ESPCars/issues/111) | Config-time errors for: isotp/ccp/uds on a `listen_only` port, SPI2/ADC1 clashes, and subscribe-after-setup | S–M | |
+| A4 | [#112](https://github.com/kipp-ing/ESPCars/issues/112) | Health propagation: dependent components see a failed or bus-off port | S–M | marginal |
+| A5 | [#113](https://github.com/kipp-ing/ESPCars/issues/113) | Switch semantics: the switch either gates every TX path, or it is renamed or documented to say exactly what it gates (D3) | M | B |
 
 ### Phase 2: specs and traceability
 
-| ID | Package | Size |
-|---|---|---|
-| S1 | can_gateway spec (TX/ISR first), requirement IDs, traceability table | M |
-| S2 | linbus spec, including `no_responses` and the LIN fault budget | S–M |
-| S3 | isotp + ccp specs | M |
-| S4 | Traceability for sd_logger (V4 and V9 have no tests citing them), uds, portal | S |
+| ID | Issue | Package | Size |
+|---|---|---|---|
+| S1 | [#114](https://github.com/kipp-ing/ESPCars/issues/114) | can_gateway spec (TX/ISR first), requirement IDs, traceability table | M |
+| S2 | [#115](https://github.com/kipp-ing/ESPCars/issues/115) | linbus spec, including `no_responses` and the LIN fault budget | S–M |
+| S3 | [#116](https://github.com/kipp-ing/ESPCars/issues/116) | isotp + ccp specs | M |
+| S4 | [#117](https://github.com/kipp-ing/ESPCars/issues/117) | Traceability for sd_logger (V4 and V9 have no tests citing them), uds, portal | S |
 
 ### Phase 3: measurement as a routine (ESPCars side only)
 
-| ID | Package | Size | Needs from esp_timing |
-|---|---|---|---|
-| M1 | Routine heap and stack numbers through esp_timing's untraced gauge, replacing the regex heap lines in `p9_measure.py` | S | REQ: untraced heap and stack gauge, trend and gate |
-| M2 | `script/hil/timing.py <board> <yaml> --component X --ladder`: one command, boards by MAC, takes the lock | M | REQ: `--board` resolution via ports.py |
-| M3 | First full timing and heap baseline on Cyan and Purple, recorded with the tool commit | S | |
-| M4 | TWAI RX ISR → forward latency | S | REQ: IRAM-safe callback endpoint hook |
+| ID | Issue | Package | Size | Needs from esp_timing |
+|---|---|---|---|---|
+| M1 | [#118](https://github.com/kipp-ing/ESPCars/issues/118) | Routine heap and stack numbers through esp_timing's untraced gauge, replacing the regex heap lines in `p9_measure.py` | S | REQ: untraced heap and stack gauge, trend and gate |
+| M2 | [#119](https://github.com/kipp-ing/ESPCars/issues/119) | `script/hil/timing.py <board> <yaml> --component X --ladder`: one command, boards by MAC, takes the lock | M | REQ: `--board` resolution via ports.py |
+| M3 | [#120](https://github.com/kipp-ing/ESPCars/issues/120) | First full timing and heap baseline on Cyan and Purple, recorded with the tool commit | S | |
+| M4 | [#121](https://github.com/kipp-ing/ESPCars/issues/121) | TWAI RX ISR → forward latency | S | REQ: IRAM-safe callback endpoint hook |
 
 The tool work behind these REQs, including the C5 port, the context-light build
 and per-caller heap, belongs to the esp_timing session.
 
 ### Phase 4: robustness fixes (measured before and after)
 
-| ID | Package | Size | B |
-|---|---|---|---|
-| R1 | Heap-churn blockers: the per-frame vector in linbus, the ccp packet and DAQ vectors, the 7 ledger rows, and #64 | M | B |
-| R2 | Bounded waits: `portMAX_DELAY` in linbus (8), portal and sd_logger becomes a timeout plus a counter | S–M | B |
-| R3 | Re-arm after a VCC trip (logging stays off after one brown-out) | S | B |
-| R4 | No user automations inside another component's drain (isotp `on_message`, ccp, gateway decode) | M | B |
-| R5 | One shared ring core; the sd record and text rings move onto it | M | B |
-| R6 | Boot mount moves off the main loop | M | boot timing |
+| ID | Issue | Package | Size | B |
+|---|---|---|---|---|
+| R1 | [#64](https://github.com/kipp-ing/ESPCars/issues/64) | Heap-churn blockers: the per-frame vector in linbus, the ccp packet and DAQ vectors, the 7 heap rows of the 2026-11 review, and #64's original report | M | B |
+| R2 | [#122](https://github.com/kipp-ing/ESPCars/issues/122) | Bounded waits: `portMAX_DELAY` in linbus (8), portal and sd_logger becomes a timeout plus a counter | S–M | B |
+| R3 | [#123](https://github.com/kipp-ing/ESPCars/issues/123) | Re-arm after a VCC trip (logging stays off after one brown-out) | S | B |
+| R4 | [#124](https://github.com/kipp-ing/ESPCars/issues/124) | No user automations inside another component's drain (isotp `on_message`, ccp, gateway decode) | M | B |
+| R5 | [#125](https://github.com/kipp-ing/ESPCars/issues/125) | One shared ring core; the sd record and text rings move onto it | M | B |
+| R6 | [#126](https://github.com/kipp-ing/ESPCars/issues/126) | Boot mount moves off the main loop | M | boot timing |
 
 ### Phase 5: quality gates (report-only until zero, then blocking)
 
-| ID | Package | Size |
-|---|---|---|
-| Q1 | Coverage: host C++ (llvm-cov) + pytest-cov, per PR | S–M |
-| Q2 | ThreadSanitizer build for the 10 threaded host binaries | S |
-| Q3 | Fuzz targets for the 8 parsers of bus and network input | M |
-| Q4 | ci-custom parity (36 → 48 checks); the schema dumper in CI | S–M |
-| Q5 | A RAM/flash delta job per PR; more clang-tidy targets (variants, taponly) | S–M |
-| Q6 | The open ledger rows, as one package per component | M each |
+| ID | Issue | Package | Size |
+|---|---|---|---|
+| Q1 | [#127](https://github.com/kipp-ing/ESPCars/issues/127) | Coverage: host C++ (llvm-cov) + pytest-cov, per PR | S–M |
+| Q2 | [#128](https://github.com/kipp-ing/ESPCars/issues/128) | ThreadSanitizer build for the 10 threaded host binaries | S |
+| Q3 | [#129](https://github.com/kipp-ing/ESPCars/issues/129) | Fuzz targets for the 8 parsers of bus and network input | M |
+| Q4 | [#130](https://github.com/kipp-ing/ESPCars/issues/130) | ci-custom parity (36 → 48 checks); the schema dumper in CI | S–M |
+| Q5 | [#131](https://github.com/kipp-ing/ESPCars/issues/131) | A RAM/flash delta job per PR; more clang-tidy targets (variants, taponly) | S–M |
+| Q6 | [#133](https://github.com/kipp-ing/ESPCars/issues/133)–[#139](https://github.com/kipp-ing/ESPCars/issues/139) | The open 2026-11 review rows, as one package per component | M each |
 
 ### Phase 6: hardware truth
 
-| ID | Package | Size |
-|---|---|---|
-| H1 | Remap P9 to Cyan/Yellow/Purple and run it for everything bench-pending. The sd_logger, uds and portal checks become automated exit-code gates | L |
+| ID | Issue | Package | Size |
+|---|---|---|---|
+| H1 | [#132](https://github.com/kipp-ing/ESPCars/issues/132) | Remap P9 to Cyan/Yellow/Purple and run it for everything bench-pending. The sd_logger, uds and portal checks become automated exit-code gates | L |
 
 ### Later
 
-- Split `sd_logger.cpp` (4414 lines) along its five contexts. L, B.
+- Split `sd_logger.cpp` (4414 lines) along its five contexts. L, B: [#151](https://github.com/kipp-ing/ESPCars/issues/151).
 - Add a frame-port interface, so isotp, uds and ccp also run on stock `canbus:` (MCP2515).
-  Do this after C1–C3. M–L, B.
-- Move `cyclic_sends` off the main loop. M, B; needs a TX-safety review.
+  Do this after C1–C3. M–L, B: [#152](https://github.com/kipp-ing/ESPCars/issues/152).
+- Move `cyclic_sends` off the main loop. M, B; needs a TX-safety review: [#78](https://github.com/kipp-ing/ESPCars/issues/78).
 - C2 and C3 (the C5 bus-off gate, then removing the C5 rejection): [#70](https://github.com/kipp-ing/ESPCars/issues/70).
 
 ## Suggested days (ESPCars session)

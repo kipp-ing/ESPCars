@@ -73,7 +73,54 @@ sanitizer failure. If `.venv` is missing:
    that is how the `SnapshotRing` reader fence was found.
 6. C++ follows `.clang-format` (ESPHome style); CI enforces it.
 7. Component behavior changed → the bench gate, `verify.py` exit 0. See
-   [`HIL.md`](../tests/hil/HIL.md).
+   [`HIL.md`](../tests/hil/HIL.md). Without the bench the change is
+   bench-pending: the PR says `Refs #N`, not `Closes #N`, and #N is labelled
+   `bench-pending` (open one if none) with a **Bench check.** section: what
+   could differ and the bench check (see Behavior neutrality).
+
+## Behavior neutrality
+
+Moved from the upstream-quality plan (deleted in F5,
+[last version](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/PLAN-esphome-quality.md#L36)).
+
+The bench (`verify.py`) is the gate for component behavior, and it may be
+offline. Every PR is therefore one of three kinds:
+
+- **mechanical**: the gates `script/check.sh` and the CI compile matrix are
+  enough to merge.
+- **behavior change**: component behavior changes and the bench ran it:
+  `verify.py` exit 0 is recorded under Bench in the PR (item 7 above). An
+  intended behavior change needs Jan's approval at spec time
+  ([`PLAN-robustness.md`](PLAN-robustness.md), the loop, step 1).
+- **bench-pending**: `[bench-pending]` in the title. It is merged once the
+  review and CI are green. The PR says `Refs #N`, not `Closes #N`, so its issue
+  stays open, labelled `bench-pending` (open one if none) with a **Bench check.**
+  section: what could differ and the bench check. Its bench check happens once,
+  in the bench run, not per PR (decided 2026-11-22); that run is now H1
+  ([#132](https://github.com/kipp-ing/ESPCars/issues/132)), which closes the issue with the evidence.
+
+These must stay **exactly** the same, and any change to them is bench-pending:
+
+- whatever goes on the wire: CAN/LIN frames, IDs, payloads, TX timing and TX
+  conditions
+- the RX ISR path, the slot tracker, rings, seqlocks, and everything else in
+  `gateway_core.h`
+- on-card and on-wire formats: the sd_logger record format and file naming, the
+  collection protocol, the portal JSON and the UDS catalog format. These are
+  contracts with code outside the device.
+- the YAML schema: what validates, defaults, error behavior. Deprecate rather
+  than break (see Hard rules below).
+
+These may differ when the result is near-identical, so they count as mechanical:
+
+- log text, log level, `dump_config()` output
+- internal container types and buffer sizes, as long as capacity limits stay
+  the same or grow
+- the order of initialization inside one component's `setup()`, if nothing
+  observable depends on it
+- RAM and flash use, as long as nothing regresses by more than a few percent
+
+When in doubt, call it bench-pending.
 
 ## CI and `main`
 
@@ -126,9 +173,10 @@ sanitizer failure. If `.venv` is missing:
   `requirements_test.txt`; `tests/ci_custom/test_tooling.py` rejects any other
   specifier. The esphome pin also fixes PlatformIO, esptool and the ESP-IDF
   version (no platform base sets one). Transitive deps of the test tools are not
-  locked. Bump esphome in its own PR: full `compile` matrix, `clang-tidy` n/n,
-  README's tested version, and `verify.py` exit 0 when the bump changes the IDF
-  version or component behavior.
+  locked. The esphome pin is **bumped regularly**: every esphome release, in its
+  own PR, with the full compile matrix (decided 2026-11-22). That PR also runs
+  `clang-tidy` n/n, updates README's tested version, and needs `verify.py` exit 0
+  when the bump changes the IDF version or component behavior.
 - **Real, bench-specific diagnostic data never goes in this repo.** A DID, a
   tester address, a field name, a catalog format — all fine as generic or
   fictional examples (the `mini` fixture in `tests/uds/fixtures/` is the
@@ -146,6 +194,51 @@ sanitizer failure. If `.venv` is missing:
   `script/check_no_private_data.py` (run from `script/check.sh`) greps
   tracked and non-ignored new text files (including MDX) for the known markers of this — extend its pattern list
   rather than silencing a hit.
+
+## Review lessons
+
+From the 2026-11-23 ESPHome-style review (deleted in F5,
+[last version](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md#L25)). Its open rows
+are GitHub issues; lesson 6, porting the rest of upstream's `ci-custom`, is Q4
+([#130](https://github.com/kipp-ing/ESPCars/issues/130)).
+
+1. Bugs live in the glue, not the cores: setup ordering, subscription timing,
+   task boundaries, stop/undo paths. Host tests covered `gateway_core.h`,
+   `isotp_core.h`, the policies and the schemas, and no test ran component glue.
+   Since #49–#53, `tests/host/test_glue_*.cpp` does, one binary each (see
+   Layout above).
+2. A gate belongs at the send choke point, not at one entry point (`uds` read
+   was gated, poll was not).
+3. Schema bounds must match the C++ widths: `uint8_t` counts, payload lengths,
+   millisecond timeouts at or above 2^31.
+4. Never pass a pointer into an automation: `delay:` copies the pointer, not the
+   data.
+5. When a bug class is fixed once, sweep for its siblings (the `log_tap`
+   receive gate missed statistics and `last_frame`).
+
+## Sources
+
+Moved from the upstream-quality plan (deleted in F5,
+[last version](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/PLAN-esphome-quality.md#L18)).
+
+The standard, as read from esphome `dev` on 2026-11-22:
+
+- https://developers.esphome.io/contributing/code/ — naming, memory, logging, `final`
+- https://developers.esphome.io/architecture/components/ — `DOMAIN`, `CODEOWNERS`, `MULTI_CONF`, setup/loop rules
+- https://developers.esphome.io/architecture/ci/component_tests/ — `tests/components/<name>/` layout
+- https://developers.esphome.io/contributing/submitting-your-work/ — PR size and scope rules, AI policy
+- https://github.com/esphome/esphome/blob/dev/script/ci-custom.py — the custom lint checks
+- https://github.com/esphome/esphome/blob/dev/.clang-tidy — `Checks: '*'`, `WarningsAsErrors: '*'`
+- https://github.com/esphome/esphome/blob/dev/pyproject.toml — ruff rule set
+- https://github.com/esphome/esphome/blob/dev/.pre-commit-config.yaml — tool versions
+- https://github.com/esphome/esphome/blob/dev/requirements_test.txt — tool pins
+
+Pinned upstream versions on that date: ruff 0.17.5, pyupgrade 3.22.0 (`--py312-plus`),
+yamllint 1.38.0, clang-format 23.1.3, pylint 4.1.4, prek 0.5.11. Re-read the
+sources at the start of each work package, because upstream moves.
+
+On every esphome bump (see Hard rules), re-read these sources and update the
+tool pins (`requirements_lint.txt`, `.pre-commit-config.yaml`) to match.
 
 ## Known sharp edges
 
