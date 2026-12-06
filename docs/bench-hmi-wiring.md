@@ -1,8 +1,13 @@
 # Bench HMI wiring — display + SD + rotary encoder on the C6 adapter
 
-Quick reference distilled from the 2026-07-22/23 wiring session. Full software
-task list (schema changes, HIL gate, etc.) lives in
-[`TODO-bench-hmi.md`](TODO-bench-hmi.md) — this doc is just "how to connect it."
+Quick reference distilled from the 2026-07-22/23 wiring session. The open
+software work lives in issues [#71](https://github.com/kipp-ing/ESPCars/issues/71) (shared SPI bus), [#87](https://github.com/kipp-ing/ESPCars/issues/87)
+(display, encoder, load case) and [#88](https://github.com/kipp-ing/ESPCars/issues/88) (bypass relay) — this doc is
+just "how to connect it."
+
+**Rig v2 conflict:** on Cyan, GPIO0/21/22 belong to the FUSB302 USB-PD sink
+(`tests/hil/HIL.md`), so the SPI SCK/MOSI pins below clash with it. Re-plan the
+pin map before wiring an HMI onto Cyan ([#87](https://github.com/kipp-ing/ESPCars/issues/87)).
 
 **Scope:** dual CAN + LIN keep running; add SD logging (`sd_logger`), an SPI
 display, and a rotary encoder. I2C and RS-485 are dropped — **U20 (SP3485) is

@@ -6,7 +6,7 @@ Detail lives in three docs; read the one you need rather than guessing:
 
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — layout, commands, definition of done, hard rules, sharp edges
 - [`tests/hil/HIL.md`](tests/hil/HIL.md) — the bench: the boards, the gates, topology, hygiene
-- [`docs/HANDOVER.md`](docs/HANDOVER.md) — open findings and per-milestone handovers
+- [`docs/HANDOVER.md`](docs/HANDOVER.md) — bench state: rig v2 cast, topology, crib, last gate result; open work is in GitHub issues
 
 ```bash
 script/check.sh                                    # pytest + clang-format + config — before every commit
@@ -18,7 +18,7 @@ make -C tests/host                                 # host C++ (~10 s) — when g
 
 Five things that do not bend — each has already cost a session or ships a hazard:
 
-- **`verify.py` exit 0 gates every component-behavior change.** The old three-C6 ring baseline was 19.4 laps/s, zero errors. Rig v2 baseline is TBD by its first green run. Cyan negotiates the bench 12 V via USB-PD; require its measured rail gate before reading CAN results.
+- **`verify.py` exit 0 gates every component-behavior change.** Rig v2 baseline: 8.3 laps/s at 125 kbit/s, zero errors, LIN within its 10 % fault budget (accepted 2026-12-06). Cyan negotiates the bench 12 V via USB-PD; require its measured rail gate before reading CAN results.
 - **TX on a vehicle bus is safety-relevant.** Keep examples and docs observe-first; never widen a default that causes transmission.
 - **Stay external-component-safe** — never require an edit to esphome core.
 - **Never infer a wiring fault from symptoms.** An unpowered transceiver reproduces every one of them, so run `selftest.py` and read its report — it refuses to give a wiring verdict for a port whose transceiver gate failed, and a board it cannot reach at all fails the `reach` gate rather than silently skewing the rest. Identify boards by MAC (`script/hil/ports.py`), never by port path.

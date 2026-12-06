@@ -2,7 +2,7 @@
 
 Keep binaries, credentials, logs, JSON, scope traces and archives outside this
 repository, e.g. `/tmp/p9`. Only fictional traffic on the isolated rear rig hub.
-The binding board/pin/power map is in `HIL.md` and HANDOVER §1.11. Front-hub
+The binding board/pin/power map is in `HIL.md`. Front-hub
 boards are foreign: never flash or reset. Purple requires targeted chip-MAC
 confirmation; White is registered only. All mutation entry points use ports.py.
 
@@ -41,8 +41,8 @@ confirmation; White is registered only. All mutation entry points use ports.py.
    Restore the ring images and recheck topology after C2's test firmware.
 
 5. `.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/p9/first-green`
-   must exit 0. Record the **new** baseline in HIL.md and CLAUDE.md. The retired
-   19.4 laps/s number is not comparable. No green measurement is claimed by R1.
+   must exit 0. The rig v2 baseline is 8.3 laps/s (HIL.md, first green run
+   2026-12-06); the retired ring's rate is not comparable.
 
 ## Repeatable P9 comparisons
 
@@ -90,7 +90,8 @@ remains open in the P9 ledger. R1's ring covers Cyan LIN master, Purple LIN0
 slave, Yellow forwarding and all controller types; it does not claim those
 additional gates or the future phased sequencer.
 
-The existing `p9_scope.py`, `p9_wave.py` and `p9_scope_compare.py` retain their
+The existing `p9_scope.py`, `p9_scope_format.py`, `p9_scope_helper.py` and
+`p9_scope_compare.py` retain their
 public fictional-data analysis tests. Preserve tool/settings/raw-capture hashes
 outside git. Follow the scope plugin's grounding contract before acquisition;
 USB/source changes can drop PD, so restore Cyan's 12V contract and rerun rail

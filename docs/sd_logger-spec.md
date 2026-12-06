@@ -25,29 +25,16 @@ the bench: mount + on-device format, `mounted=1`, `records` climbing at the full
 while LIN carried ~10 % bus load and CAN1 12.4 %. Card init succeeded at the
 first attempt at 10 MHz, so H1/H2/H3/H5 are all confirmed on silicon.
 
-Two things came out of that run:
+Two things came out of that run, both resolved since: `vcc_monitor` read the
+ADC 26 % low without calibration (fixed with `adc_cali` curve fitting), and the
+ring gate later ran green against the merged logger on the retired three-C6
+ring. The `can_gateway` tap (S2) has since run under load with every drop
+counter at 0 (the M6 runs).
 
-- **§7 Layer B is broken as implemented (see the VCC-calibration finding in
-  `docs/HANDOVER.md`).** `monitor_loop_()` converts the ADC with a naive
-  `raw/4095 * adc_full_scale` and no `adc_cali` curve; on the C6 that reads 26 %
-  low (raw 1087 → 8.94 V computed vs 12.07 V actual), so the emergency close
-  fires on a healthy rail and, because `dying_` latches one-way, permanently
-  disables logging at boot. `adc_full_scale` cannot compensate — the schema caps
-  it at 3300 mV, which still only reaches 9.51 V. **M3 cannot be called done
-  until this is fixed**, and M1's own vcc_monitor path is only working on the
-  bench via a board-specific `divider` stopgap.
-- ~~The full ring gate (SW-6's second bullet) did **not** run: Mr. Blue was
-  decommissioned on 2026-07-26 and `verify.py` needs all three boards.~~
-  **Retired 2026-07-29:** Blue is back and the gate runs green at the original
-  19.4 laps/s. The gate has since been run against the merged `sd_logger` work
-  (PR #5) — 875 laps, zero errors — so the logger is now proven against the ring
-  baseline, not only under LIN + single-segment CAN load.
-
-Still open: **M2** (the `can_gateway` tap S2 is in the tree — `add_can_tap()` /
-`drain_can_taps_()`, `tap_translate.h` and its host cases — with the bench run
-outstanding; the `linbus` tap S3 does not exist, LIN is still fed by the generic
-action), **M3** (Layer A pre-allocation hardening + hold-up cap, plus the VCC
-calibration fix above), and SW-6's ring gate under the new bench topology.
+Still open: the `linbus` tap S3 does not exist (LIN is fed by the generic
+action); M3's hold-up energy does not exist on the adapter board
+([#86](https://github.com/kipp-ing/ESPCars/issues/86)); and rig v2 has no SD-capable board yet, so the sd_logger bench
+items wait for one ([#75](https://github.com/kipp-ing/ESPCars/issues/75), [#76](https://github.com/kipp-ing/ESPCars/issues/76)).
 
 **Update (2026-07-27): the write format is designed — §6 below is v1.** What
 shipped in M1 was improvised, not designed: one `snprintf` plus one `snprintf`
@@ -642,7 +629,7 @@ eras apart on a card that holds both, without sniffing.
   record, that is where the 85 % CPU goes, and it is the same lever that sets the
   ceiling.
 
-  **Measured on Mr. Orange, 2026-07-28 (`stress-orange-sdrate.yaml`, `sources:`
+  **Measured on the retired SD rig, 2026-07-28 (rate rig in git history, `sources:`
   declared so the line carries a real 4-character label):**
 
   | records/pass | rec/s | KB/s | B/line | dropped/s | CPU |
@@ -992,8 +979,8 @@ The busy budget doubles from the third attempt up to `max_busy_timeout`,
 including the final attempt allowed by `max_attempts` (2 s, 2 s, 4 s, 8 s
 for the first four attempts with the default initial budget).
 
-**Proven on hardware 2026-07-29** (`tests/hil/probe-orange-wedge.yaml`, Mr.
-Orange, log in wedge run (2026-07-29, 12/12, git history)). The control run — the same
+**Proven on hardware 2026-07-29** (a wedge-probe config on the retired SD
+board, 12/12; config and log in git history). The control run — the same
 wedge with `in_band_reset: false` — left the card down through six plain
 remounts, so the failure is real and a remount cannot clear it. With the reset
 armed, **12 of 12 staged wedges recovered without touching the card's power**,
@@ -1165,10 +1152,10 @@ recovery; V21 is likewise a warning.
    `log_format.h`/`log_record.h`/`tap_translate.h` are ESPHome- and IDF-free
    precisely so they can be tested there, because a mis-encoded field yields a
    perfectly well-formed file that no bench run will ever flag (§6 F1e).
-6. **HIL (release gate):** add `sd_logger` to **Mr. Orange** (already CAN
-   gateway + LIN listener → the ideal host), logging both buses to the card, and
+6. **HIL (release gate):** add `sd_logger` to an SD-capable rig board running
+   CAN and LIN, logging both buses to the card, and
    run `verify.py --seconds 45 --min-laps 75`. Assert **both**: the ring stays
-   green (logger must not regress the 19.4 laps/s baseline) **and** the
+   green (logger must not regress the rig's baseline, 8.3 laps/s on rig v2) **and** the
    `dropped_records` counter stays at 0 under the ~40 %/segment ring load.
 7. **Power-loss procedure (manual/HIL, not CI):** with 12 V on J8, pull power
    mid-log; confirm the file replays valid up to the last synced batch and the
@@ -1200,7 +1187,7 @@ recovery; V21 is likewise a warning.
   cannot clash because U20 is removed from the board. Card wired and proven on
   Mr. Orange. Hold-up is the one part that is **not** satisfied — D6 is a shunt
   clamp, not a series element, so there is no hold-up energy on this board (see
-  "Not covered by software" in `docs/TODO-bench-hmi.md`).
+  [#86](https://github.com/kipp-ing/ESPCars/issues/86)).
 - **M1 — Standalone logger:** SDSPI mount (H2 settle delay), `sd_logger.log`
   action, ring + writer task, text format, rotation. Gate: config + compile.
 - **M2 — Native sources + HIL:** `can_gateway` (S2) and `linbus` (S3) sinks,
@@ -1247,8 +1234,8 @@ recovery; V21 is likewise a warning.
      the F1g table. v1 saturates at **~9 300 rec/s / 373 KB/s** and runs clean to
      **~8 460 rec/s / 338 KB/s at 64.6 % CPU**, against the M1 format's
      5300–5700 rec/s / 190–211 KB/s at ~85 %. The wider line more than pays for
-     itself. `stress-orange-sdrate.yaml` now ramps its own rate and stops on the
-     first drop, so the whole curve costs one flash instead of one reset per
+     itself. The rate rig (git history) ramped its own rate and stopped on the
+     first drop, so the whole curve cost one flash instead of one reset per
      point.
   8. ⬜ **Then** update `tests/hil/HIL.md`'s readout criterion and the bench
      configs' comments. Now unblocked on the measurement side; still wants **one

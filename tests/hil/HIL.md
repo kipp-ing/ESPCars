@@ -1,7 +1,8 @@
 # Hardware-in-the-loop bench — rig v2
 
-The isolated rear Ugreen hub (`2-1.4.4.3.*`) carries the binding cast from
-`docs/HANDOVER.md` §1.11. These images transmit; never connect a vehicle.
+The isolated rear Ugreen hub (`2-1.4.4.3.*`) carries the rig v2 cast below;
+this file is the binding cast, topology and gate contract (the short bench
+state is `docs/HANDOVER.md`). These images transmit; never connect a vehicle.
 The retired Green/Blue/Orange ring and its measurements live in git history.
 
 ## Cast and identity
@@ -62,8 +63,8 @@ Yellow's logger uses USB-Serial-JTAG: UART0 is CAN2, never a console.
 4. Require the report and all three target segments to pass before the ring.
 
 **JP14 documentation conflict remains open.** Older bench comments call JP14 a
-+5V-enable jumper; `docs/TODO-bench-hmi.md` SW-9 and the measured PD pin assignment
-call it GPIO22↔FUSB_SCL. Do not decide a solder-jumper change from the old text.
++5V-enable jumper; the PCB netlist reading (issue [#87](https://github.com/kipp-ing/ESPCars/issues/87), SW-9) and the
+measured PD pin assignment call it GPIO22↔FUSB_SCL. Do not decide a solder-jumper change from the old text.
 `rail_check.yaml` reports voltage, never a JP14 diagnosis. Cyan has
 `sd_expected: false` and no SD probe: GPIO0/21/22 belong exclusively to PD.
 
@@ -168,8 +169,8 @@ All segments carry cyclic high-priority background load (0x15x/0x16x at
 progress. Yellow never forwards beacons. Purple does not route via a nonexistent
 SPI `can_gateway` port. LIN remains on the critical path of every lap.
 
-Yellow test/ring configs require C1's bench-only `allow_unverified_hal: true`.
-Their `esphome config` can pass only **after C1**; C3 later removes that opt-in.
+Yellow test/ring configs set C1's (#67) bench-only `allow_unverified_hal: true`;
+C3 removes that opt-in after the C5 silicon gate ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 
 ```bash
 script/hil/flash.sh
@@ -211,8 +212,11 @@ A dead slave, a wrong baud rate or a missing CS line still fails at ~100 %.
 commander silently dropped unanswered headers (799 requests, 763 frames,
 12 checksum errors: 24 lost, none reported).
 
-**Rig v2 baseline: TBD by the first green run.** Record it here and in CLAUDE.md;
-never apply the retired ring's lap rate to this topology.
+**Rig v2 baseline: 8.3 laps/s at 125 kbit/s**, zero errors, LIN 2.5 % / 3.2 %
+lost within the 10 % budget, 0 unaccounted — `verify.py` ALL GREEN on
+2026-12-06, accepted by Jan the same day. It is below the retired firmware's
+rate; the explanation is deferred ([#89](https://github.com/kipp-ing/ESPCars/issues/89)). Never apply the retired ring's
+lap rate to this topology.
 
 ## LEDs
 

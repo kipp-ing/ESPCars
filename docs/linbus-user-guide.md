@@ -263,10 +263,11 @@ stay independently addressable (`linbus_id:` on every sensor/action). Two
 instances sharing a `uart_port` or a physical pin is a config-time error
 (§5), not a runtime surprise.
 
-`tests/hil/mr-purple-lin.yaml` is a real two-transceiver board bring-up: one
-LIN0 responder answering a partner's poll, one LIN1 listener on the same wire.
-Its sibling file `tests/hil/mr-purple-partner-lin.yaml` records a genuinely
-useful cross-bus lesson worth generalizing: on a board that also runs
+`tests/hil/ring-cyan.yaml` (commander polling `0x30` every 50 ms) and
+`tests/hil/ring-purple.yaml` (responder updating its `0x30` answer with
+`linbus.update_response`) are the real board pair on the bench rig, each next to
+CAN on the same chip. An earlier bring-up recorded a cross-bus lesson worth
+generalizing: on a board that also runs
 `can_gateway`, a dead/unterminated CAN segment is not quiet — with nobody to
 ACK, every beacon retransmits forever and ESP-IDF's TWAI error interrupt
 fires continuously (~4750 events/s measured on a C6). That storm starved the
@@ -425,5 +426,6 @@ what you're answering or scheduling. Confirm what's actually flashed from the
   `on_error`, both actions, every sensor).
 - `tests/components/linbus/common_dual.yaml` — two independent instances (a responder
   and a listener) on one chip, the worked `packages:`-style example for §4.
-- `tests/hil/mr-purple-lin.yaml` — a real two-transceiver board bring-up,
-  including the CAN/LIN cross-talk lesson cited in §4.
+- `tests/hil/ring-cyan.yaml` / `tests/hil/ring-purple.yaml` — the bench rig's
+  commander and responder, each sharing its chip with CAN (§4 has the CAN/LIN
+  cross-talk lesson).

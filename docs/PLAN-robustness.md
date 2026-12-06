@@ -179,7 +179,7 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 | F1 | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
 | F2 | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
 | F4 | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | |
-| F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | |
+| F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Part done in the docs purge: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93; HANDOVER is bench state only. Ledger rows, P9 rows, gap reports and the PR template remain |
 | F6 | Review prompts: vendor the upstream skills (pinned), add the `espcars-*` skills and a drift check; AGENTS.md says which skill runs in which round | S | |
 
 ### Phase 1: architecture
@@ -247,7 +247,7 @@ and per-caller heap, belongs to the esp_timing session.
 - Add a frame-port interface, so isotp, uds and ccp also run on stock `canbus:` (MCP2515).
   Do this after C1–C3. M–L, B.
 - Move `cyclic_sends` off the main loop. M, B; needs a TX-safety review.
-- C2 and C3 (the C5 bus-off gate, then removing the C5 rejection), as planned in HANDOVER §1.11.
+- C2 and C3 (the C5 bus-off gate, then removing the C5 rejection): [#70](https://github.com/kipp-ing/ESPCars/issues/70).
 
 ## Suggested days (ESPCars session)
 
