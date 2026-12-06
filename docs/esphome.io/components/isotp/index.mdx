@@ -8,6 +8,8 @@ import APIRef from '@components/APIRef.astro';
 The `isotp` component reassembles classic CAN messages on a [CAN Gateway](/components/can_gateway/) port.
 It supports ESP32 with ESP-IDF only; the gateway rejects ESP32-C5. The maximum message length is 4095 bytes.
 
+`isotp.send` is a configuration error on a `listen_only` port because the action transmits.
+
 ## Passive Observation
 
 Start with a gateway port configured with `listen_only: true`, no routes and no cyclic sends.

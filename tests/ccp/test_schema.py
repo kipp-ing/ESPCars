@@ -267,3 +267,104 @@ def test_b2_response_timeout_supported_maximum(set_core_config) -> None:
         ].total_milliseconds
         == 0x7FFFFFFF
     )
+
+
+_TX_ACTION_ARGS = {
+    "connect": {},
+    "disconnect": {},
+    "get_version": {},
+    "exchange_id": {},
+    "set_mta": {"ext": 0, "address": 0x1000},
+    "upload": {"size": 1},
+    "short_upload": {"size": 1, "ext": 0, "address": 0x1000},
+    "download": {"data": [1]},
+    "select_cal_page": {},
+    "read_memory": {"ext": 0, "address": 0x1000, "length": 1},
+    "write_memory": {"ext": 0, "address": 0x1000, "data": [1]},
+    "start_daq": {},
+    "stop_daq": {},
+    "daq_read": {"fields": [{"address": 0x1000, "size": 1}]},
+    "raw": {"data": [1]},
+}
+
+
+def _run_port_final(config, actions=(), *, listen_only=True):
+    from esphome.components.ccp import _final_validate
+    from esphome.core import ID
+    import esphome.final_validate as fv
+
+    token = fv.full_config.set(
+        {
+            "ccp": [config],
+            "can_gateway": [
+                {"ports": [{"id": ID("diag_bus"), "listen_only": listen_only}]}
+            ],
+            "script": [{"then": [{"if": {"then": list(actions)}}]}],
+        }
+    )
+    try:
+        return _final_validate(config)
+    finally:
+        fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize("name", _TX_ACTION_ARGS)
+def test_tx_action_on_listen_only_port_rejected(set_core_config, name):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    action = automation.ACTION_REGISTRY[f"ccp.{name}"].schema(
+        {"id": "bms_ccp", **_TX_ACTION_ARGS[name]}
+    )
+    with pytest.raises(
+        cv.Invalid, match="bms_ccp.*diag_bus.*transmits.*could never send"
+    ) as err:
+        _run_port_final(config, [{f"ccp.{name}": action}])
+    assert "listen_only: false" not in str(err.value)
+    assert "remov" in str(err.value).lower()
+    assert "meant to transmit" in str(err.value)
+
+
+def test_set_enabled_on_listen_only_port_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    action = automation.ACTION_REGISTRY["ccp.set_enabled"].schema(
+        {"id": "bms_ccp", "enabled": False}
+    )
+    assert _run_port_final(config, [{"ccp.set_enabled": action}]) is config
+
+
+@pytest.mark.parametrize("daq", [False, True])
+def test_passive_hub_on_listen_only_port_accepted(set_core_config, daq):
+    setup_c6(set_core_config)
+    extra = {"daq_ids": [0x702], "on_daq": [{"then": []}]} if daq else {}
+    config = validate(hub(**extra))
+    assert _run_port_final(config) is config
+
+
+@pytest.mark.parametrize("name", _TX_ACTION_ARGS)
+def test_tx_action_on_transmitting_port_accepted(set_core_config, name):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    action = automation.ACTION_REGISTRY[f"ccp.{name}"].schema(
+        {"id": "bms_ccp", **_TX_ACTION_ARGS[name]}
+    )
+    assert (
+        _run_port_final(config, [{f"ccp.{name}": action}], listen_only=False) is config
+    )
+
+
+def test_tx_action_for_other_hub_on_listen_only_port_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    action = automation.ACTION_REGISTRY["ccp.connect"].schema({"id": "other"})
+    assert _run_port_final(config, [{"ccp.connect": action}]) is config
+
+
+def test_new_registered_ccp_action_defaults_to_tx_check(set_core_config, monkeypatch):
+    from esphome.core import ID
+
+    setup_c6(set_core_config)
+    config = validate(hub())
+    monkeypatch.setitem(automation.ACTION_REGISTRY, "ccp.future_command", object())
+    with pytest.raises(cv.Invalid, match="future_command"):
+        _run_port_final(config, [{"ccp.future_command": {"id": ID("bms_ccp")}}])

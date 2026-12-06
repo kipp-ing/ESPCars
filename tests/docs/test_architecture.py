@@ -74,8 +74,9 @@ def test_architecture_doc_linked_from_claude_md():
     claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "](docs/ARCHITECTURE.md)" in claude, "CLAUDE.md does not link the doc"
     text = DOC.read_text(encoding="utf-8")
-    assert re.search(r"as-is state at commit `[0-9a-f]{7,40}`", text), (
-        "the doc must state the commit it documents"
+    anchor = r"as-is state at commit `[0-9a-f]{7,40}`|line cites refer to the tree at the merge\s+of [^()]*\(#\d+\)"
+    assert re.search(anchor, text), (
+        "the doc must state the commit or merge its line cites refer to"
     )
 
 

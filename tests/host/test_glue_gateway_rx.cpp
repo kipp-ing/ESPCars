@@ -1,5 +1,9 @@
 #include "gateway_core.h"
 #include "harness.h"
+#include <cinttypes>
+#include <cstdio>
+#include <string>
+#include <vector>
 
 static uint64_t esp_timer_get_time() { return 1234; }
 
@@ -26,6 +30,59 @@ namespace observe_only {
 #include "gateway_rx_test.inc"
 }
 #undef RX_TEST_NAME
+#include "gateway_subscribe_test.inc"
+namespace subscribe_test {
+TEST(gateway_subscribe_after_start_is_refused) {
+  errors.clear();
+  GatewayPort port;
+  unsigned early = 0, late = 0;
+  auto callback = [](void *ctx, const FrameView &) { ++*static_cast<unsigned *>(ctx); };
+  port.subscribe(0x123, false, callback, &early);
+  CHECK(port.start_(nullptr, nullptr, 2));
+  FrameRecord record{};
+  record.can_id = 0x123;
+  CHECK(port.observe_ring_->push(record));
+  port.drain_observations_();
+  CHECK_EQ(early, 1u);
+  port.subscribe(0x123, false, callback, &late);
+  CHECK_EQ(port.subscribers_.size(), 1u);
+  CHECK_EQ(errors.size(), 1u);
+  if (!errors.empty()) {
+    CHECK(errors.back().find("Port 3") != std::string::npos);
+    CHECK(errors.back().find("123") != std::string::npos);
+    CHECK(errors.back().find("subscriptions must be registered at codegen, before setup") != std::string::npos);
+  }
+  port.subscribe_all(callback, &late);
+  CHECK_EQ(port.subscribers_.size(), 1u);
+  CHECK(!port.observe_all_);
+  CHECK(port.observed_);
+  CHECK_EQ(errors.size(), 2u);
+  struct Consumer : CanGatewayFrameConsumer {
+    unsigned calls = 0;
+    void on_frame(const FrameView &) override { calls++; }
+  } consumer;
+  port.subscribe_consumer(0x123, false, &consumer);
+  CHECK_EQ(port.subscribers_.size(), 1u);
+  CHECK_EQ(errors.size(), 3u);
+  CHECK(port.observe_ring_->push(record));
+  port.drain_observations_();
+  CHECK_EQ(early, 2u);
+  CHECK_EQ(late, 0u);
+  CHECK_EQ(consumer.calls, 0u);
+  // Refusal must not arm a previously unobserved port either.
+  GatewayPort idle;
+  CHECK(idle.start_(nullptr, nullptr, 2));
+  idle.subscribe_all(callback, &late);
+  idle.subscribe(0x123, false, callback, &late);
+  idle.subscribe_consumer(0x123, false, &consumer);
+  CHECK(idle.subscribers_.empty());
+  CHECK(!idle.observed_);
+  CHECK(!idle.observe_all_);
+  CHECK(idle.observe_ring_ == nullptr);
+  CHECK(idle.subscribed_set_ == nullptr);
+  CHECK_EQ(errors.size(), 6u);
+}
+}  // namespace subscribe_test
 #undef USE_CAN_GATEWAY_OBSERVE
 
 #define USE_CAN_GATEWAY_LOG_TAP

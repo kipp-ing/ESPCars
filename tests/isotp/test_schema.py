@@ -239,3 +239,74 @@ def test_b2_send_final_validate_accepts_capacity_lambda_and_other_instance(
         assert _final_validate(protocol) is protocol
     finally:
         fv.full_config.reset(token)
+
+
+def _run_listen_only_final(config, actions=(), *, listen_only=True):
+    from esphome.components.isotp import _final_validate
+    from esphome.core import ID
+    import esphome.final_validate as fv
+
+    token = fv.full_config.set(
+        {
+            "can_gateway": {
+                "ports": [
+                    {
+                        "id": ID("diag_bus"),
+                        "listen_only": listen_only,
+                        "observe_queue_depth": 64,
+                    }
+                ]
+            },
+            "script": [{"then": list(actions)}],
+        }
+    )
+    try:
+        return _final_validate(config)
+    finally:
+        fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize("templated", [False, True], ids=["static", "lambda"])
+def test_send_on_listen_only_port_rejected(set_core_config, templated):
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+    from esphome.core import Lambda
+
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport"))
+    action = SEND_ACTION_SCHEMA(
+        {"id": "transport", "data": Lambda("return {1};") if templated else [1]}
+    )
+    with pytest.raises(
+        cv.Invalid, match="transport.*diag_bus.*transmits.*could never send"
+    ) as err:
+        _run_listen_only_final(config, [{"if": {"then": [{"isotp.send": action}]}}])
+    assert "listen_only: false" not in str(err.value)
+    assert "remov" in str(err.value).lower()
+    assert "meant to transmit" in str(err.value)
+
+
+def test_passive_instance_on_listen_only_port_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport", tx_id=0x600, rx_id=0x601))
+    assert _run_listen_only_final(config) is config
+
+
+def test_send_on_transmitting_port_accepted(set_core_config):
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport"))
+    action = SEND_ACTION_SCHEMA({"id": "transport", "data": [1]})
+    assert (
+        _run_listen_only_final(config, [{"isotp.send": action}], listen_only=False)
+        is config
+    )
+
+
+def test_send_for_other_instance_on_listen_only_port_accepted(set_core_config):
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport"))
+    action = SEND_ACTION_SCHEMA({"id": "other", "data": [1]})
+    assert _run_listen_only_final(config, [{"isotp.send": action}]) is config

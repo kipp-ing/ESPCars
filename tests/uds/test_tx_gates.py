@@ -110,3 +110,78 @@ def test_group_request_capacity(set_core_config, monkeypatch, source, size):
     else:
         with pytest.raises(cv.Invalid, match="request.*max_message_size"):
             run_hub_final_validate(config, **kwargs)
+
+
+def _listen_only_gateway():
+    return {"can_gateway": {"ports": [{"id": "diag_bus", "listen_only": True}]}}
+
+
+def test_polled_binding_on_listen_only_transport_rejected(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    bound = validate_sensor(
+        sensor_entry(field="DT_Mini_Voltage_Maximum_Cell", update_interval="60s")
+    )
+    with pytest.raises(
+        cv.Invalid,
+        match="bms.*diag_bus.*DT_Mini_Voltage_Maximum_Cell.*transmits.*could never send",
+    ):
+        run_hub_final_validate(
+            config, sensors=[{**bound, "platform": "uds"}], extra=_listen_only_gateway()
+        )
+
+
+@pytest.mark.parametrize("action", ["read", "execute", "raw"])
+def test_request_actions_on_listen_only_transport_rejected(set_core_config, action):
+    setup_c6(set_core_config)
+    config = validate(hub(allow_active_services=True))
+    args = {"id": config["id"]}
+    args.update(
+        {"data": [0x22, 0x12, 0x34]}
+        if action == "raw"
+        else {"service": "DT_Mini_Voltage"}
+    )
+    extra = {**_listen_only_gateway(), "on_boot": [{"then": [{f"uds.{action}": args}]}]}
+    with pytest.raises(
+        cv.Invalid, match="bms.*diag_bus.*transmits.*could never send"
+    ) as err:
+        run_hub_final_validate(config, extra=extra)
+    assert "listen_only: false" not in str(err.value)
+    assert "remov" in str(err.value).lower()
+    assert "meant to transmit" in str(err.value)
+
+
+def test_idle_hub_on_listen_only_transport_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    assert run_hub_final_validate(config, extra=_listen_only_gateway()) is config
+
+
+def test_on_demand_binding_on_listen_only_transport_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    bound = validate_sensor(
+        sensor_entry(field="DT_Mini_Voltage_Maximum_Cell", update_interval="never")
+    )
+    extra = {
+        **_listen_only_gateway(),
+        "on_boot": [{"uds.set_enabled": {"id": config["id"], "enabled": False}}],
+    }
+    assert (
+        run_hub_final_validate(
+            config, sensors=[{**bound, "platform": "uds"}], extra=extra
+        )
+        is config
+    )
+
+
+def test_request_for_other_hub_on_listen_only_transport_accepted(set_core_config):
+    from esphome.core import ID
+
+    setup_c6(set_core_config)
+    config = validate(hub())
+    extra = {
+        **_listen_only_gateway(),
+        "on_boot": [{"uds.raw": {"id": ID("other"), "data": [0x22]}}],
+    }
+    assert run_hub_final_validate(config, extra=extra) is config

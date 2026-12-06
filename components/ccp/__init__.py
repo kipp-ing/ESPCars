@@ -5,7 +5,12 @@ from __future__ import annotations
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components.can_gateway import GatewayPort
+from esphome.components.can_gateway import (
+    CONF_LISTEN_ONLY,
+    GatewayPort,
+    find_port_config,
+    walk_actions,
+)
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
 import esphome.final_validate as fv
@@ -144,6 +149,21 @@ def _final_validate(config):
             raise cv.Invalid(
                 f"CCP hub port '{port}' is already used by another CCP hub"
             )
+    port_config = find_port_config(fv.full_config.get(), config[CONF_CAN_GATEWAY_ID])
+    if port_config is not None and port_config.get(CONF_LISTEN_ONLY):
+        non_tx_actions = {"ccp.set_enabled"}
+        tx_actions = tuple(
+            name
+            for name in automation.ACTION_REGISTRY
+            if name.startswith("ccp.") and name not in non_tx_actions
+        )
+        for name, action in walk_actions(fv.full_config.get(), tx_actions):
+            if action.get(CONF_ID) == config[CONF_ID]:
+                raise cv.Invalid(
+                    f"ccp {config[CONF_ID]} on port {port}: {name} transmits and could never "
+                    "send on a listen_only port. Remove the action or use a port that is "
+                    "meant to transmit."
+                )
     return config
 
 

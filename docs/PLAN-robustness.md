@@ -212,7 +212,7 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 |---|---|---|---|---|
 | A1 | [#109](https://github.com/kipp-ing/ESPCars/issues/109) | `docs/ARCHITECTURE.md` covering 5 layers, context tags, dependency rules, the TX gate matrix and the priority table (gap-architecture §4) | S | |
 | A2 | [#110](https://github.com/kipp-ing/ESPCars/issues/110) | A central task-priority header with `static_assert`s | S | |
-| A3 | [#111](https://github.com/kipp-ing/ESPCars/issues/111) | Config-time errors for: isotp/ccp/uds on a `listen_only` port, SPI2/ADC1 clashes, and subscribe-after-setup | S–M | |
+| A3 | [#111](https://github.com/kipp-ing/ESPCars/issues/111) | Config-time errors for transmitting isotp/ccp/uds constructs on a `listen_only` port and SPI2/ADC1 clashes; runtime refusal of subscribe-after-setup | S–M | |
 | A4 | [#112](https://github.com/kipp-ing/ESPCars/issues/112) | Health propagation: dependent components see a failed or bus-off port | S–M | marginal |
 | A5 | [#113](https://github.com/kipp-ing/ESPCars/issues/113) | Switch semantics: the switch either gates every TX path, or it is renamed or documented to say exactly what it gates (D3) | M | B |
 

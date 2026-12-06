@@ -1,7 +1,8 @@
 # ESPCars architecture
 
-This doc describes the as-is state at commit `7dddd9b` (esphome 2026.11.0). It describes the
-code, it does not prescribe. Where the code breaks a rule, one line says so and links the issue
+This doc describes the as-is state (esphome 2026.11.0); line cites refer to the tree at the merge
+of A3 (#159) and are refreshed whenever a PR edits a cited region. It describes the code, it does
+not prescribe. Where the code breaks a rule, one line says so and links the issue
 that fixes it. A **rule (target)** is where the code should go; it is never the current state.
 
 All `file:line` references are relative to `components/` unless they name another root. A PR that
@@ -18,11 +19,11 @@ Each edge is a hard dependency unless it says otherwise.
 
 | From | To | Evidence |
 |---|---|---|
-| uds | isotp | `uds/__init__.py:69` `DEPENDENCIES`, `uds/uds.h:24` include |
-| isotp | can_gateway | `isotp/__init__.py:19` `DEPENDENCIES`, `isotp/isotp.h:6` include |
-| ccp | can_gateway | `ccp/__init__.py:14` `DEPENDENCIES`, `ccp/ccp.h:10` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
-| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:58-74`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:26`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`:56`). |
-| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:672`) |
+| uds | isotp | `uds/__init__.py:75` `DEPENDENCIES`, `uds/uds.h:24` include |
+| isotp | can_gateway | `isotp/__init__.py:21` `DEPENDENCIES`, `isotp/isotp.h:6` include |
+| ccp | can_gateway | `ccp/__init__.py:19` `DEPENDENCIES`, `ccp/ccp.h:10` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
+| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:60-76`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:26`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:57`). |
+| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:673`) |
 | portal | ESPHome entities only | `portal/__init__.py:54-56` (`network`, `web_server_base`, entity platforms) |
 | linbus | — | standalone: `DEPENDENCIES = ["esp32"]` (`linbus/__init__.py:30-31`) |
 
@@ -67,12 +68,12 @@ As-is violations, one line each:
 
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
-| TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion | `can_gateway/can_gateway.h:322-325` |
-| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:102-104` |
+| TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion | `can_gateway/can_gateway.h:316-319` |
+| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:100-103` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:650` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
 | `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:599`, again `:1481` |
-| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:320` |
+| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:318` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | every `loop()`, the observe drain, all automations | esphome `components/esp32/core.cpp:42` |
 
@@ -90,23 +91,23 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 
 | Entry point | Tag | Enforced? | Evidence |
 |---|---|---|---|
-| `GatewayPort::inject` | loop-only | **partly**: a task-handle check that does not detect ISR context; an ISR that preempts the loop task passes it → [#157](https://github.com/kipp-ing/ESPCars/issues/157) | `can_gateway/can_gateway.cpp:272` |
-| `GatewayPort::subscribe`, `subscribe_all`, `subscribe_consumer` | pre-setup | no → #111 | `can_gateway/can_gateway.h:246-270` |
-| `CanGatewayFrameConsumer::on_frame` | loop, inside the bounded drain | by construction | `can_gateway/can_gateway.cpp:500-510` |
+| `GatewayPort::inject` | loop-only | **partly**: a task-handle check that does not detect ISR context; an ISR that preempts the loop task passes it → [#157](https://github.com/kipp-ing/ESPCars/issues/157) | `can_gateway/can_gateway.cpp:275` |
+| `GatewayPort::subscribe`, `subscribe_all`, `subscribe_consumer` | pre-setup | yes: refused and logged after start (`can_gateway/can_gateway.cpp:485`, `:495`) | `can_gateway/can_gateway.h:247-264` |
+| `CanGatewayFrameConsumer::on_frame` | loop, inside the bounded drain | by construction | `can_gateway/can_gateway.cpp:523-533` |
 | `IsoTpProtocol::send` | loop-only | no | `isotp/isotp.cpp:131` |
 | `IsoTpConsumer::on_message` | loop, inside the drain | by construction | `isotp/isotp.cpp:150-158`; the rule: `uds/uds.h:11-21` |
 | `IsoTpConsumer::on_sent`, `on_error` | loop: from `IsoTpProtocol::loop()` (`isotp/isotp.cpp:95`, `:123-125`) or inside the drain (`:74`, `:82`) | by construction | `isotp/isotp.h:40-43` |
 | `IsoTpProtocol::set_consumer` | setup | no | called from `uds/uds.cpp:117` |
-| `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:731` |
-| `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:300`, `sd_logger/sd_logger.cpp:3076` |
-| `SdLogger::on_log_message` | any-task | by design | `sd_logger/sd_logger.cpp:2594` |
-| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | by the mutex | `linbus/linbus.cpp:283`, `linbus/lin_communication.cpp:307` |
+| `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:728` |
+| `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:294`, `sd_logger/sd_logger.cpp:3077` |
+| `SdLogger::on_log_message` | loop-only | by design: esphome calls log listeners on the main task only and replays other tasks' messages there from its task log buffer (esphome `components/logger/logger.cpp:101-110`) | `sd_logger/sd_logger.cpp:2595-2599` |
+| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | by the mutex | `linbus/linbus.cpp:283`, `linbus/lin_communication.cpp:309` |
 
 Rule breaks, one line each:
 
 - User automations run inside another component's drain: isotp `deliver_message_`
   (`isotp/isotp.cpp:150-158`) and ccp `finish_` (`ccp/ccp.cpp:80-103`) → #124.
-- The drain is bounded in frames, not in time (`can_gateway/can_gateway.cpp:503-509`) → #79.
+- The drain is bounded in frames, not in time (`can_gateway/can_gateway.cpp:526-532`) → #79.
 
 ### Cross-context mechanisms
 
@@ -114,7 +115,7 @@ Rule breaks, one line each:
 |---|---|
 | `ObserveRing` SPSC ring (ISR → loop, ISR → `sdlog_tap`) | `can_gateway/gateway_core.h:784` |
 | `SnapshotRing` seqlock (ISR → readers) | `can_gateway/gateway_core.h:500` |
-| `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:333-341`, `:398-411` |
+| `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:336-344`, `:401-414` |
 | sd_logger's own record and text rings (hand-rolled) | `sd_logger/sd_logger.cpp` → #125 |
 | linbus `data_mutex_` over the TX tables and RX data; the loop reads under it | `linbus/lin_protocol_handler.cpp:44-50`, loop `linbus/linbus.cpp:86` |
 | portal `mutex_` and one pending slot per action (httpd → loop) | `portal/portal.h:41-43`, `:156`, `:247` |
@@ -127,13 +128,14 @@ rule (target); the line below it is the as-is state.
 1. **Interface headers only.** A component includes another's interface, never its
    implementation header. — *broken* → #152.
 2. **Context tags.** Every public method is tagged, and enforced where cheap. — *partly*: the
-   entry points are tagged above; only inject checks its tag, and that check misses ISR context (→ [#157](https://github.com/kipp-ing/ESPCars/issues/157)).
+   entry points are tagged above; subscribe refuses late registration; inject checks its tag, but misses ISR context (→ [#157](https://github.com/kipp-ing/ESPCars/issues/157)).
 3. **Shared primitives** for cross-context data. — *broken* → #125.
 4. **No user automations in a drain.** — *broken* → #124.
 5. **One priority table** with `static_assert`s. — *holds*: `espcars_task_priorities.h`, one copy each in linbus/ and sd_logger/ (see Task priorities).
-6. **Hardware ownership validated at config time.** — *broken* for SPI2 and ADC1 → #111.
-7. **TX matrix and listen-only.** Every TX path names its gates; a protocol on a `listen_only`
-   port is a config error. — *matrix: holds* (this doc; its open gaps are [#157](https://github.com/kipp-ing/ESPCars/issues/157), [#113](https://github.com/kipp-ing/ESPCars/issues/113)); *listen-only: broken* → #111.
+6. **Hardware ownership validated at config time.** — *holds* for SPI2 and ADC1; UART allocator
+   mirroring and httpd's port-only check remain as decided in #111.
+7. **TX matrix and listen-only.** Every TX path names its gates; a TX action or polled binding
+   on a `listen_only` port is a config error. — *matrix: holds* (this doc; its open gaps are [#157](https://github.com/kipp-ing/ESPCars/issues/157), [#113](https://github.com/kipp-ing/ESPCars/issues/113)); *listen-only: holds* for declared TX constructs; passive hubs remain valid.
 8. **Health propagates** from the port to isotp/ccp/uds/sd-tap. — *broken* → #112.
 9. **No main-loop wait over 50 ms.** — *broken* → #126, #147.
 10. **No source-extraction tests.** — *broken* → #148.
@@ -142,13 +144,13 @@ rule (target); the line below it is the as-is state.
 
 | Resource | Owner | Claimed at | Conflict check |
 |---|---|---|---|
-| TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:188`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:62`) |
-| TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:941`); used `can_gateway/can_gateway.cpp:182` | range only |
-| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:380-393`); fragile → #111 |
-| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:983-998`, `:1281-1289`, `:2363-2373`) | **none** against `spi:` → #111 |
-| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:632`) | **none** against `adc:`; a failure is only a runtime warning (`:633-636`) → #111 |
-| HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:319` | port only (final validation against `web_server`'s port) |
-| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:672` | — |
+| TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:191`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:63`) |
+| TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:942`); used `can_gateway/can_gateway.cpp:185` | range only |
+| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:380-393`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
+| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:984-999`, `:1282-1290`, `:2364-2374`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1086-1097`); `interface: software` stays valid |
+| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:633`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1098-1111`) |
+| HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:322` | port only (final validation against `web_server`'s port) |
+| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:673` | — |
 
 ## TX gate matrix
 
@@ -158,31 +160,31 @@ Every registered action of an ESPCars component appears here, either in a TX row
 
 ### CAN
 
-The gateway switch (`can_gateway/can_gateway.h:731`, `switch.py`) sets `enabled_`.
+The gateway switch (`can_gateway/can_gateway.h:728`, `switch.py`) sets `enabled_`.
 
 | Row | Path | Trigger | Config gates | Runtime gates | Default | Switch gates it? |
 |---|---|---|---|---|---|---|
-| (a) | Controller ACK and error frames | automatic, from node start | `listen_only` (`can_gateway/__init__.py:685`, applied `can_gateway/can_gateway.cpp:183`) | none. After bus-off the loop recovers the node with backoff (`can_gateway/can_gateway.cpp:415-417`) | **on**: `listen_only: false` | no |
-| (b) | `self_test: true` bench aid: a **modifier, not a source**. Frames from (c)–(k) complete without an ACK instead of retrying (`can_gateway/can_gateway.cpp:184`); it generates no frames of its own | — | `can_gateway/__init__.py:697`; exclusive with `listen_only` (`:347`) | none | off | n/a |
-| (c) | Forwarding on a route, in the RX ISR | automatic | the route exists; target not listen-only (`can_gateway/__init__.py:508`) | switch `enabled_` (`can_gateway/can_gateway.cpp:652`, default on `can_gateway/can_gateway.h:745`); destination bus-off (`can_gateway/can_gateway.cpp:657`); TX slot; rule filter `process_frame` (`can_gateway/can_gateway.cpp:695`); outstanding < depth (`can_gateway/can_gateway.cpp:724`) | **on** when a route exists | **yes**, at admission only; already-queued frames still go out, see (n) |
-| (d) | `can_gateway.send`, deprecated `can_gateway.inject` → `GatewayPort::inject` (`can_gateway/can_gateway.cpp:270`) | action | port not listen-only (`can_gateway/__init__.py:1243`) | loop task (`can_gateway/can_gateway.cpp:272`); node present and not listen-only (`:274`); bus-off (`:276`); inject slot (`:284`); bus-off and depth again under `portMUX` (`:333-337`) | — | no |
-| (e) | `cyclic_sends`; `can_gateway.start_cyclic` | automatic from boot; action | `enabled` default **true** (`can_gateway/__init__.py:746`); not on a listen-only port (`:521`) | the cyclic's own `enabled_`; tick `can_gateway/can_gateway.cpp:937-938` → `can_gateway/can_gateway.h:675-684` → inject (d) | **on** | no |
-| (f) | isotp automatic flow control: CONTINUE on each First Frame for `rx_id` (`isotp/isotp_core.h:546`) and after every `block_size` Consecutive Frames of a transfer in progress (`:578`, default 8, min 1); BUFFER_OVERFLOW on a First Frame larger than the buffer (`:533`) | automatic, no action, no enable | none (→ #111) | inject's runtime gates (`isotp/isotp.cpp:58-72`; retry via `pending_fc_` `:96-107`) | **on** | no |
-| (g) | `isotp.send` / `IsoTpProtocol::send` | action | none against listen-only (→ #111) | size and busy (`isotp/isotp.cpp:131-144`); frames leave from `loop()` (`:109-127`) through `inject_frame_` (`:146-148`) and inject's gates | — | no |
-| (h) | uds polled bindings (`update_interval` ≠ `never`) | automatic from boot | SAFE_READ only (`uds/__init__.py:535-542`) | SAFE_READ (`uds/uds.cpp:400`); hub `enabled_` (default true `uds/uds.h:354`, checked `uds/uds.cpp:313`); catalog ready (`:381`) → `isotp_->send` (`:413`) | **on** | no |
-| (i) | `uds.read` | action | SAFE_READ only (`uds/__init__.py:620-629`) | SAFE_READ (`uds/uds.cpp:754`); `enabled_` (`:313`); then as (h) | — | no |
-| (j) | `uds.execute`, `uds.raw` | action | `allow_active_services`, default **false** (`uds/__init__.py:603-616`) | `allow_active_services` (`uds/uds.cpp:404`, and in `request_execute` `:761`, `send_raw` `:776`); `enabled_` (`:313`) | off | no |
-| (k) | ccp: `ccp.connect`, `ccp.disconnect`, `ccp.get_version`, `ccp.exchange_id`, `ccp.set_mta`, `ccp.upload`, `ccp.short_upload`, `ccp.download`, `ccp.select_cal_page`, `ccp.read_memory`, `ccp.write_memory`, `ccp.start_daq`, `ccp.stop_daq`, `ccp.daq_read`, `ccp.raw` (`ccp/__init__.py:289-512`) → `CcpHub::send_` (`ccp/ccp.cpp:54-68`) | action; multi-step actions send follow-up CROs from response callbacks, and a DAQ collect timeout sends teardown CROs from `loop()` (`ccp/ccp.cpp:28-29`) | write commands (`ccp/ccp_proto.h:212-214`) need `allow_write`, default **false** (`ccp/__init__.py:125`, define `:158-159`); none against listen-only (→ #111) | `enabled_` (default true `ccp/ccp.h:130`); write check (`ccp/ccp.cpp:42-52`); one CRO in flight; inject | — | no |
+| (a) | Controller ACK and error frames | automatic, from node start | `listen_only` (`can_gateway/__init__.py:686`, applied `can_gateway/can_gateway.cpp:186`) | none. After bus-off the loop recovers the node with backoff (`can_gateway/can_gateway.cpp:419-420`) | **on**: `listen_only: false` | no |
+| (b) | `self_test: true` bench aid: a **modifier, not a source**. Frames from (c)–(k) complete without an ACK instead of retrying (`can_gateway/can_gateway.cpp:187`); it generates no frames of its own | — | `can_gateway/__init__.py:698`; exclusive with `listen_only` (`:348`) | none | off | n/a |
+| (c) | Forwarding on a route, in the RX ISR | automatic | the route exists; target not listen-only (`can_gateway/__init__.py:509`) | switch `enabled_` (`can_gateway/can_gateway.cpp:675`, default on `can_gateway/can_gateway.h:742`); destination bus-off (`can_gateway/can_gateway.cpp:681`); TX slot; rule filter `process_frame` (`can_gateway/can_gateway.cpp:718`); outstanding < depth (`can_gateway/can_gateway.cpp:747`) | **on** when a route exists | **yes**, at admission only; already-queued frames still go out, see (n) |
+| (d) | `can_gateway.send`, deprecated `can_gateway.inject` → `GatewayPort::inject` (`can_gateway/can_gateway.cpp:273`) | action | port not listen-only (`can_gateway/__init__.py:1244`) | loop task (`can_gateway/can_gateway.cpp:275`); node present and not listen-only (`:277`); bus-off (`:279`); inject slot (`:287`); bus-off and depth again under `portMUX` (`:336-340`) | — | no |
+| (e) | `cyclic_sends`; `can_gateway.start_cyclic` | automatic from boot; action | `enabled` default **true** (`can_gateway/__init__.py:747`); not on a listen-only port (`:522`) | the cyclic's own `enabled_`; tick `can_gateway/can_gateway.cpp:960-961` → `can_gateway/can_gateway.h:670-679` → inject (d) | **on** | no |
+| (f) | isotp automatic flow control: CONTINUE on each First Frame for `rx_id` (`isotp/isotp_core.h:546`) and after every `block_size` Consecutive Frames of a transfer in progress (`:578`, default 8, min 1); BUFFER_OVERFLOW on a First Frame larger than the buffer (`:533`) | automatic, no action, no enable | none: passive isotp instances stay valid | inject's runtime gates (`isotp/isotp.cpp:58-72`; retry via `pending_fc_` `:96-107`) | **on** | no |
+| (g) | `isotp.send` / `IsoTpProtocol::send` | action | rejects TX actions on a `listen_only` port (`isotp/__init__.py:244-251`) | size and busy (`isotp/isotp.cpp:131-144`); frames leave from `loop()` (`:109-127`) through `inject_frame_` (`:146-148`) and inject's gates | — | no |
+| (h) | uds polled bindings (`update_interval` ≠ `never`) | automatic from boot | SAFE_READ only (`uds/__init__.py:522-529`); rejects polled bindings on a `listen_only` port (`uds/__init__.py:577-582`) | SAFE_READ (`uds/uds.cpp:400`); hub `enabled_` (default true `uds/uds.h:354`, checked `uds/uds.cpp:313`); catalog ready (`:381`) → `isotp_->send` (`:413`) | **on** | no |
+| (i) | `uds.read` | action | SAFE_READ only (`uds/__init__.py:623-632`); rejects TX actions on a `listen_only` port (`uds/__init__.py:605-610`) | SAFE_READ (`uds/uds.cpp:754`); `enabled_` (`:313`); then as (h) | — | no |
+| (j) | `uds.execute`, `uds.raw` | action | `allow_active_services`, default **false** (`uds/__init__.py:611-622`); rejects TX actions on a `listen_only` port (`uds/__init__.py:605-610`) | `allow_active_services` (`uds/uds.cpp:404`, and in `request_execute` `:761`, `send_raw` `:776`); `enabled_` (`:313`) | off | no |
+| (k) | ccp: `ccp.connect`, `ccp.disconnect`, `ccp.get_version`, `ccp.exchange_id`, `ccp.set_mta`, `ccp.upload`, `ccp.short_upload`, `ccp.download`, `ccp.select_cal_page`, `ccp.read_memory`, `ccp.write_memory`, `ccp.start_daq`, `ccp.stop_daq`, `ccp.daq_read`, `ccp.raw` (`ccp/__init__.py:309-532`) → `CcpHub::send_` (`ccp/ccp.cpp:54-68`) | action; multi-step actions send follow-up CROs from response callbacks, and a DAQ collect timeout sends teardown CROs from `loop()` (`ccp/ccp.cpp:28-29`) | write commands (`ccp/ccp_proto.h:212-214`) need `allow_write`, default **false** (`ccp/__init__.py:130`, define `:178-179`); rejects TX actions on a `listen_only` port (`ccp/__init__.py:153-166`) | `enabled_` (default true `ccp/ccp.h:130`); write check (`ccp/ccp.cpp:42-52`); one CRO in flight; inject | — | no |
 | (l) | C++ lambdas | user code | **none**: lambdas skip every config check | reach (d), (g), (i)–(k) with those rows' runtime gates; inject's gates always apply | — | no |
-| (m) | ISR hook (`USE_CAN_GATEWAY_ISR_HOOK`, `can_gateway/can_gateway.h:57-63`) | — | — | **none reliable**: calling inject from the hook is unsupported, not blocked. The task check (`can_gateway/can_gateway.cpp:272`) passes when the ISR preempted the loop task, and `twai_node_transmit` accepts ISR callers (forwarding uses it, `:724`) → [#157](https://github.com/kipp-ing/ESPCars/issues/157) | — | no |
-| (n) | Retransmission and bus-off replay of frames already queued (forwarded or injected) | automatic | unlimited hardware retries, `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:180`); not configurable | **none**: an admitted frame is retried until ACKed; frames still queued at bus-off restart after `twai_node_recover` (`can_gateway/can_gateway.cpp:415-417`; contract `can_gateway/gateway_core.h:333-342`). Neither the switch nor any action flushes the queue | **on** | **no** → [#113](https://github.com/kipp-ing/ESPCars/issues/113) |
+| (m) | ISR hook (`USE_CAN_GATEWAY_ISR_HOOK`, `can_gateway/can_gateway.h:57-63`) | — | — | **none reliable**: calling inject from the hook is unsupported, not blocked. The task check (`can_gateway/can_gateway.cpp:275`) passes when the ISR preempted the loop task, and `twai_node_transmit` accepts ISR callers (forwarding uses it, `:748`) → [#157](https://github.com/kipp-ing/ESPCars/issues/157) | — | no |
+| (n) | Retransmission and bus-off replay of frames already queued (forwarded or injected) | automatic | unlimited hardware retries, `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`); not configurable | **none**: an admitted frame is retried until ACKed; frames still queued at bus-off restart after `twai_node_recover` (`can_gateway/can_gateway.cpp:419-420`; contract `can_gateway/gateway_core.h:333-342`). Neither the switch nor any action flushes the queue | **on** | **no** → [#113](https://github.com/kipp-ing/ESPCars/issues/113) |
 
 A ccp hub alone sends nothing until an action starts a command; its `loop()` then only times out or tears down a DAQ read it started (`ccp/ccp.cpp:21-29`).
 
 Three facts follow from the table:
 
 - **inject is the single CAN TX choke point**, except forwarding (c), the controller's own ACK/error frames (a), and the driver's retransmission and replay of already-queued frames (n). `self_test` (b) adds no frames.
-- **The switch gates admission on (c) only** (config check `can_gateway/__init__.py:1172-1180`) → #113. Frames already queued when it turns off still transmit (n) → [#113](https://github.com/kipp-ing/ESPCars/issues/113).
+- **The switch gates admission on (c) only** (config check `can_gateway/__init__.py:1173-1181`) → #113. Frames already queued when it turns off still transmit (n) → [#113](https://github.com/kipp-ing/ESPCars/issues/113).
 - **Lower-layer actions bypass upper gates.** `isotp.send` and `can_gateway.send` can emit any
   UDS service that a hub with `allow_active_services: false` forbids.
 
@@ -190,10 +192,10 @@ Three facts follow from the table:
 
 | Row | Path | Trigger | Gates | Default |
 |---|---|---|---|---|
-| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:214-215` → `linbus/lin_protocol_handler.cpp:208-237`) | `mode: commander` (`linbus/__init__.py:271`); `schedule:` only in commander (`:208`); bus idle (`linbus/lin_protocol_handler.cpp:224`). No enable. | **on**: commander is the default |
+| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:216-217` → `linbus/lin_protocol_handler.cpp:208-237`) | `mode: commander` (`linbus/__init__.py:271`); `schedule:` only in commander (`:208`); bus idle (`linbus/lin_protocol_handler.cpp:224`). No enable. | **on**: commander is the default |
 | (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:54-72`) | listener refused at runtime (`:56`); `responses:` rejected in listener (`linbus/__init__.py:210`) | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:283-296` → `linbus/lin_communication.cpp:301-360`). That widens the TX set without config. Listener mode still refuses at (b). | → [#155](https://github.com/kipp-ing/ESPCars/issues/155) |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only (`linbus/__init__.py:213`; runtime `linbus/lin_communication.cpp:480`). Installs its own schedule and responses (`:531`), restores them after (`:444-458`). | off |
+| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:283-296` → `linbus/lin_communication.cpp:303-377`). That widens the TX set without config. Listener mode still refuses at (b). | → [#155](https://github.com/kipp-ing/ESPCars/issues/155) |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only (`linbus/__init__.py:213`; runtime `linbus/lin_communication.cpp:482`). Installs its own schedule and responses (`:533`), restores them after (`:446-460`). | off |
 
 `mode: listener` transmits nothing.
 
@@ -219,11 +221,11 @@ bus.
 
 | Task | Priority | Evidence |
 |---|---|---|
-| `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:102`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
+| `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:100-103`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
 | `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:650` |
 | `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:623` |
 | `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:599`, `:1481` |
-| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:318-320` |
+| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:316-318` |
 | portal / `web_server_base` httpd | IDF default, not set by us | — |
 | ESPHome `loopTask` | `ESPHOME_LOOP_TASK_PRIORITY` = 1 (mirrors esphome, not set by us) | esphome `components/esp32/core.cpp:42` |
 
@@ -233,6 +235,6 @@ for the namespace, so either component works alone in an explicit `external_comp
 `tests/ci_custom/test_task_priorities.py` guards the copies and that every task creation uses a constant.
 
 **Setup order.** sd_logger (`SdLogger::SETUP_PRIORITY` = `setup_priority::DATA`, `sd_logger/sd_logger.h:142`)
-must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:707`), because
-can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:161`). `sd_logger/sd_logger.h:958` asserts this for
+must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:702`), because
+can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:164`). `sd_logger/sd_logger.h:958` asserts this for
 the defaults; a YAML `setup_priority:` override is not checked.

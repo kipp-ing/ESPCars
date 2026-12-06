@@ -2015,3 +2015,84 @@ def test_v28_max_busy_equal_to_initial_accepted(set_core_config) -> None:
         sd_logger(recovery=recovery(busy_timeout="5s", max_busy_timeout="5s"))
     )
     assert validated["recovery"]["max_busy_timeout"].total_milliseconds == 5000
+
+
+def _run_resource_final(config, **extra):
+    from esphome.components.sd_logger import _final_validate
+    import esphome.final_validate as fv
+
+    token = fv.full_config.set({**_gateway_full_config(), **extra})
+    try:
+        return _final_validate(config)
+    finally:
+        fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("bus_id", "label"),
+    [
+        (ID("hardware_bus"), "hardware_bus"),
+        (ID("spi_spi", is_manual=False), "<unnamed>"),
+    ],
+)
+def test_hardware_spi_bus_rejected(set_core_config, bus_id, label):
+    setup_c6(set_core_config)
+    config = validate(sd_logger())
+    with pytest.raises(
+        cv.Invalid, match=f"sd_logger.*SPI2.*SPI bus {label}.*interface: software"
+    ):
+        _run_resource_final(config, spi=[{"id": bus_id, "interface_index": 0}])
+
+
+def test_software_spi_bus_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(sd_logger())
+    assert (
+        _run_resource_final(
+            config, spi=[{"id": ID("software_bus"), "interface": "software"}]
+        )
+        is config
+    )
+
+
+@pytest.mark.parametrize(
+    ("identity", "label"),
+    [
+        ({"id": ID("supply_sensor"), "name": "Supply voltage"}, "supply_sensor"),
+        (
+            {"id": ID("adc_adcsensor", is_manual=False), "name": "Supply voltage"},
+            "Supply voltage",
+        ),
+        ({"id": ID("adc_adcsensor", is_manual=False)}, "<unnamed>"),
+        ({}, "<unnamed>"),
+    ],
+)
+def test_adc_sensor_with_vcc_monitor_rejected(set_core_config, identity, label):
+    setup_c6(set_core_config)
+    config = validate(sd_logger(vcc_monitor=vcc_monitor()))
+    with pytest.raises(
+        cv.Invalid, match=f"ADC sensor {label} .*VCC emergency-close would be lost"
+    ):
+        _run_resource_final(config, sensor=[{"platform": "adc", **identity, "pin": 1}])
+
+
+def test_adc_sensor_without_vcc_monitor_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(sd_logger())
+    assert (
+        _run_resource_final(
+            config, sensor=[{"platform": "adc", "id": ID("supply_sensor"), "pin": 1}]
+        )
+        is config
+    )
+
+
+def test_vcc_monitor_without_adc_sensor_accepted(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(sd_logger(vcc_monitor=vcc_monitor()))
+    assert (
+        _run_resource_final(
+            config, sensor=[{"platform": "template", "id": ID("other_sensor")}]
+        )
+        is config
+    )

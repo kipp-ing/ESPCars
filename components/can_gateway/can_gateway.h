@@ -245,7 +245,8 @@ class GatewayPort {
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
   /// Observation registration (A14). Must run before the component's setup()
-  /// (codegen emits these), which freezes the subscribed-ID set. Every added
+  /// (codegen emits these), which freezes the subscribed-ID set. A later call
+  /// is refused with an error log and has no effect. Every added
   /// subscriber marks the port observed so the hardware filter offload stays
   /// off (B25) — hardware-rejected frames would silently vanish from the view.
   ///
@@ -253,16 +254,9 @@ class GatewayPort {
   /// with a FrameView for each matching frame. The transport layer passes a
   /// static trampoline + its object pointer; decode entities use
   /// subscribe_consumer() below.
-  void subscribe(uint32_t can_id, bool extended, FrameCallbackFn fn, void *ctx) {
-    this->subscribers_.push_back(FrameSubscriber{can_id, extended, false, fn, ctx});
-    this->observed_ = true;
-  }
+  void subscribe(uint32_t can_id, bool extended, FrameCallbackFn fn, void *ctx);
   /// Subscribe to every received frame (a raw sniffer). Sets observe_all.
-  void subscribe_all(FrameCallbackFn fn, void *ctx) {
-    this->subscribers_.push_back(FrameSubscriber{0, false, true, fn, ctx});
-    this->observe_all_ = true;
-    this->observed_ = true;
-  }
+  void subscribe_all(FrameCallbackFn fn, void *ctx);
   /// Register a decode entity (or any CanGatewayFrameConsumer). Convenience over
   /// subscribe() that wires the shared consumer trampoline.
   void subscribe_consumer(uint32_t can_id, bool extended, CanGatewayFrameConsumer *consumer) {
@@ -620,6 +614,7 @@ class GatewayPort {
   ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH> *observe_ring_{nullptr};
   bool observed_{false};
   bool observe_all_{false};
+  bool observation_built_{false};
 #endif
 
 #ifdef USE_CAN_GATEWAY_LOG_TAP

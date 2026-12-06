@@ -65,3 +65,33 @@ for name in (
     (BUILD / f"gateway_{name}.inc").write_text(
         extract(HEADER, f"class {name} :", r"^};")
     )
+
+# Registration methods may be inline or out-of-line; exercise their production
+# bodies in the observe-only RX glue variant, including pre-start state.
+for name, signature in (
+    ("subscribe", "void subscribe(uint32_t can_id,"),
+    ("subscribe_all", "void subscribe_all(FrameCallbackFn fn,"),
+    ("subscribe_consumer", "void subscribe_consumer(uint32_t can_id,"),
+):
+    if (
+        f"  {signature}" in HEADER
+        and "{" in HEADER.split(f"  {signature}", 1)[1].split("\n", 1)[0]
+    ):
+        method = extract(HEADER, f"  {signature}", r"^  }")
+    else:
+        method = extract(SOURCE, f"void GatewayPort::{name}(", r"^}").replace(
+            "GatewayPort::", "", 1
+        )
+    (BUILD / f"gateway_{name}.inc").write_text(method)
+
+(BUILD / "gateway_observation_state.inc").write_text(
+    extract(HEADER, "  std::vector<FrameSubscriber> subscribers_;", r"(?=^#endif)")
+)
+for name in ("build_observation_", "drain_observations_"):
+    (BUILD / f"gateway_{name}.inc").write_text(
+        extract(SOURCE, f"void GatewayPort::{name}(", r"^}")
+    )
+(BUILD / "gateway_consumer.inc").write_text(
+    extract(HEADER, "class CanGatewayFrameConsumer {", r"^};")
+    + extract(HEADER, "inline void can_gateway_consumer_trampoline(", r"^}")
+)
