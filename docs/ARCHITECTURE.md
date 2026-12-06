@@ -68,11 +68,11 @@ As-is violations, one line each:
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion | `can_gateway/can_gateway.h:322-325` |
-| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:99-100` |
-| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:649` |
-| `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:621` |
-| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:598`, again `:1480` |
-| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:315` |
+| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:102-104` |
+| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:650` |
+| `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
+| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:599`, again `:1481` |
+| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:320` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | every `loop()`, the observe drain, all automations | esphome `components/esp32/core.cpp:42` |
 
@@ -130,7 +130,7 @@ rule (target); the line below it is the as-is state.
    entry points are tagged above; only inject checks its tag, and that check misses ISR context (→ [#157](https://github.com/kipp-ing/ESPCars/issues/157)).
 3. **Shared primitives** for cross-context data. — *broken* → #125.
 4. **No user automations in a drain.** — *broken* → #124.
-5. **One priority table** with `static_assert`s. — *broken*: comments only → #110.
+5. **One priority table** with `static_assert`s. — *holds*: `espcars_task_priorities.h`, one copy each in linbus/ and sd_logger/ (see Task priorities).
 6. **Hardware ownership validated at config time.** — *broken* for SPI2 and ADC1 → #111.
 7. **TX matrix and listen-only.** Every TX path names its gates; a protocol on a `listen_only`
    port is a config error. — *matrix: holds* (this doc; its open gaps are [#157](https://github.com/kipp-ing/ESPCars/issues/157), [#113](https://github.com/kipp-ing/ESPCars/issues/113)); *listen-only: broken* → #111.
@@ -219,18 +219,20 @@ bus.
 
 | Task | Priority | Evidence |
 |---|---|---|
-| `lin_uart_evt` | 18 = `(configMAX_PRIORITIES > 19) ? 18 : configMAX_PRIORITIES - 2` | `linbus/lin_communication.cpp:99`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
-| `sdlog_vcc` | 17 | `sd_logger/sd_logger.cpp:649` |
-| `sdlog_tap` | 7 | `sd_logger/sd_logger.cpp:621` |
-| `sdlog_wr` | 6 | `sd_logger/sd_logger.cpp:598`, `:1480` |
-| collection httpd | `tskIDLE_PRIORITY + 5` = 5 | `sd_logger/collection_server.cpp:315` |
+| `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:102`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
+| `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:650` |
+| `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:623` |
+| `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:599`, `:1481` |
+| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:318-320` |
 | portal / `web_server_base` httpd | IDF default, not set by us | — |
-| ESPHome `loopTask` | 1 | esphome `components/esp32/core.cpp:42` |
+| ESPHome `loopTask` | `ESPHOME_LOOP_TASK_PRIORITY` = 1 (mirrors esphome, not set by us) | esphome `components/esp32/core.cpp:42` |
 
-The intended relation is LIN > VCC > tap > writer > httpd > loop. Today only comments keep it
-(`sd_logger/sd_logger.cpp:590-591`, `:619`, `:626-627`; `sd_logger/collection_server.cpp:306-310`)
-→ #110.
+The relation LIN > VCC > tap > writer > httpd > loop is held by `static_assert`s in
+`linbus/espcars_task_priorities.h` and `sd_logger/espcars_task_priorities.h`. The two copies are identical except
+for the namespace, so either component works alone in an explicit `external_components` list;
+`tests/ci_custom/test_task_priorities.py` guards the copies and that every task creation uses a constant.
 
-**Setup order.** sd_logger (`setup_priority::DATA`, `sd_logger/sd_logger.h:153`) must set up after
-can_gateway (`HARDWARE`, `can_gateway/can_gateway.h:712`), because can_gateway allocates the tap
-rings (`can_gateway/can_gateway.cpp:160`). Nothing states this contract today → #110.
+**Setup order.** sd_logger (`SdLogger::SETUP_PRIORITY` = `setup_priority::DATA`, `sd_logger/sd_logger.h:142`)
+must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:707`), because
+can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:161`). `sd_logger/sd_logger.h:958` asserts this for
+the defaults; a YAML `setup_priority:` override is not checked.

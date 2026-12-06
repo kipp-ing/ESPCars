@@ -139,6 +139,8 @@ class IndexLock {
 
 class SdLogger : public Component {
  public:
+  static constexpr float SETUP_PRIORITY = setup_priority::DATA;
+
   // ESPHome lifecycle
   void setup() override;
   void loop() override;
@@ -150,7 +152,7 @@ class SdLogger : public Component {
   void on_shutdown() override;
   bool teardown() override;
   // Mount after pins/SPI are ready; before app data producers run.
-  float get_setup_priority() const override { return setup_priority::DATA; }
+  float get_setup_priority() const override { return SETUP_PRIORITY; }
 
   // Config setters (from Python codegen)
   void set_spi_pins(int8_t clk, int8_t mosi, int8_t miso, int8_t cs) {
@@ -950,6 +952,12 @@ class SdLogger : public Component {
   TaskHandle_t tap_drain_task_{nullptr};
 #endif
 };
+
+#ifdef USE_SD_LOGGER_CAN_TAP
+// Checks default priorities only; a YAML setup_priority: override is not checked.
+static_assert(SdLogger::SETUP_PRIORITY < can_gateway::CanGateway::SETUP_PRIORITY,
+              "tap drain needs the rings can_gateway allocates in its setup()");
+#endif
 
 #ifdef USE_SWITCH
 /// A diagnostic-only control. Its published state is an acknowledgement from

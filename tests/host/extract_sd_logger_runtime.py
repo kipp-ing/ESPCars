@@ -98,4 +98,8 @@ end = HEADER.index("  // Retention's lifetime losses", begin)
 getters = HEADER[begin:end]
 facts = HEADER[HEADER.index("  struct LastWriteFailure {") : begin]
 (BUILD / "sd_logger_getters.inc").write_text(facts + "\n" + getters + "\n" + ring_fill)
-(BUILD / "sd_logger_runtime.inc").write_text("\n".join(parts))
+(BUILD / "sd_logger_runtime.inc").write_text(
+    '#include "espcars_task_priorities.h"\n'
+    "using esphome::sd_logger::SD_WRITER_PRIORITY;\n"
+    "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;\n" + "\n".join(parts)
+)
