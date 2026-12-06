@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Flash the token ring built at PERF (-O2) — the A/B twin of flash.sh.
-# Usage: script/hil/flash-perf.sh [green|blue|orange ...]   (default: all three)
+# Usage: script/hil/flash-perf.sh [cyan|yellow|purple ...]   (default: all three)
 #
 # Same identity resolution and same `run` (not `upload`) reasoning as flash.sh; the only
 # difference is the config set, tests/hil/ring-perf-*.yaml, which is mr-*.yaml plus
@@ -13,8 +13,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 boards=("$@")
-[ ${#boards[@]} -eq 0 ] && boards=(green blue orange)
+[ ${#boards[@]} -eq 0 ] && boards=(cyan yellow purple)
 
+for x in "${boards[@]}"; do
+  case "$x" in cyan|yellow|purple) ;; *) echo "Not a rig CAN board: $x" >&2; exit 1 ;; esac
+done
 for x in "${boards[@]}"; do
   port="$(.venv/bin/python script/hil/ports.py "$x")"
   echo "== Flashing mr-$x (PERF) on $port =="

@@ -16,8 +16,8 @@ import threading
 # CLI scripts also need to work when loaded by pytest via importlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p9_build import REPO, sha256
-from ports import KNOWN_MACS, enumerate_boards
-from verify import CRITERIA, capture
+from ports import CHIPS, KNOWN_MACS, enumerate_boards, mutation_board, resolve_board
+from verify import CRITERIA, assess, capture
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HEAP = re.compile(r"free (\d+) B, largest block (\d+) B, min since boot (\d+) B")
@@ -36,6 +36,8 @@ MISSING = {
 
 def select_board(board: str, attached: list[dict]) -> dict:
     """Use ports.py's MAC mapping, never a cached path or the reported name alone."""
+    if board == "purple":
+        return resolve_board(board, attached)
     macs = {mac for mac, name in KNOWN_MACS.items() if name == board}
     matches = [item for item in attached if item.get("mac", "").upper() in macs]
     if len(matches) != 1:
@@ -157,12 +159,13 @@ def parse_log(text: str, seconds: float, board: str, *, ring: bool = False) -> d
         need = [pattern for pattern in criteria["need"] if pattern not in text]
         forbidden = [pattern for pattern in criteria["forbid"] if pattern in text]
         errors = sorted(set(errors + forbidden))
+        gate_ok, _needs, _forbidden, _progress = assess(f"mr-{board}", text, 75)
         verification = {
             "missing": need,
             "forbidden": forbidden,
-            "pass": not need and not errors,
+            "pass": gate_ok and not errors,
         }
-        if board == "green":
+        if board == "cyan":
             laps = [int(n) for n in re.findall(r"RING lap (\d+) closed", text)]
             if len(laps) >= 2 and laps == sorted(laps):
                 progress = max(laps) - min(laps)
@@ -184,7 +187,7 @@ def parse_log(text: str, seconds: float, board: str, *, ring: bool = False) -> d
     }
 
 
-def flash_image(entry: dict, manifest: Path) -> None:
+def flash_image(entry: dict, manifest: Path) -> dict:
     """Validate both artifacts before resolving a live port and flashing at 0x0."""
     for key, hash_key in (("image", "sha256"), ("flash_image", "flash_sha256")):
         path = Path(entry[key])
@@ -192,19 +195,19 @@ def flash_image(entry: dict, manifest: Path) -> None:
             path = manifest.parent / path
         if sha256(path) != entry[hash_key]:
             raise ValueError(f"{entry['role']}: {key} checksum mismatch")
-    board = select_board(entry["board"], enumerate_boards())
     factory = Path(entry["flash_image"])
     if not factory.is_absolute():
         factory = manifest.parent / factory
     if entry.get("flash_offset") != "0x0":
         raise ValueError("expected a factory image with bootloader/partitions at 0x0")
+    board = mutation_board(entry["board"])
     subprocess.run(
         [
             sys.executable,
             "-m",
             "esptool",
             "--chip",
-            "esp32c6",
+            CHIPS[entry["board"]],
             "--port",
             board["port"],
             "--after",
@@ -216,6 +219,7 @@ def flash_image(entry: dict, manifest: Path) -> None:
         check=True,
         stdout=sys.stderr,
     )
+    return board
 
 
 def measure(
@@ -230,7 +234,7 @@ def measure(
     if data.get("config_only"):
         raise ValueError("config-only manifest has no flashable images")
     requested = (
-        [f"{roles[0]}-{b}" for b in ("green", "blue", "orange")]
+        [f"{roles[0]}-{b}" for b in ("cyan", "yellow", "purple")]
         if roles in (["ring"], ["profile"])
         else roles
     )
@@ -247,9 +251,12 @@ def measure(
     # Validate all target identities before the first upload.
     for entry in images:
         select_board(entry["board"], enumerate_boards())
+    confirmed = {}
     if flash:
         for entry in images:
-            flash_image(entry, manifest)
+            identity = flash_image(entry, manifest)
+            if isinstance(identity, dict):
+                confirmed[entry["board"]] = identity
     result = {
         "schema": 1,
         "ref": data["ref"],
@@ -288,7 +295,7 @@ def measure(
                 entry["board"],
                 ring=role.startswith("ring-"),
             ),
-            "board_mac": identities[role]["mac"],
+            "board_mac": confirmed.get(entry["board"], identities[role])["mac"],
             "image_sha256": entry["sha256"],
             "log": logs[role],
         }

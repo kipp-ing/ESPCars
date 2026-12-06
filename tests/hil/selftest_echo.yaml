@@ -1,0 +1,25 @@
+# Quiet bench ONLY: one 200us dominant pulse per native TWAI transceiver.
+# A busy wire is INDETERMINATE. Never use against a stress image.
+globals:
+  - id: g_xcvr_a
+    type: uint8_t
+    initial_value: '0'
+  - id: g_xcvr_b
+    type: uint8_t
+    initial_value: '0'
+esphome:
+  on_boot:
+    - priority: 850
+      then:
+        - lambda: "esp_rom_delay_us(${echo_settle_us});\nstruct Chan { gpio_num_t tx, rx; uint8_t *gate; };\nChan\
+            \ chans[] = {${echo_channels}};\nfor (auto &ch : chans) {\n  gpio_set_level(ch.tx, 1);  // preload recessive\
+            \ BEFORE enabling output\n  gpio_set_direction(ch.tx, GPIO_MODE_OUTPUT);\n  gpio_set_direction(ch.rx,\
+            \ GPIO_MODE_INPUT);\n  gpio_set_pull_mode(ch.rx, GPIO_FLOATING);\n  bool idle = false;\n  for (int attempt\
+            \ = 0; attempt < 60 && !idle; attempt++) {\n    App.feed_wdt();\n    idle = true;\n    int prev = gpio_get_level(ch.rx);\n\
+            \    const int64_t until = esp_timer_get_time() + 20000;\n    while (esp_timer_get_time() < until) {\n\
+            \      int now = gpio_get_level(ch.rx);\n      if (now != prev) idle = false;\n      prev = now;\n \
+            \   }\n  }\n  if (!idle) { *ch.gate = 3; }\n  else {\n    gpio_set_level(ch.tx, 1);\n    esp_rom_delay_us(200);\n\
+            \    int recessive = gpio_get_level(ch.rx);\n    gpio_set_level(ch.tx, 0);\n    esp_rom_delay_us(200);\n\
+            \    int dominant = gpio_get_level(ch.rx);\n    gpio_set_level(ch.tx, 1);\n    *ch.gate = (recessive\
+            \ == 1 && dominant == 0) ? 1 : 2;\n  }\n  gpio_set_direction(ch.tx, GPIO_MODE_INPUT);  // hand back\
+            \ before CAN setup\n}"

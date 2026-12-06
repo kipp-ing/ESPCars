@@ -1,4 +1,0 @@
-# Existing bench workload, no new bus transmissions.
-packages:
-  workload: !include stress-blue-load.yaml
-  probe: !include p9_loaded_probe.yaml

@@ -1,0 +1,36 @@
+# Identity hue, brightness 20/35%; Purple does not include this package.
+globals:
+  - id: healthy
+    type: bool
+    initial_value: 'false'
+  - id: led_bright
+    type: bool
+    initial_value: 'false'
+script:
+  - id: led_health
+    then:
+      - light.turn_on:
+          id: status_led
+          brightness: 20%
+          red: ${id_r}
+          green: ${id_g}
+          blue: ${id_b}
+  - id: led_fault
+    mode: restart
+    then:
+      - light.turn_on:
+          id: status_led
+          brightness: 35%
+          red: ${id_r}
+          green: ${id_g}
+          blue: ${id_b}
+      - delay: 150ms
+      - light.turn_off:
+          id: status_led
+  - id: led_token
+    then:
+      - lambda: id(led_bright) = !id(led_bright);
+      - light.turn_on:
+          id: status_led
+          brightness: !lambda |-
+            return id(led_bright) ? 0.35f : 0.20f;

@@ -1,0 +1,122 @@
+# Rig v2 relay: segB native TWAI -> stock MCP2515 segC; no SPI can_gateway backend.
+# CAN token and LIN response are level state, restaged each 50ms even after a lost frame.
+# No LED: console and ring progress show state.
+packages:
+  base: !include 'purple_common.yaml'
+  mcp_topo: !include 'topology_mcp.yaml'
+  topo_rx_can0: !include
+    file: topology_rx.yaml
+    vars:
+      port_id: can0
+      beacon_id: '0x0C6'
+  topo_tx_can0: !include
+    file: topology_tx.yaml
+    vars:
+      port_id: can0
+      beacon_id: '0x0C6'
+globals:
+  - id: token_n
+    type: uint16_t
+    initial_value: '0'
+  - id: last_token_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: relay_n
+    type: uint32_t
+    initial_value: '0'
+can_gateway:
+  id: gw
+  ports:
+    - id: can0
+      tx_pin: GPIO26
+      rx_pin: GPIO25
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("ring", "CAN bus-off");
+  statistics:
+    log_interval: 10s
+sensor:
+  - platform: can_gateway
+    port_id: can0
+    can_id: 944
+    offset: 0
+    length: 2
+    byte_order: big
+    id: token
+    internal: true
+    on_value:
+      - lambda: 'id(token_n) = (uint16_t)x;
+
+          id(last_token_ms) = millis();
+
+          if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515", id(token_n));'
+linbus:
+  id: lin
+  tx_pin: GPIO12
+  rx_pin: GPIO13
+  cs_pin: GPIO27
+  baud_rate: 19200
+  uart_port: UART_NUM_1
+  mode: slave
+  responses:
+    - lin_id: 48
+      data:
+        - 0
+        - 0
+        - 202
+        - 254
+      checksum: enhanced
+  on_error:
+    - lambda: 'ESP_LOGE("ring", "LIN error: %s", x.c_str());'
+interval:
+  - interval: 50ms
+    then:
+      - if:
+          condition:
+            lambda: return id(token_n) != 0 && id(rail_ok);
+          then:
+            - linbus.update_response:
+                id: lin
+                lin_id: 48
+                data: !lambda |-
+                  return std::vector<uint8_t>{(uint8_t)(id(token_n) >> 8), (uint8_t)id(token_n), 0xCA, 0xFE};
+            - canbus.send:
+                canbus_id: mcp
+                can_id: 944
+                data: !lambda |-
+                  return {(uint8_t)(id(token_n) >> 8), (uint8_t)id(token_n)};
+  - interval: 4ms
+    then:
+      - canbus.send:
+          canbus_id: mcp
+          can_id: 338
+          data:
+            - 222
+            - 173
+            - 190
+            - 239
+            - 1
+            - 2
+            - 3
+            - 4
+  - interval: 10ms
+    then:
+      - canbus.send:
+          canbus_id: mcp
+          can_id: 354
+          data:
+            - 222
+            - 173
+            - 190
+            - 239
+            - 1
+            - 2
+            - 3
+            - 4
+  - interval: 1s
+    then:
+      - lambda: "if (millis() > 15000 && (!id(rail_ok) || !id(last_token_ms) || millis() - id(last_token_ms) > 3000))\n\
+          \  ESP_LOGE(\"ring\", \"PURPLE degraded\");\nconst auto s = id(mcp).get_status();\nif (s.bus_off) ESP_LOGE(\"\
+          ring\", \"MCP2515 bus-off\");\nif (s.tx_error_counter || s.rx_error_counter || id(mcp).is_failed())\n\
+          \  ESP_LOGE(\"ring\", \"PURPLE degraded: MCP TEC=%u REC=%u\", s.tx_error_counter, s.rx_error_counter);"

@@ -17,3 +17,4 @@
 [00:00:50.014][I][ring:24]: RING lap 825 closed
 [00:00:50.015][I][heap:25]: free 155000 B, largest block 115000 B, min since boot 145000 B
 [00:00:50.016][I][runtime_stats:26]:   main_loop: iters=28000, active_avg=0.041ms, active_max=2.10ms
+RING LIN echo 25

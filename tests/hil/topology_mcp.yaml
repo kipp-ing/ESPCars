@@ -1,0 +1,55 @@
+# Stock MCP2515 transport for the SAME slot map as topology_rx/tx. Never forwards beacons.
+substitutions:
+  topo_ttl_ms: '5000'
+  port_id: mcp2515
+  beacon_id: '0x0C7'
+globals:
+  - id: topo_seen_mcp2515
+    type: uint32_t[8]
+  - id: topo_seq_mcp2515
+    type: uint8_t
+    initial_value: '0'
+canbus:
+  - id: !extend 'mcp'
+    platform: mcp2515
+    on_frame:
+      - can_id: 192
+        can_id_mask: 2040
+        remote_transmission_request: false
+        then:
+          - lambda: 'if (x.size() != 8 || x[0] != 0x54 || x[1] != 0x4F || x[2] != 0x50 || x[3] != 0x4F || x[4] !=
+              1) return;
+
+              id(topo_seen_mcp2515)[can_id - 0x0C0] = millis();'
+interval:
+  - interval: 1s
+    then:
+      - canbus.send:
+          canbus_id: mcp
+          can_id: 199
+          data: !lambda |-
+            return {0x54, 0x4F, 0x50, 0x4F, 1, id(topo_seq_mcp2515)++, 0, 0};
+  - interval: 10s
+    then:
+      - lambda: "// One line per port. Own slot derived from this include's beacon id,\n// so the package needs\
+          \ no separate \"which node am I\" variable.\nstatic const char *const NODES[4] = {\"cyan\", \"yellow\"\
+          , \"reserved\", \"purple\"};\nconst int my_slot = ${beacon_id} - 0x0C0;\nconst uint32_t now = millis();\n\
+          // Eight entries at ~30 chars each can outgrow any fixed buffer, and\n// snprintf returns the length it\
+          \ WOULD have written \u2014 so `n` must be\n// clamped after every call or the next `sizeof(line) - n`\
+          \ underflows\n// (size_t) into a huge remaining-space value and the write runs off\n// the end. All eight\
+          \ slots at once is not hypothetical: it is what a\n// wire with every board on it looks like.\nchar line[256];\n\
+          size_t n = 0;\nint heard = 0;\nbool same_wire = false;\nfor (int s = 0; s < 8 && n + 1 < sizeof(line);\
+          \ s++) {\n  const uint32_t seen = id(topo_seen_${port_id})[s];\n  if (seen == 0 || (now - seen) > ${topo_ttl_ms})\n\
+          \    continue;\n  heard++;\n  // Hearing any slot of my own node is impossible on a correct rig: a\n \
+          \ // TWAI node never receives its own transmissions, so the frame came\n  // back over a wire this port\
+          \ shares with that other port.\n  const char *flag = \"\";\n  if (s == my_slot) {\n    flag = \" ECHO\"\
+          ;\n    same_wire = true;\n  } else if ((s >> 1) == (my_slot >> 1)) {\n    flag = \" SAME-WIRE\";\n   \
+          \ same_wire = true;\n  }\n  const int written = snprintf(line + n, sizeof(line) - n, \" %s.bus%d (%lu\
+          \ ms)%s\", NODES[s >> 1], s & 1,\n                               (unsigned long) (now - seen), flag);\n\
+          \  if (written < 0)\n    break;\n  n += (size_t) written;\n  if (n >= sizeof(line)) {  // truncated: stop\
+          \ before the next call underflows\n    n = sizeof(line) - 1;\n    break;\n  }\n}\nif (!heard) {\n  ESP_LOGW(\"\
+          topo\", \"${port_id} <- nothing (no beacon in %lu ms) - alone on this wire, \"\n           \"or every\
+          \ partner is unpowered / in the ROM stub\",\n           (unsigned long) ${topo_ttl_ms});\n} else if (same_wire)\
+          \ {\n  ESP_LOGE(\"topo\", \"${port_id} <-%s\", line);\n  ESP_LOGE(\"topo\", \"${port_id}: heard my OWN\
+          \ node - these two ports are the same physical \"\n                   \"wire. With routes in both directions\
+          \ that is a forwarding loop.\");\n} else {\n  ESP_LOGI(\"topo\", \"${port_id} <-%s\", line);\n}"

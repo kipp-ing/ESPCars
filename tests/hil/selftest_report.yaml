@@ -1,0 +1,30 @@
+# One verdict in dependency order. SKIP is allowed only for explicitly absent hardware.
+globals:
+  - id: lin_frames
+    type: uint32_t
+    initial_value: '0'
+  - id: lin_errors
+    type: uint32_t
+    initial_value: '0'
+  - id: lin_st_ok
+    type: bool
+    initial_value: 'false'
+interval:
+  - interval: 10s
+    then:
+      - lambda: "auto name = [](int v) { return v == 1 ? \"PASS\" : v == 2 ? \"FAIL\" : v == 3 ? \"INDETERMINATE\"\
+          \ : \"SKIP\"; };\nconst int rail = ${rail_gate};\nint xa = id(g_xcvr_a), xb = id(g_xcvr_b);\nif (rail\
+          \ == 2 || rail == 3) { xa = 3; xb = 3; }\n${bus_measure}\nconst bool lin_want = ${lin_expected};\nconst\
+          \ int lin = !lin_want ? 0 : (id(lin_frames) == 0 ? 3 : (id(lin_errors) ? 2 : 1));\nconst int lst = !${lin_selftest}\
+          \ ? 0 : (id(lin_st_ok) ? 1 : 3);\nESP_LOGI(\"bench\", \"v1 node=${node_name}\");\nESP_LOGI(\"bench\",\
+          \ \"gate=rail state=%s detail=${rail_detail}\", name(rail)${rail_arg});\nESP_LOGI(\"bench\", \"gate=xcvr.${port_a_id}\
+          \ state=%s detail=physical_echo\", name(xa));\nESP_LOGI(\"bench\", \"gate=xcvr.${port_b_id} state=%s detail=${echo_b_detail}\"\
+          , name(xb));\nESP_LOGI(\"bench\", \"gate=bus state=%s detail=counter_delta\", name(bus));\nESP_LOGI(\"\
+          bench\", \"gate=lin state=%s detail=frames=%u,errors=%u\", name(lin), (unsigned)id(lin_frames), (unsigned)id(lin_errors));\n\
+          if (${lin_selftest}) ESP_LOGI(\"bench\", \"gate=lin.selftest state=%s detail=schedule_on_time\", name(lst));\n\
+          ESP_LOGI(\"bench\", \"gate=sd state=SKIP detail=${sd_reason}\");\nconst char *gates[] = {\"rail\", \"\
+          xcvr.${port_a_id}\", \"xcvr.${port_b_id}\", \"bus\", \"lin\", \"lin.selftest\"};\nint values[] = {rail,\
+          \ xa, xb, bus, lin, lst};\nconst char *first = \"none\";\nint worst = 1;\nfor (int i = 0; i < 6; i++)\
+          \ {\n  if (values[i] == 2 || values[i] == 3) { first = gates[i]; worst = values[i]; break; }\n}\nESP_LOGI(\"\
+          bench\", \"verdict=%s first_broken=%s\", worst == 1 ? \"PASS\" : worst == 2 ? \"FAIL\" : \"INCONCLUSIVE\"\
+          , first);\n${health_action}"

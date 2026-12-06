@@ -1,0 +1,31 @@
+# Classic ESP32: CP2102/esptool, GPIO6-11 are flash pins. No LED hardware.
+# MCP2515 crystal 16MHz and SPI pins reused from mr-purple-mcp2515.yaml.
+esphome:
+  name: mr-purple
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+logger:
+  level: INFO
+external_components:
+  - source:
+      type: local
+      path: ../../components
+spi:
+  clk_pin: GPIO18
+  miso_pin: GPIO19
+  mosi_pin: GPIO23
+canbus:
+  - platform: mcp2515
+    id: mcp
+    cs_pin: GPIO5
+    clock: 16MHZ
+    mode: NORMAL
+    bit_rate: 125KBPS
+    can_id: 944
+substitutions:
+  rail_adc_pin: GPIO36
+  rail_divider: '11.0'
+packages:
+  rail: !include 'rail_check.yaml'

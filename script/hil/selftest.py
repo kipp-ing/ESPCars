@@ -1,70 +1,9 @@
 #!/usr/bin/env python3
-"""One command that answers "is this bench sane, and what is it wired to?".
+"""Rig v2 selftest: Cyan (PD/C6), Yellow (OBDC5/C5), Purple (TWAI + MCP2515).
 
-Flashes `tests/hil/selftest.yaml` onto every attached board, reads all the
-consoles at once, cross-references what each board heard against what every
-other board heard, and writes the whole picture to `tests/hil/BENCH-STATE.md`
-for the next person — or the next model — to read before touching anything.
-
-WHY THIS EXISTS
----------------
-The bench has cost three sessions to the same misdiagnosis: "no CAN traffic"
-read as a wiring fault when the real cause was that the +5 V transceiver domain
-was never switched on. The PCB's own docs are blunt about why that keeps
-happening (PCB-ESP32C6-Adapter-CAN-Modbus-LIN/docs/MANDATORY-PREREQUISITES.md):
-
-    "An unpowered CAN transceiver reproduces EVERY symptom of broken wiring."
-
-So the fix cannot be a better bus trace — the two are indistinguishable at that
-level. It has to be an ordering rule, enforced by a tool that refuses to
-speculate:
-
-    a wiring verdict is only ever printed for a port whose transceiver gate
-    passed, and a transceiver verdict only for a board whose rail gate passed.
-
-Everything below is in service of that one rule. When a gate fails, this prints
-the gate that failed and *stops* — it does not go on to describe the symptoms
-downstream of it as though they were independent findings.
-
-WHAT IT MERGES
---------------
-Three things that used to be separate, plus one that lived in the other repo:
-
-  script/hil/ports.py        board identity by MAC, never by port path
-  script/hil/topology.py     the `[topo]` beacon cross-reference
-  tests/hil/probe-*.yaml     the rail / transceiver / SD probes
-  the PCB repo's selftest    its "what does this gate transitively prove"
-                             framing, and its LED-is-the-whole-UI idea
-
-USAGE
------
-    script/hil/selftest.py                        # the whole bench
-    script/hil/selftest.py --board orange         # by bench name
-    script/hil/selftest.py --mac 20:6E:F1:0A:D1:E0
-    script/hil/selftest.py --port /dev/cu.usbmodem2111201
-    script/hil/selftest.py --color orange=ff0000  # override the identity hue
-    script/hil/selftest.py --no-flash             # just read what is running
-    script/hil/selftest.py --seconds 40
-
-Exit 0 = every gate on every board passed and the topology has no problems.
-Exit 1 = something failed; read the report. Exit 2 = nothing to talk to.
-
-A board that will not accept a flash fails the `reach` gate, which sits above
-`rail`: it is reported as a row like any other failure, the remaining boards are
-still measured, and the report is still written. It used to abort the sweep and
-print an esphome traceback instead — which meant the one bench-wide failure this
-tool exists to make legible was the one it could not describe.
-
-⚠ Do NOT run this against a live stress rig. The transceiver echo gate pulls
-each segment dominant for ~200 us at boot, which is ~100 bit times of
-corruption at 500 kbit/s — enough to walk a saturated partner to bus-off. It is
-safe during a self-test because every board ends up on the same quiet firmware
-and is then reset, so the echo pass sees nothing but 1 Hz beacons; it is not
-safe against anything else.
-
-The LIN gate needs a master AND a slave — a master alone puts only headers on
-the wire and nothing counts as a received frame. See PROFILES below: Green
-drives the schedule, Blue answers it, everyone else listens.
+One quiet firmware per board; reach -> rail -> xcvr -> bus -> topology -> LIN.
+No wiring verdict for a port without a PASS physical transceiver gate.
+Never run echo against live stress firmware. See tests/hil/HIL.md.
 """
 
 import argparse
@@ -79,74 +18,18 @@ import time
 import serial
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ports import enumerate_boards
+from ports import CHIPS, enumerate_boards, mutation_board, resolve_board
+from topology import PORT_BUS, expect_problems
 
 REPO = Path(__file__).resolve().parents[2]
-CONFIG = REPO / "tests" / "hil" / "selftest.yaml"
-# The LIN master needs a `schedule:`, which linbus's schema rejects for any
-# other mode — so it is a separate wrapper around the same file rather than one
-# more substitution. Without it nobody drives the bus and every board's LIN gate
-# is unmeasurable.
-CONFIG_MASTER = REPO / "tests" / "hil" / "selftest-master.yaml"
-# ...and one board has to answer it, or the master is only sending headers and
-# `frames_received` never moves anywhere on the bus. `responses:` is likewise
-# slave-only in the schema.
-CONFIG_SLAVE = REPO / "tests" / "hil" / "selftest-slave.yaml"
-CONFIG_FOR_MODE = {"master": CONFIG_MASTER, "slave": CONFIG_SLAVE}
-REPORT = REPO / "tests" / "hil" / "BENCH-STATE.md"
-ESPHOME = REPO / ".venv" / "bin" / "esphome"
-
-# Per-board flashing profile. Identity hue is "hue is identity, brightness is
-# state" from hil_common.yaml — the same colour the board wears in every other
-# bench config, so a board keeps its identity across firmwares.
-#
-# `beacons` are the fixed topology slots: slot = node*2 + bus, id = 0x0C0 + slot
-# (tests/hil/topology_rx.yaml). They are NOT free to change — topology.py's
-# PORT_BUS table decodes them.
+REPORT = REPO / "tests/hil/BENCH-STATE.md"
+ESPHOME = REPO / ".venv/bin/esphome"
 PROFILES = {
-    # Exactly one master, or the LIN gate is unmeasurable everywhere: listeners
-    # can only report the schedule somebody else drives. Green is the bench's
-    # LIN master in every other config, so it keeps the role here.
-    "green": {
-        "color": "00ff00",
-        "ports": [
-            ("can1", "GPIO2", "GPIO3", "0x0C0"),
-            ("can2", "GPIO10", "GPIO11", "0x0C1"),
-        ],
-        "lin_mode": "master",
-        "sd": False,
-        # Deliberately not on any segment — see HIL.md ("loose: Blue can2,
-        # Green can2"). Declared so the report files them as expected rather
-        # than as a problem: a Problems list that always has two entries in it
-        # is a Problems list nobody reads.
-        "loose": ["can2"],
-    },
-    "blue": {
-        "color": "0033ff",
-        "ports": [
-            ("can1", "GPIO2", "GPIO3", "0x0C2"),
-            ("can2", "GPIO10", "GPIO11", "0x0C3"),
-        ],
-        "lin_mode": "slave",
-        "sd": False,
-        "loose": ["can2"],
-    },
-    "orange": {
-        "color": "ff5900",
-        "ports": [
-            ("seg1", "GPIO2", "GPIO3", "0x0C4"),
-            ("seg2", "GPIO10", "GPIO11", "0x0C5"),
-        ],
-        "lin_mode": "listener",
-        "sd": True,
-        "loose": [],
-    },
-    # Mr. Purple is a classic ESP32 on a different carrier: no +5 V sleep
-    # domain, no GPIO7 rail, SN65HVD230 transceivers, and GPIO6-11 are its SPI
-    # flash pins. selftest.yaml is written for the C6 adapter and would brick
-    # the boot on him, so he is skipped rather than guessed at.
-    "purple": None,
+    "cyan": {"config": "selftest-master.yaml", "loose": []},
+    "yellow": {"config": "selftest-yellow.yaml", "loose": []},
+    "purple": {"config": "selftest-purple.yaml", "loose": []},
 }
+TARGET = ["cyan.bus0=yellow.bus0", "yellow.bus1=purple.bus0", "purple.bus1=cyan.bus1"]
 
 BENCH_V = re.compile(r"\[bench:\d+\]:\s+v1 node=(\S+)")
 BENCH_GATE = re.compile(r"\[bench:\d+\]:\s+gate=(\S+)\s+state=(\S+)\s+detail=(\S*)")
@@ -159,218 +42,108 @@ TOPO_LINE = re.compile(r"\[topo:\d+\]:\s+(\S+)\s+<-\s+(.*)")
 HEARD = re.compile(r"(\w+)\.bus(\d)(?:\s+\((\d+) ms\))?(\s+SAME-WIRE|\s+ECHO)?")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
-# Which (board, port_id) is which topology slot. Mirrors topology.py's table.
-PORT_BUS = {
-    ("green", "can1"): 0,
-    ("green", "can2"): 1,
-    ("blue", "can1"): 0,
-    ("blue", "can2"): 1,
-    ("orange", "seg1"): 0,
-    ("orange", "seg2"): 1,
-    ("purple", "can0"): 0,
-    ("purple", "mcp2515"): 1,
-}
-
 
 def slot_of(board, port_id):
     bus = PORT_BUS.get((board, port_id))
     return None if bus is None else f"{board}.bus{bus}"
 
 
-def hexcolor(s):
-    """'ff5900' or '#ff5900' -> ('100.0%', '34.9%', '0.0%') for ESPHome."""
-    s = s.lstrip("#")
-    if len(s) != 6:
-        raise ValueError(f"colour must be RRGGBB, got {s!r}")
-    r, g, b = (int(s[i : i + 2], 16) for i in (0, 2, 4))
-    return tuple(f"{v / 255 * 100:.1f}%" for v in (r, g, b))
-
-
-def flash(board, profile, color):
-    """Build and upload selftest.yaml for one board. Returns True on success."""
-    (pa, pa_tx, pa_rx, ba), (pb, pb_tx, pb_rx, bb) = profile["ports"]
-    r, g, b = hexcolor(color)
-
-    # selftest.yaml needs each pin twice — as an ESPHome pin name for
-    # can_gateway, and as a bare number for the pre-can_gateway echo lambda,
-    # where the IDF wants a gpio_num_t. Deriving the second from the first here
-    # is what stops the two forms drifting apart.
-    def num(pin):
-        return pin.removeprefix("GPIO")
-
-    cmd = [
-        str(ESPHOME),
-        "-s",
-        "node_name",
-        f"mr-{board}",
-        "-s",
-        "id_r",
-        r,
-        "-s",
-        "id_g",
-        g,
-        "-s",
-        "id_b",
-        b,
-        "-s",
-        "port_a_id",
-        pa,
-        "-s",
-        "pin_a_tx",
-        pa_tx,
-        "-s",
-        "pin_a_rx",
-        pa_rx,
-        "-s",
-        "beacon_a",
-        ba,
-        "-s",
-        "port_b_id",
-        pb,
-        "-s",
-        "pin_b_tx",
-        pb_tx,
-        "-s",
-        "pin_b_rx",
-        pb_rx,
-        "-s",
-        "beacon_b",
-        bb,
-        "-s",
-        "pin_a_tx_num",
-        num(pa_tx),
-        "-s",
-        "pin_a_rx_num",
-        num(pa_rx),
-        "-s",
-        "pin_b_tx_num",
-        num(pb_tx),
-        "-s",
-        "pin_b_rx_num",
-        num(pb_rx),
-        "-s",
-        "lin_mode",
-        profile["lin_mode"],
-        "-s",
-        "sd_expected",
-        "true" if profile["sd"] else "false",
-        "run",
-        "--no-logs",
-        str(CONFIG_FOR_MODE.get(profile["lin_mode"], CONFIG)),
-        "--device",
-        board_port(board),
-    ]
-    print(f"  flashing {board} ...", flush=True)
-    res = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        print(
-            f"  ! {board}: flash failed\n{res.stdout[-1500:]}{res.stderr[-1500:]}",
-            file=sys.stderr,
-        )
-        return False
-    return True
-
-
-def diagnose_unreachable(board):
-    """Why would this board not take a flash? Returns (state, what to do).
-
-    This is the gate ABOVE `rail`, and it exists because the first thing that
-    goes wrong on this bench is not a gate at all — it is a board that cannot be
-    talked to, which used to abort the whole sweep and print an esphome
-    traceback instead of a verdict.
-
-    There are two dead states and they need opposite responses, so guessing
-    between them is expensive:
-
-      esptool CAN sync  -> the ROM download stub. No firmware is running, but the
-                           chip is fine and a hard reset recovers it in software.
-      esptool CANNOT    -> not the stub. esptool speaks to mask ROM, so failing
-                           to sync on every reset mode means neither firmware nor
-                           a half-written flash explains it. Only a physical
-                           power cycle has ever recovered this.
-
-    Both look identical from a bus trace, and in both `ports.py` still lists the
-    board — it reads the MAC off the USB descriptor, which the USB-serial
-    peripheral answers whether or not the core executes.
-    """
-    port = board_port(board)
-    probe = [
-        sys.executable,
-        "-m",
-        "esptool",
-        "--chip",
-        "esp32c6",
-        "--port",
-        port,
-        "--before",
-        "no-reset",
-        "--after",
-        "no-reset",
-        "chip-id",
-    ]
-    try:
-        res = subprocess.run(
-            probe, cwd=REPO, capture_output=True, text=True, timeout=90, check=False
-        )
-    except subprocess.TimeoutExpired:
-        return ("unreachable", "esptool probe timed out")
-    if res.returncode == 0:
-        return (
-            "ROM download stub",
-            f"recoverable in software: python -m esptool --port {port} --after hard-reset chip-id",
-        )
-    return (
-        "no esptool sync on any reset mode",
-        "physical power cycle required — 12 V and re-plug the board; see tests/hil/HIL.md",
+def flash(name, profile):
+    """Resolve and authorize each upload, including Purple's chip-MAC check."""
+    board = mutation_board(name)
+    result = subprocess.run(
+        [
+            str(ESPHOME),
+            "run",
+            "--no-logs",
+            str(REPO / "tests/hil" / profile["config"]),
+            "--device",
+            board["port"],
+        ],
+        cwd=REPO,
+        check=False,
     )
+    return result.returncode == 0
 
 
 def reset_all(names):
-    """Reboot every board once the last one has been flashed.
-
-    The transceiver echo gate runs once, early in boot, and is only valid on an
-    idle wire. Flashing is sequential, so the first board boots while the others
-    are still running whatever they had before — on 2026-07-29 that was a 92 %
-    load generator, and all six echo gates came back INDETERMINATE because no
-    segment was ever quiet. Resetting everything after the last upload means the
-    whole bench re-runs that gate with nothing on the wire but 1 Hz beacons.
-
-    esptool rather than a DTR/RTS poke: on the USB-Serial-JTAG those lines are
-    the boot-mode controls, and driving them by hand is how a board ends up
-    parked in the ROM download stub looking dead.
-    """
-    print("resetting all boards so the echo gate runs on a quiet bench ...")
+    """Reset ONLY owned, uniquely resolved boards, using the matching chip."""
+    failed = []
     for name in names:
-        res = subprocess.run(
-            [
-                str(REPO / ".venv" / "bin" / "python"),
-                "-m",
-                "esptool",
-                "--chip",
-                "esp32c6",
-                "--port",
-                board_port(name),
-                "--after",
-                "hard-reset",
-                "chip-id",
-            ],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            print(
-                f"  ! {name}: reset failed, its echo gate may read INDETERMINATE",
-                file=sys.stderr,
+        try:
+            board = mutation_board(name)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "esptool",
+                    "--chip",
+                    CHIPS[name],
+                    "--port",
+                    board["port"],
+                    "--after",
+                    "hard-reset",
+                    "chip-id",
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
             )
+            if result.returncode:
+                failed.append(name)
+        except (ValueError, subprocess.TimeoutExpired):
+            # Keep the reach row and continue measuring the rest of the cast.
+            failed.append(name)
+    return failed
 
 
 def board_port(name):
-    for b in enumerate_boards():
-        if b["name"] == name:
-            return b["port"]
-    raise SystemExit(f"{name} is not attached")
+    return resolve_board(name)["port"]
+
+
+def result_passes(name, result):
+    """Missing measurements or a missing verdict must never produce green."""
+    gates, _topo, verdict = result
+    required = {"rail", "bus", "lin", "sd"}
+    required |= {f"xcvr.{port}" for (board, port) in PORT_BUS if board == name}
+    if name == "cyan":
+        required.add("lin.selftest")
+    if not required <= gates.keys() or verdict != ("PASS", "none"):
+        return False
+    allowed_skip = {"sd"} | ({"rail", "lin"} if name == "yellow" else set())
+    return all(
+        state == "PASS" or (key in allowed_skip and state == "SKIP")
+        for key, (state, _detail) in gates.items()
+    )
+
+
+def wiring_problems(results, full=True):
+    """Only qualified ports contribute evidence, including peer references."""
+    qualified = {}
+    for name, (gates, topo, _verdict) in results.items():
+        if gates.get("rail", ("",))[0] not in (
+            {"PASS", "SKIP"} if name == "yellow" else {"PASS"}
+        ):
+            continue
+        for port, info in topo.items():
+            slot = slot_of(name, port)
+            if slot and gates.get(f"xcvr.{port}", ("",))[0] == "PASS":
+                qualified[slot] = info
+    parsed = {
+        slot: {"heard": [{"slot": peer} for peer in info["heard"] if peer in qualified]}
+        for slot, info in qualified.items()
+    }
+    problems = expect_problems(parsed, TARGET) if full else []
+    for slot, info in qualified.items():
+        if info["flags"]:
+            problems.append(f"{slot}: {' '.join(info['flags'])}")
+        if not parsed[slot]["heard"]:
+            problems.append(
+                f"{slot}: no qualified peer; read the gates before judging a wire"
+            )
+    return problems
 
 
 def capture(port, seconds, sink):
@@ -438,12 +211,6 @@ def main():
     ap.add_argument("--mac", action="append", help="select by MAC instead of name")
     ap.add_argument("--port", action="append", help="select by USB device path")
     ap.add_argument(
-        "--color",
-        action="append",
-        metavar="BOARD=RRGGBB",
-        help="override a board's identity hue",
-    )
-    ap.add_argument(
         "--seconds",
         type=float,
         default=35.0,
@@ -455,80 +222,68 @@ def main():
     ap.add_argument("--report", type=Path, default=REPORT)
     args = ap.parse_args()
 
-    attached = {b["name"]: b for b in enumerate_boards() if b["name"]}
-    if not attached:
-        print("no bench boards attached — run script/hil/ports.py", file=sys.stderr)
-        return 2
-
-    # Selection: name, MAC or port all resolve to the same bench names.
-    want = set(args.board or [])
-    for mac in args.mac or []:
-        want |= {n for n, b in attached.items() if b["mac"].upper() == mac.upper()}
-    for port in args.port or []:
-        want |= {n for n, b in attached.items() if b["port"] == port}
-    if not want:
-        want = set(attached)
-
-    colors = {}
-    for spec in args.color or []:
-        name, _, val = spec.partition("=")
-        colors[name] = val
-
-    targets, skipped = [], []
-    for name in sorted(want):
-        if name not in attached:
-            skipped.append((name, "not attached"))
-        elif PROFILES.get(name) is None:
-            skipped.append((name, "no selftest profile — see PROFILES in this script"))
-        else:
-            targets.append(name)
-
-    if not targets:
-        print("nothing to test", file=sys.stderr)
-        for n, why in skipped:
-            print(f"  {n}: {why}", file=sys.stderr)
-        return 2
-
+    attached = enumerate_boards()
+    selectors = (args.board or []) + (args.mac or []) + (args.port or [])
+    try:
+        # Default is the required cast, NOT just whatever happened to enumerate.
+        targets = (
+            sorted({resolve_board(want, attached)["name"] for want in selectors})
+            if selectors
+            else list(PROFILES)
+        )
+        if any(name not in PROFILES for name in targets):
+            raise ValueError("no selftest profile for this board")
+    except ValueError as exc:
+        ap.error(str(exc))
     unreachable = {}
-    if not args.no_flash:
-        print(f"flashing {', '.join(targets)} (sequential — shared hub bandwidth)")
-        flashed = []
-        for name in targets:
-            prof = PROFILES[name]
-            if flash(name, prof, colors.get(name, prof["color"])):
-                flashed.append(name)
-                continue
-            # One board that cannot be flashed is a finding about that board, not
-            # a reason to stop measuring the others. Until 2026-07-29 this
-            # returned 1 here and wrote no report at all, so the bench-wide
-            # failure it was meant to catch surfaced as a raw esphome traceback.
-            state, fix = diagnose_unreachable(name)
-            unreachable[name] = (state, fix)
-            print(f"  ! {name}: UNREACHABLE — {state}\n      {fix}", file=sys.stderr)
-        targets = flashed
-        if targets:
-            reset_all(targets)
-        else:
-            print(
-                "no board took a flash — every gate below is unmeasurable",
-                file=sys.stderr,
+    ready = []
+    for name in targets:
+        try:
+            resolve_board(name, attached)
+            if not args.no_flash and not flash(name, PROFILES[name]):
+                unreachable[name] = (
+                    "flash failed",
+                    "restore this board's reach before interpreting any bus",
+                )
+            else:
+                ready.append(name)
+        except (ValueError, subprocess.TimeoutExpired) as exc:
+            unreachable[name] = ("identity/reach failed", str(exc))
+    if ready and not args.no_flash:
+        # Cold Cyan needs its normal main loop to negotiate PD. Early echo is
+        # re-run only AFTER a measured 12V rail, not inferred from a contract log.
+        if "cyan" in ready:
+            power = []
+            capture(board_port("cyan"), 22, power)
+            rail = parse(power)[0].get("rail", ("MISSING", ""))
+            if rail[0] != "PASS":
+                print(
+                    "Cyan rail did not pass: inspect PD supply before any CAN result",
+                    file=sys.stderr,
+                )
+        for name in reset_all(ready):
+            unreachable[name] = (
+                "reset failed",
+                "recover reach and rerun the quiet selftest",
             )
-
-    if targets:
-        print(f"listening {args.seconds:.0f}s to {', '.join(targets)} ...")
+        ready = [name for name in ready if name not in unreachable]
+    targets, skipped = ready, []
     sinks, threads = {}, []
     for name in targets:
+        # Re-resolve after reset/renumber; disappearance is reach, not an abort.
+        try:
+            port = board_port(name)
+        except ValueError as exc:
+            unreachable[name] = ("disappeared before capture", str(exc))
+            continue
         sinks[name] = []
-        # Re-resolve the port: flashing resets the board and the hub renumbers.
-        t = threading.Thread(
-            target=capture, args=(board_port(name), args.seconds, sinks[name])
-        )
+        t = threading.Thread(target=capture, args=(port, args.seconds, sinks[name]))
         t.start()
         threads.append(t)
     for t in threads:
         t.join()
 
-    results = {n: parse(sinks[n]) for n in targets}
+    results = {n: parse(lines) for n, lines in sinks.items()}
     loose = {
         slot_of(n, port)
         for n in targets
@@ -551,9 +306,11 @@ def main():
         shown = args.report  # --report may point anywhere
     print(f"\nwritten to {shown}")
 
-    failed = any(v and v[0] != "PASS" for _, _, v in results.values())
-    silent = any(not g for g, _, _ in results.values())
-    return 1 if (failed or silent or unreachable) else 0
+    failed = any(not result_passes(name, result) for name, result in results.items())
+    problems = wiring_problems(results, full=not selectors)
+    for problem in problems:
+        print(f"INDETERMINATE/FAIL: {problem}", file=sys.stderr)
+    return 1 if (failed or problems or unreachable or not results) else 0
 
 
 def render(
@@ -603,12 +360,12 @@ def render(
         "| gate | proves |",
         "|---|---|",
         "| `reach` | the board can be talked to at all — it accepted a flash. Above every gate below it: an unreachable board has no measurements, only a recovery. |",
-        '| `rail` | 12 V on J8 (P1) **and** GPIO7 high (P2). The GPIO6 sense is itself gated by GPIO7, so 0 V means *GPIO7 low **or** no 12 V*, never "no 12 V" alone. |',
-        "| `xcvr.<port>` | the +5 V domain (U18, **JP14**), the TJA1044, and the logic-side jumpers (JP20/JP22 arm the GPIO10/11 channel). One TXD→RXD echo, no fixture needed. |",
-        "| `bus` | that traffic **survives** on the wire — the controller's own `bus_err` / `tx_fail` / TEC / REC, judged on movement between windows. The echo above proves the transceiver; this proves the segment. A missing terminator or a long stub echoes perfectly and still shreds frames. |",
-        "| `lin` | the LIN transceiver — which runs off 12 V and does **not** need +5 V. LIN healthy with both CAN ports dead is the signature of JP14 open. |",
-        "| `lin.selftest` | master only — the LIN schedule is answered **on time**, not merely answered. A wire that works but jitters passes `lin` and fails this. |",
-        "| `sd` | the card answering CMD0, bit-banged, with no component in the way. |",
+        "| `rail` | Cyan GPIO6 x10.8673 after GPIO7 high and PD negotiation; Purple GPIO36 x11. Yellow n/a: USB only, KL30 unconnected; AWAKE GPIO9 asserted before probes. |",
+        "| `xcvr.<port>` | Native ports: GPIO TXD/RXD echo. Purple MCP2515: bounded 300ms fault-confinement test, ABAT then reset; no partner needed. |",
+        "| `bus` | Error counter movement / TEC / REC after echo, with missing measurements unproven. |",
+        "| `lin` | Cyan master and Purple LIN0 slave, checksum-clean frames. Yellow n/a. |",
+        "| `lin.selftest` | Cyan only: schedule answered on time. |",
+        "| `sd` | n/a in R1; Cyan GPIO21/22 are exclusively PD I2C. |",
         "",
     ]
 
@@ -674,10 +431,14 @@ def render(
         # lin.selftest rides in the lin cell: it is the same subsystem, and a
         # column that is empty on every board but one is wasted width.
         lin_cell = gates.get("lin", ("—",))[0]
+        if lin_cell == "SKIP":
+            lin_cell = "n/a"
+        rail_state = gates.get("rail", ("—",))[0]
+        rail_cell = "n/a" if rail_state == "SKIP" else rail_state
         if "lin.selftest" in gates:
             lin_cell += f" (+selftest {gates['lin.selftest'][0]})"
         out.append(
-            f"| **{name}** | {'PASS' if did_flash else 'n/a'} | {gates.get('rail', ('—',))[0]} "
+            f"| **{name}** | {'PASS' if did_flash else 'n/a'} | {rail_cell} "
             f"({gates.get('rail', ('', '—'))[1]}) | {xc or '—'} | "
             f"{gates.get('bus', ('—',))[0]} | {lin_cell} | {sd_cell} | {v} |"
         )
@@ -691,10 +452,19 @@ def render(
             if slot is None:
                 continue
             gate = gates.get(f"xcvr.{port_id}", ("SKIP", ""))[0]
-            if gate != "PASS":
-                muted.append((slot, port_id, gate))
+            rail = gates.get("rail", ("MISSING",))[0]
+            rail_good = rail == "PASS" or (name == "yellow" and rail == "SKIP")
+            if gate != "PASS" or not rail_good:
+                muted.append((slot, port_id, f"{gate}, rail={rail}"))
                 continue
             hears[slot] = info
+
+    # A peer named in a qualified report still needs its OWN gates to qualify.
+    qualified = set(hears)
+    hears = {
+        slot: {**info, "heard": [peer for peer in info["heard"] if peer in qualified]}
+        for slot, info in hears.items()
+    }
 
     out += ["## Wiring", ""]
     if muted:
@@ -766,14 +536,16 @@ def render(
                     )
                 else:
                     problems.append(
-                        f"`{s}` hears nobody and is heard by nobody. Its xcvr gate PASSED, so the board is fine — this is a cable, a jumper or a termination."
+                        f"`{s}` hears nobody and is heard by nobody. Its local gates passed; confirm the target topology without inferring a wiring cause."
                     )
             elif not hb:
                 problems.append(
-                    f"`{s}` hears others but nobody hears it — TX side open."
+                    f"`{s}` hears others but nobody hears it — no bidirectional evidence; consult gates."
                 )
             elif not h:
-                problems.append(f"`{s}` is heard but hears nothing — RX side open.")
+                problems.append(
+                    f"`{s}` is heard but hears nothing — no bidirectional evidence; consult gates."
+                )
             if hears[s]["flags"]:
                 problems.append(
                     f"`{s}` reports {' '.join(hears[s]['flags'])} — two ports on one physical wire."

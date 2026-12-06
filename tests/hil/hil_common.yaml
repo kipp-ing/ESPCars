@@ -1,7 +1,7 @@
 # Shared HIL bench base — board, logging, and the WS2812 identity LED.
 #
 # One rule: **hue is identity, brightness and motion are state.** A board shows
-# its own color (mr-green / mr-blue / mr-orange) in every condition, and you can
+# its own color (cyan / yellow; Purple has no LED) in every condition, and you can
 # always answer "which board is this?" at a glance:
 #
 #   healthy + traffic   identity color, brightness flipping 20% <-> 35% per
@@ -33,7 +33,7 @@ esphome:
   # led_token deliberately does not set a color, so one must already be set.
   on_boot:
     # Before anything else: raise the board's power rail. GPIO7 is one shared
-    # "sleep rail" gating LIN SLP_N, the +5 V enable (5V_ENA, via JP14) and the
+    # "sleep rail" gating LIN SLP_N, the +5 V enable (5V_ENA; JP14 meaning disputed, see HIL.md) and the
     # Q1/Q2 domain switch that feeds the GPIO6 VCC self-sense — high = awake.
     # The CAN transceivers take VCC from +5 V, so with GPIO7 low they are
     # unpowered and every CAN symptom of broken wiring appears on perfectly
@@ -62,7 +62,7 @@ esphome:
             rail.intr_type = GPIO_INTR_DISABLE;
             gpio_config(&rail);
             gpio_set_level(GPIO_NUM_7, 1);
-            ESP_LOGI("rail", "GPIO7 high - board awake, +5V domain enabled (needs JP14 bridged)");
+            ESP_LOGI("rail", "GPIO7 high - board awake, +5V domain enabled");
     - priority: -100
       then:
         - script.execute: led_fault

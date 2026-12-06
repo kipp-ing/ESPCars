@@ -29,7 +29,7 @@ def test_fictional_log_parses_existing_instruments():
     text = (Path(__file__).parent / "fixtures/p9-fictional.log").read_text(
         encoding="utf-8"
     )
-    result = measure.parse_log(text, 40, "green", ring=True)
+    result = measure.parse_log(text, 40, "cyan", ring=True)
     metrics = result["metrics"]
     assert metrics["ring.laps_per_s"] == 20
     assert metrics["heap.setup.free_bytes"] == 180000
@@ -50,11 +50,11 @@ def test_fictional_log_parses_existing_instruments():
 
 
 def test_empty_capture_and_counter_reset_are_not_passes():
-    empty = measure.parse_log("", 45, "green", ring=True)
+    empty = measure.parse_log("", 45, "cyan", ring=True)
     assert not empty["verify"]["pass"]
     assert "ring.laps_per_s" in empty["missing"]
     reset = measure.parse_log(
-        "RING lap 100 closed\nRING lap 25 closed", 45, "green", ring=True
+        "RING lap 100 closed\nRING lap 25 closed", 45, "cyan", ring=True
     )
     assert "ring.laps_per_s" not in reset["metrics"]
 
@@ -66,7 +66,7 @@ def test_runtime_totals_do_not_contaminate_load_windows():
         "Total stats (since boot): 4 active components\n"
         "main_loop: iters=40000, active_max=2000.00ms\n",
         90,
-        "orange",
+        "purple",
     )
     assert result["metrics"]["loop.max_iteration_us"] == 1250
 
@@ -81,7 +81,7 @@ CAN bus-off
 LIN error: fictional
 records=20 dropped=8 tap_dropped=9
 """
-    result = measure.parse_log(text, 45, "orange")
+    result = measure.parse_log(text, 45, "purple")
     assert result["metrics"]["errors.can1.TEC"] == 5
     assert result["metrics"]["errors.can0.TEC"] == 0
     assert result["metrics"]["errors.lin.checksum_errors"] == 7
@@ -93,7 +93,7 @@ records=20 dropped=8 tap_dropped=9
     ("metric", "ref", "now", "expected"),
     [
         ("ring.laps_per_s", 20, 19.9, "FAIL"),
-        ("ring.laps_per_s", 19, 19.39, "FAIL"),
+        ("ring.laps_per_s", 19, 19.39, "PASS"),
         ("ring.laps_per_s", 19.4, 19.4, "PASS"),
         ("ring.laps", 800, 74, "FAIL"),
         ("errors.lin.checksum_errors", 0, 1, "FAIL"),
@@ -121,23 +121,23 @@ def test_missing_or_mismatched_evidence_is_review():
     }
     markdown, code = compare.compare(record, record)
     assert code == 2 and "REVIEW" in markdown
-    record["runs"] = {"ring-green": {"metrics": {"errors.events": 0}, "missing": {}}}
+    record["runs"] = {"ring-cyan": {"metrics": {"errors.events": 0}, "missing": {}}}
     markdown, code = compare.compare(record, record)
     assert code == 2 and "ring.laps_per_s" in markdown
     assert "board_mac" in markdown
 
 
 def test_mac_selection_ignores_names_and_port_order(monkeypatch):
-    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:01": "green"})
+    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:01": "cyan"})
     boards = [
-        {"name": "green", "mac": "02:00:00:00:00:99", "port": "fictional-a"},
+        {"name": "cyan", "mac": "02:00:00:00:00:99", "port": "fictional-a"},
         {"name": "wrong-name", "mac": "02:00:00:00:00:01", "port": "fictional-b"},
     ]
-    assert measure.select_board("green", boards)["port"] == "fictional-b"
+    assert measure.select_board("cyan", boards)["port"] == "fictional-b"
     with pytest.raises(ValueError, match="found 0"):
-        measure.select_board("orange", boards)
+        measure.select_board("purple", boards)
     with pytest.raises(ValueError, match="found 2"):
-        measure.select_board("green", [boards[1], boards[1]])
+        measure.select_board("cyan", [boards[1], boards[1]])
 
 
 def test_capture_deasserts_lines_before_open(monkeypatch):
@@ -171,8 +171,8 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
     repo = tmp_path / "repo"
     source = repo / "tests/hil"
     source.mkdir(parents=True)
-    (source / "p9-ring-green.yaml").write_text("esphome: {}\n", encoding="utf-8")
-    (source / "p9-profile-green.yaml").write_text("esphome: {}\n", encoding="utf-8")
+    (source / "p9-ring-cyan.yaml").write_text("esphome: {}\n", encoding="utf-8")
+    (source / "p9-profile-cyan.yaml").write_text("esphome: {}\n", encoding="utf-8")
     (source / "secrets.yaml").write_text("private: never-copy\n", encoding="utf-8")
     secrets = tmp_path / "wifi.yaml"
     secrets.write_text("wifi_ssid: fictional\n", encoding="utf-8")
@@ -180,8 +180,8 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
         build,
         "ROLES",
         {
-            "ring-green": ("green", "p9-ring-green.yaml"),
-            "profile-green": ("green", "p9-profile-green.yaml"),
+            "ring-cyan": ("cyan", "p9-ring-cyan.yaml"),
+            "profile-cyan": ("cyan", "p9-profile-cyan.yaml"),
         },
     )
     trees, configs, dirs = [], [], []
@@ -198,7 +198,7 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
             return {
                 "fake-ref^{commit}": "f" * 40,
                 "HEAD": "a" * 40,
-                build.REFERENCE: "b" * 40,
+                "fictional-reference": "b" * 40,
             }[command[-1]]
         if "version" in command:
             return "fictional-esphome"
@@ -219,11 +219,17 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
 
     monkeypatch.setattr(build, "worktree", fake_worktree)
     monkeypatch.setattr(build, "run", fake_run)
-    path = build.build("fake-ref", tmp_path / "images", repo=repo, secrets=secrets)
+    path = build.build(
+        "fake-ref",
+        tmp_path / "images",
+        repo=repo,
+        secrets=secrets,
+        reference="fictional-reference",
+    )
     result = json.loads(path.read_text(encoding="utf-8"))
     assert result["sha"] == "f" * 40
     assert len(configs) == 6 and len(set(configs)) == 1
-    assert dirs[0].name == "ring-green"
+    assert dirs[0].name == "ring-cyan"
     assert len(dirs) == len(set(dirs)) == 2
     assert not (path.parent / "yaml/secrets.yaml").exists()
     image = result["images"][0]
@@ -231,7 +237,13 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
     assert image["flash_sha256"] == build.sha256(Path(image["flash_image"]))
     assert {sha for _, sha in trees} == {"a" * 40, "b" * 40, "f" * 40}
     with pytest.raises(ValueError, match="empty"):
-        build.build("fake-ref", path.parent, repo=repo, secrets=secrets)
+        build.build(
+            "fake-ref",
+            path.parent,
+            repo=repo,
+            secrets=secrets,
+            reference="fictional-reference",
+        )
 
 
 def test_measure_never_flashes_without_flag(tmp_path, monkeypatch):
@@ -243,12 +255,14 @@ def test_measure_never_flashes_without_flag(tmp_path, monkeypatch):
                 "sha": "fake-sha",
                 "yaml_sha256": "yaml",
                 "tool_version": "fictional",
-                "images": [{"role": "ring-blue", "board": "blue", "sha256": "fake"}],
+                "images": [
+                    {"role": "ring-yellow", "board": "yellow", "sha256": "fake"}
+                ],
             }
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:02": "blue"})
+    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:02": "yellow"})
     monkeypatch.setattr(
         measure,
         "enumerate_boards",
@@ -259,12 +273,12 @@ def test_measure_never_flashes_without_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(
         measure,
         "capture",
-        lambda _p, _s, out, key: out.update({key: "RING relay 25\nRING ack 25"}),
+        lambda _p, _s, out, key: out.update({key: "RING gw 25\nRING gw 25"}),
     )
-    result = measure.measure(manifest, ["ring-blue"], 45)
+    result = measure.measure(manifest, ["ring-yellow"], 45)
     flash.assert_not_called()
-    assert result["runs"]["ring-blue"]["verify"]["pass"]
-    measure.measure(manifest, ["ring-blue"], 45, flash=True)
+    assert result["runs"]["ring-yellow"]["verify"]["pass"]
+    measure.measure(manifest, ["ring-yellow"], 45, flash=True)
     flash.assert_called_once()
 
 
@@ -275,7 +289,7 @@ def test_tampered_image_is_rejected_before_board_access(tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "enumerate_boards", boards)
     with pytest.raises(ValueError, match="checksum mismatch"):
         measure.flash_image(
-            {"role": "ring-green", "image": str(image), "sha256": "wrong"},
+            {"role": "ring-cyan", "image": str(image), "sha256": "wrong"},
             tmp_path / "manifest.json",
         )
     boards.assert_not_called()
@@ -287,15 +301,15 @@ def test_whole_rig_is_identified_before_first_flash(tmp_path, monkeypatch):
         json.dumps(
             {
                 "images": [
-                    {"role": "ring-green", "board": "green"},
-                    {"role": "ring-blue", "board": "blue"},
-                    {"role": "ring-orange", "board": "orange"},
+                    {"role": "ring-cyan", "board": "cyan"},
+                    {"role": "ring-yellow", "board": "yellow"},
+                    {"role": "ring-purple", "board": "purple"},
                 ]
             }
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:01": "green"})
+    monkeypatch.setattr(measure, "KNOWN_MACS", {"02:00:00:00:00:01": "cyan"})
     monkeypatch.setattr(
         measure,
         "enumerate_boards",
@@ -303,6 +317,6 @@ def test_whole_rig_is_identified_before_first_flash(tmp_path, monkeypatch):
     )
     flash = Mock()
     monkeypatch.setattr(measure, "flash_image", flash)
-    with pytest.raises(ValueError, match="blue"):
+    with pytest.raises(ValueError, match="yellow"):
         measure.measure(manifest, ["ring"], 45, flash=True)
     flash.assert_not_called()

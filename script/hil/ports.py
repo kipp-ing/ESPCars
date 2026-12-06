@@ -18,53 +18,112 @@ descriptor — he reports serial "0001" and is matched on that plus his VID:PID.
 
 Usage:
     script/hil/ports.py                 # table of everything attached
-    script/hil/ports.py purple          # print just that board's port, or exit 1
+    script/hil/ports.py purple          # confirm chip MAC, print port, or refuse
     script/hil/ports.py --json          # machine-readable
 """
 
+import argparse
 import json
+import re
+import subprocess
 import sys
 
 from serial.tools import list_ports
 
-# MAC -> bench name. Taken from tests/hil/HIL.md plus what has since appeared.
-# 20:6E:F1:0A:D5:AC was the original Mr. Green; retired 2026-07-26 and replaced
-# by the board below. 20:6E:F1:0A:D0:F0 (blue) and 20:6E:F1:0A:D1:E0 (orange)
-# were retired 2026-08-04 and replaced by the two boards below, confirmed by
-# the user against the physical bench. Left out deliberately — two MACs
-# mapping to one name would report two of that board on the hub.
+# Binding cast: docs/HANDOVER.md §1.11. Descriptor reads never reset a board.
 KNOWN_MACS = {
-    "F0:F5:BD:0E:DD:50": "green",
-    "AC:EB:E6:C1:47:08": "blue",
-    "20:6E:F1:15:68:0C": "orange",
-    # Purple is a CP2102 bridge, so this MAC is NOT readable over USB — it is
-    # matched on VID:PID + serial below. The MAC is here anyway because the CAN
-    # topology beacon (tests/hil/topology_live.h) identifies boards by MAC, and
-    # script/hil/topo-watch.py resolves those to names through this same table.
-    # Learned from the beacon on 2026-07-27; harmless as a USB entry because no
-    # descriptor will ever report it.
+    "A0:F2:62:45:E0:C0": "cyan",
+    "14:C1:9F:8B:24:FC": "yellow",
     "94:B9:7E:E4:80:C0": "purple",
+    "DC:54:75:E1:B2:8C": "white",
 }
-
-# Non-native-USB boards, matched on VID:PID + USB serial instead of MAC.
-KNOWN_BRIDGES = {
-    (0x10C4, 0xEA60, "0001"): "purple",
+FOREIGN_MACS = {
+    "F0:F5:BD:0E:DD:50": "foreign-green",
+    "20:6E:F1:0A:D1:E0": "foreign-orange",
 }
-
-# Roles as of the 2026-07-27 topology (tests/hil/HIL.md): Green and
-# Purple sit on DIFFERENT ports of Orange, so the DUT is the only path between
-# them. Blue is out of the ring and off both segments.
-#
-# 2026-08-04: blue and orange are new physical boards (see KNOWN_MACS above).
-# Per the user, orange now carries the real BMS on CAN2, blue is on CAN1 —
-# not yet re-verified against selftest.py, so treat this as unconfirmed intent
-# rather than a proven wiring fact.
+KNOWN_BRIDGES = {(0x10C4, 0xEA60, "0001"): "purple"}
+PURPLE_MAC = "94:B9:7E:E4:80:C0"
+REAR_HUB = "2-1.4.4.3."
+CHIPS = {"cyan": "esp32c6", "yellow": "esp32c5", "purple": "esp32"}
 ROLES = {
-    "green": "Seg1 load generator (CAN1) + LIN master",
-    "blue": "CAN1 (role otherwise unconfirmed since 2026-08-04 board swap)",
-    "orange": "DUT: gateway seg1<->seg2 + BMS on CAN2 + SD logger (unconfirmed since swap)",
-    "purple": "Seg2 ACK partner + witness (native TWAI), classic ESP32",
+    "cyan": "ring owner, bus0 segA / bus1 segC, LIN master, 12V PD sink, rig supply",
+    "yellow": "OBDC5 sample 2: can1 segA / can2 segB, USB power, AWAKE GPIO9",
+    "purple": "TWAI segB / MCP2515 segC, LIN0 slave; bridge candidate until MAC checked",
+    "white": "S3 registered only; no CAN, never a flash/reset target",
+    **dict.fromkeys(FOREIGN_MACS.values(), "FOREIGN — never flash or reset"),
 }
+
+
+def resolve_board(want, boards=None):
+    """Resolve a unique owned CAN board by name, MAC or path; fail closed.
+
+    Resolve before EVERY mutation, including reset/probe. In particular a raw
+    --port never bypasses the foreign/unknown/registered-only guard.
+    """
+    boards = enumerate_boards() if boards is None else boards
+    matches = [
+        b
+        for b in boards
+        if want.lower()
+        in (str(b.get("name", "")).lower(), b["port"].lower(), b["mac"].lower())
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"{want}: expected one identity, found {len(matches)}")
+    board = matches[0]
+    name = board["name"]
+    if board["mac"] in FOREIGN_MACS or name not in CHIPS:
+        raise ValueError(
+            f"{want}: foreign, unknown or registered-only — never flash or reset"
+        )
+    if name == "purple":
+        # Factory serial 0001 alone is NOT an identity. Do not probe a different
+        # hub or sweep CP210x ports trying to find him.
+        candidates = [b for b in boards if b["name"] == "purple"]
+        if (
+            len(candidates) != 1
+            or not board["location"].startswith(REAR_HUB)
+            or board.get("vid_pid") != "0x10c4:0xea60"
+            or board.get("usb_serial") != "0001"
+        ):
+            raise ValueError(
+                "purple: ambiguous bridge or not on the rear rig hub; no reset permitted"
+            )
+    elif KNOWN_MACS.get(board["mac"]) != name:
+        raise ValueError(f"{want}: descriptor MAC does not match")
+    return board
+
+
+def mutation_board(want, boards=None):
+    """Authorize mutation; verify Purple's chip MAC on his one rear-hub bridge.
+
+    Only that explicitly selected bridge is reset into ROM. No other board is
+    opened or reset. A failed/mismatched read authorizes no upload.
+    """
+    board = resolve_board(want, boards)
+    if board["name"] == "purple":
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "esptool",
+                "--chip",
+                "esp32",
+                "--port",
+                board["port"],
+                "--after",
+                "hard-reset",
+                "read-mac",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        macs = re.findall(r"MAC:\s*([0-9a-f:]{17})", result.stdout, re.IGNORECASE)
+        if result.returncode or PURPLE_MAC not in [mac.upper() for mac in macs]:
+            raise ValueError("purple: chip MAC not confirmed; refusing flash/reset")
+        board = {**board, "mac": PURPLE_MAC, "chip_confirmed": True}
+    return board
 
 
 def enumerate_boards():
@@ -76,7 +135,7 @@ def enumerate_boards():
         # Espressif native USB-JTAG/serial: VID 0x303a, serial *is* the MAC.
         if vid == 0x303A:
             mac = serial.upper()
-            name = KNOWN_MACS.get(mac)
+            name = KNOWN_MACS.get(mac) or FOREIGN_MACS.get(mac)
         else:
             mac = ""
             name = KNOWN_BRIDGES.get((vid, pid, serial))
@@ -94,30 +153,37 @@ def enumerate_boards():
                 "location": p.location or "",
                 "vid_pid": f"{vid:#06x}:{pid:#06x}",
                 "product": p.product or "",
+                "usb_serial": serial,
+                "foreign": mac in FOREIGN_MACS,
             }
         )
     return out
 
 
 def main():
-    args = [*sys.argv[1:]]
-    as_json = "--json" in args
-    args = [a for a in args if a != "--json"]
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("board", nargs="?")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--confirm-purple",
+        action="store_true",
+        help="reset ONLY Purple's rear-hub bridge and check chip MAC",
+    )
+    args = parser.parse_args()
+    if args.confirm_purple and args.board not in (None, "purple"):
+        parser.error("--confirm-purple cannot select another board")
     boards = enumerate_boards()
-
-    if args:
-        want = args[0].lower()
-        for b in boards:
-            if b["name"] == want:
-                print(b["port"])
-                return 0
-        print(f"'{want}' is not attached", file=sys.stderr)
-        known = ", ".join(sorted(b["name"] for b in boards if b["name"])) or "none"
-        print(f"attached and identified: {known}", file=sys.stderr)
-        return 1
-
-    if as_json:
+    if args.board or args.confirm_purple:
+        try:
+            # Printing a port is used by shell flash tools: apply the same guard
+            # even without a separate --flash option.
+            board = mutation_board(args.board or "purple", boards)
+        except (ValueError, subprocess.TimeoutExpired) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(board["port"])
+        return 0
+    if args.json:
         print(json.dumps(boards, indent=2))
         return 0
 

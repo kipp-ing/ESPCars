@@ -40,11 +40,11 @@ import serial
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ports import KNOWN_MACS, enumerate_boards
 
-# "[I][topo:208]: seg1 [20:6E:F1:0A:D1:E0.bus0] = 94:B9:7E:E4:80:C0.bus0(0x300)"
-# "[W][topo:205]: seg2 [20:6E:F1:0A:D1:E0.bus1] = nothing"
+# "[I][topo:208]: seg1 [14:C1:9F:8B:24:FC.bus0] = 94:B9:7E:E4:80:C0.bus0(0x0C6)"
+# "[W][topo:205]: seg2 [14:C1:9F:8B:24:FC.bus1] = nothing"
 REPORT = re.compile(r"\[topo:\d+\]:\s+(\S+)\s+\[([0-9A-F:]{17})\.bus(\d)\]\s+=\s+(.*)")
 PEER = re.compile(r"([0-9A-F:]{17})\.bus(\d)")
-# "[I][topo:196]: seg1 + 94:B9:7E:E4:80:C0.bus0 id=0x300 (NEW)"
+# "[I][topo:196]: seg1 + 94:B9:7E:E4:80:C0.bus0 id=0x0C6 (NEW)"
 EVENT = re.compile(r"\[topo:\d+\]:\s+(\S+)\s+([+-])\s+([0-9A-F:]{17})\.bus(\d)")
 
 RESET = "\x1b[0m"
@@ -154,7 +154,9 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    boards = [b for b in enumerate_boards() if b["name"]]
+    boards = [
+        b for b in enumerate_boards() if b["name"] in {"cyan", "yellow", "purple"}
+    ]
     if not boards:
         print("no bench boards attached — run script/hil/ports.py", file=sys.stderr)
         return 2

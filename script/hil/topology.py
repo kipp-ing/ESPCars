@@ -13,7 +13,7 @@ I hear?". It cannot answer "does anyone hear me?" — and those two failing
 
     hears nobody + nobody hears it   the port is electrically absent. Unpowered
                                      transceiver (on the C6 adapter: +5 V, i.e.
-                                     GPIO7 high AND JP14 bridged), unplugged, or
+                                     GPIO7 high; see HIL.md for the disputed JP14 label), unplugged, or
                                      wrong bit rate. NOT a cabling question yet.
     hears somebody, nobody hears it  it can receive but not drive — a half-dead
                                      transceiver or a TX pin fault.
@@ -31,7 +31,7 @@ Usage:
     script/hil/topology.py                # 25 s capture, table + verdict
     script/hil/topology.py --seconds 12   # shorter (needs >= ~11 s for one line)
     script/hil/topology.py --json
-    script/hil/topology.py --expect green.bus0=orange.bus0 --expect orange.bus1=purple.bus0
+    script/hil/topology.py --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0
 
 Exit codes: 0 all beaconing ports are heard by someone and hear someone (and
 every --expect held), 1 otherwise, 2 nothing attached.
@@ -56,17 +56,15 @@ from ports import enumerate_boards
 # tests/hil/topology_rx.yaml (slot = node*2 + bus, beacon id = 0x0C0 + slot).
 # Ports absent from a given config simply never show up in its output.
 PORT_BUS = {
-    ("green", "can1"): 0,
-    ("green", "can2"): 1,
-    ("blue", "can1"): 0,
-    ("blue", "can2"): 1,
-    ("orange", "seg1"): 0,
-    ("orange", "seg2"): 1,
+    ("cyan", "can1"): 0,
+    ("cyan", "can2"): 1,
+    ("yellow", "can1"): 0,
+    ("yellow", "can2"): 1,
     ("purple", "can0"): 0,
     ("purple", "mcp2515"): 1,
 }
 
-# "[I][topo:259]: seg1 <- green.bus0 (912 ms) purple.bus0 (500 ms)"
+# "[I][topo:259]: can1 <- cyan.bus0 (912 ms) purple.bus0 (500 ms)"
 # "[W][topo:251]: seg1 <- nothing (no beacon in 5000 ms) - alone on this wire, ..."
 TOPO_LINE = re.compile(r"\[topo:\d+\]:\s+(\S+)\s+<-\s+(.*)")
 HEARD = re.compile(r"(\w+)\.bus(\d)(?:\s+\((\d+) ms\))?(\s+SAME-WIRE|\s+ECHO)?")
@@ -126,6 +124,20 @@ def slot_of(board: str, port_id: str) -> str | None:
     return None if bus is None else f"{board}.bus{bus}"
 
 
+def expect_problems(ports, expectations):
+    """An expected segment requires fresh reports in BOTH directions."""
+    problems = []
+    for spec in expectations:
+        left, sep, right = spec.partition("=")
+        if not sep or left == right or not left or not right:
+            problems.append(f"invalid expectation: {spec}")
+            continue
+        for source, peer in ((left, right), (right, left)):
+            if peer not in [i["slot"] for i in ports.get(source, {}).get("heard", [])]:
+                problems.append(f"expected {source} to hear {peer}, it does not")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=25)
@@ -135,11 +147,13 @@ def main() -> int:
         action="append",
         default=[],
         metavar="A=B",
-        help="assert two slots share a wire, e.g. green.bus0=orange.bus0",
+        help="assert two slots share a wire, e.g. cyan.bus0=yellow.bus0",
     )
     args = ap.parse_args()
 
-    boards = [b for b in enumerate_boards() if b["name"]]
+    boards = [
+        b for b in enumerate_boards() if b["name"] in {"cyan", "yellow", "purple"}
+    ]
     if not boards:
         print("no bench boards attached — run script/hil/ports.py", file=sys.stderr)
         return 2
@@ -175,7 +189,7 @@ def main() -> int:
     # over `ports`, so an empty dict produces an empty problem list and the
     # final "OK" — a green gate derived from zero evidence, which is the one
     # answer this tool must never give. It happens for a mundane reason: this
-    # parser reads the 10-second `topology_rx.yaml` report ("seg1 <- green.bus0"),
+    # parser reads the 10-second `topology_rx.yaml` report ("can1 <- cyan.bus0"),
     # while boards flashed with the LIVE catcher (tests/hil/topo-live*.yaml)
     # print the MAC-based format instead. Same question, different beacon —
     # read those with script/hil/topo-watch.py.
@@ -220,47 +234,27 @@ def main() -> int:
                     stack.append(peer)
         segments.append(sorted(group))
 
-    # A board with one healthy port has *proved* its shared supply: the +5 V
-    # domain, GPIO7 and JP14 are common to both CAN channels, so a sibling that
-    # links rules all three out. Saying "check the rail" anyway is not merely
-    # noise, it points at the one thing already known good and costs bench time.
-    healthy_boards = {
-        entry["board"]
-        for slot, entry in ports.items()
-        if entry["heard"] and set(heard_by.get(slot, [])) - {slot}
-    }
-
     problems = []
     for slot, entry in sorted(ports.items()):
         listeners = [s for s in heard_by.get(slot, []) if s != slot]
         if not entry["heard"] and not listeners:
-            if entry["board"] in healthy_boards:
-                problems.append(
-                    f"{slot} is electrically absent, but {entry['board']} has another port "
-                    f"that links — so its +5 V/GPIO7/JP14 are PROVEN GOOD. Suspect this "
-                    f"channel alone: its jumpers (JP20/JP22 arm the CAN2 channel on "
-                    f"GPIO10/11), its pair, or its termination"
-                )
-            else:
-                problems.append(
-                    f"{slot} is electrically absent — hears nobody and nobody hears it, "
-                    f"and no port on {entry['board']} links, so the whole board is suspect"
-                )
+            problems.append(
+                f"{slot} hears nobody and nobody hears it; consult selftest rail/xcvr gates before a wiring verdict"
+            )
         elif not listeners:
-            problems.append(f"{slot} can receive but nobody hears it — TX side dead")
+            problems.append(
+                f"{slot} can receive but nobody hears it — consult both endpoints' selftest gates"
+            )
         elif not entry["heard"]:
             problems.append(
-                f"{slot} is heard by {', '.join(listeners)} but hears nobody — RX side dead"
+                f"{slot} is heard by {', '.join(listeners)} but hears nobody — consult both endpoints' selftest gates"
             )
         if entry["flags"]:
             problems.append(
                 f"{slot} reports {'/'.join(sorted(entry['flags']))} — two ports on one wire"
             )
 
-    for spec in args.expect:
-        left, _, right = spec.partition("=")
-        if right not in [i["slot"] for i in ports.get(left, {}).get("heard", [])]:
-            problems.append(f"expected {left} to hear {right}, it does not")
+    problems.extend(expect_problems(ports, args.expect))
 
     if args.json:
         print(
@@ -301,15 +295,6 @@ def main() -> int:
         print("\nPROBLEMS")
         for problem in problems:
             print(f"  ! {problem}")
-        if any("PROVEN GOOD" not in p for p in problems) and healthy_boards != {
-            e["board"] for e in ports.values()
-        }:
-            print(
-                "\nWhere every CAN port on a board is absent, it is a board/power question\n"
-                "before a cabling one: the transceivers need +5 V, which needs GPIO7 high\n"
-                "AND JP14 bridged. LIN keeps working without it (U9 runs off 12 V), so\n"
-                "'LIN fine, every CAN port absent' means the board, not the wire."
-            )
         return 1
 
     print("\nOK — every port hears someone and is heard by someone.")
