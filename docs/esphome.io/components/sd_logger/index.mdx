@@ -9,6 +9,9 @@ The `sd_logger` component supports ESP32-C6 with ESP-IDF 5.5 or later only. All 
 ESP32-C5, are rejected. It owns a separate SD-over-SPI host; do not declare these pins on [SPI Bus](/components/spi/).
 The logger writes storage records and never sends vehicle-bus frames.
 
+Configuration validation rejects hardware `spi:` buses because sd_logger owns SPI2 (use `interface: software`), and
+rejects `adc` sensors with `vcc_monitor` because both claim ADC1 and the VCC emergency-close would be lost.
+
 ## Passive Logging
 
 Connect a formatted FAT32 card and use distinct pins. This minimal configuration mounts the card without adding

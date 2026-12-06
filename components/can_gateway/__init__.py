@@ -12,6 +12,7 @@ application (observation ring + signal decode).
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
@@ -1704,3 +1705,35 @@ async def stop_cyclic_action_to_code(config, action_id, template_arg, args):
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     return var
+
+
+def find_port_config(full_config, port_id):
+    """Locate a can_gateway port block by its declared id, whatever shape the gateway config has."""
+    gateway_config = full_config.get("can_gateway")
+    if gateway_config is None:
+        return None
+    blocks = gateway_config if isinstance(gateway_config, list) else [gateway_config]
+    for block in blocks:
+        for port in block.get(CONF_PORTS, []):
+            if port.get(CONF_ID) == port_id:
+                return port
+    return None
+
+
+def walk_actions(node: Any, names: tuple[str, ...]):
+    """Yield every (action name, action config) in the full config, at any nesting depth.
+
+    Actions have no final-validate hook of their own, and the gate they need is a property of the
+    *hub* they point at — which is only reachable from the full config. So the hub's final
+    validation looks for them instead of the other way round.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in names:
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, dict):
+                        yield key, item
+            yield from walk_actions(value, names)
+    elif isinstance(node, list):
+        for item in node:
+            yield from walk_actions(item, names)

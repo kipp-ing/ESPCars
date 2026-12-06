@@ -39,11 +39,17 @@ from typing import Any
 
 from esphome import automation, core
 import esphome.codegen as cg
+from esphome.components.can_gateway import (
+    CONF_LISTEN_ONLY,
+    find_port_config,
+    walk_actions,
+)
 from esphome.components.esp32 import add_partition
 from esphome.components.isotp import (
     CONF_BLOCK_SIZE,
     CONF_MAX_MESSAGE_SIZE,
     CONF_N_CR_TIMEOUT,
+    CONF_PORT_ID,
     CONF_ST_MIN,
     IsoTpProtocol,
 )
@@ -415,25 +421,6 @@ CONFIG_SCHEMA = cv.All(
 # --- final validation ------------------------------------------------------------------------
 
 
-def _walk_actions(node: Any, names: tuple[str, ...]):
-    """Yield every (action name, action config) in the full config, at any nesting depth.
-
-    Actions have no final-validate hook of their own, and the gate they need is a property of the
-    *hub* they point at — which is only reachable from the full config. So the hub's final
-    validation looks for them instead of the other way round.
-    """
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key in names:
-                for item in value if isinstance(value, list) else [value]:
-                    if isinstance(item, dict):
-                        yield key, item
-            yield from _walk_actions(value, names)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _walk_actions(item, names)
-
-
 def bound_entity_configs(full_config, hub_id: ID):
     """Every `platform: uds` sensor/text_sensor entry bound to one hub.
 
@@ -578,11 +565,21 @@ def _final_validate(config):
     groups: dict[str, dcat.Group] = {}
     polled: set[str] = set()
     bindings = 0
+    transport = _find_isotp_config(config[CONF_ISOTP_ID])
+    port_id = transport.get(CONF_PORT_ID) if transport is not None else None
+    port = find_port_config(fv.full_config.get(), port_id)
+    listen_only = port is not None and port.get(CONF_LISTEN_ONLY)
 
     for _domain, entry in bound_entity_configs(fv.full_config.get(), config[CONF_ID]):
         group, _field = resolve_field(
             ecu, entry[CONF_FIELD], entry.get(CONF_SERVICE), entry.get(CONF_ELEMENT, 0)
         )
+        if listen_only and binding_interval(entry) != 0:
+            raise cv.Invalid(
+                f"uds {config[CONF_ID]} on port {port_id}: polling transmits and could never "
+                "send on a listen_only port. Remove the polled binding or set "
+                "'update_interval: never', or use a port that is meant to transmit."
+            )
         _check_polled_group(entry, group)
         bindings += 1
         if binding_interval(entry) != 0:
@@ -600,11 +597,17 @@ def _final_validate(config):
             f"capacity limit is {MAX_BINDINGS} per hub"
         )
 
-    for name, action in _walk_actions(
+    for name, action in walk_actions(
         fv.full_config.get(), (ACTION_READ, ACTION_EXECUTE, ACTION_RAW)
     ):
         if action.get(CONF_ID) != config[CONF_ID]:
             continue
+        if listen_only:
+            raise cv.Invalid(
+                f"uds {config[CONF_ID]} on port {port_id}: {name} transmits and could never "
+                "send on a listen_only port. Remove the action or use a port that is meant "
+                "to transmit."
+            )
         if (
             name in (ACTION_EXECUTE, ACTION_RAW)
             and not config[CONF_ALLOW_ACTIVE_SERVICES]

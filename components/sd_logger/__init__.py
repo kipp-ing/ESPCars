@@ -1080,6 +1080,23 @@ def _final_validate(config):
 
     full_config = fv.full_config.get()
 
+    # C6 has only SPI2 and ADC1; IDF cannot share our raw driver claims with
+    # ESPHome's separately managed bus/unit handles.
+    for bus in full_config.get("spi") or []:
+        if "interface_index" in bus:
+            raise cv.Invalid(
+                f"sd_logger owns SPI2; SPI bus {bus.get(CONF_ID)} also uses hardware SPI. "
+                "Set 'interface: software' on that bus."
+            )
+    if CONF_VCC_MONITOR in config:
+        for sensor in full_config.get("sensor") or []:
+            if sensor.get("platform") == "adc":
+                raise cv.Invalid(
+                    f"ADC sensor {sensor.get(CONF_ID, sensor.get('name', '<unnamed>'))} "
+                    "conflicts with sd_logger's ADC_UNIT_1 claim; the VCC emergency-close "
+                    "would be lost. Remove the ADC sensor or the vcc_monitor."
+                )
+
     # The `sd_logger.log` action accepts a declared label in place of a bare
     # number. Validation of every component finishes before any to_code runs, so
     # stashing the map here is what makes it available when the action is

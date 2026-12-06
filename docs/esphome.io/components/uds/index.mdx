@@ -10,6 +10,9 @@ It supports ESP32 with ESP-IDF only; its CAN Gateway dependency rejects ESP32-C5
 Use a fictional catalog such as the repository's `tests/uds/fixtures/mini.dcat` while developing examples.
 Real diagnostic databases and vehicle-specific catalogs belong outside this repository.
 
+Polled bindings and `uds.read`, `uds.execute` or `uds.raw` actions are configuration errors when the transport uses
+a `listen_only` port.
+
 ## Passive Observation
 
 Start with a transport on a gateway port configured with `listen_only: true`, with no routes or cyclic sends.

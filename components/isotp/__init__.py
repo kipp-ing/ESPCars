@@ -7,9 +7,11 @@ is kept stable so test names and error messages stay traceable.
 from esphome import automation, core
 import esphome.codegen as cg
 from esphome.components.can_gateway import (
+    CONF_LISTEN_ONLY,
     CONF_OBSERVE_QUEUE_DEPTH,
-    CONF_PORTS,
     GatewayPort,
+    find_port_config,
+    walk_actions,
 )
 import esphome.config_validation as cv
 from esphome.const import CONF_DATA, CONF_ID
@@ -192,19 +194,6 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _find_port_config(full_config, port_id):
-    """Locate a can_gateway port block by its declared id, whatever shape the gateway config has."""
-    gateway_config = full_config.get("can_gateway")
-    if gateway_config is None:
-        return None
-    blocks = gateway_config if isinstance(gateway_config, list) else [gateway_config]
-    for block in blocks:
-        for port in block.get(CONF_PORTS, []):
-            if port.get(CONF_ID) == port_id:
-                return port
-    return None
-
-
 def _payload_size(data):
     return len(data.encode()) if isinstance(data, str) else len(data)
 
@@ -247,11 +236,19 @@ def _final_validate(config):
     the cause.
     """
     _validate_send_actions(fv.full_config.get(), config)
-    port = _find_port_config(fv.full_config.get(), config[CONF_PORT_ID])
+    port = find_port_config(fv.full_config.get(), config[CONF_PORT_ID])
     if port is None:
         # The port id resolved at schema time, so a miss here means an unexpected config shape
         # rather than a user error; leave it to can_gateway's own validation to report.
         return config
+    if port.get(CONF_LISTEN_ONLY):
+        for _name, action in walk_actions(fv.full_config.get(), ("isotp.send",)):
+            if action.get(CONF_ID) == config[CONF_ID]:
+                raise cv.Invalid(
+                    f"isotp {config[CONF_ID]} on port {config[CONF_PORT_ID]}: "
+                    "isotp.send transmits and could never send on a listen_only port. "
+                    "Remove the action or use a port that is meant to transmit."
+                )
     depth = port[CONF_OBSERVE_QUEUE_DEPTH]
     required = config[CONF_BLOCK_SIZE] + BLOCK_SIZE_RING_MARGIN
     if depth < required:
