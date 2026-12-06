@@ -148,10 +148,10 @@ sanitizer failure. If `.venv` is missing:
   bench**; its repro config is the regression test. Both have full handovers in
   [`HANDOVER.md`](HANDOVER.md), which also tracks what the same session left
   half-closed.
-- The ESP32-C5 is rejected at config time (V27) and by an `#error`: it builds
-  the TWAI-FD HAL, where a frame halted by bus-off still completes — the
-  opposite of the contract the forwarding slot tracker is written against.
-  Don't "fix" this by deleting the guard.
+- The ESP32-C5 stays rejected by default at config time (V27) and by an
+  `#error`: its TWAI-FD HAL v2 contract is host-tested but still silicon-pending.
+  C1 adds temporary `allow_unverified_hal: true` for the C2 bench only; C3 removes
+  the bypass and rejection after the silicon gate. Don't delete the guard early.
 - A shed forward still gets received and tapped, so observation, snapshot and
   bus load survive a shed — except in a build with no diagnostics at all, where
   `CAN_GATEWAY_HAS_RX_TAPS` compiles the whole tap path away. Keep

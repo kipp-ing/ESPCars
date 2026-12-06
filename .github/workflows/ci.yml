@@ -52,6 +52,8 @@ jobs:
       matrix:
         config:
           - tests/components/can_gateway/test.esp32-c6-idf.yaml
+          # Temporary bench-only C5 bypass; rejected without allow_unverified_hal.
+          - tests/components/can_gateway/test.esp32-c5-idf.yaml
           - tests/components/can_gateway/test-monitor.esp32-c6-idf.yaml
           # Bridge with no diagnostics at all: the only config that compiles the
           # no-RX-taps branch and try_hw_filter_offload_. See common_bridge.yaml.

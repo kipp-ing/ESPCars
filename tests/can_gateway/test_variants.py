@@ -223,3 +223,44 @@ def test_v27_does_not_reject_verified_two_controller_variants(set_core_config) -
 
     assert VARIANT_ESP32C6 not in UNVERIFIED_HAL_VARIANTS
     assert VARIANT_ESP32C5 in UNVERIFIED_HAL_VARIANTS
+
+
+@pytest.mark.parametrize("variant", [VARIANT_ESP32C5, VARIANT_ESP32C6, VARIANT_ESP32])
+def test_temporary_bench_hal_opt_in_accepts_without_changing_defaults(
+    set_core_config, variant: str
+) -> None:
+    setup_variant(set_core_config, variant)
+    config = validate(
+        gateway(ports=[dict(GENERIC_PORT)], routes=[], allow_unverified_hal=True)
+    )
+    assert config["allow_unverified_hal"] is True
+    assert config["ports"][0]["tx_queue_depth"] == 8
+    if variant != VARIANT_ESP32C5:
+        default = validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
+        assert default["allow_unverified_hal"] is False
+
+
+def test_c5_explicit_false_is_still_rejected(set_core_config) -> None:
+    setup_variant(set_core_config, VARIANT_ESP32C5)
+    with pytest.raises(cv.Invalid, match="allow_unverified_hal: true"):
+        validate(
+            gateway(ports=[dict(GENERIC_PORT)], routes=[], allow_unverified_hal=False)
+        )
+
+
+def test_c5_batch_does_not_inflate_total_admission_or_pool_sizing(
+    set_core_config,
+) -> None:
+    from esphome.components.can_gateway import inject_slot_count
+
+    setup_variant(set_core_config, VARIANT_ESP32C5)
+    config = validate(
+        gateway(
+            ports=[{**GENERIC_PORT, "tx_queue_depth": 64}],
+            routes=[],
+            allow_unverified_hal=True,
+        )
+    )
+    # The gate counts mounted + queued together, conservatively capped at 64,
+    # so a batch of up to eight consumes existing entries rather than extra ones.
+    assert inject_slot_count(config) == 66

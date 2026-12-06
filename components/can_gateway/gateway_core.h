@@ -329,30 +329,32 @@ template<uint8_t N> class SlotPool {
 // Outstanding-TX tracker (bus-off orphan reclamation)
 // ---------------------------------------------------------------------------------------------
 
-/// Reclaims TX slots orphaned by bus-off. Driver contract this rests on, established by reading
-/// esp_driver_twai in IDF 5.5.4 (esp_twai_onchip.c, twai_hal_v1.c):
-///  - A node owns ONE hardware TX buffer plus a FIFO pointer queue (tx_mount_queue). Frames are
-///    mounted strictly oldest-first and on_tx_done reports completions in submission order.
-///  - Entering bus-off HALTS the mounted frame: the HAL clears its TX-occupied flag without
-///    raising TX_BUFF_FREE ("Any TX would have been halted by entering bus off"), and on
-///    recovery the driver overwrites its current-TX pointer with the next queued frame — the
-///    halted frame NEVER gets on_tx_done. Without reclamation its slot leaks, one per bus-off.
-///  - Frames still in the queue at bus-off are RETAINED and replayed after recovery completes
-///    ("node recover from busoff, restart remain tx transaction"); each replayed frame gets a
-///    normal on_tx_done. They must NOT be reclaimed.
-///  - While bus-off, no on_tx_done can occur (TX halted) and no new frame can be submitted
-///    (twai_node_transmit rejects while bus-off). There is no flush/abort API.
+/// Tracks accepted driver pointers under the ESP-IDF 5.5.6 contracts:
+///  - HAL v1 (C6/classic ESP32): one mounted frame, FIFO completions. Bus-off clears
+///    TX_BUFF_OCCUPIED without TX0_DONE; recovery replaces p_curr_tx[0]. The halted
+///    frame never completes. complete() reclaims older orphans (lazy self-healing),
+///    or the loop reclaims the head once while still bus-off.
+///  - HAL v2 (SOC_TWAI_SUPPORT_FD): up to tx_slot_num mounted frames (HAL limit 8).
+///    SETTINGS.TBFBO defaults to 1 and IDF never changes it: bus-off fails every
+///    mounted frame, each with on_tx_done(false). FSM callbacks precede TX callbacks
+///    in the ISR. Queued frames remain owned and restart on recovery on BOTH HALs.
+///    AllComplete=true therefore forbids eager reclaim and removes only `done`;
+///    submission order within a batch is NOT assumed. Earlier entries cannot be
+///    inferred to be orphans: missing callbacks retain ownership, visible at idle.
+/// Sources (pinned by ESPHome 2026.11):
+/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
+/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
+/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c
+/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/soc/esp32c5/register/soc/twaifd_struct.h
+/// CTU CAN FD datasheet v2.7.0 sections 2.9.6 / 2.12.3:
+/// https://canbus.pages.fel.cvut.cz/ctucanfd_ip_core/doc/Datasheet.pdf
 ///
-/// The tracker mirrors the driver's FIFO: push() after every accepted hand-off, complete() on
-/// every on_tx_done. Because completions arrive in submission order, any tracked entries OLDER
-/// than the completed one are exactly the bus-off orphans — complete() hands them to the caller
-/// for release (lazy self-healing). reclaim_head() lets the control plane free the halted head
-/// eagerly while the port is still bus-off, so a fully-orphaned pool cannot deadlock injection.
-///
-/// Synchronization is the CALLER's job: all calls must be mutually exclusive. On the single-core
-/// C6 that holds because the two TWAI ISRs run at equal priority (never preempt each other) and
-/// loop-context calls run inside a critical section that masks those interrupts.
-template<typename T, uint8_t N> class OutstandingTracker {
+/// Synchronization is the CALLER's job: every call must be mutually exclusive.
+/// TWAI ISRs run on the setup core at equal priority; loop calls mask those ISRs.
+/// A batch does not add tracker entries: each mounted pointer was already pushed
+/// when accepted. The component caps TOTAL mounted + queued at tx_queue_depth,
+/// conservatively below the driver's queue + hardware capacity, on both HALs.
+template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTracker {
   static_assert(N > 0, "tracker needs capacity");
 
  public:
@@ -366,15 +368,24 @@ template<typename T, uint8_t N> class OutstandingTracker {
     return true;
   }
 
-  /// on_tx_done: pop `done`, reclaiming every older entry (bus-off orphans) via
-  /// `reclaim(T)` first. Returns the number reclaimed. When `done` is not tracked
-  /// (impossible by construction), nothing is mutated and nothing is reclaimed.
+  /// on_tx_done: pop `done`. On v1 reclaim older orphans via `reclaim(T)` first;
+  /// on v2 retain all other entries, even if callbacks arrive out of order.
+  /// Returns the number reclaimed. Unknown `done` mutates/reclaims nothing.
   template<typename F> CAN_GATEWAY_CORE_INLINE uint8_t complete(T done, F &&reclaim) {
     uint8_t depth = 0;
     while (depth < this->count_ && this->items_[(this->head_ + depth) % N] != done)
       depth++;
     if (depth == this->count_)
       return 0;  // not tracked: leave state untouched
+    if constexpr (AllComplete) {
+      // Remove only done, retaining earlier mounted entries and all queued ones.
+      // Move the prefix rather than the queue suffix: within a batch depth < 8.
+      for (uint8_t i = depth; i > 0; i--)
+        this->items_[(this->head_ + i) % N] = this->items_[(this->head_ + i - 1) % N];
+      this->head_ = (this->head_ + 1) % N;
+      this->count_--;
+      return 0;
+    }
     for (uint8_t i = 0; i < depth; i++) {
       reclaim(this->items_[this->head_]);
       this->head_ = (this->head_ + 1) % N;
@@ -384,10 +395,18 @@ template<typename T, uint8_t N> class OutstandingTracker {
     return depth;
   }
 
+  /// Inspect the candidate before eager reclaim (owner/pool checks in the component).
+  CAN_GATEWAY_CORE_INLINE bool peek_head(T &out) const {
+    if (this->count_ == 0)
+      return false;
+    out = this->items_[this->head_];
+    return true;
+  }
+
   /// Eager orphan reclaim while the port is bus-off: pops the halted head, if any. Only valid
   /// while the port state is bus-off (see the contract above); at most once per bus-off event.
   CAN_GATEWAY_CORE_INLINE bool reclaim_head(T &out) {
-    if (this->count_ == 0)
+    if (AllComplete || this->count_ == 0)
       return false;
     out = this->items_[this->head_];
     this->head_ = (this->head_ + 1) % N;
@@ -439,6 +458,10 @@ struct PortCounters {
   std::atomic<uint32_t> bus_err{0};
   std::atomic<uint32_t> err_events{0};
   std::atomic<uint32_t> recoveries{0};
+  /// TX ownership diagnostics, never reset. A refused untracked completion increments
+  /// both counters; invalid/already-free pool ownership increments only the refusal.
+  std::atomic<uint32_t> untracked_completions{0};
+  std::atomic<uint32_t> double_release_refusals{0};
   /// Observation (v0.6): frames pushed to the observation ring for the decode /
   /// subscription consumers, and frames shed because the ring was full. Written
   /// only from the RX ISR when a consumer targets the port; zero otherwise.

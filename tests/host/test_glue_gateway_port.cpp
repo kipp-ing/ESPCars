@@ -120,6 +120,10 @@ struct GatewayPort {
   void loop_(uint32_t);
   bool is_bus_off() const { return this->state_.load() == TWAI_ERROR_BUS_OFF; }
   bool read_error_counters(uint16_t &, uint16_t &) const { return false; }
+  bool owns_slot_(const TxSlot *slot) const {
+    return slot->port == this && slot->index < 4 && &inject_slots_[slot->index] == slot &&
+           inject_pool_.is_used(slot->index);
+  }
   void reclaim_orphan_(TxSlot *slot) { this->inject_pool_.release(slot->index); }
   uint8_t index_ = 0, tx_queue_depth_ = 8;
   int8_t rx_pin_ = 1, tx_pin_ = 2;
@@ -249,5 +253,23 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
     CHECK(sensor.samples.empty());
   }
   fail_step = 0;
+}
+}  // namespace gateway_port_test
+
+namespace gateway_port_test {
+TEST(gateway_admission_counts_mounted_and_queued_together) {
+  fail_step = 0;
+  submissions = 0;
+  GatewayPort port;
+  CHECK(port.start_(nullptr, nullptr, 2));
+  port.tx_queue_depth_ = 3;
+  TxSlot forwarded;
+  CHECK(port.outstanding_.push(&forwarded));  // already mounted by the driver
+  CHECK(port.inject(0x100, false, false, nullptr, 0));
+  CHECK(port.inject(0x101, false, false, nullptr, 0));
+  CHECK(!port.inject(0x102, false, false, nullptr, 0));
+  CHECK_EQ(port.outstanding_.size(), 3);
+  CHECK_EQ(port.inject_pool_.in_use(), 2);
+  CHECK_EQ(submissions, 2);
 }
 }  // namespace gateway_port_test

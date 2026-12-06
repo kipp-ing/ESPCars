@@ -402,12 +402,9 @@ TWAI_CONTROLLERS = {
     VARIANT_ESP32P4: 3,
 }
 
-# Variants whose TWAI HAL the data plane is not verified against. The C5 is the
-# only SOC_TWAI_SUPPORT_FD target in IDF 5.5.4, so it builds twai_hal_v2.c, where
-# a frame halted by bus-off still completes — the opposite of the contract
-# OutstandingTracker's eager reclaim is written against. can_gateway.cpp rejects
-# it with an #error; this table makes the rejection land at config time instead,
-# where the message is readable. See docs/HANDOVER.md Todo 4.
+# C5 remains unverified on silicon under IDF 5.5.6. The temporary, explicit
+# bench-only bypass and matching build define are removed by HANDOVER C3.
+CONF_ALLOW_UNVERIFIED_HAL = "allow_unverified_hal"
 UNVERIFIED_HAL_VARIANTS = {
     VARIANT_ESP32C5: (
         "builds the TWAI-FD HAL (twai_hal_v2.c), whose bus-off completion "
@@ -422,20 +419,14 @@ def _ports_for_variant(variant):
 
 
 def _validate_hal_variant(config):
-    """V27: reject a variant whose TWAI HAL the data plane is unverified against.
-
-    can_gateway.cpp carries an #error for the same condition, so this only moves
-    the failure earlier — but a config-time message naming the reason beats a
-    preprocessor error buried in a build log. Drop the entry from
-    UNVERIFIED_HAL_VARIANTS (and the #error) once the tracker is taught the v2
-    event model and it is confirmed on silicon.
-    """
+    """V27: reject unverified HALs unless explicitly enabled for the C2 bench."""
     variant = get_esp32_variant()
     reason = UNVERIFIED_HAL_VARIANTS.get(variant)
-    if reason is not None:
+    if reason is not None and not config[CONF_ALLOW_UNVERIFIED_HAL]:
         raise cv.Invalid(
             f"can_gateway: the {variant} is not supported — it {reason}. "
-            "See docs/HANDOVER.md Todo 4."
+            "See docs/HANDOVER.md Todo 4. Temporary bench-only bypass: "
+            "allow_unverified_hal: true (removed by C3)."
         )
     return config
 
@@ -941,6 +932,7 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(CanGateway),
             cv.Required(CONF_PORTS): cv.ensure_list(PORT_SCHEMA),
+            cv.Optional(CONF_ALLOW_UNVERIFIED_HAL, default=False): cv.boolean,
             # V18: routes are optional (a single-port block is a monitor/node
             # with no forwarding). Two ports remain required to declare any.
             cv.Optional(CONF_ROUTES): cv.All(
@@ -1290,7 +1282,8 @@ def inject_slot_count(config) -> int:
     A slot is held from `GatewayPort::inject()` until the TX-done ISR releases
     it, so the pool is the real ceiling on how many injects can be in flight —
     and `inject()` itself already refuses once `outstanding_` reaches
-    `tx_queue_depth`, so more than `tx_queue_depth + 1` slots can ever be used.
+    `tx_queue_depth` (mounted + queued, on both HALs). A batch does not add
+    pointers: every mounted frame was already counted at acceptance.
 
     Sizing it to the TX queue is therefore both necessary and sufficient. It
     matters for burst producers: a single main-loop pass that injects a whole
@@ -1381,6 +1374,8 @@ def _declared_mask(modify) -> int:
 
 
 async def to_code(config):
+    if config[CONF_ALLOW_UNVERIFIED_HAL]:
+        cg.add_define("USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL")
     # The modern node-based TWAI driver lives in its own IDF component.
     include_builtin_idf_component("esp_driver_twai")
     # Keep the data plane servicing while the flash cache is disabled
