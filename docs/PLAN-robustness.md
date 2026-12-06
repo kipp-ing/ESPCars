@@ -93,13 +93,10 @@ reads the other's files to find out what happened, so the contexts stay separate
   - Rig v2 is **Cyan (C6), Yellow (C5) and Purple (ESP32)**, plus foreign
     Green/Orange (never touched). The ESPCars session owns the rig.
   - **Tool development uses its own boards**, so its matrix can keep its own
-    "leave the image installed" rule:
-    - **White (S3)**: no ESPCars role, so it goes to esp_timing.
-    - **A spare C6 from stock.**
-    - **A classic ESP32 devkit.** Purple is the only one on the bench, so a cheap
-      second one is worth buying.
-    - **A spare C5**, once the C5 port starts.
-  - Jan plugs these into the front hub. They are not rig members.
+    "leave the image installed" rule. Since 2026-12-06 these are **White (S3)
+    `DC:54:75:E1:B2:8C`, timing-c5 `14:C1:9F:8B:24:DC` and timing-c6 `AC:EB:E6:D4:00:CC`**.
+    ESPCars' `ports.py` refuses all three. timing-c5 differs from Yellow only in the last byte.
+  - esp_timing has no classic ESP32 of its own. ESP32 runs use Purple under the lock until a devkit is added.
 - **Lock.** One lock file both repos honour: `~/.local/state/kipp-bench/bench.lock`,
   in the JSON form of `esp_timing/core/bench_lock.py`
   (`owner`, `purpose`, `token`, `started_utc`, plus `boards`, `image_left`).
@@ -262,12 +259,13 @@ and per-caller heap, belongs to the esp_timing session.
 | 4 | R2, R3, A4 | Q1, Q2 |
 | 5 | R4, R5 (B) | Q3, Q4, Q5; H1 for everything bench-pending so far |
 
-## Still needed from Jan
+## Bench state at handover (2026-12-06)
 
-- Plug in the tool-development boards (White, a spare C6, and later a C5) and say
-  whether a classic ESP32 devkit is on hand or should be bought. Until they are in,
-  esp_timing works on the rig boards under the lock.
-- Purple needs a full power cycle (USB and 12 V): its flash chip stopped answering.
+- The esp_timing boards are plugged in and registered (`0c7f983` on #68).
+- After a full power cycle and a reflash, Purple is healthy. `verify.py` passes ALL GREEN:
+  8.3 laps/s, LIN 2.5 % / 3.2 % within budget, 0 unaccounted.
+- 8.3 laps/s is below the old firmware's 10–12/s. Explaining that gap is the first
+  part of F1.
 
 ## Kickoff prompt (ESPCars session)
 
