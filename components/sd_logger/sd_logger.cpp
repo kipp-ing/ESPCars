@@ -44,10 +44,6 @@ extern "C" {
 
 namespace esphome::sd_logger {
 
-using sd_logger::SD_TAP_DRAIN_PRIORITY;
-using sd_logger::SD_VCC_MONITOR_PRIORITY;
-using sd_logger::SD_WRITER_PRIORITY;
-
 // Whether the system clock is a reading or has run through a deep sleep since its last sync (clock
 // spec §3). RTC memory, not NVS: it must survive exactly what the RTC timer survives — deep sleep
 // and every reset but power-on — and be meaningless after the one that clears the timer too. The
