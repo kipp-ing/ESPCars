@@ -362,7 +362,7 @@ class GatewayPort {
   /// the snapshot ring and the observation ring. Runs for every frame
   /// retrieved — forwarded, filtered or shed — and always before
   /// process_frame(), so observation sees the wire pre-patch. always_inline
-  /// like release_slot(): it dissolves into its ISR callers, so it needs no
+  /// like release_slot_(): it dissolves into its ISR callers, so it needs no
   /// flash symbol of its own and the forwarding fast path keeps the straight
   /// line it had when this block was written out inline.
   /// `shed` marks a frame that was on this port's wire but was not forwarded.
@@ -527,7 +527,7 @@ class GatewayPort {
     return slot->port == this && slot->index < CAN_GATEWAY_INJECT_SLOTS && &this->inject_slots_[slot->index] == slot &&
            this->inject_pool_.is_used(slot->index);
   }
-  CAN_GATEWAY_CORE_INLINE void release_slot(TxSlot *slot) {
+  CAN_GATEWAY_CORE_INLINE void release_slot_(TxSlot *slot) {
     if (!this->owns_slot_(slot)) {
       count(this->counters_.double_release_refusals);
       return;

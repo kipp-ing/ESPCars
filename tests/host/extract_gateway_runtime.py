@@ -28,7 +28,7 @@ for filename, marker in (
 
 for name, signature in (
     ("owns_slot_", "bool owns_slot_(const TxSlot *slot) const {"),
-    ("release_slot", "void release_slot(TxSlot *slot) {"),
+    ("release_slot", "void release_slot_(TxSlot *slot) {"),
     ("rx_taps_active_", "bool rx_taps_active_() const {"),
     ("run_rx_taps_", "void run_rx_taps_(uint32_t can_id,"),
 ):
