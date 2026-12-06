@@ -14,7 +14,7 @@
 
 namespace esphome::linbus {
 
-using espcars::LIN_UART_EVT_PRIORITY;
+using linbus::LIN_UART_EVT_PRIORITY;
 
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
 

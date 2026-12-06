@@ -38,7 +38,7 @@
 
 namespace esphome::sd_logger {
 
-using espcars::SD_COLLECTION_HTTPD_PRIORITY;
+using sd_logger::SD_COLLECTION_HTTPD_PRIORITY;
 
 ESPHOME_LOG_TAG(TAG, "sd_logger.collect");
 

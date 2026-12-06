@@ -1,11 +1,10 @@
-#ifndef ESPCARS_TASK_PRIORITIES_H
-#define ESPCARS_TASK_PRIORITIES_H
+#pragma once
 
 #include <cstdint>
 
-// Byte-identical copy in sd_logger: explicit external_components lists must work
+// Copies in linbus/ and sd_logger/, identical except for the namespace; explicit external_components lists must work
 // with either component alone. tests/ci_custom/test_task_priorities.py guards this.
-namespace esphome::espcars {
+namespace esphome::sd_logger {
 
 inline constexpr uint8_t LIN_UART_EVT_PRIORITY = 18;
 inline constexpr uint8_t SD_VCC_MONITOR_PRIORITY = 17;
@@ -27,6 +26,4 @@ static_assert(SD_WRITER_PRIORITY > SD_COLLECTION_HTTPD_PRIORITY,
 static_assert(SD_COLLECTION_HTTPD_PRIORITY > ESPHOME_LOOP_TASK_PRIORITY,
               "SD collection httpd must outrank ESPHome loop to preserve the existing IDF serving priority");
 
-}  // namespace esphome::espcars
-
-#endif  // ESPCARS_TASK_PRIORITIES_H
+}  // namespace esphome::sd_logger

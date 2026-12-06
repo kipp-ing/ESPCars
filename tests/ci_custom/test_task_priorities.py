@@ -19,13 +19,15 @@ LIN_PRIORITY = (
 def test_priority_header_copies_identical():
     linbus = ROOT / "components/linbus/espcars_task_priorities.h"
     sd_logger = ROOT / "components/sd_logger/espcars_task_priorities.h"
-    assert linbus.read_bytes() == sd_logger.read_bytes()
     source = linbus.read_text()
+    sd_logger_source = sd_logger.read_text()
+    assert source.replace(
+        "namespace esphome::linbus", "namespace esphome::sd_logger"
+    ) == sd_logger_source
+    for component, header in (("linbus", source), ("sd_logger", sd_logger_source)):
+        assert header.startswith("#pragma once\n")
+        assert f"namespace esphome::{component} {{" in header
     assert re.findall(r"^#include (.+)$", source, re.MULTILINE) == ["<cstdint>"]
-    assert "#ifndef ESPCARS_TASK_PRIORITIES_H" in source
-    assert "#define ESPCARS_TASK_PRIORITIES_H" in source
-    assert "#pragma once" not in source
-    assert "namespace esphome::espcars {" in source
     names = {
         *PRIORITIES.values(),
         "SD_COLLECTION_HTTPD_PRIORITY",
@@ -56,7 +58,9 @@ def task_arguments(source, opening):
 def test_task_creation_sites_use_named_priorities():
     failures = []
     sites = 0
-    for path in sorted((ROOT / "components").rglob("*.cpp")):
+    for path in sorted((ROOT / "components").rglob("*")):
+        if path.suffix not in (".cpp", ".h"):
+            continue
         text = path.read_text()
         failures.extend(
             f"{path.relative_to(ROOT)}: stale comment {stale}"
