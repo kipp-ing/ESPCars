@@ -913,7 +913,7 @@ directions:
   body with `httpd_socket_send()` / `httpd_req_to_sockfd()`.
 
 **I am flagging the exact IDF API surface here as recall, not as verified against
-the pinned toolchain** (`requirements_test.txt` pins only `esphome>=2026.7.0`;
+the pinned toolchain** (esphome is pinned exactly in `requirements_test.txt`;
 the IDF version comes from esphome's platform pin). Whoever implements this must
 check it against the pinned IDF before choosing.
 

@@ -11,6 +11,7 @@ import yaml
 from script import lint_report
 
 ROOT = Path(__file__).resolve().parents[2]
+EXACT_PIN = re.compile(r"[A-Za-z0-9._-]+==[0-9][A-Za-z0-9.]*")
 BLOCKING_HOOKS = (
     "ruff",
     "ruff-format",
@@ -22,6 +23,46 @@ BLOCKING_HOOKS = (
     "ci-custom",
 )
 ADVISORY_HOOKS = ("no-commit-to-branch",)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["requirements_test.txt", "requirements_lint.txt", "tests_ha/requirements.txt"],
+)
+def test_requirements_pins_are_exact(name):
+    for number, line in enumerate(
+        (ROOT / name).read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        assert EXACT_PIN.fullmatch(line), f"{name}:{number}: not an exact pin: {line}"
+
+
+@pytest.mark.parametrize(
+    ("package", "specifier"),
+    [
+        ("esphome", ">=2026.11.0"),
+        ("pytest", ""),
+        ("cantools", "~=44.2"),
+        ("aiohttp", "==3.*"),
+        ("esphome[test]", "==2026.11.0"),
+        ("x", '==1; python_version<"3.13"'),
+    ],
+)
+def test_requirements_pins_reject_other_specifiers(package, specifier):
+    assert not EXACT_PIN.fullmatch(package + specifier)
+
+
+@pytest.mark.parametrize("requirement", ["esphome==2026.11.0", "clang-format==23.1.3"])
+def test_requirements_pins_accept_exact_versions(requirement):
+    assert EXACT_PIN.fullmatch(requirement)
+
+
+def test_readme_names_pinned_esphome():
+    pins = (ROOT / "requirements_test.txt").read_text(encoding="utf-8").splitlines()
+    esphome_pin = next(line for line in pins if line.startswith("esphome=="))
+    version = esphome_pin.removeprefix("esphome==")
+    assert f"ESPHome {version}" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_hook_revisions_match_shared_pins():
