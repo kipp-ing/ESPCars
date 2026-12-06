@@ -21,9 +21,10 @@ def test_priority_header_copies_identical():
     sd_logger = ROOT / "components/sd_logger/espcars_task_priorities.h"
     source = linbus.read_text()
     sd_logger_source = sd_logger.read_text()
-    assert source.replace(
-        "namespace esphome::linbus", "namespace esphome::sd_logger"
-    ) == sd_logger_source
+    assert (
+        source.replace("namespace esphome::linbus", "namespace esphome::sd_logger")
+        == sd_logger_source
+    )
     for component, header in (("linbus", source), ("sd_logger", sd_logger_source)):
         assert header.startswith("#pragma once\n")
         assert f"namespace esphome::{component} {{" in header
