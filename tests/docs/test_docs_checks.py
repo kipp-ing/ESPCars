@@ -415,3 +415,46 @@ def test_broken_md_link_is_reported(tmp_path):
         "docs/a.md: gone.md",
         "docs/a.md: ../GONE.md#x",
     ]
+
+
+def flat(name: str) -> str:
+    """A tracked file's text with all whitespace runs collapsed to one space."""
+    return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+
+def pr_section(text: str, heading: str) -> list[str]:
+    """Stripped prose lines of one level-2 section."""
+    match = re.search(
+        rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)",
+        markdown_prose(text),
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    return [line.strip() for line in match.group(1).splitlines()] if match else []
+
+
+def test_pr_template_mandatory_lines():
+    text = PR_TEMPLATE.read_text(encoding="utf-8")
+    assert "- TX default widened: no" in pr_section(text, "Behavior / TX")
+    assert {"- Kind:", "- Closes # / Refs #"} <= set(pr_section(text, "Package"))
+    assert "- TX default widened: no" not in pr_section(
+        text.replace("- TX default widened: no\n", ""), "Behavior / TX"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".github/pull_request_template.md",
+        "AGENTS.md",
+        "docs/CONVENTIONS.md",
+        "docs/PLAN-robustness.md",
+    ],
+)
+def test_bench_pending_pr_leaves_its_issue_open(name):
+    text = flat(name)
+    assert "`Refs #N`, not `Closes #N`" in text
+    assert "issue closed in the same PR" not in text
+
+
+def test_esphome_bump_cadence_kept():
+    assert "every esphome release, in its own PR" in flat("docs/CONVENTIONS.md")

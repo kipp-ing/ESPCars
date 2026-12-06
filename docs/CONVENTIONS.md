@@ -74,8 +74,9 @@ sanitizer failure. If `.venv` is missing:
 6. C++ follows `.clang-format` (ESPHome style); CI enforces it.
 7. Component behavior changed → the bench gate, `verify.py` exit 0. See
    [`HIL.md`](../tests/hil/HIL.md). Without the bench the change is
-   bench-pending: label the PR's issue `bench-pending` (open one if none) with
-   what could differ and the bench check (see Behavior neutrality).
+   bench-pending: the PR says `Refs #N`, not `Closes #N`, and #N is labelled
+   `bench-pending` (open one if none) with a **Bench check.** section: what
+   could differ and the bench check (see Behavior neutrality).
 
 ## Behavior neutrality
 
@@ -83,15 +84,20 @@ Moved from the upstream-quality plan (deleted in F5,
 [last version](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/PLAN-esphome-quality.md#L36)).
 
 The bench (`verify.py`) is the gate for component behavior, and it may be
-offline. Every PR is therefore one of two kinds:
+offline. Every PR is therefore one of three kinds:
 
 - **mechanical**: the gates `script/check.sh` and the CI compile matrix are
   enough to merge.
+- **behavior change**: component behavior changes and the bench ran it:
+  `verify.py` exit 0 is recorded under Bench in the PR (item 7 above). An
+  intended behavior change needs Jan's approval at spec time
+  ([`PLAN-robustness.md`](PLAN-robustness.md), the loop, step 1).
 - **bench-pending**: `[bench-pending]` in the title. It is merged once the
-  review and CI are green, and its issue is labelled `bench-pending` (open one
-  if none) with what could differ and the bench check. Its bench check happens
-  in H1 ([#132](https://github.com/kipp-ing/ESPCars/issues/132)), not per PR
-  (decided 2026-11-22).
+  review and CI are green. The PR says `Refs #N`, not `Closes #N`, so its issue
+  stays open, labelled `bench-pending` (open one if none) with a **Bench check.**
+  section: what could differ and the bench check. Its bench check happens once,
+  in the bench run, not per PR (decided 2026-11-22); that run is now H1
+  ([#132](https://github.com/kipp-ing/ESPCars/issues/132)), which closes the issue with the evidence.
 
 These must stay **exactly** the same, and any change to them is bench-pending:
 
@@ -167,9 +173,10 @@ When in doubt, call it bench-pending.
   `requirements_test.txt`; `tests/ci_custom/test_tooling.py` rejects any other
   specifier. The esphome pin also fixes PlatformIO, esptool and the ESP-IDF
   version (no platform base sets one). Transitive deps of the test tools are not
-  locked. Bump esphome in its own PR: full `compile` matrix, `clang-tidy` n/n,
-  README's tested version, and `verify.py` exit 0 when the bump changes the IDF
-  version or component behavior.
+  locked. The esphome pin is **bumped regularly**: every esphome release, in its
+  own PR, with the full compile matrix (decided 2026-11-22). That PR also runs
+  `clang-tidy` n/n, updates README's tested version, and needs `verify.py` exit 0
+  when the bump changes the IDF version or component behavior.
 - **Real, bench-specific diagnostic data never goes in this repo.** A DID, a
   tester address, a field name, a catalog format — all fine as generic or
   fictional examples (the `mini` fixture in `tests/uds/fixtures/` is the
@@ -228,7 +235,7 @@ The standard, as read from esphome `dev` on 2026-11-22:
 
 Pinned upstream versions on that date: ruff 0.17.5, pyupgrade 3.22.0 (`--py312-plus`),
 yamllint 1.38.0, clang-format 23.1.3, pylint 4.1.4, prek 0.5.11. Re-read the
-sources at the start of each phase, because upstream moves.
+sources at the start of each work package, because upstream moves.
 
 On every esphome bump (see Hard rules), re-read these sources and update the
 tool pins (`requirements_lint.txt`, `.pre-commit-config.yaml`) to match.

@@ -20,9 +20,14 @@ the bench debt is the `bench-pending` issue label, with H1
   sandbox, and it may be offline. So a change must be either
   *mechanical* (behavior-neutral) or *bench-pending*, as defined in
   `docs/CONVENTIONS.md` (section "Behavior neutrality"). Mark a bench-pending
-  PR with `[bench-pending]` in its title, and label the PR's issue
-  `bench-pending` (open one if none) with what could differ and the bench
-  check. It is merged after review; the bench check happens once, in H1.
+  PR with `[bench-pending]` in its title, and reference its issue with
+  `Refs #N`, not `Closes #N`, so the merge leaves the issue open. Label that
+  issue `bench-pending` (open one if none, with the component label,
+  `robustness` and `hil`) and give its body a **Bench check.** section: what
+  could differ, and how the bench checks it. It is merged after review; the
+  bench check happens once, in H1
+  ([#132](https://github.com/kipp-ing/ESPCars/issues/132)), which closes the
+  issue with the evidence.
 - **Gates you can run:** `script/check.sh` (pytest, host C++ tests, clang-format,
   `esphome config` on all build YAMLs) and `script/test_build_components.py compile` on the affected
   `tests/components/` fixtures. CI runs the full compile matrix. `script/check.sh`
@@ -97,6 +102,9 @@ Agents: A = Codex <model>, B = Claude <model>, Verifier = Claude <model>
 Confirmed blockers open: <k>  →  <round closed | round n+1 | 3 rounds reached: Jan>
 ```
 
-`sev` is blocker, should or nit. A `silent-failure-review` HIGH, MEDIUM or LOW
+`sev` is blocker, should or nit: `blocker` would stop an upstream PR, `should`
+is a requested change, `nit` is optional
+([2026-11 review](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md#L18-L19)).
+A `silent-failure-review` HIGH, MEDIUM or LOW
 goes into the finding text. `fix` is a commit SHA, `—` or `won't fix: <reason>`.
 The orchestrator posts the comment with `gh pr comment`.

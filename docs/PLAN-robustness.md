@@ -26,7 +26,7 @@ This plan rests on three read-only gap reports from 2026-12-06:
 This push builds on earlier quality work, deleted in F5 and now tracked in issues:
 the [upstream-quality plan](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/PLAN-esphome-quality.md) (P0–P7 done; P8 is
 [#92](https://github.com/kipp-ing/ESPCars/issues/92); the P9 bench run is H1 [#132](https://github.com/kipp-ing/ESPCars/issues/132), with one `bench-pending` issue per
-component, [#140](https://github.com/kipp-ing/ESPCars/issues/140)–[#145](https://github.com/kipp-ing/ESPCars/issues/145)) and the [2026-11 review ledger](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md)
+component, [#140](https://github.com/kipp-ing/ESPCars/issues/140)–[#145](https://github.com/kipp-ing/ESPCars/issues/145), plus [#70](https://github.com/kipp-ing/ESPCars/issues/70) for the C5 bus-off gate (P9-01)) and the [2026-11 review ledger](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md)
 (171 rows, 80 fixed; the 91 open rows are R1 [#64](https://github.com/kipp-ing/ESPCars/issues/64), [#72](https://github.com/kipp-ing/ESPCars/issues/72) and the Q6 issues
 [#133](https://github.com/kipp-ing/ESPCars/issues/133)–[#139](https://github.com/kipp-ing/ESPCars/issues/139)).
 
@@ -170,7 +170,8 @@ Agents share the limit, about four Codex jobs at once **across both sessions**.
                    repeat until zero confirmed blockers; at most 3 rounds, then Jan
  6 Measurement     after: compare vs baseline (regression = finding, back to 3)
  7 Bench           take lock → verify.py exit 0 for any behavior change (else bench-pending)
- 8 Merge           orchestrator; issue closed in the same PR; review recorded on the PR
+ 8 Merge           orchestrator; review recorded on the PR; `Closes #N` closes the issue,
+                   but a bench-pending PR says `Refs #N`, not `Closes #N` (open until H1)
 ```
 
 **Definition of done for a package:**
@@ -230,7 +231,7 @@ and per-caller heap, belongs to the esp_timing session.
 
 | ID | Issue | Package | Size | B |
 |---|---|---|---|---|
-| R1 | [#64](https://github.com/kipp-ing/ESPCars/issues/64) | Heap-churn blockers: the per-frame vector in linbus, the ccp packet and DAQ vectors, the 7 ledger rows, and #64 | M | B |
+| R1 | [#64](https://github.com/kipp-ing/ESPCars/issues/64) | Heap-churn blockers: the per-frame vector in linbus, the ccp packet and DAQ vectors, the 7 heap rows of the 2026-11 review, and #64's original report | M | B |
 | R2 | [#122](https://github.com/kipp-ing/ESPCars/issues/122) | Bounded waits: `portMAX_DELAY` in linbus (8), portal and sd_logger becomes a timeout plus a counter | S–M | B |
 | R3 | [#123](https://github.com/kipp-ing/ESPCars/issues/123) | Re-arm after a VCC trip (logging stays off after one brown-out) | S | B |
 | R4 | [#124](https://github.com/kipp-ing/ESPCars/issues/124) | No user automations inside another component's drain (isotp `on_message`, ccp, gateway decode) | M | B |
@@ -246,7 +247,7 @@ and per-caller heap, belongs to the esp_timing session.
 | Q3 | [#129](https://github.com/kipp-ing/ESPCars/issues/129) | Fuzz targets for the 8 parsers of bus and network input | M |
 | Q4 | [#130](https://github.com/kipp-ing/ESPCars/issues/130) | ci-custom parity (36 → 48 checks); the schema dumper in CI | S–M |
 | Q5 | [#131](https://github.com/kipp-ing/ESPCars/issues/131) | A RAM/flash delta job per PR; more clang-tidy targets (variants, taponly) | S–M |
-| Q6 | [#133](https://github.com/kipp-ing/ESPCars/issues/133)–[#139](https://github.com/kipp-ing/ESPCars/issues/139) | The open ledger rows, as one package per component | M each |
+| Q6 | [#133](https://github.com/kipp-ing/ESPCars/issues/133)–[#139](https://github.com/kipp-ing/ESPCars/issues/139) | The open 2026-11 review rows, as one package per component | M each |
 
 ### Phase 6: hardware truth
 

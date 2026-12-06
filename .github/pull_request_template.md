@@ -4,17 +4,22 @@
 ## Package
 
 <!-- Work package ID from docs/PLAN-robustness.md, or `none: <reason>`.
-     Kind: mechanical / bench-pending / behavior change (docs/CONVENTIONS.md, Behavior neutrality). -->
+     Kind: mechanical / bench-pending / behavior change (docs/CONVENTIONS.md, Behavior neutrality).
+     `Closes #N` only when no bench debt remains (mechanical, or verify.py exit 0 under Bench).
+     Bench-pending: `Refs #N`, not `Closes #N`, so the merge leaves #N open, labelled
+     `bench-pending`, with a **Bench check.** section; H1 (#132) closes it with the evidence. -->
 
 - Package:
 - Kind:
-- Closes #
+- Closes # / Refs #
 
 ## Spec IDs covered
 
+<!-- One row per requirement ID of the package spec: the test that proves it, and its result. No spec: `n/a: <reason>`. -->
+
 | Req ID | Test (file::name) | Result |
 |---|---|---|
-| | | pass |
+| | | |
 
 ## What changed / left out
 
