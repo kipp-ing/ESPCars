@@ -190,19 +190,62 @@ def test_failed_xcvr_and_unqualified_peer_never_get_wiring_verdict():
     assert "| `cyan.bus0` |" not in selftest.render(results, [])
 
 
+def lin_stats(**lifetime):
+    """One linbus statistics block as the firmware logs it (window | lifetime)."""
+    lines = ["[I][linbus:176]: === LIN Bus Statistics (10s window | lifetime) ==="]
+    for key, value in lifetime.items():
+        lines.append(f"[I][linbus:177]: {key.replace('_', ' ')}: 0 | {value}")
+    return "\n".join(lines) + "\n"
+
+
+GOOD_LIN = {
+    # 400 requests, 12 lost: 3 % within budget, every one of them detected.
+    "mr-cyan": lin_stats(
+        Commander_Requests=100,
+        Frames_RX=97,
+        Checksum_Errors=1,
+        No_Responses=2,
+        Framing_Errors=0,
+        PID_Errors=0,
+    )
+    + lin_stats(
+        Commander_Requests=500,
+        Frames_RX=485,
+        Checksum_Errors=4,
+        No_Responses=10,
+        Framing_Errors=1,
+        PID_Errors=0,
+    ),
+    "mr-purple": lin_stats(
+        ID_Answers=100, Frames_RX=98, Checksum_Errors=2, Framing_Errors=0, PID_Errors=0
+    )
+    + lin_stats(
+        ID_Answers=490,
+        Frames_RX=478,
+        Checksum_Errors=14,
+        Framing_Errors=0,
+        PID_Errors=0,
+    ),
+    "mr-yellow": "",
+}
+
+
 @pytest.mark.parametrize("name", list(verify.CRITERIA))
 def test_verify_accepts_only_complete_new_cast_evidence(name):
     log = (
         "\n".join(verify.CRITERIA[name]["need"])
         + "\nRING lap 25 closed\nRING lap 100 closed\n"
+        + GOOD_LIN[name]
+        + "[E][ring:071]: LIN error: checksum\n"
     )
+    assert verify.assess(name, log, 75)[0] == (name != "mr-yellow")
+    log = log.replace("[E][ring:071]: LIN error: checksum\n", "")
     assert verify.assess(name, log, 75)[0]
     assert not verify.assess(name, "", 75)[0]
     for problem in (
         "TOKEN LOST",
         "YELLOW degraded",
         "bus-off",
-        "LIN error: corrupt",
         "TEC 1",
         "REC=1",
         "Port 0 stats: bus_err 0\nPort 0 stats: bus_err 1",
@@ -212,10 +255,79 @@ def test_verify_accepts_only_complete_new_cast_evidence(name):
         assert not verify.assess(name, bad, 75)[0]
 
 
+def cyan_log(first, last):
+    return (
+        "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+        + lin_stats(**first)
+        + lin_stats(**last)
+    )
+
+
+BASE = {
+    "Commander_Requests": 100,
+    "Frames_RX": 100,
+    "Checksum_Errors": 0,
+    "No_Responses": 0,
+    "Framing_Errors": 0,
+    "PID_Errors": 0,
+}
+
+
+def test_verify_lin_budget_and_accounting():
+    def later(**delta):
+        return {k: v + delta.get(k, 0) for k, v in BASE.items()}
+
+    # 2 of 400 still in flight at the window ends: tolerated.
+    assert verify.assess(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=398)), 75
+    )[0]
+    # Within budget, but losses nobody counted: the receiver missed them.
+    ok, note = verify.lin_gate(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=390))
+    )
+    assert not ok and "10 unaccounted" in note
+    # Every loss detected, but over the 10 % budget: a real fault, not bench noise.
+    assert not verify.assess(
+        "mr-cyan",
+        cyan_log(BASE, later(Commander_Requests=400, Frames_RX=350, No_Responses=50)),
+        75,
+    )[0]
+    # A dead slave: everything detected, nothing answered.
+    assert not verify.assess(
+        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, No_Responses=400)), 75
+    )[0]
+    # Firmware that predates the no-response counter cannot prove accounting.
+    old = {k: v for k, v in BASE.items() if k != "No_Responses"}
+    ok, note = verify.lin_gate(
+        "mr-cyan", cyan_log(old, {**old, "Commander_Requests": 500, "Frames_RX": 500})
+    )
+    assert not ok and "reflash" in note
+    # One block is no window.
+    assert not verify.lin_gate("mr-cyan", lin_stats(**BASE))[0]
+
+
+def test_verify_purple_lin_budget():
+    first = {
+        "ID_Answers": 100,
+        "Frames_RX": 100,
+        "Checksum_Errors": 0,
+        "Framing_Errors": 0,
+        "PID_Errors": 0,
+    }
+    assert not verify.lin_gate(
+        "mr-purple",
+        lin_stats(**first)
+        + lin_stats(**{**first, "ID_Answers": 500, "Checksum_Errors": 41}),
+    )[0]
+    assert not verify.lin_gate("mr-purple", lin_stats(**first) + lin_stats(**first))[0]
+
+
 def test_verify_rejects_reset_or_insufficient_laps():
     for laps in ("25\n", "100\n25\n", "25\n50\n"):
-        log = "RING LIN echo 25\n" + "\n".join(
-            f"RING lap {n} closed" for n in laps.splitlines()
+        log = (
+            GOOD_LIN["mr-cyan"]
+            + "RING LIN echo 25\n"
+            + "\n".join(f"RING lap {n} closed" for n in laps.splitlines())
         )
         assert not verify.assess("mr-cyan", log, 75)[0]
 
@@ -346,7 +458,10 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
 
 
 def test_verify_lifetime_scars_are_not_current_faults():
-    log = "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+    log = (
+        GOOD_LIN["mr-cyan"]
+        + "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+    )
     assert verify.assess(
         "mr-cyan",
         log + "Port 0 stats: bus_err 5 tx_fail 3\nPort 0 stats: bus_err 5 tx_fail 3",

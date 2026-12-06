@@ -113,6 +113,7 @@ void LinBusComponent::loop() {
         {est.pid_errors_total, &this->last_pid_errors_, "pid"},
         {est.collisions_total, &this->last_collisions_, "collision"},
         {est.commander_send_failures_total, &this->last_send_failures_, "send"},
+        {est.no_responses_total, &this->last_no_responses_, "no_response"},
     };
     for (const auto &c : checks) {
       if (c.cur != *c.last) {
@@ -152,6 +153,8 @@ void LinBusComponent::loop() {
       this->framing_errors_sensor_->publish_state(stats.frame_errors_total);
     if (this->collisions_sensor_)
       this->collisions_sensor_->publish_state(stats.collisions_total);
+    if (this->no_responses_sensor_)
+      this->no_responses_sensor_->publish_state(stats.no_responses_total);
     if (this->frames_coalesced_sensor_)
       this->frames_coalesced_sensor_->publish_state(stats.frames_coalesced_total);
     if (this->send_failures_sensor_)
@@ -184,6 +187,12 @@ void LinBusComponent::loop() {
     ESP_LOGI(TAG, "Checksum Errors: %" PRIu32 " | %" PRIu32, stats.checksum_errors, stats.checksum_errors_total);
     ESP_LOGI(TAG, "Send Failures: %" PRIu32 " | %" PRIu32, stats.commander_send_failures,
              stats.commander_send_failures_total);
+    // Commander only: with this line every request is accounted for —
+    // requests = frames + checksum errors + no responses (+ framing/PID damage).
+    ESP_LOGI(TAG, "No Responses: %" PRIu32 " | %" PRIu32, stats.no_responses, stats.no_responses_total);
+    ESP_LOGI(TAG, "Framing Errors: %" PRIu32 " | %" PRIu32, stats.frame_errors, stats.frame_errors_total);
+    ESP_LOGI(TAG, "PID Errors: %" PRIu32 " | %" PRIu32, stats.pid_errors, stats.pid_errors_total);
+    ESP_LOGI(TAG, "Collisions: %" PRIu32 " | %" PRIu32, stats.collisions, stats.collisions_total);
     ESP_LOGI(TAG, "Bus Load: %.1f%%", stats.estimated_bus_load_percent);
     ESP_LOGI(TAG, "Error Rate: %.2f%%", stats.error_rate_percent);
   }

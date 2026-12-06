@@ -148,7 +148,8 @@ def parse_log(text: str, seconds: float, board: str, *, ring: bool = False) -> d
             missing[key] = "no loop sampler window"
     errors = [
         pattern
-        for pattern in ("TOKEN LOST", "bus-off", "LIN error:", "VCC sag:")
+        # LIN errors are budgeted by verify.assess (bench LIN is lossy hardware).
+        for pattern in ("TOKEN LOST", "bus-off", "VCC sag:")
         if pattern in text
     ]
     if text.startswith("__CAPTURE_ERROR__"):

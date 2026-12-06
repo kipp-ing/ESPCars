@@ -86,7 +86,8 @@ records=20 dropped=8 tap_dropped=9
     assert result["metrics"]["errors.can0.TEC"] == 0
     assert result["metrics"]["errors.lin.checksum_errors"] == 7
     assert result["metrics"]["errors.sd.tap_dropped"] == 9
-    assert result["metrics"]["errors.events"] == 3
+    # TOKEN LOST + bus-off; a LIN error line is budgeted by verify, not an event.
+    assert result["metrics"]["errors.events"] == 2
 
 
 @pytest.mark.parametrize(

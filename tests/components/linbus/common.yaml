@@ -87,6 +87,8 @@ sensor:
       name: LIN Framing Errors
     collisions:
       name: LIN Collisions
+    no_responses:
+      name: LIN No Responses
     frames_coalesced:
       name: LIN Frames Coalesced
     send_failures:

@@ -7,6 +7,11 @@ Rig v2: Cyan bus0 -> Yellow gateway -> Purple TWAI -> MCP2515 -> Cyan bus1.
 Cyan closes each lap only after both CAN return and Purple's LIN lap echo.
 Every segment carries cyclic background load. See tests/hil/HIL.md.
 
+LIN on this bench is lossy hardware (scope, 2026-12-06: Purple's U6 drops
+dominant bits, Purple misses ~2 % of headers). The gate therefore demands
+that the receiver *detects* every loss and that losses stay within a budget,
+not that the wire is clean. See "LIN fault budget" in tests/hil/HIL.md.
+
 Exit 0 iff every criterion on every board passes.
 """
 
@@ -30,7 +35,7 @@ from ports import enumerate_boards  # noqa: E402  — sibling script, not a pack
 CRITERIA = {
     "mr-cyan": {
         "need": ["RING lap", "RING LIN echo"],
-        "forbid": ["TOKEN LOST", "degraded", "bus-off", "LIN error:"],
+        "forbid": ["TOKEN LOST", "degraded", "bus-off"],
     },
     "mr-yellow": {
         "need": ["RING gw"],
@@ -38,9 +43,74 @@ CRITERIA = {
     },
     "mr-purple": {
         "need": ["RING relay"],
-        "forbid": ["TOKEN LOST", "degraded", "bus-off", "LIN error:"],
+        "forbid": ["TOKEN LOST", "degraded", "bus-off"],
     },
 }
+
+# Failed LIN transactions allowed, as a fraction of the window's requests
+# (Cyan) or answers (Purple). Measured 2-5 %; a dead slave or a wrong baud
+# rate is ~100 %.
+LIN_FAULT_BUDGET = 0.10
+# Snapshot skew: a statistics block may land between a header and its
+# response, so up to one transaction per window end is still in flight.
+LIN_IN_FLIGHT = 2
+LIN_STAT_RE = re.compile(
+    r"\]: (Commander Requests|ID Answers|Frames RX|Checksum Errors|No Responses"
+    r"|Framing Errors|PID Errors): \d+ \| (\d+)"
+)
+
+
+def lin_window(text):
+    """Lifetime LIN counters, last statistics block minus the first one.
+
+    None when the capture holds fewer than two complete blocks. One linbus
+    instance per board is assumed — the ring images run exactly one.
+    """
+    blocks, current = [], None
+    for line in text.splitlines():
+        if "LIN Bus Statistics" in line:
+            current = {}
+            blocks.append(current)
+        elif current is not None and (match := LIN_STAT_RE.search(line)):
+            current[match[1]] = int(match[2])
+    blocks = [b for b in blocks if "Frames RX" in b]
+    if len(blocks) < 2:
+        return None
+    first, last = blocks[0], blocks[-1]
+    return {k: last[k] - first[k] for k in last if k in first}
+
+
+def lin_gate(name, text):
+    """(ok, note) for one board's LIN evidence; boards without LIN pass."""
+    if name == "mr-yellow":
+        return True, ""
+    d = lin_window(text)
+    if d is None:
+        return False, "LIN: fewer than two statistics blocks"
+    detected_keys = ("Checksum Errors", "Framing Errors", "PID Errors")
+    if name == "mr-cyan":
+        if "No Responses" not in d:
+            return False, "LIN: no 'No Responses' line - firmware predates it, reflash"
+        requests = d.get("Commander Requests", 0)
+        if requests <= 0:
+            return False, "LIN: commander sent no requests"
+        lost = requests - d.get("Frames RX", 0)
+        detected = d["No Responses"] + sum(d.get(k, 0) for k in detected_keys)
+        unaccounted = lost - detected
+        ok = lost <= LIN_FAULT_BUDGET * requests and unaccounted <= LIN_IN_FLIGHT
+        return ok, (
+            f"LIN: {lost}/{requests} lost ({100 * lost / requests:.1f} %, budget "
+            f"{100 * LIN_FAULT_BUDGET:.0f} %), {detected} detected, {unaccounted} unaccounted"
+        )
+    answers = d.get("ID Answers", 0)
+    if answers <= 0:
+        return False, "LIN: slave answered nothing"
+    faults = sum(d.get(k, 0) for k in detected_keys)
+    ok = faults <= LIN_FAULT_BUDGET * answers
+    return ok, (
+        f"LIN: {faults} faults on {answers} answers ({100 * faults / answers:.1f} %, "
+        f"budget {100 * LIN_FAULT_BUDGET:.0f} %)"
+    )
 
 
 def assess(name, text, min_laps):
@@ -77,6 +147,7 @@ def assess(name, text, min_laps):
     )
     if name == "mr-cyan":
         ok &= monotonic and progress >= min_laps
+    ok &= lin_gate(name, text)[0]
     return ok, need_hits, forbid_hits, progress
 
 
@@ -177,6 +248,9 @@ def main() -> int:
                 print(f"  HIT  forbidden {p!r}")
         if lap_note:
             print(lap_note)
+        lin_ok, lin_note = lin_gate(name, text)
+        if lin_note:
+            print(f"  {'ok  ' if lin_ok else 'FAIL'} {lin_note}")
         if not ok:
             tail = "\n    ".join(text.splitlines()[-12:])
             print(f"  log tail:\n    {tail}")

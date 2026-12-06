@@ -91,6 +91,11 @@ sensor:
       internal: true
       on_value:
         - lambda: id(lin_errors) = (uint32_t)x;
+    no_responses:
+      id: lin_miss
+      internal: true
+      on_value:
+        - lambda: id(lin_misses) = (uint32_t)x;
 esp32:
   framework:
     log_level: INFO

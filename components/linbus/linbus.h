@@ -29,7 +29,7 @@ class LinFrameTrigger : public Trigger<std::vector<uint8_t>, uint8_t> {
 };
 
 // Trigger fired once per newly-counted error, with the fault class as a string
-// ("checksum" | "framing" | "pid" | "collision" | "send"). Lets a bench LED / log / alert
+// ("checksum" | "framing" | "pid" | "collision" | "send" | "no_response"). Lets a bench LED / log / alert
 // react to any fault — including deliberately induced ones — without polling counters.
 class LinErrorTrigger : public Trigger<std::string> {
  public:
@@ -99,6 +99,7 @@ class LinBusComponent : public Component {
   void set_pid_errors_sensor(sensor::Sensor *sensor) { pid_errors_sensor_ = sensor; }
   void set_framing_errors_sensor(sensor::Sensor *sensor) { framing_errors_sensor_ = sensor; }
   void set_collisions_sensor(sensor::Sensor *sensor) { collisions_sensor_ = sensor; }
+  void set_no_responses_sensor(sensor::Sensor *sensor) { no_responses_sensor_ = sensor; }
   void set_frames_coalesced_sensor(sensor::Sensor *sensor) { frames_coalesced_sensor_ = sensor; }
   void set_send_failures_sensor(sensor::Sensor *sensor) { send_failures_sensor_ = sensor; }
   void set_bus_load_sensor(sensor::Sensor *sensor) { bus_load_sensor_ = sensor; }
@@ -147,6 +148,7 @@ class LinBusComponent : public Component {
   uint32_t last_frame_errors_{0};
   uint32_t last_pid_errors_{0};
   uint32_t last_collisions_{0};
+  uint32_t last_no_responses_{0};
   uint32_t last_send_failures_{0};
   uint32_t last_warned_send_failures_{0};
 
@@ -164,6 +166,7 @@ class LinBusComponent : public Component {
   sensor::Sensor *pid_errors_sensor_{nullptr};
   sensor::Sensor *framing_errors_sensor_{nullptr};
   sensor::Sensor *collisions_sensor_{nullptr};
+  sensor::Sensor *no_responses_sensor_{nullptr};
   sensor::Sensor *frames_coalesced_sensor_{nullptr};
   sensor::Sensor *send_failures_sensor_{nullptr};
   sensor::Sensor *bus_load_sensor_{nullptr};

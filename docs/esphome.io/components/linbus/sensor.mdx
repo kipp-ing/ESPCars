@@ -35,6 +35,8 @@ sensor:
 - **pid_errors** (*Optional*, sensor): Identifier parity errors.
 - **framing_errors** (*Optional*, sensor): UART framing, parity or overflow errors.
 - **collisions** (*Optional*, sensor): Transmit echo mismatches.
+- **no_responses** (*Optional*, sensor): Commander only: sent headers whose slot closed without a decodable
+  response.
 - **frames_coalesced** (*Optional*, sensor): Frame updates skipped between automation deliveries.
 - **send_failures** (*Optional*, sensor): Header or response transmission failures.
 - **bus_load** (*Optional*, sensor): Estimated utilization from observed headers and response bytes, including
@@ -49,7 +51,7 @@ LIN break duration, gaps and discarded partial/noise bytes are not measured. Tra
 cannot be counted. The estimate uses the same receive path in every role.
 
 Error rate is `100 * faults / (frames_received + faults)`, or zero for an empty window. Faults are send
-failures, PID errors, checksum errors, framing errors and collisions; checksum fallback, coalescing and
+failures, PID errors, checksum errors, framing errors, collisions and no responses; checksum fallback, coalescing and
 normal breaks are excluded. Multiple fault events can belong to one damaged transaction. Listener mode
 uses the same formula. No update interval is configured by this platform.
 

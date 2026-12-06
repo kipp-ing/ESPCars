@@ -87,7 +87,7 @@ retained bench evidence. The checked-in file is a pending-measurement marker.
 | `xcvr.<port>` | native TWAI: idle-window GPIO TXD→RXD dominant/recessive echo; Purple SPI port: bounded fault-confinement probe below |
 | `bus` | native error-counter movement plus current TEC/REC; Purple also reads MCP2515 status; first/missing measurements are unproven |
 | topology | fresh beacons in both directions for every target segment, only from ports whose rail/xcvr gates qualify |
-| `lin` | Cyan master polls Purple lin0 slave, frames received without checksum errors; Yellow n/a |
+| `lin` | Cyan master polls Purple lin0 slave; detected faults (checksum + no response) within the 10 % LIN fault budget; Yellow n/a |
 | `lin.selftest` | Cyan's built-in schedule exerciser passes on-time responses; initial binary-sensor publication is enabled |
 | `sd` | n/a in R1: Cyan pins reserved for PD; no card requirement on Yellow/Purple |
 
@@ -178,8 +178,36 @@ script/hil/flash.sh
 
 `verify.py` captures all three consoles concurrently. Cyan needs increasing lap
 reports and LIN echoes; Yellow must report gatewayed tokens; Purple must report
-relays. `TOKEN LOST`, `degraded`, `bus-off`, LIN errors, moving CAN fault
-counters and nonzero current TEC/REC fail. Lifetime startup scars alone do not. Empty evidence or a decreasing/reset lap counter fails.
+relays. `TOKEN LOST`, `degraded`, `bus-off`, moving CAN fault
+counters and nonzero current TEC/REC fail; LIN is judged by its fault budget below. Lifetime startup scars alone do not. Empty evidence or a decreasing/reset lap counter fails.
+
+### LIN fault budget
+
+Bench LIN is lossy hardware, and the gate is built around that. PicoScope,
+2026-12-06, 30 s / 600 Cyan headers, channel A on the LIN wire, channel B on
+Purple's LIN0 TXD (GPIO12):
+
+- Wire is clean: recessive 10.8 V, dominant 1.05 V, rise 6.3 µs / fall 9 µs
+  against a 52 µs bit, every bit 1.00 ± 0.01 bit times. Cyan's headers: 600/600.
+- 2-4 % of Purple's responses fail, two different ways. **No response**: Purple
+  never drives TXD (it misses the header). **Dropped bits**: TXD is correct but
+  U6 does not pull the wire dominant for 1-2 bits. Purple counts that one itself
+  as `collision` + `checksum`.
+
+Decision (Jan): bench hardware, live with it. A receiver has to detect bus
+faults anyway, so the gate checks **detection**, not a silent wire:
+
+- `verify.py`, Cyan: over the capture window, lost = requests − frames must be
+  ≤ 10 % of requests, and every loss must be counted as checksum, no-response,
+  framing or PID error (≤ 2 unaccounted for snapshot skew). Firmware without the
+  `No Responses` statistics line fails with "reflash".
+- `verify.py`, Purple: checksum + framing + PID faults ≤ 10 % of its answers.
+- selftest `lin`: (checksum errors + no responses) × 9 ≤ frames.
+
+A dead slave, a wrong baud rate or a missing CS line still fails at ~100 %.
+`no_responses` exists because this bench found the gap: until 2026-12-06 the
+commander silently dropped unanswered headers (799 requests, 763 frames,
+12 checksum errors: 24 lost, none reported).
 
 **Rig v2 baseline: TBD by the first green run.** Record it here and in CLAUDE.md;
 never apply the retired ring's lap rate to this topology.

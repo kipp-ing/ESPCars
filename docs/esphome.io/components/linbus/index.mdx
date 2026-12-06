@@ -52,7 +52,8 @@ linbus:
     - `classic`
     - `enhanced`
 - **on_frame** (*Optional*, automation): Runs when a selected checksum-valid frame updates.
-- **on_error** (*Optional*, automation): Runs on a transport fault; `x` is a string naming the fault.
+- **on_error** (*Optional*, automation): Runs on a transport fault; `x` is a string naming the fault:
+  `checksum`, `framing`, `pid`, `collision`, `send` or `no_response` (commander only).
 - **schedule** (*Optional*, list): Commander-only header schedule, at most 16 unique identifiers. Transmits from boot.
   - **lin_id** (**Required**, int): Identifier, 0–63.
   - **interval** (**Required**, [Time](/guides/configuration-types/#time)): Header interval, at least `1ms`.

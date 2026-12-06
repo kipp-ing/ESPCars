@@ -350,10 +350,11 @@ and generated code are identical. Specifying both keys is an error.
 | `pid_errors` | parity errors on the id/PID byte |
 | `framing_errors` | UART framing/parity/overflow errors |
 | `collisions` | a self-transmitted byte didn't echo back as sent — a competing publisher answered the same id |
+| `no_responses` | commander only: a header this instance sent whose slot closed with nothing decodable (0–1 bytes) — the slave stayed silent; a response this node failed to write counts as `send_failures` instead |
 | `frames_coalesced` | `on_frame:` update-count jumps by more than one — the automation is missing intermediate frames |
 | `send_failures` | header or response TX errors; a failed response counts no answer and queues no echo expectation |
 | `bus_load` | `%`, observed headers (3 byte equivalents) plus finalized response bytes including checksum, counting local echo once (assumes 8N1) |
-| `error_rate` | `%`, `100 * faults / (frames_received + faults)`; faults = send failures, PID/checksum/framing errors and collisions; empty window = 0 |
+| `error_rate` | `%`, `100 * faults / (frames_received + faults)`; faults = send failures, PID/checksum/framing errors, collisions and no responses; empty window = 0 |
 
 Bus load is an estimate, excluding break-length differences, gaps and discarded partial/noise bytes;
 without readback, local transmission is not observable. Error rate is a fault-event fraction in every
@@ -404,6 +405,7 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `checksum_errors` climbing | a real defect — both checksum modes failed for that frame; check wiring/termination and bus load |
 | `collisions` climbing | another node is answering the same id — check for a duplicate responder `responses:` entry, on this board or another |
 | `frames_coalesced` climbing | `on_frame:` automations (or the main loop) can't keep up with frame arrival — do less work per automation, or read the id via `sensor:`/manual polling instead |
+| `no_responses` climbing | the commander polls an id nobody answers, or the slave misses headers — check the slave's `responses:` entry and its LIN wake/CS line; on a noisy bus a small rate is the receiver doing its job |
 | `send_failures` climbing | genuine commander TX errors — bus wiring, termination, or a segment with no responder |
 | `self_test_pass` never goes true | needs `mode: commander` **and** a real transceiver looped back with a pull-up — it is not a software-only check |
 | a commander's request count stops climbing on a board that also runs `can_gateway` | check the CAN side first — a bus-off CAN segment can flood the TWAI driver with error events fast enough to stall the LIN commander's own task (§4) |
