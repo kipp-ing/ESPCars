@@ -102,16 +102,26 @@ reads the other's files to find out what happened, so the contexts stay separate
     ESPCars' `ports.py` refuses all three. timing-c5 differs from Yellow only in the last byte.
   - esp_timing has no classic ESP32 of its own. ESP32 runs use Purple under the lock until a devkit is added.
 - **Lock.** One lock file both repos honour: `~/.local/state/kipp-bench/bench.lock`,
-  in the JSON form of `esp_timing/core/bench_lock.py`
-  (`owner`, `purpose`, `token`, `started_utc`, plus `boards`, `image_left`).
+  in the fixed `kipp-bench-lock/1` format from esp_timing@`759ce3ca`:
+  [rules](../tests/hil/fixtures/kipp-bench-lock/bench-lock-v1.json) and
+  [example](../tests/hil/fixtures/kipp-bench-lock/bench-lock-example.json).
+  `held` entries contain owner, purpose, token, started_utc, boards, host and pid;
+  the top-level `left` map contains each board's last released image/hash/commit.
   - **The lock is per board.** The esp_timing matrix on its own boards does not block `verify.py`.
-  - ESPCars' `script/hil/*` refuses to flash or open a locked board.
+  - ESPCars' `script/hil/*` requires the target held by `BENCH_LOCK_TOKEN` before
+    any flash, reset, probe or console open, even on a free board. Refusals exit 3.
+    One outer `script/hil/bench_lock.py run` session spans reflash and gates.
   - esp_timing refuses rig boards unless the lock names them.
 - **Handback.** Nobody restores the previous image as cleanup. Whoever takes a
-  board flashes what they need. On release, the lock entry records `image_left`. The
-  ESPCars bench lead always reflashes the rig image before `selftest`/`verify`.
+  board flashes what they need. On release, the top-level `left` map records an
+  image per board. ESPCars stores upload evidence in `x_espcars.flashed[MAC]` on
+  its own entry; unknown keys from the other implementation survive rewrites.
+  `verify.py` refuses without this session's three matching ring images;
+  `selftest --no-flash` requires this session's selftest images.
 - **Board names.** For rig boards, esp_timing resolves `--board cyan|yellow|purple`
-  through ESPCars' `script/hil/ports.py` (read-only, by MAC).
+  through ESPCars' `script/hil/ports.py` (by MAC; positional selection requires
+  the holder's token, Purple confirmation resets only its rear-hub bridge).
+  Passive `ports.py --json` stays lock-free.
 
 F2 (ESPCars side) and the esp_timing session's first package implement this.
 
@@ -191,9 +201,9 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 | ID | Issue | Package | Size | Notes |
 |---|---|---|---|---|
 | F1 | done: [#67](https://github.com/kipp-ing/ESPCars/pull/67), [#68](https://github.com/kipp-ing/ESPCars/pull/68) | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
-| F2 | [#100](https://github.com/kipp-ing/ESPCars/issues/100) | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
+| F2 | [#100](https://github.com/kipp-ing/ESPCars/issues/100), done: [#104](https://github.com/kipp-ing/ESPCars/pull/104) | Bench contract, ESPCars side: the per-board `kipp-bench-lock/1` lock in `script/hil/*`, `left` records, reflash before gates | S–M | Done; the esp_timing side is that session's first package |
 | F4 | [#97](https://github.com/kipp-ing/ESPCars/issues/97), done: [#101](https://github.com/kipp-ing/ESPCars/pull/101) | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | Done |
-| F5 | [#99](https://github.com/kipp-ing/ESPCars/issues/99), done with this PR | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Done: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93 in the docs purge; the ledger rows, P9 rows and gap reports became #64, #70, #72, #92 and #109–#152; the PR template is `.github/pull_request_template.md`. HANDOVER is bench state only |
+| F5 | [#99](https://github.com/kipp-ing/ESPCars/issues/99), done: [#153](https://github.com/kipp-ing/ESPCars/pull/153) | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | Done: HANDOVER §1/§3, the M6 headroom note, ROADMAP and the bench-HMI todo became #70–#93 in the docs purge; the ledger rows, P9 rows and gap reports became #64, #70, #72, #92 and #109–#152; the PR template is `.github/pull_request_template.md`. HANDOVER is bench state only |
 | F6 | [#98](https://github.com/kipp-ing/ESPCars/issues/98), done: [#103](https://github.com/kipp-ing/ESPCars/pull/103) | Review prompts: 12 upstream skills classified, 8 vendored at the pin, 5 local skills; `.agents/upstream.json` and `.agents/UPSTREAM.md`; blocking offline verify, report-only drift and mechanical update; AGENTS.md review rounds | S | Done; tooling + docs, mechanical |
 
 ### Phase 1: architecture

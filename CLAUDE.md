@@ -12,8 +12,12 @@ Detail lives in three docs; read the one you need rather than guessing:
 script/check.sh                                    # pytest + clang-format + config — before every commit
 make -C tests/host                                 # host C++ (~10 s) — when gateway_core.h changes
 .venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml # minutes — when C++ changed
-.venv/bin/python script/hil/selftest.py            # START HERE on the bench; writes tests/hil/BENCH-STATE.md
-.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75   # the release gate
+# One held session through quiet selftest, ring reflash and the release gate:
+.venv/bin/python script/hil/bench_lock.py run --purpose "bench gates" cyan yellow purple -- sh -c '
+  .venv/bin/python script/hil/selftest.py &&
+  script/hil/flash.sh &&
+  .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+'
 ```
 
 Five things that do not bend — each has already cost a session or ships a hazard:

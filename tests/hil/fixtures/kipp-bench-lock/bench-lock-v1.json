@@ -1,0 +1,48 @@
+{
+  "schema": "kipp-bench-lock-spec/1",
+  "why": "One lock file shared by every session on this Mac (esp_timing, ESPCars). Each holder holds named boards; a tool refuses to flash, reset, probe or open a board held by someone else. Spec: ../specs/bench-targets/spec.md, requirement 'The shared lock holds boards'. Example: bench-lock-example.json.",
+  "path": "~/.local/state/kipp-bench/bench.lock",
+  "mutex": {
+    "path": "~/.local/state/kipp-bench/bench.lock.mutex",
+    "primitive": "fcntl.flock(LOCK_EX) on the mutex file around every read-modify-write of bench.lock",
+    "write": "write bench.lock.tmp.<pid> in the same directory, fsync, os.replace onto bench.lock",
+    "read": "a plain read of bench.lock needs no mutex: os.replace makes every read see one whole file",
+    "why": "two sessions take disjoint boards at the same time; O_EXCL on one file would make the bench a single lock again, and flock on bench.lock itself breaks when os.replace swaps the inode"
+  },
+  "absent_or_empty": "an absent file, an empty file and {\"schema\": \"kipp-bench-lock/1\", \"held\": [], \"left\": {}} mean the same: nothing held",
+  "file": {
+    "schema": "string, exactly kipp-bench-lock/1; any other value refuses every take and every hardware step (fail closed)",
+    "held": "list of entries, one per holder",
+    "left": "object: board -> the image_left record of the last release that named this board; kept across releases, overwritten by the next one"
+  },
+  "entry": {
+    "token": "string, 16 lower-case hex chars (secrets.token_hex(8)); secret of the holder, passed to its tools as env BENCH_LOCK_TOKEN",
+    "owner": "string, session or role name, e.g. esp_timing/target_matrix, espcars/verify",
+    "purpose": "string, one line for humans",
+    "started_utc": "string, ISO 8601 with offset, seconds precision, e.g. 2026-12-06T17:05:00+00:00",
+    "boards": "non-empty list of board ids, sorted, no duplicates",
+    "host": "string, socket.gethostname(); information only",
+    "pid": "integer, pid of the process that took the entry; information only"
+  },
+  "board_id": {
+    "form": "MAC, upper-case hex, colon separated: ^([0-9A-F]{2}:){5}[0-9A-F]{2}$",
+    "which_mac": "native USB boards: the USB serial (= base MAC); UART bridge boards: the base MAC read by esptool read-mac (Purple 94:B9:7E:E4:80:C0)",
+    "why": "names (rig colours, target keys) are labels each repo maps on its own and they have drifted before; the MAC is what both sides can read from the board"
+  },
+  "image_left": {
+    "board": "board id (key of `left`)",
+    "owner": "owner of the releasing entry",
+    "released_utc": "ISO 8601 like started_utc",
+    "image": "string: what runs on the board now, e.g. the YAML or image name; 'unknown' when the holder cannot say",
+    "sha256": "string or null: sha256 of the factory image written last, null when not known",
+    "commit": "string or null: repo commit (with repo name, e.g. esp_timing@c57a83cc) the image was built from, null when not known",
+    "why": "nobody restores a board (handover 'Handback on rig boards'); the next owner reads what it finds and reflashes its own image before its gates"
+  },
+  "rules": {
+    "take": "under the mutex: refuse if any requested board is in any held entry (name the holder); else append one entry with all requested boards. All or nothing, never a partial take.",
+    "release": "under the mutex: the entry whose token matches is removed; its image_left records (one per board it names, all boards required) are written to `left`. A wrong token refuses.",
+    "check": "a hardware step on board B proceeds only if B is in no held entry, or in the entry whose token equals env BENCH_LOCK_TOKEN. Compile and host work need no board.",
+    "stale": "manual only: no TTL and no liveness break. Status prints host and pid and whether that pid is alive on this host; only a human may run `break --board B --reason TEXT`, which removes the whole entry holding B and writes image_left with image 'unknown'.",
+    "unknown_fields": "readers ignore unknown keys in file, entry and image_left; writers keep them when rewriting other entries"
+  }
+}

@@ -84,7 +84,8 @@ def test_unknown_or_ambiguous_names_do_not_select_an_arbitrary_port():
 
 
 @pytest.mark.parametrize("location", ["", "2-1.4.4.2.1"])
-def test_purple_wrong_hub_never_resets(monkeypatch, location):
+def test_purple_wrong_hub_never_resets(monkeypatch, location, held):
+    held("purple")
     probe = Mock()
     monkeypatch.setattr(ports.subprocess, "run", probe)
     with pytest.raises(ValueError, match="rear rig hub"):
@@ -92,7 +93,8 @@ def test_purple_wrong_hub_never_resets(monkeypatch, location):
     probe.assert_not_called()
 
 
-def test_duplicate_factory_serial_never_resets(monkeypatch):
+def test_duplicate_factory_serial_never_resets(monkeypatch, held):
+    held("purple")
     probe = Mock()
     monkeypatch.setattr(ports.subprocess, "run", probe)
     with pytest.raises(ValueError):
@@ -109,7 +111,8 @@ def test_duplicate_factory_serial_never_resets(monkeypatch):
         ("no MAC", 0, False),
     ],
 )
-def test_purple_targeted_chip_confirmation(monkeypatch, output, code, passes):
+def test_purple_targeted_chip_confirmation(monkeypatch, output, code, passes, held):
+    held("purple")
     probe = Mock(return_value=SimpleNamespace(stdout=output, returncode=code))
     monkeypatch.setattr(ports.subprocess, "run", probe)
     purple = board("purple")
@@ -352,7 +355,8 @@ def test_foreign_explicit_selftest_selector_does_not_fall_back(monkeypatch):
     flash.assert_not_called()
 
 
-def test_reset_authorizes_all_then_bursts_and_refuses_foreign(monkeypatch):
+def test_reset_authorizes_all_then_bursts_and_refuses_foreign(monkeypatch, held):
+    held("cyan", "yellow", "purple")
     order = []
     monkeypatch.setattr(
         selftest, "mutation_board", lambda n: order.append(("auth", n)) or board(n)
@@ -373,7 +377,8 @@ def test_reset_authorizes_all_then_bursts_and_refuses_foreign(monkeypatch):
     pulse.assert_not_called()
 
 
-def test_reset_failure_keeps_other_boards(monkeypatch):
+def test_reset_failure_keeps_other_boards(monkeypatch, held):
+    held("cyan", "yellow", "purple")
     monkeypatch.setattr(selftest, "mutation_board", board)
 
     def pulse(port, uses_usb):
@@ -395,7 +400,10 @@ def test_live_friendly_names_follow_current_cast():
     assert module.nice("02:00:00:00:00:01") == "02:00:00:00:00:01"
 
 
-def test_absent_cast_retains_all_reach_rows_and_writes_report(monkeypatch, tmp_path):
+def test_absent_cast_retains_all_reach_rows_and_writes_report(
+    monkeypatch, tmp_path, held
+):
+    held("cyan", "yellow", "purple")
     path = tmp_path / "report.md"
     monkeypatch.setattr(selftest, "enumerate_boards", list)
     monkeypatch.setattr(sys, "argv", ["selftest.py", "--report", str(path)])
@@ -409,7 +417,8 @@ def test_absent_cast_retains_all_reach_rows_and_writes_report(monkeypatch, tmp_p
     assert "first broken: `reach`" in report
 
 
-def test_purple_name_without_bridge_descriptor_never_probes(monkeypatch):
+def test_purple_name_without_bridge_descriptor_never_probes(monkeypatch, held):
+    held("purple")
     candidate = board("purple")
     candidate["vid_pid"] = "0x303a:0x1001"
     probe = Mock()
@@ -541,6 +550,7 @@ def test_p9_factory_upload_cannot_bypass_foreign_guard(monkeypatch, tmp_path):
     )
     upload = Mock()
     monkeypatch.setattr(measure.subprocess, "run", upload)
-    with pytest.raises(ValueError, match="never flash or reset"):
+    # A non-rig board is a lock refusal (CLI exit 3), not a reach failure.
+    with pytest.raises(measure.bench_lock.LockError, match="never flash or reset"):
         measure.flash_image(entry, tmp_path / "manifest.json")
     upload.assert_not_called()

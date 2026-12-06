@@ -25,6 +25,8 @@
 #   .venv/bin/esphome run tests/hil/decode-example.yaml \
 #     --device "$(.venv/bin/python script/hil/ports.py cyan)"
 #
+# This marks the board unknown; reflash ring before verify.
+#
 # ## Reading the output
 #
 # With nothing on the wire at 0x076/0x043, expect `nan` from the guarded

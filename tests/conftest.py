@@ -113,3 +113,41 @@ def set_component_config() -> Callable[[str, Any], None]:
         final_validate.full_config.get()[name] = value
 
     return setter
+
+
+@pytest.fixture(autouse=True)
+def isolated_bench_lock(tmp_path, monkeypatch):
+    """Every test and inherited subprocess uses a disposable shared-lock directory."""
+    monkeypatch.setenv("ESPCARS_TEST_BENCH_LOCK_DIR", str(tmp_path / "bench-lock"))
+    monkeypatch.delenv("BENCH_LOCK_TOKEN", raising=False)
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Create an explicit held session; optionally supply passive fake port metadata."""
+    scripts = Path(__file__).resolve().parents[1] / "script/hil"
+    monkeypatch.syspath_prepend(str(scripts))
+    import bench_lock
+    import ports
+
+    def acquire(*boards, port_map=None):
+        token = bench_lock.take(boards, purpose="host test")
+        monkeypatch.setenv("BENCH_LOCK_TOKEN", token)
+        if port_map is not None:
+            inventory = [
+                {
+                    "name": name,
+                    "mac": bench_lock.board_id(name),
+                    "port": port,
+                    "location": ports.REAR_HUB + "2",
+                    "vid_pid": "0x10c4:0xea60" if name == "purple" else "0x303a:0x1001",
+                    "usb_serial": "0001"
+                    if name == "purple"
+                    else bench_lock.board_id(name),
+                }
+                for port, name in port_map.items()
+            ]
+            monkeypatch.setattr(ports, "enumerate_boards", lambda: inventory)
+        return token
+
+    return acquire

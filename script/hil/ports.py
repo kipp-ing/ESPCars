@@ -28,6 +28,7 @@ import re
 import subprocess
 import sys
 
+import bench_lock
 from serial.tools import list_ports
 
 # Binding cast: tests/hil/HIL.md. Descriptor reads never reset a board.
@@ -106,7 +107,9 @@ def mutation_board(want, boards=None):
     Only that explicitly selected bridge is reset into ROM. No other board is
     opened or reset. A failed/mismatched read authorizes no upload.
     """
+    bench_lock.precheck([want])
     board = resolve_board(want, boards)
+    bench_lock.require_held(board["name"])
     if board["name"] == "purple":
         result = subprocess.run(
             [
@@ -167,6 +170,7 @@ def enumerate_boards():
     return out
 
 
+@bench_lock.cli_guard
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", nargs="?")
@@ -179,9 +183,19 @@ def main():
     args = parser.parse_args()
     if args.confirm_purple and args.board not in (None, "purple"):
         parser.error("--confirm-purple cannot select another board")
+    if args.board or args.confirm_purple:
+        bench_lock.precheck([args.board or "purple"])
     boards = enumerate_boards()
     if args.board or args.confirm_purple:
         try:
+            if args.board and not args.confirm_purple:
+                # A printed port feeds a manual upload (quiet-c6, decode-example):
+                # drop this session's flash proof first. Never write x_espcars
+                # into a foreign holder's entry.
+                name = resolve_board(args.board, boards)["name"]
+                entry = bench_lock.holder(bench_lock.read())
+                if entry["owner"].startswith("espcars/"):
+                    bench_lock.record_flash(name, image="unknown")
             # Printing a port is used by shell flash tools: apply the same guard
             # even without a separate --flash option.
             board = mutation_board(args.board or "purple", boards)

@@ -12,13 +12,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
 import time
 
 from esptool.reset import HardReset
 import serial
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_lock
+import hil_flash
 from ports import CHIPS, enumerate_boards, mutation_board, resolve_board
 from topology import PORT_BUS, expect_problems
 
@@ -51,24 +52,12 @@ def slot_of(board, port_id):
 
 def flash(name, profile):
     """Resolve and authorize each upload, including Purple's chip-MAC check."""
-    board = mutation_board(name)
-    result = subprocess.run(
-        [
-            str(ESPHOME),
-            "run",
-            "--no-logs",
-            str(REPO / "tests/hil" / profile["config"]),
-            "--device",
-            board["port"],
-        ],
-        cwd=REPO,
-        check=False,
-    )
-    return result.returncode == 0
+    return hil_flash.flash(name, "tests/hil/" + profile["config"]) == 0
 
 
 def _pulse_en(port, uses_usb):
     """esptool's own hard-reset sequence, without a ROM handshake (~0.5 s)."""
+    bench_lock.require_port(port)
     ser = serial.Serial()
     ser.port = port
     ser.dtr = False  # cleared BEFORE open(), so opening does not reset by itself
@@ -90,6 +79,7 @@ def reset_all(names):
     segment, and a later board's GPIO echo then finds no idle window and reads
     INDETERMINATE. Measured 2026-12-06 with one esptool run per board in sequence.
     """
+    bench_lock.precheck(names)
     failed, authorized = [], []
     for name in names:
         try:
@@ -100,13 +90,16 @@ def reset_all(names):
     for name, board in authorized:
         try:
             _pulse_en(board["port"], uses_usb=CHIPS[name] != "esp32")
-        except (OSError, serial.SerialException):
+        except (OSError, serial.SerialException, ValueError):
             failed.append(name)
     return failed
 
 
 def board_port(name):
-    return resolve_board(name)["port"]
+    bench_lock.precheck([name])
+    board = resolve_board(name)
+    bench_lock.require_held(board["name"])
+    return board["port"]
 
 
 def result_passes(name, result):
@@ -161,6 +154,11 @@ def capture(port, seconds, sink):
     that is in fact fine. Same guard as topology.py and verify.py.
     """
     try:
+        bench_lock.require_port(port)
+    except ValueError as e:  # renumbered away since main resolved it: a failed open
+        sink.append(f"!! could not open {port}: {e}")
+        return
+    try:
         s = serial.Serial()
         s.port = port
         s.baudrate = 115200
@@ -207,6 +205,7 @@ def parse(lines):
     return gates, topo, verdict
 
 
+@bench_lock.cli_guard
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -228,8 +227,9 @@ def main():
     ap.add_argument("--report", type=Path, default=REPORT)
     args = ap.parse_args()
 
-    attached = enumerate_boards()
     selectors = (args.board or []) + (args.mac or []) + (args.port or [])
+    bench_lock.precheck(selectors or list(PROFILES))
+    attached = enumerate_boards()
     try:
         # Default is the required cast, NOT just whatever happened to enumerate.
         targets = (
@@ -241,6 +241,14 @@ def main():
             raise ValueError("no selftest profile for this board")
     except ValueError as exc:
         ap.error(str(exc))
+    records = bench_lock.require_held(*targets)
+    if args.no_flash:
+        for name in targets:
+            expected = "tests/hil/" + PROFILES[name]["config"]
+            if records[bench_lock.board_id(name)].get("image") != expected:
+                raise bench_lock.LockError(
+                    f"{name}: reflash {expected} in this session before --no-flash"
+                )
     unreachable = {}
     ready = []
     for name in targets:
@@ -283,11 +291,14 @@ def main():
             unreachable[name] = ("disappeared before capture", str(exc))
             continue
         sinks[name] = []
-        t = threading.Thread(target=capture, args=(port, args.seconds, sinks[name]))
+        t = bench_lock.HardwareThread(
+            target=capture, args=(port, args.seconds, sinks[name])
+        )
         t.start()
         threads.append(t)
     for t in threads:
         t.join()
+    bench_lock.check_threads(threads)
 
     results = {n: parse(lines) for n, lines in sinks.items()}
     loose = {

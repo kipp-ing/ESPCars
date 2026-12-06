@@ -141,7 +141,8 @@ def test_mac_selection_ignores_names_and_port_order(monkeypatch):
         measure.select_board("cyan", [boards[1], boards[1]])
 
 
-def test_capture_deasserts_lines_before_open(monkeypatch):
+def test_capture_deasserts_lines_before_open(monkeypatch, held):
+    held("cyan", port_map={"fictional-port": "cyan"})
     # Exercise the shared verify.py capture used by P9, including attach order.
     events = []
 
@@ -247,7 +248,8 @@ def test_fake_ref_build_uses_identical_yaml_and_unique_directories(
         )
 
 
-def test_measure_never_flashes_without_flag(tmp_path, monkeypatch):
+def test_measure_never_flashes_without_flag(tmp_path, monkeypatch, held):
+    held("yellow")
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
         json.dumps(
@@ -296,7 +298,8 @@ def test_tampered_image_is_rejected_before_board_access(tmp_path, monkeypatch):
     boards.assert_not_called()
 
 
-def test_whole_rig_is_identified_before_first_flash(tmp_path, monkeypatch):
+def test_whole_rig_is_identified_before_first_flash(tmp_path, monkeypatch, held):
+    held("cyan", "yellow", "purple")
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
         json.dumps(

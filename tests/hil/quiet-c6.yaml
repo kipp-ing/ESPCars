@@ -16,6 +16,8 @@
 #   .venv/bin/esphome -s node_name quiet-cyan -s id_g "100%" -s id_b "100%" \
 #     run tests/hil/quiet-c6.yaml --device "$(.venv/bin/python script/hil/ports.py cyan)"
 #
+# This marks the board unknown; reflash ring before verify.
+#
 # Cyan is the only C6 adapter on rig v2. Reflash its ring image and re-run
 # selftest before reading any CAN result afterwards.
 #

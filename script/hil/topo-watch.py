@@ -38,6 +38,7 @@ import time
 import serial
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_lock
 from ports import KNOWN_MACS, enumerate_boards
 
 # "[I][topo:208]: seg1 [14:C1:9F:8B:24:FC.bus0] = 94:B9:7E:E4:80:C0.bus0(0x0C6)"
@@ -70,6 +71,12 @@ def reader(
     open, which can park the chip in the ROM download stub — a board that then
     runs no firmware and reads on the bench as dead. Same pattern as verify.py.
     """
+    try:
+        bench_lock.require_port(port)
+    except ValueError as exc:  # renumbered away since main resolved it: a failed open
+        with lock:
+            sink.append(("error", board, str(exc)))
+        return
     try:
         s = serial.Serial()
         s.port = port
@@ -146,6 +153,7 @@ def label(node: str, names: dict) -> str:
     return f"{friendly}.bus{bus}" + (f"({port})" if port else "")
 
 
+@bench_lock.cli_guard
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=None, help="stop after N seconds")
@@ -154,6 +162,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    bench_lock.require_held("cyan", "yellow", "purple")
     boards = [
         b for b in enumerate_boards() if b["name"] in {"cyan", "yellow", "purple"}
     ]
@@ -165,7 +174,7 @@ def main() -> int:
     lock = threading.Lock()
     stop = threading.Event()
     threads = [
-        threading.Thread(
+        bench_lock.HardwareThread(
             target=reader, args=(b["port"], b["name"], sink, lock, stop), daemon=True
         )
         for b in boards
@@ -187,6 +196,7 @@ def main() -> int:
 
     try:
         while True:
+            bench_lock.check_threads(threads)
             time.sleep(0.25)
             if deadline and time.time() > deadline:
                 break
@@ -250,6 +260,9 @@ def main() -> int:
         print()
     finally:
         stop.set()
+        for thread in threads:
+            thread.join()
+    bench_lock.check_threads(threads)
     return 0
 
 

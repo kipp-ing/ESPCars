@@ -21,16 +21,16 @@ import argparse
 from pathlib import Path
 import re
 import sys
-import threading
 import time
 
 import serial
 import yaml
 
-REPO = Path(__file__).resolve().parent.parent.parent
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ports import enumerate_boards  # noqa: E402  — sibling script, not a package
+import bench_lock
+from ports import enumerate_boards
+
+REPO = Path(__file__).resolve().parent.parent.parent
 
 CRITERIA = {
     "mr-cyan": {
@@ -153,6 +153,11 @@ def assess(name, text, min_laps):
 
 def capture(port: str, seconds: float, out: dict, key: str) -> None:
     try:
+        bench_lock.require_port(port)
+    except ValueError as e:  # renumbered away since main resolved it: a failed open
+        out[key] = f"__CAPTURE_ERROR__ {e}"
+        return
+    try:
         # Deassert DTR/RTS *before* the port is opened, not after. On the C6's
         # USB-Serial-JTAG these two lines are the boot-mode controls (DTR drives
         # GPIO9, RTS drives reset), and macOS asserts both on open. Opening with
@@ -178,12 +183,33 @@ def capture(port: str, seconds: float, out: dict, key: str) -> None:
         out[key] = f"__CAPTURE_ERROR__ {e}"
 
 
+@bench_lock.cli_guard
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--min-laps", type=int, default=50)
     ap.add_argument("--outdir", type=Path, default=None)
     args = ap.parse_args()
+
+    records = bench_lock.require_held("cyan", "yellow", "purple")
+    variants = [
+        all(
+            records[bench_lock.board_id(name)].get("image")
+            == f"tests/hil/{prefix}-{name}.yaml"
+            for name in ("cyan", "yellow", "purple")
+        )
+        for prefix in ("ring", "ring-perf")
+    ]
+    # Print before refusing, so a refusal shows which record is wrong.
+    for name in ("cyan", "yellow", "purple"):
+        record = records[bench_lock.board_id(name)]
+        print(
+            f"Image {name}: image={record.get('image')} commit={record.get('commit')} sha256={record.get('sha256')}"
+        )
+    if not any(variants):
+        raise bench_lock.LockError(
+            "reflash all three matching ring images in this session (no mixed PERF)"
+        )
 
     bench = yaml.safe_load((REPO / "tests/hil/bench.yaml").read_text())["boards"]
 
@@ -208,7 +234,7 @@ def main() -> int:
 
     logs: dict[str, str] = {}
     threads = [
-        threading.Thread(
+        bench_lock.HardwareThread(
             target=capture, args=(b["port"], args.seconds, logs, b["name"])
         )
         for b in bench
@@ -218,6 +244,7 @@ def main() -> int:
         t.start()
     for t in threads:
         t.join()
+    bench_lock.check_threads(threads)
 
     if args.outdir:
         args.outdir.mkdir(parents=True, exist_ok=True)
