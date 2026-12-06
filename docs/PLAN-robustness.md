@@ -176,7 +176,7 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 
 | ID | Package | Size | Notes |
 |---|---|---|---|
-| F1 | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Explain the open laps/s A/B first (10–12/s old, 7–9/s new): an interleaved run, then an esp_timing measurement. This is the first REQ to the esp_timing session if the tool is missing something |
+| F1 | Land #67 (C1) and #68 (rig v2); record the rig v2 baseline in HIL.md and CLAUDE.md | S | Jan, 2026-12-06: the lap rate is accepted as it is (8.3/s vs 10–12/s on the old firmware). Record the baseline; the A/B explanation is deferred to a later package, not a blocker |
 | F2 | Bench contract, ESPCars side: the per-board lock in `script/hil/*`, `image_left`, reflash before gates | S–M | the esp_timing side is that session's first package |
 | F4 | Pin esphome exactly, pin the test dependencies, fix the `CONVENTIONS.md` claim | S | |
 | F5 | Tracking: HANDOVER §1, the 91 open ledger rows (grouped per component), P9 rows and the gap reports become GitHub issues with labels (`bench-pending`, `spec`, `arch`, `esp_timing`, …). Add a PR template that carries the DoD. HANDOVER keeps bench state only | S | |
@@ -253,7 +253,7 @@ and per-caller heap, belongs to the esp_timing session.
 
 | Day | Morning | Afternoon |
 |---|---|---|
-| 1 | F1 (incl. laps/s A/B), F4, F6 | F2, F5, A1 draft |
+| 1 | F1, F4, F6 | F2, F5, A1 draft |
 | 2 | A1 review round, S1 | A2, A3, M1 (once the gauge REQ is answered) |
 | 3 | S2, S3, M2 | M3 baseline; R1 |
 | 4 | R2, R3, A4 | Q1, Q2 |
@@ -264,8 +264,7 @@ and per-caller heap, belongs to the esp_timing session.
 - The esp_timing boards are plugged in and registered (`0c7f983` on #68).
 - After a full power cycle and a reflash, Purple is healthy. `verify.py` passes ALL GREEN:
   8.3 laps/s, LIN 2.5 % / 3.2 % within budget, 0 unaccounted.
-- 8.3 laps/s is below the old firmware's 10–12/s. Explaining that gap is the first
-  part of F1.
+- 8.3 laps/s is below the old firmware's 10–12/s. Jan accepts it for now; explaining it comes later.
 
 ## Kickoff prompt (ESPCars session)
 
