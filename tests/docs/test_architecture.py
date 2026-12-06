@@ -16,10 +16,13 @@ from script import check_docs
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs" / "ARCHITECTURE.md"
-COMPONENTS = ("can_gateway", "isotp", "uds", "ccp", "linbus", "sd_logger", "portal")
+COMPONENTS = tuple(
+    sorted(p.parent.name for p in (ROOT / "components").glob("*/__init__.py"))
+)
 # `uds.h`, `isotp.cpp` and friends are files, not actions.
 FILE_SUFFIXES = {"h", "c", "cpp", "py", "md", "mdx", "yaml", "json"}
 ACTION = re.compile(rf"`((?:{'|'.join(COMPONENTS)})\.[a-z_]+)`")
+ROW = re.compile(r"^\| \([a-z]\) \|.*$", re.MULTILINE)
 
 
 def registered_actions() -> set[str]:
@@ -51,6 +54,21 @@ def section(text: str, heading: str) -> str:
     return match.group(1)
 
 
+def uncovered(text: str, actions: set[str]) -> list[str]:
+    matrix = section(text, "TX gate matrix")
+    quiet = re.search(
+        r"^### Actions that do not transmit\n(.*?)(?=^#{2,3} |\Z)",
+        matrix,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert quiet, "the TX gate matrix needs an 'Actions that do not transmit' list"
+    tx_rows = action_names("\n".join(ROW.findall(matrix)))
+    silent = action_names(quiet.group(1))
+    both = sorted(silent & tx_rows)
+    assert not both, f"actions listed both as TX and as not transmitting: {both}"
+    return sorted(actions - tx_rows - silent)
+
+
 def test_architecture_doc_linked_from_claude_md():
     assert DOC.is_file(), "docs/ARCHITECTURE.md is missing"
     claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
@@ -65,23 +83,16 @@ def test_tx_matrix_covers_every_action():
     actions = registered_actions()
     assert actions, "no ESPCars action registered; the import path is broken"
     text = DOC.read_text(encoding="utf-8")
-    matrix = section(text, "TX gate matrix")
-    in_matrix = action_names(matrix)
-    missing = sorted(actions - in_matrix)
+    missing = uncovered(text, actions)
     assert not missing, (
         "actions missing from the TX gate matrix: add each to a TX row or to "
         f"'Actions that do not transmit': {missing}"
     )
     unknown = sorted(action_names(text) - actions)
     assert not unknown, f"ARCHITECTURE.md names unregistered actions: {unknown}"
-    # The no-TX list and the TX rows must not both claim an action.
-    quiet_list = re.search(
-        r"^### Actions that do not transmit\n(.*?)(?=^#{2,3} |\Z)",
-        matrix,
-        re.MULTILINE | re.DOTALL,
-    )
-    assert quiet_list, "the TX gate matrix needs an 'Actions that do not transmit' list"
-    silent = action_names(quiet_list.group(1))
-    tx_rows = action_names(matrix.replace(quiet_list.group(0), ""))
-    both = sorted(silent & tx_rows)
-    assert not both, f"actions listed both as TX and as not transmitting: {both}"
+
+
+def test_prose_mention_does_not_cover_an_action():
+    text = DOC.read_text(encoding="utf-8")
+    without_g = re.sub(r"^\| \(g\) \|.*\n", "", text, flags=re.MULTILINE)
+    assert "isotp.send" in uncovered(without_g, registered_actions())
