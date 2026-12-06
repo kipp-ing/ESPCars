@@ -245,7 +245,8 @@ class GatewayPort {
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
   /// Observation registration (A14). Must run before the component's setup()
-  /// (codegen emits these), which freezes the subscribed-ID set. Every added
+  /// (codegen emits these), which freezes the subscribed-ID set. A later call
+  /// is refused and logged (ESP_LOGE) and has no effect. Every added
   /// subscriber marks the port observed so the hardware filter offload stays
   /// off (B25) — hardware-rejected frames would silently vanish from the view.
   ///

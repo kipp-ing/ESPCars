@@ -2028,13 +2028,20 @@ def _run_resource_final(config, **extra):
         fv.full_config.reset(token)
 
 
-def test_hardware_spi_bus_rejected(set_core_config):
+@pytest.mark.parametrize(
+    ("bus_id", "label"),
+    [
+        (ID("hardware_bus"), "hardware_bus"),
+        (ID("spi_spi", is_manual=False), "<unnamed>"),
+    ],
+)
+def test_hardware_spi_bus_rejected(set_core_config, bus_id, label):
     setup_c6(set_core_config)
     config = validate(sd_logger())
-    with pytest.raises(cv.Invalid, match="sd_logger.*SPI2.*interface: software"):
-        _run_resource_final(
-            config, spi=[{"id": ID("hardware_bus"), "interface_index": 0}]
-        )
+    with pytest.raises(
+        cv.Invalid, match=f"sd_logger.*SPI2.*SPI bus {label}.*interface: software"
+    ):
+        _run_resource_final(config, spi=[{"id": bus_id, "interface_index": 0}])
 
 
 def test_software_spi_bus_accepted(set_core_config):
@@ -2048,15 +2055,25 @@ def test_software_spi_bus_accepted(set_core_config):
     )
 
 
-def test_adc_sensor_with_vcc_monitor_rejected(set_core_config):
+@pytest.mark.parametrize(
+    ("identity", "label"),
+    [
+        ({"id": ID("supply_sensor"), "name": "Supply voltage"}, "supply_sensor"),
+        (
+            {"id": ID("adc_adcsensor", is_manual=False), "name": "Supply voltage"},
+            "Supply voltage",
+        ),
+        ({"id": ID("adc_adcsensor", is_manual=False)}, "<unnamed>"),
+        ({}, "<unnamed>"),
+    ],
+)
+def test_adc_sensor_with_vcc_monitor_rejected(set_core_config, identity, label):
     setup_c6(set_core_config)
     config = validate(sd_logger(vcc_monitor=vcc_monitor()))
     with pytest.raises(
-        cv.Invalid, match="supply_sensor.*VCC emergency-close would be lost"
+        cv.Invalid, match=f"ADC sensor {label} .*VCC emergency-close would be lost"
     ):
-        _run_resource_final(
-            config, sensor=[{"platform": "adc", "id": ID("supply_sensor"), "pin": 1}]
-        )
+        _run_resource_final(config, sensor=[{"platform": "adc", **identity, "pin": 1}])
 
 
 def test_adc_sensor_without_vcc_monitor_accepted(set_core_config):

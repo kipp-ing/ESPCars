@@ -576,9 +576,9 @@ def _final_validate(config):
         )
         if listen_only and binding_interval(entry) != 0:
             raise cv.Invalid(
-                f"uds {config[CONF_ID]} on port {port_id}: polling transmits and could never "
-                "send on a listen_only port. Remove the polled binding or set "
-                "'update_interval: never', or use a port that is meant to transmit."
+                f"uds {config[CONF_ID]} on port {port_id}: polling binding {entry[CONF_FIELD]} "
+                "transmits and could never send on a listen_only port. Remove the polled "
+                "binding or set 'update_interval: never', or use a port that is meant to transmit."
             )
         _check_polled_group(entry, group)
         bindings += 1

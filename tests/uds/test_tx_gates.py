@@ -122,7 +122,10 @@ def test_polled_binding_on_listen_only_transport_rejected(set_core_config):
     bound = validate_sensor(
         sensor_entry(field="DT_Mini_Voltage_Maximum_Cell", update_interval="60s")
     )
-    with pytest.raises(cv.Invalid, match="bms.*diag_bus.*transmits.*could never send"):
+    with pytest.raises(
+        cv.Invalid,
+        match="bms.*diag_bus.*DT_Mini_Voltage_Maximum_Cell.*transmits.*could never send",
+    ):
         run_hub_final_validate(
             config, sensors=[{**bound, "platform": "uds"}], extra=_listen_only_gateway()
         )
