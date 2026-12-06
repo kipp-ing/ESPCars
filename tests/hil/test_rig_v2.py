@@ -232,23 +232,36 @@ def test_foreign_explicit_selftest_selector_does_not_fall_back(monkeypatch):
     flash.assert_not_called()
 
 
-def test_reset_uses_each_chip_and_refuses_foreign_before_subprocess(monkeypatch):
-    monkeypatch.setattr(selftest, "mutation_board", board)
-    reset = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(selftest.subprocess, "run", reset)
+def test_reset_authorizes_all_then_bursts_and_refuses_foreign(monkeypatch):
+    order = []
+    monkeypatch.setattr(
+        selftest, "mutation_board", lambda n: order.append(("auth", n)) or board(n)
+    )
+    pulse = Mock(side_effect=lambda port, uses_usb: order.append(("pulse", uses_usb)))
+    monkeypatch.setattr(selftest, "_pulse_en", pulse)
     assert not selftest.reset_all(["cyan", "yellow", "purple"])
-    assert [c.args[0][c.args[0].index("--chip") + 1] for c in reset.call_args_list] == [
-        "esp32c6",
-        "esp32c5",
-        "esp32",
-    ]
+    # every identity is settled before the first pulse: the burst stays tight
+    assert [o[0] for o in order] == ["auth"] * 3 + ["pulse"] * 3
+    # native USB-JTAG for the C6/C5, the CP2102 EN line for the classic ESP32
+    assert [o[1] for o in order[3:]] == [True, True, False]
     monkeypatch.setattr(selftest, "mutation_board", ports.mutation_board)
     monkeypatch.setattr(
         ports, "enumerate_boards", lambda: [board("foreign-green", "F0:F5:BD:0E:DD:50")]
     )
-    reset.reset_mock()
+    pulse.reset_mock()
     assert selftest.reset_all(["foreign-green"]) == ["foreign-green"]
-    reset.assert_not_called()
+    pulse.assert_not_called()
+
+
+def test_reset_failure_keeps_other_boards(monkeypatch):
+    monkeypatch.setattr(selftest, "mutation_board", board)
+
+    def pulse(port, uses_usb):
+        if not uses_usb:
+            raise selftest.serial.SerialException("gone")
+
+    monkeypatch.setattr(selftest, "_pulse_en", pulse)
+    assert selftest.reset_all(["cyan", "yellow", "purple"]) == ["purple"]
 
 
 def test_live_friendly_names_follow_current_cast():

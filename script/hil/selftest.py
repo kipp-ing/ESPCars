@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 
+from esptool.reset import HardReset
 import serial
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -66,35 +67,40 @@ def flash(name, profile):
     return result.returncode == 0
 
 
+def _pulse_en(port, uses_usb):
+    """esptool's own hard-reset sequence, without a ROM handshake (~0.5 s)."""
+    ser = serial.Serial()
+    ser.port = port
+    ser.dtr = False  # cleared BEFORE open(), so opening does not reset by itself
+    ser.rts = False
+    ser.open()
+    try:
+        HardReset(ser, uses_usb=uses_usb)()
+    finally:
+        ser.close()
+
+
 def reset_all(names):
-    """Reset ONLY owned, uniquely resolved boards, using the matching chip."""
-    failed = []
+    """Reset ONLY owned, uniquely resolved boards, as one tight burst.
+
+    Every identity (Purple's chip-MAC confirmation included, which itself resets
+    Purple) is settled FIRST; only then are the boards pulsed back to back. The
+    boot skew must stay well below the beacon hold-off (topology_tx.yaml): a board
+    that boots early transmits unacknowledged frames back to back on its two-node
+    segment, and a later board's GPIO echo then finds no idle window and reads
+    INDETERMINATE. Measured 2026-12-06 with one esptool run per board in sequence.
+    """
+    failed, authorized = [], []
     for name in names:
         try:
-            board = mutation_board(name)
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "esptool",
-                    "--chip",
-                    CHIPS[name],
-                    "--port",
-                    board["port"],
-                    "--after",
-                    "hard-reset",
-                    "chip-id",
-                ],
-                cwd=REPO,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if result.returncode:
-                failed.append(name)
+            authorized.append((name, mutation_board(name)))
         except (ValueError, subprocess.TimeoutExpired):
             # Keep the reach row and continue measuring the rest of the cast.
+            failed.append(name)
+    for name, board in authorized:
+        try:
+            _pulse_en(board["port"], uses_usb=CHIPS[name] != "esp32")
+        except (OSError, serial.SerialException):
             failed.append(name)
     return failed
 

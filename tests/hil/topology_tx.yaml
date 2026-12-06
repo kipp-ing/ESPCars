@@ -30,5 +30,11 @@ interval:
           // rolling sequence the receiver decodes. Refused injects (bus-off, a
           // full queue) are ignored: the beacon is diagnostics, and the next one
           // is a second away.
+          // Hold-off: no beacon in the first 5 s of uptime. The selftest's GPIO
+          // echo needs an idle wire at boot, and a peer that is not up yet does
+          // not ACK, so an early beacon is retransmitted back to back and the
+          // wire never goes idle (bench 2026-12-06). selftest.py resets the cast
+          // as one burst well inside this window.
+          if (millis() < 5000) return;
           uint8_t data[8] = {0x54, 0x4F, 0x50, 0x4F, 0x01, id(topo_seq_${port_id})++, 0x00, 0x00};
           id(${port_id})->inject(${beacon_id}, false, false, data, 8);

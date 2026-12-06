@@ -24,11 +24,16 @@ canbus:
 interval:
   - interval: 1s
     then:
-      - canbus.send:
-          canbus_id: mcp
-          can_id: 199
-          data: !lambda |-
-            return {0x54, 0x4F, 0x50, 0x4F, 1, id(topo_seq_mcp2515)++, 0, 0};
+      # Same 5 s boot hold-off as topology_tx.yaml (selftest echo needs an idle wire).
+      - if:
+          condition:
+            lambda: 'return millis() >= 5000;'
+          then:
+            - canbus.send:
+                canbus_id: mcp
+                can_id: 199
+                data: !lambda |-
+                  return {0x54, 0x4F, 0x50, 0x4F, 1, id(topo_seq_mcp2515)++, 0, 0};
   - interval: 10s
     then:
       - lambda: "// One line per port. Own slot derived from this include's beacon id,\n// so the package needs\
