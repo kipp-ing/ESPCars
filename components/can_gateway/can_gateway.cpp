@@ -834,9 +834,9 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
   // Retain the occupancy-delta guard: untracked callbacks never free a slot.
   uint8_t tracked_before = this->outstanding_.size();
   this->outstanding_.complete(slot, [this](TxSlot *orphan) { this->reclaim_orphan_(orphan); });
-  if (this->outstanding_.size() != tracked_before)
-    release_slot(slot);
-  else {
+  if (this->outstanding_.size() != tracked_before) {
+    this->release_slot_(slot);
+  } else {
     count(this->counters_.untracked_completions);
     count(this->counters_.double_release_refusals);
   }
@@ -845,7 +845,7 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
 void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
   // A frame the driver halted at bus-off and will never complete: its
   // transmission failed on the wire, so it counts as tx_fail on this port.
-  release_slot(orphan);
+  this->release_slot_(orphan);
   count(this->counters_.tx_fail);
 }
 
