@@ -1036,7 +1036,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-HLT-2 | `tests/host/test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` | covered |
 | CG-HLT-3 | `tests/host/test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `tests/host/test_tx_gate.cpp: health_watch_tx_off_edges` | covered |
 | CG-HLT-4 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | covered |
-| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | **GAP (host)** → [#167](https://github.com/kipp-ing/ESPCars/issues/167): D3, reproduced on host. |
+| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | **GAP (host)**: D3. Reproduced on host, out of tree ([#167](https://github.com/kipp-ing/ESPCars/issues/167)). |
 | CG-HLT-6 | `tests/host/test_backoff.cpp: backoff_constants_match_the_documented_schedule`, `backoff_doubles_then_saturates_at_the_cap`, `backoff_should_attempt_fires_exactly_once`, `backoff_stable_tick_resets_only_after_the_full_window`, `backoff_bus_off_inside_the_window_voids_the_measurement`, `backoff_full_dead_bus_settles_at_the_cap`, `backoff_due_time_is_millis_wrap_safe`, `backoff_stable_window_is_millis_wrap_safe`; `tests/host/test_glue_gateway_port.cpp: gateway_loop_attempts_recovery_only_when_bus_off_and_due` | covered |
 | CG-HLT-7 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` | covered |
 | CG-HLT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` | covered |
@@ -1046,7 +1046,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-GATE-3 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | partial: inject and forwarding host gates and RX taps. **GAP (bench)**: no frame on the wire beyond the admitted residue after switch-off, under traffic. |
 | CG-GATE-4 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_logs_once_per_write` | covered |
 | CG-GATE-5 | `tests/host/test_tx_gate.cpp: inject_gate_order`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`, `gateway_inject_refused_before_running`, `gateway_inject_switch_off_refused_before_slot_acquisition`, `gateway_inject_null_switch_is_off`, `gateway_tx_state_listen_only_ignores_switch` | covered |
-| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is` | as-is reproduction of D1 (#157), not acceptance (host ISR context is simulated) |
+| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is` | covered (acceptance: gateway_inject_rejects_other_task_before_touching_tracker); the hook test is an as-is D1 reproduction (#157), not acceptance |
 | CG-GATE-7 | `tests/host/test_tx_gate.cpp: inject_refusal_strings_stable`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_off_debug_does_not_mask_warn`, `gateway_inject_warn_does_not_mask_switch_off_debug`, `gateway_inject_switch_off_debug_does_not_mask_cannot_transmit` | covered |
 | CG-V1 | `tests/can_gateway/test_gateway_schema.py::test_v01_route_from_equals_to_rejected`, `::test_v01_route_to_undeclared_port_rejected`, `::test_v01_duplicate_direction_rejected`, `::test_v01_bidirectional_routes_accepted` | covered |
 | CG-V2 | `tests/can_gateway/test_gateway_schema.py::test_v02_standard_id_bounds`, `::test_v02_extended_id_bounds`, `::test_v02_modify_id_checked_against_output_type`, `::test_v02_demotion_to_standard_requires_explicit_id`, `::test_v02_type_change_on_masked_rule_requires_explicit_id` | covered |
@@ -1150,7 +1150,7 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   bus-off, no `recovered` line, no `on_recovered`, no `recoveries` count, the bus-off sensor stays
   `true`, and the backoff never starts its reset window (`gateway_core.h:761-773`), while
   dependents see `UP`. The user guide promises `on_recovered` on recovery
-  (`docs/can_gateway-user-guide.md:380-404`). Reproduced on host. Affects CG-HLT-5.
+  (`docs/can_gateway-user-guide.md:380-404`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
 - **D4.** The user guide documents `observe_queue_depth` per port
   (`docs/can_gateway-user-guide.md:569`); codegen sizes every observing port's ring to the largest
   value across ports (`can_gateway/__init__.py:1410-1417`, `can_gateway/can_gateway.cpp:524`).
@@ -1233,5 +1233,6 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   (`tests/host/test_glue_gateway_decode.cpp:61-62`). Not TX-relevant.
 - **D20** — Filtered, late `tx_full` and route-less frames are tapped without
   `TAP_FLAG_SHED`; only the three early forwarding gates set it. But
-  `sd_logger/tap_translate.h:12` and the user guide §3.8 describe SHED as "received but not
-  forwarded". Not a TX-safety item. Affects CG-ISR-5, CG-LOG-2.
+  `sd_logger/tap_translate.h:12` describes SHED as "received but not forwarded", and
+  `docs/sd_logger-user-guide.md:192` presents `--shed` as "why didn't it forward".
+  Not a TX-safety item. Affects CG-ISR-5, CG-LOG-2.
