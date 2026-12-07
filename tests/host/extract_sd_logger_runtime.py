@@ -83,22 +83,46 @@ for label, start in (
     end = SOURCE.index(closing, begin) + len(closing)
     parts.append(f"void SdLogger::{label}() {{\n{SOURCE[begin:end]}\n}}\n")
 # Preserve the complete ADC setup branch, including both initialization refusals.
-begin = SOURCE.index("  if (this->vcc_adc_gpio_ >= 0) {", SOURCE.index("void SdLogger::setup()"))
+begin = SOURCE.index(
+    "  if (this->vcc_adc_gpio_ >= 0) {", SOURCE.index("void SdLogger::setup()")
+)
 end = SOURCE.index("\n  // S4 last:", begin)
 parts.append(f"void SdLogger::start_monitor() {{\n{SOURCE[begin:end]}\n}}\n")
 # Driver declarations execute on the host without reproducing their values in fakes.
 begin = SOURCE.index("  this->fd_ = open(path.c_str(),")
 end = SOURCE.index("\n", begin)
-parts.append(f"void SdLogger::open_log(const std::string &path) {{\n{SOURCE[begin:end]}\n}}\n")
+parts.append(
+    f"void SdLogger::open_log(const std::string &path) {{\n{SOURCE[begin:end]}\n}}\n"
+)
 begin = SOURCE.index("  mount_cfg.allocation_unit_size =")
 end = SOURCE.index("\n", begin)
-parts.append(f"size_t allocation_unit() {{ MountConfig mount_cfg;\n{SOURCE[begin:end]}\nreturn mount_cfg.allocation_unit_size; }}\n")
+parts.append(
+    f"size_t allocation_unit() {{ MountConfig mount_cfg;\n{SOURCE[begin:end]}\nreturn mount_cfg.allocation_unit_size; }}\n"
+)
 server = (ROOT / "components/sd_logger/collection_server.cpp").read_text()
 parts.append(function("void CollectionServer::backpressure_()", server))
 constants = []
 for source, names in (
-    (SOURCE, ("WRITER_POLL_MS", "MONITOR_POLL_MS", "VCC_TRIP_SAMPLES", "CARD_POWER_OFF_MS", "CARD_POWER_SETTLE_MS", "RETENTION_POLL_MS", "STALL_WARN_US")),
-    ((ROOT / "components/sd_logger/collection_server.h").read_text(), ("SD_LOG_BACKPRESSURE_PERCENT", "SD_LOG_BACKPRESSURE_SLEEP_MS", "SD_LOG_BACKPRESSURE_MAX_SLEEPS")),
+    (
+        SOURCE,
+        (
+            "WRITER_POLL_MS",
+            "MONITOR_POLL_MS",
+            "VCC_TRIP_SAMPLES",
+            "CARD_POWER_OFF_MS",
+            "CARD_POWER_SETTLE_MS",
+            "RETENTION_POLL_MS",
+            "STALL_WARN_US",
+        ),
+    ),
+    (
+        (ROOT / "components/sd_logger/collection_server.h").read_text(),
+        (
+            "SD_LOG_BACKPRESSURE_PERCENT",
+            "SD_LOG_BACKPRESSURE_SLEEP_MS",
+            "SD_LOG_BACKPRESSURE_MAX_SLEEPS",
+        ),
+    ),
 ):
     for name in names:
         line = next(line for line in source.splitlines() if f" {name} =" in line)

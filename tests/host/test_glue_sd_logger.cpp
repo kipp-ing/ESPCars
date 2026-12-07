@@ -129,7 +129,8 @@ static int xQueueReset(Queue *q) {
   q->values.clear();
   return pdTRUE;
 }
-static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, void *, int priority, TaskHandle_t *out, int) {
+static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, void *, int priority, TaskHandle_t *out,
+                                   int) {
   created_priority = priority;
   if (create_result == pdPASS)
     *out = reinterpret_cast<void *>(2);
@@ -141,14 +142,16 @@ static int closed = 0, unmounted = 0;
 static std::function<void()> close_hook, unmount_hook;
 static int fake_close(int) {
   events.push_back("close");
-  if (close_hook) close_hook();
+  if (close_hook)
+    close_hook();
   closed++;
   return 0;
 }
 #define close fake_close
 static int esp_vfs_fat_sdcard_unmount(const char *, sdmmc_card_t *) {
   events.push_back("unmount");
-  if (unmount_hook) unmount_hook();
+  if (unmount_hook)
+    unmount_hook();
   unmounted++;
   return ESP_OK;
 }
@@ -191,22 +194,27 @@ static size_t adc_position = 0;
 static std::vector<int> adc_samples;
 static std::vector<size_t> write_lengths;
 static std::string written_bytes, rename_from, rename_to;
-static std::function<void()> write_hook, sync_hook, gpio_hook;
+static std::function<void()> write_hook, sync_hook, gpio_hook, file_ok_hook;
 static int fake_fsync(int) {
   events.push_back("fsync");
-  if (sync_hook) sync_hook();
+  if (sync_hook)
+    sync_hook();
   errno = EIO;
   return fsync_result;
 }
 static ssize_t fake_write(int, const void *buf, size_t n) {
   events.push_back("write");
-  if (write_hook) write_hook();
+  if (write_hook)
+    write_hook();
   write_lengths.push_back(n);
   written_bytes.append(static_cast<const char *>(buf), n);
   return static_cast<ssize_t>(n);
 }
 static off_t fake_lseek(int, off_t, int) { return written_bytes.size(); }
-static int fake_open(const char *, int flags, int) { open_flags = flags; return 10; }
+static int fake_open(const char *, int flags, int) {
+  open_flags = flags;
+  return 10;
+}
 static int fake_rename(const char *from, const char *to) {
   rename_from = from;
   rename_to = to;
@@ -222,12 +230,17 @@ static int fake_rename(const char *from, const char *to) {
 using gpio_num_t = int;
 using adc_channel_t = int;
 constexpr int ADC_UNIT_1 = 1, ADC_ATTEN_DB_12 = 12, ADC_BITWIDTH_DEFAULT = 0;
-struct adc_oneshot_unit_init_cfg_t { int unit_id; };
-struct adc_oneshot_chan_cfg_t { int atten, bitwidth; };
+struct adc_oneshot_unit_init_cfg_t {
+  int unit_id;
+};
+struct adc_oneshot_chan_cfg_t {
+  int atten, bitwidth;
+};
 static int adc_oneshot_new_unit(adc_oneshot_unit_init_cfg_t *cfg, void **handle) {
   CHECK_EQ(cfg->unit_id, 1);
   events.push_back("adc_unit");
-  if (adc_unit_result == ESP_OK) *handle = reinterpret_cast<void *>(1);
+  if (adc_unit_result == ESP_OK)
+    *handle = reinterpret_cast<void *>(1);
   return adc_unit_result;
 }
 static int adc_oneshot_config_channel(void *, int, adc_oneshot_chan_cfg_t *) {
@@ -237,14 +250,19 @@ static int adc_oneshot_config_channel(void *, int, adc_oneshot_chan_cfg_t *) {
 static int adc_oneshot_read(void *, int, int *out) {
   // An unexpected extra read fails immediately rather than hanging the suite.
   CHECK(adc_position < adc_samples.size());
-  if (adc_position >= adc_samples.size()) throw std::runtime_error("unexpected ADC read");
+  if (adc_position >= adc_samples.size())
+    throw std::runtime_error("unexpected ADC read");
   *out = adc_samples[adc_position++];
   return ESP_OK;
 }
-static int adc_cali_raw_to_voltage(void *, int raw, int *mv) { *mv = raw; return ESP_OK; }
+static int adc_cali_raw_to_voltage(void *, int raw, int *mv) {
+  *mv = raw;
+  return ESP_OK;
+}
 static std::vector<std::pair<int, int>> gpio_levels;
 static void gpio_set_level(int pin, int level) {
-  if (gpio_hook) gpio_hook();
+  if (gpio_hook)
+    gpio_hook();
   gpio_levels.emplace_back(pin, level);
   events.push_back(level ? "power_on" : "power_off");
 }
@@ -256,7 +274,9 @@ struct sdmmc_command_t {
 };
 static int transaction_result = 0;
 static int sdspi_host_do_transaction(int, sdmmc_command_t *) { return transaction_result; }
-struct MountConfig { size_t allocation_unit_size = 0; };
+struct MountConfig {
+  size_t allocation_unit_size = 0;
+};
 namespace can_gateway = esphome::can_gateway;
 struct TapPort {
   can_gateway::PortHealth health_value{can_gateway::PortHealth::UP};
@@ -284,7 +304,11 @@ class SdLogger {
   float vcc_rail_volts_(int) const;
   bool try_recover_();
   esp_err_t init_card_with_latched_idle_recovery_(esp_err_t (*)(void *), void (*)(void *), void *);
-  bool run_card_probe_ready_(CardReadyResult *) { events.push_back("probe"); return true; }
+  bool run_card_probe_ready_(CardReadyResult *) {
+    events.push_back("probe");
+    return probe_usable;
+  }
+  bool probe_usable = true;
   void maybe_rotate_(uint64_t);
   void rotate_file_();
   void retention_pass_();
@@ -305,7 +329,10 @@ class SdLogger {
     return mount_result;
   }
   bool mount_result = true;
-  uint32_t scan_next_seq_() { events.push_back("scan"); return 42; }
+  uint32_t scan_next_seq_() {
+    events.push_back("scan");
+    return 42;
+  }
   void learn_clock_() { events.push_back("learn_clock"); }
   bool logging_permitted_() const { return true; }
   const char *capacity_status() const { return "healthy"; }
@@ -316,7 +343,11 @@ class SdLogger {
   }
   std::vector<uint32_t> reset_budgets;
   CardResetResult reset_result{};
-  bool card_fill_percent_(uint8_t *fill) { events.push_back("fill"); *fill = 99; return true; }
+  bool card_fill_percent_(uint8_t *fill) {
+    events.push_back("fill");
+    *fill = 99;
+    return true;
+  }
   void discard_reserved_chunk_(uint32_t, uint64_t, ChunkState, const char *, uint8_t, bool) {
     events.push_back("discard");
   }
@@ -376,7 +407,11 @@ class SdLogger {
   void capture_write_failure_(int32_t, int, uint32_t, uint32_t, uint32_t, int, uint32_t, int64_t, uint32_t, uint32_t);
   enum class ConfirmResult { BUSY, NOT_TRACKED, IS_OPEN, CONFIRMED };
   ConfirmResult collection_confirm(uint32_t);
-  bool file_ok_() { return fd_ >= 0; }
+  bool file_ok_() {
+    if (file_ok_hook)
+      file_ok_hook();
+    return fd_ >= 0;
+  }
   bool close_file_(const char *);
   bool open_next_file_() {
     events.push_back("open_next");
@@ -467,8 +502,6 @@ class CollectionServer {
 #undef open
 #undef rename
 
-
-
 static void reset_fakes() {
   events.clear();
   sleeps.clear();
@@ -481,7 +514,7 @@ static void reset_fakes() {
   adc_position = 0;
   fsync_result = rename_result = rename_error = 0;
   adc_unit_result = adc_channel_result = transaction_result = 0;
-  write_hook = sync_hook = close_hook = unmount_hook = gpio_hook = {};
+  write_hook = sync_hook = close_hook = unmount_hook = gpio_hook = file_ok_hook = {};
   SdSpiState::idle_bit_override = false;
   delay_hook = {};
   wait_hook = {};
@@ -916,20 +949,7 @@ TEST(sd_tap_drain_unaffected_by_health) {
     delay_hook = [&] { log.dying_ = true; };
     std::thread drain([&] { log.tap_drain_loop_(); });
     drain.join();
-    events.clear();
-  sleeps.clear();
-  write_lengths.clear();
-  written_bytes.clear();
-  rename_from.clear();
-  rename_to.clear();
-  gpio_levels.clear();
-  adc_samples.clear();
-  adc_position = 0;
-  fsync_result = rename_result = rename_error = 0;
-  adc_unit_result = adc_channel_result = transaction_result = 0;
-  write_hook = sync_hook = close_hook = unmount_hook = gpio_hook = {};
-  SdSpiState::idle_bit_override = false;
-  delay_hook = {};
+    delay_hook = {};
     CHECK(log.port.rx.empty());
     CHECK(log.port.tx.empty());
     CHECK_EQ(log.card_dropped_.load(), 2u);
@@ -981,19 +1001,6 @@ TEST(sd_tap_ignores_switch) {
   delay_hook = [&] { log.dying_ = true; };
   std::thread drain([&] { log.tap_drain_loop_(); });
   drain.join();
-  events.clear();
-  sleeps.clear();
-  write_lengths.clear();
-  written_bytes.clear();
-  rename_from.clear();
-  rename_to.clear();
-  gpio_levels.clear();
-  adc_samples.clear();
-  adc_position = 0;
-  fsync_result = rename_result = rename_error = 0;
-  adc_unit_result = adc_channel_result = transaction_result = 0;
-  write_hook = sync_hook = close_hook = unmount_hook = gpio_hook = {};
-  SdSpiState::idle_bit_override = false;
   delay_hook = {};
   CHECK(log.port.rx.empty());
   CHECK(log.port.tx.empty());
@@ -1025,7 +1032,8 @@ TEST(sdl_w2_writer_sync_cadence) {
   wait_hook = [&] {
     timer_us += 20000;
     CHECK(log.push_record(LogRecord{}));
-    if (++passes == 501) log.dying_ = true;
+    if (++passes == 501)
+      log.dying_ = true;
   };
   log.writer_loop_();
   // Five cadence syncs and the one closing sync, each through the real sync/close bodies.
@@ -1064,8 +1072,10 @@ TEST(sdl_w4_sync_failure_never_seals) {
     log.recovery_.configure(1000, 30000, 0);
     log.collection_.add(0, 0, ChunkState::OPEN);
     fsync_result = -1;
-    if (closing) CHECK(!log.close_file_("clean"));
-    else log.sync_file_();
+    if (closing)
+      CHECK(!log.close_file_("clean"));
+    else
+      log.sync_file_();
     CHECK(!log.mounted_);
     CHECK_EQ(log.fd_, -1);
     CHECK_EQ(log.collection_.count(), 0u);
@@ -1150,7 +1160,8 @@ TEST(sdl_w11_recovery_never_formats_and_power_requires_both) {
       CHECK(log.mounted_);
       CHECK_EQ(log.reopens, 1);
       CHECK_EQ(events.front(), std::string("close"));
-      CHECK(std::find(events.begin(), events.end(), "bus_free") < std::find(events.begin(), events.end(), "mount_no_format"));
+      CHECK(std::find(events.begin(), events.end(), "bus_free") <
+            std::find(events.begin(), events.end(), "mount_no_format"));
       if (power && pin >= 0) {
         CHECK((gpio_levels == std::vector<std::pair<int, int>>({{2, 0}, {2, 1}})));
         CHECK(sleeps == std::vector<int>({150, 10}));
@@ -1254,8 +1265,10 @@ TEST(sdl_w17_adc_initialization_failures_disable_monitor_visibly) {
     reset_fakes();
     SdLogger log;
     log.vcc_adc_gpio_ = 0;
-    if (unit) adc_unit_result = -1;
-    else adc_channel_result = -1;
+    if (unit)
+      adc_unit_result = -1;
+    else
+      adc_channel_result = -1;
     create_result = pdPASS;
     log.start_monitor();
     CHECK(log.monitor_task_ == nullptr);
@@ -1281,8 +1294,7 @@ TEST(sdl_w18_request_only_notifies_without_card_access) {
   CHECK(log.mounted_);
 }
 
-TEST(sdl_w19_emergency_orders_gate_drain_unmount_power_as_is) {
-  // D11: as-is; a fix must invert this assertion, do not delete
+TEST(sdl_w19_emergency_orders_gate_drain_unmount_power) {
   for (bool file : {false, true}) {
     reset_fakes();
     SdLogger log;
@@ -1325,7 +1337,8 @@ TEST(sdl_w19_emergency_orders_gate_drain_unmount_power_as_is) {
     if (file) {
       CHECK(written_bytes.find(",emergency\n") != std::string::npos);
       CHECK(written_bytes.find(",tap_shutdown:mini,2,2\n") != std::string::npos);
-    } else CHECK(write_lengths.empty());
+    } else
+      CHECK(write_lengths.empty());
   }
   reset_fakes();
 }
@@ -1347,7 +1360,13 @@ TEST(sdl_w20_dying_blocks_rotation_retention_and_recovery) {
   log.recovery_.configure(1000, 30000, 0);
   log.recovery_.arm(0);
   timer_us = 1000000;
+  CHECK(log.recovery_.due(1000));
+  // The sag lands mid-pass: past the loop's own dying_ check at the top, before the no-file branch.
+  log.dying_ = false;
+  file_ok_hook = [&] { log.dying_ = true; };
   log.writer_loop_();
+  CHECK(log.dying_);
+  CHECK(log.writer_stopped_);
   CHECK_EQ(log.recovery_.attempts(), 0u);
   CHECK(std::find(events.begin(), events.end(), "mount_no_format") == events.end());
 }
@@ -1392,7 +1411,8 @@ TEST(sdl_col7_gap_restatement_depends_on_written_bytes) {
     log.write_drop_markers_(0);
     CHECK_EQ(log.gap_inflight_.chunks, 2u);
     CHECK_EQ(log.gap_owed_.chunks, 0u);
-    if (written) CHECK(log.flush_block_(true));
+    if (written)
+      CHECK(log.flush_block_(true));
     log.enter_failed_("injected");
     CHECK_EQ(log.gap_owed_.chunks, written ? 0u : 2u);
     CHECK_EQ(log.gap_inflight_.chunks, 0u);
@@ -1401,7 +1421,8 @@ TEST(sdl_col7_gap_restatement_depends_on_written_bytes) {
     log.write_drop_markers_(1000);
     std::string next(log.block_.data(), log.block_.pending());
     CHECK_EQ(next.find("#gap,") != std::string::npos, !written);
-    if (!written) CHECK(next.find(",2,1024,9999999,0\n") != std::string::npos);
+    if (!written)
+      CHECK(next.find(",2,1024,9999999,0\n") != std::string::npos);
     const size_t pending = log.block_.pending();
     log.write_drop_markers_(2000);
     CHECK_EQ(log.block_.pending(), pending);
@@ -1418,7 +1439,8 @@ TEST(sdl_col8_backpressure_threshold_and_sleep_budget) {
       CollectionServer server{&log};
       server.backpressure_();
       CHECK_EQ(sleeps.size(), mounted && fill >= 2 ? 8u : 0u);
-      for (auto ms : sleeps) CHECK_EQ(ms, 5);
+      for (auto ms : sleeps)
+        CHECK_EQ(ms, 5);
     }
   }
   reset_fakes();
@@ -1450,10 +1472,7 @@ TEST(sdl_col9_production_gate_refuses_after_unmount) {
   CHECK_EQ(log.transfers_in_flight_.load(), 0u);
 }
 
-TEST(sdl_w3_mount_allocation_unit_as_is) {
-  // D9: as-is; a fix must invert this assertion, do not delete
-  CHECK_EQ(allocation_unit(), 16384u);
-}
+TEST(sdl_w3_mount_allocation_unit_is_16k) { CHECK_EQ(allocation_unit(), 16384u); }
 
 TEST(sdl_w16_monitor_start_uses_priority_seventeen) {
   reset_fakes();
@@ -1462,7 +1481,7 @@ TEST(sdl_w16_monitor_start_uses_priority_seventeen) {
   create_result = pdPASS;
   log.start_monitor();
   CHECK(log.monitor_task_ != nullptr);
-  CHECK_EQ(created_priority, 17);
+  CHECK_EQ(created_priority, static_cast<int>(SD_VCC_MONITOR_PRIORITY));
   CHECK(events == std::vector<std::string>({"adc_unit", "adc_channel", "calibration"}));
   CHECK(!log.vcc_monitor_unavailable_);
 }
@@ -1472,10 +1491,74 @@ TEST(sdl_w20_dying_refuses_latched_idle_probe) {
   SdLogger log;
   log.dying_ = true;
   int attempts = 0;
-  auto attempt = [](void *p) { ++*static_cast<int *>(p); return ESP_ERR_TIMEOUT; };
+  auto attempt = [](void *p) {
+    ++*static_cast<int *>(p);
+    return ESP_ERR_TIMEOUT;
+  };
   auto cleanup = [](void *) { events.push_back("cleanup"); };
   CHECK_EQ(log.init_card_with_latched_idle_recovery_(attempt, cleanup, &attempts), ESP_ERR_TIMEOUT);
   CHECK_EQ(attempts, 1);
   CHECK(events.empty());
   CHECK(!SdSpiState::idle_bit_override);
+}
+
+TEST(sdl_w19_emergency_drains_the_whole_ring_without_a_time_bound_as_is) {
+  // D11: as-is; a fix must invert this assertion, do not delete
+  reset_fakes();
+  SdLogger log;
+  uint32_t pushed = 0;
+  while (log.push_record(LogRecord{}))
+    pushed++;
+  CHECK(pushed >= 3u);
+  log.fd_ = 10;
+  log.dying_ = true;
+  // Every card write costs a full second of hold-up time; the drain still empties the ring.
+  write_hook = [&] { timer_us += 1000000; };
+  log.emergency_close_();
+  CHECK_EQ(log.records_written_.load(), pushed);
+  CHECK_EQ(log.tail_.load(), log.head_.load());
+  CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+  reset_fakes();
+}
+
+namespace {
+struct InitScript {
+  std::vector<int> results;
+  size_t calls = 0, cleanups = 0;
+};
+int scripted_attempt(void *p) {
+  auto *s = static_cast<InitScript *>(p);
+  return s->results[s->calls++];
+}
+void scripted_cleanup(void *p) { static_cast<InitScript *>(p)->cleanups++; }
+}  // namespace
+
+TEST(sdl_w14_latched_idle_retry_only_after_a_usable_probe) {
+  struct Case {
+    std::vector<int> results;
+    bool usable;
+    int expect_err;
+    size_t attempts, probes;
+    bool armed, degraded;
+  };
+  const Case cases[] = {
+      {{ESP_OK}, true, ESP_OK, 1, 0, false, false},                                     // healthy card
+      {{-1}, true, -1, 1, 0, false, false},                                             // other error stands
+      {{ESP_ERR_TIMEOUT}, false, ESP_ERR_TIMEOUT, 1, 1, false, false},                  // not usable
+      {{ESP_ERR_TIMEOUT, ESP_OK}, true, ESP_OK, 2, 1, true, true},                      // latched but working
+      {{ESP_ERR_TIMEOUT, ESP_ERR_TIMEOUT}, true, ESP_ERR_TIMEOUT, 2, 1, false, false},  // mask did not help
+  };
+  for (const auto &c : cases) {
+    reset_fakes();
+    SdLogger log;
+    log.probe_usable = c.usable;
+    InitScript script{c.results};
+    CHECK_EQ(log.init_card_with_latched_idle_recovery_(scripted_attempt, scripted_cleanup, &script), c.expect_err);
+    CHECK_EQ(script.calls, c.attempts);
+    CHECK_EQ(script.cleanups, c.probes);
+    CHECK_EQ(static_cast<size_t>(std::count(events.begin(), events.end(), "probe")), c.probes);
+    CHECK_EQ(SdSpiState::idle_bit_override.load(), c.armed);
+    CHECK_EQ(log.degraded_identification_, c.degraded);
+  }
+  SdSpiState::idle_bit_override = false;
 }

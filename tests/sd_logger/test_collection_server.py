@@ -340,27 +340,35 @@ def test_sdl_w1_only_closing_flush_can_write_partial_sectors() -> None:
     close_body = _function_body(code, "bool SdLogger::close_file_")
     assert len(partial_calls) == 1
     assert "flush_block_(true)" in close_body
-    writable_opens = re.findall(r"\bopen\([^;]*O_(?:WRONLY|RDWR)[^;]*;", code)
-    assert len(writable_opens) == 1
-    assert "O_WRONLY | O_CREAT | O_APPEND" in writable_opens[0]
+    # The only open() that can create a file is the log writer's, and it appends.
+    creating = re.findall(r"\bopen\([^;]*O_CREAT[^;]*;", code)
+    assert len(creating) == 1
+    assert "O_WRONLY | O_CREAT | O_APPEND" in creating[0]
+    # The one other writable open is the torn-seal repair (SDL-W-5), which neither creates nor
+    # truncates on open; any further writable open is a new write path this test must learn about.
+    writable = re.findall(r"\bopen\([^;]*O_(?:WRONLY|RDWR)[^;]*;", code)
+    assert len(writable) == 2
+    start = code.index("class FdSealIo")
+    seal = code[start : code.index("\n};\n", start)]
+    assert "::open(this->path_, O_WRONLY);" in seal
 
 
 def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
-    from esphome.components import sd_logger as module
-
-    tree = ast.parse(inspect.getsource(module))
-    # Inspect production declarations, excluding prose in comments/docstrings.
-    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    options = [
-        node.args[0].value
-        for node in calls
-        if isinstance(node.func, ast.Name)
-        and node.func.id == "add_idf_sdkconfig_option"
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-    ]
-    assert options  # The collector must actually reach the SDK option declarations.
-    assert "CONFIG_FATFS_IMMEDIATE_FSYNC" not in options
+    # sd_logger's codegen sets no IDF sdkconfig option at all, so none of its Python sources may
+    # name CONFIG_FATFS_IMMEDIATE_FSYNC or call an sdkconfig-option helper.
+    sources = sorted(_component_dir().glob("*.py"))
+    assert sources
+    for path in sources:
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert "IMMEDIATE_FSYNC" not in node.value, path.name
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = (
+                    func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+                )
+                assert "sdkconfig_option" not in name, (path.name, node.lineno)
 
 
 def test_sdl_w3_no_preallocation_as_is() -> None:
