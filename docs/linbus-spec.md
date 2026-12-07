@@ -91,7 +91,7 @@ moves `last_send_time_ms`.
 **LIN-TX-4** A header shall be a break (LIN-TX terms: one `0x00` at half baud, wait for TX done
 bounded at 20 ms, baud restored even on failure), then `0x55`, then the PID; a failed break or write
 shall count one send failure and register no echo expectation; after a failed sync write the PID
-shall still be written (as-is: break plus PID, no sync).
+shall still be written (as-is, see D13).
 *Acceptance:* PID of `0x00` is `0x80`, of `0x3C` is `0x3C`, of `0x3D` is `0x7D`; after a failed
 `uart_wait_tx_done` the UART runs at the configured baud; on the wire the dominant break lasts
 18 nominal bit times.
@@ -99,7 +99,7 @@ shall still be written (as-is: break plus PID, no sync).
 
 **LIN-TX-5** In commander and responder mode, on every header with a valid PID the event task shall,
 under the table mutex, latch the slot's frame length and write the response entry for that ID if one
-exists, immediately after the PID byte; a successful write counts one answer and queues its echo
+exists, immediately after the PID byte (as-is, see D7); a successful write counts one answer and queues its echo
 expectation, a failed write counts one send failure, no answer and no echo expectation.
 *Acceptance:* each answered ID costs exactly one `write_bytes` of payload plus checksum; an ID
 without an entry writes nothing; a header from another node for an entry's ID is answered too.
@@ -351,12 +351,12 @@ the event task takes the table mutex without blocking in `commander_send` and wi
 in `on_id` and `on_data`; the loop takes it with `portMAX_DELAY` in every table and statistics
 access; the only bounded waits are the break's `uart_wait_tx_done` (20 ms), the idle check (0) and
 the queue wait (inter-byte timeout). The mutex is held across the physical header and response writes.
+The loop logs a length-conflict warning while holding the table mutex
+(`linbus/lin_communication.cpp:315`); a waiting `on_id` can then send a late response without a bound (D7).
 *Acceptance:* the eight `portMAX_DELAY` sites in `lin_communication.cpp` and the default
 `lock_data_()` callers are the complete list of unbounded waits.
 *Source:* `linbus/lin_communication.cpp:245`, `:281`, `:309`, `:401`, `:421`, `:449`, `:490`, `:543`;
 `linbus/lin_protocol_handler.h:262`; `linbus/lin_protocol_handler.cpp:60`, `:101`, `:211`, `:297`, `:603`, `:614`, `:677`; `linbus/lin_serial.cpp:79`.
-The loop logs a length-conflict warning while holding the table mutex
-(`linbus/lin_communication.cpp:315`); a waiting `on_id` can then send a late response without a bound (D7).
 
 **LIN-RES-5** The event task shall not allocate after start; heap shall be used at setup (the
 `LINCommunication`, `LinSerial` and `LinProtocolHandler` objects, mutex, task, UART driver, staging
@@ -493,7 +493,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-TX-3 | `tests/host/test_glue_linbus_self_test.cpp: linbus_pass_latches_and_keeps_transmitting_until_stopped` (one header per call with nine due slots), `linbus_stop_self_test_stops_headers_and_responses` (empty schedule sends nothing); `tests/host/test_glue_linbus_runtime.cpp: linbus_scheduler_preserves_due_slots_on_busy_and_locked_wakes`; `tests/host/test_glue_linbus_runtime.cpp: linbus_header_vectors_and_failed_attempts_consume_due_without_echo` | covered |
 | LIN-TX-4 | `tests/host/test_glue_linbus_runtime.cpp: linbus_header_vectors_and_failed_attempts_consume_due_without_echo` | partial. **GAP (bench)**: break length on the wire (P9 `lin.break_us`, `lin.sync_us`). |
 | LIN-TX-5 | `tests/host/test_glue_linbus_self_test.cpp: linbus_pass_latches_and_keeps_transmitting_until_stopped` (one write per answered ID, `0x3C`/`0x3D` included), `linbus_stop_self_test_restores_exact_user_tables`; `tests/host/test_glue_linbus_runtime.cpp: linbus_failed_response_has_no_answer_or_echo_and_warns_in_loop`, `linbus_own_failed_response_is_not_also_a_no_response`, `linbus_response_update_and_header_snapshot_share_tx_lock`; `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_answers_new_action_id_and_ignores_absent_id` | partial. **GAP (bench)**: response latency (bench re-check #141). |
-| LIN-TX-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_explicit_length_refuses_incompatible_response_update`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint` (keeps classic mode, clears); `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_answers_new_action_id_and_ignores_absent_id`; `tests/host/test_glue_linbus_runtime.cpp: linbus_refused_id_and_full_table_preserve_publications`, `linbus_oversized_update_logs_without_component_warning_as_is` (as-is reproduction of D12, not acceptance) | covered |
+| LIN-TX-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_explicit_length_refuses_incompatible_response_update`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint` (keeps classic mode, clears); `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_answers_new_action_id_and_ignores_absent_id`; `tests/host/test_glue_linbus_runtime.cpp: linbus_refused_id_and_full_table_preserve_publications`, `linbus_oversized_update_logs_without_component_warning_as_is` (acceptance restated as-is (D12)) | covered |
 | LIN-TX-7 | `tests/host/test_glue_linbus_self_test.cpp: linbus_full_schedule_self_test_never_passes_on_subset`, `linbus_full_responses_self_test_is_incomplete_and_restores`, `linbus_full_tables_with_all_case_ids_can_run_and_restore`, `linbus_pass_latches_and_keeps_transmitting_until_stopped`, `linbus_repeated_start_preserves_original_snapshot`, `linbus_passed_self_test_restores_tables_on_stop_and_can_rearm`; `tests/host/test_glue_linbus_runtime.cpp: linbus_noncommander_self_test_installs_nothing`, `linbus_incomplete_self_test_warns_in_component_loop`, `linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is` (as-is reproduction of D11, not acceptance) | covered. Noncommander no-op, full-table and no-lock warnings covered. Bench re-check #141. |
 | LIN-TX-8 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_self_test_stops_headers_and_responses`, `linbus_stop_self_test_restores_exact_user_tables`, `linbus_stop_waits_for_inflight_send_then_prevents_more_tx`, `linbus_passed_self_test_restores_tables_on_stop_and_can_rearm`; `tests/host/test_glue_linbus_runtime.cpp: linbus_self_test_restores_derived_lengths_after_temporary_action` | covered. Bench re-check #141. |
 | LIN-TX-9 | `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_inversion_survives_setup`; `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_is_written_once_across_loops_and_actions` | covered |
@@ -620,3 +620,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   `set_response_data` set it (`:301-302`). `linbus_oversized_update_logs_without_component_warning_as_is`
   pins the missing warning and unchanged publication as an as-is reproduction, not acceptance.
   Affects LIN-TX-6.
+- **D13 (TX safety).** After a good break and a failed sync write, the PID is still written
+  (`linbus/lin_protocol_handler.cpp:235-237`), so a header without a sync byte can reach the wire.
+  The real-world risk is low: with no TX buffer, a write fails only on a parameter error, and then
+  the PID write fails too. Affects LIN-TX-4.
