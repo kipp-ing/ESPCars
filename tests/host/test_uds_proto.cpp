@@ -200,6 +200,8 @@ TEST(uds_proto_echo_len_by_service) {
   CHECK_EQ(echo_len(0x21, 2), 1);  // ReadDataByLocalIdentifier echoes its local id
   CHECK_EQ(echo_len(0x19, 3), 1);  // ReadDTCInformation echoes the sub-function
   CHECK_EQ(echo_len(0x10, 2), 0);  // no echo rule: the SID check alone guards these
+  for (uint8_t sid : {0x03, 0x07, 0x17})
+    CHECK_EQ(echo_len(sid, 3), 0);
   // The echo can never claim bytes the request does not have.
   CHECK_EQ(echo_len(0x22, 2), 1);
   CHECK_EQ(echo_len(0x22, 1), 0);
