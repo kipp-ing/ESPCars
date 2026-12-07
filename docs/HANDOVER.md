@@ -14,13 +14,21 @@ Closed milestones are deleted, not archived. Git history keeps them: this file
 at `0ace418` has the old work queue and the 2026-07 `can_gateway` findings
 ledger, and the retired three-C6 ring's configs and measurements are there too.
 
-## 1. State (2026-12-06)
+## 1. State (2026-12-07)
 
-- **Rig v2 is green.** `verify.py --seconds 45 --min-laps 75` ran ALL GREEN:
-  **8.3 laps/s** at 125 kbit/s, zero errors, LIN 2.5 % / 3.2 % lost within the
-  10 % fault budget, 0 unaccounted. Jan accepted that as the baseline; it is
-  below the retired firmware's rate, and the explanation is deferred
-  ([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
+- **Rig v2 is green.** The baseline Jan accepted on 2026-12-06 is **8.3 laps/s** at
+  125 kbit/s with zero errors and LIN within the 10 % fault budget. That is below the
+  retired firmware's rate; the explanation is deferred
+  ([#89](https://github.com/kipp-ing/ESPCars/issues/89)). The last gate ran on
+  2026-12-07 at the A5 head (#165, cb2c88c): `verify.py --seconds 45 --min-laps 75`
+  was ALL GREEN at about 8.9 laps/s, LIN 2.5 % / 2.4 % lost, with Cyan's rail at 11.89 V.
+  The A5 switch-off check also passed: Yellow stayed silent on both segments while
+  its transmit switch was off, and it kept receiving.
+- **Opening a bench console reboots the board**
+  ([#164](https://github.com/kipp-ing/ESPCars/issues/164)). It shows as
+  `rst:0x15` on the C5/C6 and as `POWERON_RESET` on Purple. A bench step that depends
+  on uptime or on state since boot must keep one capture open from the flash on.
+  A second capture in the middle of the window restarts the board.
 - **The C5 is still rejected by default.** Yellow builds only with the
   bench-only `allow_unverified_hal: true`; the silicon gate C2 and the enable
   step C3 are [#70](https://github.com/kipp-ing/ESPCars/issues/70).
