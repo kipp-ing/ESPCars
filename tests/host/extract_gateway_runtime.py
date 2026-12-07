@@ -113,3 +113,29 @@ for name in ("build_observation_", "drain_observations_"):
 (BUILD / "gateway_health.inc").write_text(
     extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))")
 )
+
+# S1 diagnostics fixture compiles the complete repository-owned entity/port
+# declarations so setters, counter accessors and observation flags stay real.
+(BUILD / "gateway_diagnostics_declarations.inc").write_text(
+    extract(
+        HEADER, "struct TxSlot {", r"(?=^template<typename\.\.\. Ts> class DataPayload)"
+    )
+)
+
+for name, marker in (
+    ("subscribe_qualified", "void GatewayPort::subscribe("),
+    ("subscribe_all_qualified", "void GatewayPort::subscribe_all("),
+    ("route_constructor", "GatewayRoute::GatewayRoute("),
+    ("rx", "void IRAM_ATTR GatewayPort::handle_rx_isr()"),
+    ("observe_frame", "void IRAM_ATTR GatewayPort::observe_frame_("),
+    ("receive_staging", "void IRAM_ATTR GatewayPort::receive_into_staging_("),
+    ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
+    ("sensor_update", "void CanGatewaySensorHub::update()"),
+    ("log_statistics", "void GatewayPort::log_statistics_("),
+    ("log_id_step", "void GatewayPort::log_id_timings_step_()"),
+    ("gateway_loop", "void CanGateway::loop()"),
+):
+    (BUILD / f"gateway_{name}.inc").write_text(extract(SOURCE, marker, r"^}"))
+(BUILD / "gateway_setup_priority.inc").write_text(
+    extract(HEADER, "  static constexpr float SETUP_PRIORITY =", r";")
+)

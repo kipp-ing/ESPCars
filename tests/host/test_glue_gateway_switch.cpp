@@ -88,6 +88,7 @@ template<typename T> struct Parented {
   T *parent_{nullptr};
 };
 struct CanGateway {
+#include "gateway_setup_priority.inc"
   bool enabled{true};
   unsigned writes{0};
   void set_enabled(bool value) {
@@ -182,5 +183,12 @@ TEST(gateway_switch_logs_once_per_write) {
   CHECK_EQ(parent.writes, 3u);
   CHECK_EQ(publishes, 3u);
   CHECK(publishes_at_log == (std::vector<unsigned>{0, 1, 2}));
+}
+}  // namespace gateway_switch_test
+
+namespace gateway_switch_test {
+TEST(gateway_switch_setup_priority_precedes_gateway) {
+  CanGatewaySwitch sw;
+  CHECK(sw.get_setup_priority() > CanGateway::SETUP_PRIORITY);
 }
 }  // namespace gateway_switch_test

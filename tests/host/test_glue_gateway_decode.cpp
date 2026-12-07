@@ -135,3 +135,65 @@ TEST(gateway_decode_explicit_throttle_and_sna_preserved) {
   CHECK(std::isnan(numeric.samples.back()));
 }
 }  // namespace gateway_decode_test
+
+namespace gateway_decode_test {
+TEST(gateway_decode_short_frames_never_publish) {
+  CanGatewayDecodeSensor numeric;
+  numeric.set_signal(6, 2, false, false, false);
+  CanGatewayDecodeBinarySensor binary;
+  binary.set_bit(63);
+  CanGatewayDecodeTextSensor text;
+  text.set_signal(6, 2, false);
+  uint8_t payload[8]{1, 2, 3, 4, 5, 6, 7, 8};
+  FrameView view{0x100, payload, 7, false, false};
+  numeric.on_frame(view);
+  binary.on_frame(view);
+  text.on_frame(view);
+  CHECK(numeric.samples.empty());
+  CHECK(binary.samples.empty());
+  CHECK(text.samples.empty());
+  view.dlc = 8;
+  numeric.on_frame(view);
+  binary.on_frame(view);
+  text.on_frame(view);
+  CHECK_EQ(numeric.samples.size(), 1u);
+  CHECK_EQ(binary.samples.size(), 1u);
+  CHECK_EQ(text.samples.size(), 1u);
+}
+
+TEST(gateway_decode_binary_bit_13_uses_byte_1_bit_5) {
+  CanGatewayDecodeBinarySensor binary;
+  binary.set_bit(13);
+  uint8_t payload[2]{0x00, 0x20};
+  FrameView view{0x100, payload, 2, false, false};
+  binary.on_frame(view);
+  payload[0] = 0xFF;
+  payload[1] = 0xDF;
+  binary.on_frame(view);
+  CHECK_EQ(binary.samples.size(), 2u);
+  if (binary.samples.size() == 2) {
+    CHECK(binary.samples[0]);
+    CHECK(!binary.samples[1]);
+  }
+}
+
+TEST(gateway_decode_text_map_and_unmapped_hex) {
+  CanGatewayDecodeTextSensor text;
+  text.set_signal(0, 1, false);
+  CanGatewayEnumEntry entries[]{{2, "ON"}};
+  text.set_map(entries, 1);
+  uint8_t payload[]{2};
+  FrameView view{0x100, payload, 1, false, false};
+  text.on_frame(view);
+  payload[0] = 7;
+  text.on_frame(view);
+  payload[0] = 0xAF;
+  text.on_frame(view);
+  CHECK_EQ(text.samples.size(), 3u);
+  if (text.samples.size() == 3) {
+    CHECK_EQ(text.samples[0], std::string("ON"));
+    CHECK_EQ(text.samples[1], std::string("0x7"));
+    CHECK_EQ(text.samples[2], std::string("0xAF"));
+  }
+}
+}  // namespace gateway_decode_test

@@ -192,3 +192,21 @@ def test_undecodable_signals_are_absent_from_the_output_not_silently_wrong(dbc, 
     assert "WideRaw" not in out.out, "a refused signal must not be emitted"
     assert "WideRaw" in out.err, "a refused signal must be reported"
     assert "byte_order: big" in out.out, "the Motorola bit-level signal is emitted"
+
+
+def test_generated_yaml_passes_sensor_schema(set_core_config, dbc, capsys):
+    """CG-DEC-11: validate the emitted entities, including filters and SNA."""
+    import yaml
+
+    from esphome.components.can_gateway.sensor import CONFIG_SCHEMA
+
+    from .common import setup_c6
+
+    setup_c6(set_core_config)
+    assert dbc2yaml.main([str(dbc), "--port", "port_a"]) == 0
+    entities = yaml.safe_load(capsys.readouterr().out)["sensor"]
+    assert entities
+    for entity in entities:
+        entity.pop("platform")
+        validated = CONFIG_SCHEMA(entity)
+        assert validated["can_id"] == entity["can_id"]
