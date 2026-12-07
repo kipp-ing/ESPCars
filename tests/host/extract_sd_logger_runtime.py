@@ -82,6 +82,18 @@ for label, start in (
     closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
     end = SOURCE.index(closing, begin) + len(closing)
     parts.append(f"void SdLogger::{label}() {{\n{SOURCE[begin:end]}\n}}\n")
+# The boot mount branch of setup(), verbatim up to the writer-task start. Its early return (no card,
+# recovery off) is preserved; the appended sentinel line is reached only when setup() would go on to
+# start the writer task, so a test can tell the two exits apart.
+begin = SOURCE.index(
+    "  if (this->mount_card_(this->format_if_mount_failed_)) {",
+    SOURCE.index("void SdLogger::setup()"),
+)
+end = SOURCE.index("\n  // Writer task at SD_WRITER_PRIORITY", begin)
+parts.append(
+    f"void SdLogger::setup_mount() {{\n{SOURCE[begin:end]}\n"
+    "  this->reached_writer_start_ = true;\n}\n"
+)
 # Preserve the complete ADC setup branch, including both initialization refusals.
 begin = SOURCE.index(
     "  if (this->vcc_adc_gpio_ >= 0) {", SOURCE.index("void SdLogger::setup()")

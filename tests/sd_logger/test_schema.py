@@ -122,6 +122,15 @@ def test_v6_zero_and_long_interval_without_warning_as_is(
     result = validate(sd_logger(sync_interval=interval))
     assert result["sync_interval"].total_milliseconds == int(interval[:-1]) * 1000
     assert not caplog.records
+    # The final validators too: a fix that warns there must turn this pin red. The 512-byte
+    # sector size keeps SDL-V32's unrelated warning out of the records.
+    assert (
+        _run_final_validate(
+            result, sdkconfig_options={"CONFIG_WL_SECTOR_SIZE_512": "y"}
+        )
+        is result
+    )
+    assert not caplog.records
 
 
 def test_v7_can_ports_without_can_gateway_rejected(

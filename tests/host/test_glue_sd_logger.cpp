@@ -193,6 +193,8 @@ static int open_flags = 0, adc_unit_result = 0, adc_channel_result = 0;
 static size_t adc_position = 0;
 static std::vector<int> adc_samples;
 static std::vector<size_t> write_lengths;
+// Nonzero: the next write() accepts at most this many bytes (one short write), then the cap clears.
+static size_t write_cap = 0;
 static std::string written_bytes, rename_from, rename_to;
 static std::function<void()> write_hook, sync_hook, gpio_hook, file_ok_hook;
 static int fake_fsync(int) {
@@ -207,6 +209,10 @@ static ssize_t fake_write(int, const void *buf, size_t n) {
   if (write_hook)
     write_hook();
   write_lengths.push_back(n);
+  if (write_cap != 0 && write_cap < n) {
+    n = write_cap;
+    write_cap = 0;
+  }
   written_bytes.append(static_cast<const char *>(buf), n);
   return static_cast<ssize_t>(n);
 }
@@ -247,12 +253,17 @@ static int adc_oneshot_config_channel(void *, int, adc_oneshot_chan_cfg_t *) {
   events.push_back("adc_channel");
   return adc_channel_result;
 }
+// A sample of ADC_READ_FAILS makes that read return an error instead of a value.
+static constexpr int ADC_READ_FAILS = -1;
 static int adc_oneshot_read(void *, int, int *out) {
   // An unexpected extra read fails immediately rather than hanging the suite.
   CHECK(adc_position < adc_samples.size());
   if (adc_position >= adc_samples.size())
     throw std::runtime_error("unexpected ADC read");
-  *out = adc_samples[adc_position++];
+  const int sample = adc_samples[adc_position++];
+  if (sample == ADC_READ_FAILS)
+    return -1;
+  *out = sample;
   return ESP_OK;
 }
 static int adc_cali_raw_to_voltage(void *, int raw, int *mv) {
@@ -325,7 +336,8 @@ class SdLogger {
   void sample_writer_stack_() {}
   bool mount_card_(bool allow_format) {
     events.push_back(allow_format ? "mount_format" : "mount_no_format");
-    card_ = &card;
+    // A failed mount leaves no card handle behind, as the production mount does.
+    card_ = mount_result ? &card : nullptr;
     return mount_result;
   }
   bool mount_result = true;
@@ -381,6 +393,8 @@ class SdLogger {
   void setup_writer();
   void restart_writer();
   void start_monitor();
+  void setup_mount();
+  bool format_if_mount_failed_ = false, reached_writer_start_ = false;
   void tap_drain_loop_();
   void report_tap_health_();
   bool collection_raw_read_sector(uint32_t, uint8_t *, char *, size_t);
@@ -416,9 +430,11 @@ class SdLogger {
   bool open_next_file_() {
     events.push_back("open_next");
     reopens++;
-    fd_ = 10;
-    return true;
+    // A refused open leaves no fd, as `open()` returning -1 does in production.
+    fd_ = open_next_ok ? 10 : -1;
+    return open_next_ok;
   }
+  bool open_next_ok = true;
   void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::RETRY_RECOVERY);
   void drop_unflushed_gap_();
   static void writer_trampoline(void *) {}
@@ -506,6 +522,7 @@ static void reset_fakes() {
   events.clear();
   sleeps.clear();
   write_lengths.clear();
+  write_cap = 0;
   written_bytes.clear();
   rename_from.clear();
   rename_to.clear();
@@ -1024,6 +1041,21 @@ TEST(sdl_w1_open_append_and_sector_writes) {
   CHECK_EQ(log.block_.pending(), 0u);
 }
 
+TEST(sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary) {
+  reset_fakes();
+  SdLogger log;
+  log.block_.commit(1100);
+  log.file_bytes_ = 1100;
+  write_cap = 300;
+  CHECK(log.flush_block_(false));
+  // The retry's own length is not a sector multiple; the flush's total and the file offset are.
+  CHECK(write_lengths == std::vector<size_t>({1024, 724}));
+  CHECK_EQ(written_bytes.size(), 1024u);
+  CHECK_EQ(written_bytes.size() % 512, 0u);
+  CHECK_EQ(log.block_.pending(), 76u);
+  CHECK(log.mounted_);
+}
+
 TEST(sdl_w2_writer_sync_cadence) {
   reset_fakes();
   SdLogger log;
@@ -1072,10 +1104,18 @@ TEST(sdl_w4_sync_failure_never_seals) {
     log.recovery_.configure(1000, 30000, 0);
     log.collection_.add(0, 0, ChunkState::OPEN);
     fsync_result = -1;
+    // The chunk must still be OPEN when the failing fsync runs: enter_failed_() clears the index
+    // afterwards, so the end state alone cannot tell "never sealed" from "sealed, then cleared".
+    bool sync_saw_open = false;
+    sync_hook = [&] {
+      const ChunkEntry *entry = log.collection_.find(0);
+      sync_saw_open = entry != nullptr && entry->state == ChunkState::OPEN;
+    };
     if (closing)
       CHECK(!log.close_file_("clean"));
     else
       log.sync_file_();
+    CHECK(sync_saw_open);
     CHECK(!log.mounted_);
     CHECK_EQ(log.fd_, -1);
     CHECK_EQ(log.collection_.count(), 0u);
@@ -1385,22 +1425,35 @@ TEST(sdl_w21_shutdown_requests_clean_without_blocking) {
   CHECK(log.teardown());
 }
 
-TEST(sdl_col4_confirm_rename_errno_controls_promotion) {
+TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is) {
+  // D13: as-is; a fix must invert this assertion, do not delete
+  // Seeded through the production handler, the only way an intent reaches the queue: the chunk is
+  // CONFIRMED when the intent is queued, so the writer's rename outcome cannot demote it.
   for (int error : {0, ENOENT, EIO}) {
     reset_fakes();
     SdLogger log;
     log.collection_.add(7, 512, ChunkState::SEALED);
-    log.queue.values.push_back({7, log.mount_generation_});
+    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRMED);
+    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CONFIRMED);
+    CHECK_EQ(log.queue.values.size(), 1u);
+    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRMED);
+    CHECK_EQ(log.queue.values.size(), 1u);
     rename_result = error == 0 ? 0 : -1;
     rename_error = error;
     log.drain_confirms_();
-    CHECK_EQ(log.collection_.find(7)->state, error == EIO ? ChunkState::SEALED : ChunkState::CONFIRMED);
+    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CONFIRMED);
     CHECK(!log.collection_.is_serving(7));
     CHECK(log.queue.values.empty());
     CHECK_EQ(rename_from, std::string("sdlog-host-missing/L0000007.LOG"));
     CHECK_EQ(rename_to, std::string("sdlog-host-missing/L0000007.UPL"));
     CHECK_EQ(sd_glue_test_health::count_logs("failed (errno"), error == EIO ? 1u : 0u);
   }
+  reset_fakes();
+  SdLogger log;
+  log.collection_.add(3, 0, ChunkState::OPEN);
+  CHECK(log.collection_confirm(3) == SdLogger::ConfirmResult::IS_OPEN);
+  CHECK(log.queue.values.empty());
+  CHECK_EQ(log.collection_.find(3)->state, ChunkState::OPEN);
 }
 
 TEST(sdl_col7_gap_restatement_depends_on_written_bytes) {
@@ -1462,6 +1515,16 @@ TEST(sdl_col9_production_gate_refuses_after_unmount) {
   CHECK(log.collection_begin_serve(7, &bytes, &state));
   CHECK_EQ(bytes, 512u);
   CHECK_EQ(state, ChunkState::SEALED);
+  // Only a SEALED chunk not already being served is granted.
+  CHECK(!log.collection_begin_serve(7, &bytes, &state));
+  CHECK_EQ(log.transfers_in_flight_.load(), 1u);
+  log.collection_.add(8, 512, ChunkState::CONFIRMED);
+  log.collection_.add(9, 0, ChunkState::OPEN);
+  CHECK(!log.collection_begin_serve(8, &bytes, &state));
+  CHECK_EQ(state, ChunkState::CONFIRMED);
+  CHECK(!log.collection_begin_serve(9, &bytes, &state));
+  CHECK_EQ(state, ChunkState::OPEN);
+  CHECK_EQ(log.transfers_in_flight_.load(), 1u);
   // Reader releases before unmount; an entry is restored afterwards to make the gate check nonvacuous.
   log.collection_.clear_serving(7);
   log.transfers_in_flight_ = 0;
@@ -1474,7 +1537,7 @@ TEST(sdl_col9_production_gate_refuses_after_unmount) {
 
 TEST(sdl_w3_mount_allocation_unit_is_16k) { CHECK_EQ(allocation_unit(), 16384u); }
 
-TEST(sdl_w16_monitor_start_uses_priority_seventeen) {
+TEST(sdl_w16_monitor_start_uses_sd_vcc_monitor_priority) {
   reset_fakes();
   SdLogger log;
   log.vcc_adc_gpio_ = 0;
@@ -1561,4 +1624,168 @@ TEST(sdl_w14_latched_idle_retry_only_after_a_usable_probe) {
     CHECK_EQ(log.degraded_identification_, c.degraded);
   }
   SdSpiState::idle_bit_override = false;
+}
+
+// Rotation driven through the production per-record check, past each bound in turn.
+static void check_rotation_seals_and_opens_successor(uint32_t max_bytes, uint32_t max_seconds) {
+  reset_fakes();
+  SdLogger log;
+  log.recovery_.configure(1000, 30000, 0);
+  log.seq_ = 42;
+  log.collection_.add(42, 0, ChunkState::OPEN);
+  log.collection_.configure_rotation(max_bytes, max_seconds);
+  log.file_opened_us_ = 1000;
+  const uint64_t bound_us = static_cast<uint64_t>(max_seconds) * 1000000ull;
+  log.file_bytes_ = max_bytes ? max_bytes - 1 : 0;
+  log.maybe_rotate_(max_seconds ? 1000 + bound_us - 1 : 1000);
+  CHECK(events.empty());
+  CHECK_EQ(log.reopens, 0);
+  if (max_bytes)
+    log.file_bytes_ = max_bytes;
+  const uint32_t bytes_before = log.file_bytes_;
+  bool close_saw_open = false;
+  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::OPEN; };
+  log.maybe_rotate_(max_seconds ? 1000 + bound_us : 1000);
+  CHECK(close_saw_open);
+  CHECK(events == std::vector<std::string>({"clock", "write", "fsync", "close", "open_next"}));
+  const size_t rotate_at = written_bytes.find("#rotate,");
+  const size_t close_at = written_bytes.find("#close,");
+  CHECK(rotate_at != std::string::npos);
+  CHECK(close_at != std::string::npos && rotate_at < close_at);
+  CHECK(written_bytes.find(",L0000043.LOG\n", rotate_at) < close_at);
+  CHECK(written_bytes.find(",rotate\n", close_at) != std::string::npos);
+  CHECK_EQ(log.collection_.find(42)->state, ChunkState::SEALED);
+  CHECK_EQ(log.collection_.find(42)->bytes, bytes_before + written_bytes.size());
+  CHECK_EQ(log.seq_.load(), 43u);
+  CHECK_EQ(log.reopens, 1);
+  CHECK_EQ(log.fd_, 10);
+  CHECK(log.mounted_);
+  CHECK(!log.recovery_.armed());
+}
+
+TEST(sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor) {
+  check_rotation_seals_and_opens_successor(4096, 0);  // size bound
+  check_rotation_seals_and_opens_successor(0, 60);    // time bound
+  reset_fakes();
+}
+
+TEST(sdl_w6_rotation_successor_open_failure_enters_failed) {
+  reset_fakes();
+  SdLogger log;
+  log.recovery_.configure(1000, 30000, 0);
+  log.seq_ = 42;
+  log.collection_.add(42, 0, ChunkState::OPEN);
+  log.collection_.configure_rotation(4096, 0);
+  log.file_bytes_ = 4096;
+  log.open_next_ok = false;
+  bool close_saw_open = false;
+  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::OPEN; };
+  log.maybe_rotate_(0);
+  CHECK(close_saw_open);
+  CHECK(written_bytes.find(",rotate\n") != std::string::npos);
+  CHECK_EQ(log.seq_.load(), 43u);
+  CHECK_EQ(log.reopens, 1);
+  CHECK(!log.mounted_);
+  CHECK(log.fd_ < 0);
+  CHECK_EQ(log.collection_.count(), 0u);
+  CHECK(log.recovery_.armed());
+  CHECK(!log.recovery_.due(999));
+  CHECK(log.recovery_.due(1000));
+  CHECK_EQ(sd_glue_test_health::count_logs("rotate: could not open L0000043.LOG"), 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("log file lost (rotate)"), 1u);
+  CHECK(!log.push_record(LogRecord{}));
+  log.loop();
+  CHECK(log.warning);
+  reset_fakes();
+}
+
+TEST(sdl_w8_boot_without_card_arms_ladder_and_logs_once_a_card_appears) {
+  for (bool recovery : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    log.mounted_ = false;
+    log.card_ = nullptr;
+    log.fd_ = -1;
+    log.mount_result = false;
+    log.format_if_mount_failed_ = true;
+    if (recovery)
+      log.recovery_.configure(1000, 30000, 0);
+    log.setup_mount();
+    // Only the boot mount may format, and only because the flag allows it.
+    CHECK(events == std::vector<std::string>({"mount_format"}));
+    CHECK(!log.mounted_);
+    CHECK(log.card_ == nullptr);
+    CHECK(!log.failed);
+    CHECK_EQ(log.reached_writer_start_, recovery);
+    if (!recovery) {
+      CHECK(!log.recovery_.armed());
+      CHECK_EQ(sd_glue_test_health::count_logs("recovery is off — logging disabled, buses unaffected"), 1u);
+      continue;
+    }
+    CHECK_EQ(sd_glue_test_health::count_logs("SD card not available — retrying in 1000 ms, buses unaffected"), 1u);
+    CHECK(log.recovery_.armed());
+    CHECK(!log.recovery_.due(999));
+    CHECK(log.recovery_.due(1000));
+    // A card is inserted; the writer's own ladder mounts it, without formatting, and logs to it.
+    log.mount_result = true;
+    unsigned passes = 0;
+    wait_hook = [&] {
+      timer_us += 500000;
+      if (log.mounted_)
+        CHECK(log.push_record(LogRecord{}));
+      if (++passes == 4)
+        log.dying_ = true;
+    };
+    log.writer_loop_();
+    CHECK_EQ(std::count(events.begin(), events.end(), "mount_no_format"), 1);
+    CHECK_EQ(std::count(events.begin(), events.end(), "mount_format"), 1);
+    CHECK_EQ(log.reopens, 1);
+    CHECK(log.records_written_.load() >= 1u);
+    CHECK_EQ(sd_glue_test_health::count_logs("card recovered after 1 attempt(s)"), 1u);
+  }
+  reset_fakes();
+}
+
+TEST(sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is) {
+  // D14: as-is; a fix must invert this assertion, do not delete
+  struct StopMonitor {};
+  {
+    // Two low samples separated by three failed reads still trip: they were not consecutive reads.
+    reset_fakes();
+    SdLogger log;
+    log.monitor_task_ = reinterpret_cast<void *>(2);
+    adc_samples = {1000, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, 1000};
+    log.monitor_loop_();
+    CHECK_EQ(adc_position, 5u);
+    CHECK(log.dying_);
+    CHECK_EQ(notifications.load(), 1);
+    CHECK_EQ(sd_glue_test_health::count_logs("VCC sag"), 1u);
+  }
+  {
+    // A read that keeps failing leaves the monitor running blind: no log line, no flag, no warning.
+    reset_fakes();
+    SdLogger log;
+    log.monitor_task_ = reinterpret_cast<void *>(2);
+    adc_samples.assign(50, ADC_READ_FAILS);
+    delay_hook = [&] {
+      if (sleeps.size() == adc_samples.size())
+        throw StopMonitor{};
+    };
+    bool stopped = false;
+    try {
+      log.monitor_loop_();
+    } catch (const StopMonitor &) {
+      stopped = true;
+    }
+    CHECK(stopped);
+    CHECK_EQ(adc_position, 50u);
+    CHECK(!log.dying_);
+    CHECK_EQ(notifications.load(), 0);
+    CHECK(logs.empty());
+    CHECK(!log.vcc_monitor_unavailable_);
+    CHECK(log.monitor_task_ != nullptr);
+    log.loop();
+    CHECK(!log.warning);
+  }
+  reset_fakes();
 }
