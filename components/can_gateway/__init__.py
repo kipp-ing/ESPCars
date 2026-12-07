@@ -1170,14 +1170,11 @@ def _final_validate(config):
     ]
     if len(gateway_switches) > 1:
         raise cv.Invalid("only one can_gateway switch is allowed")
-    # V21: the enable switch gates forwarding only. With no route there is
-    # nothing to gate, so the switch would be a dead entity — reject it and
-    # name the reason (B27).
-    if gateway_switches and not routes:
+    # V21: the switch gates transmission; an all-listen-only gateway has nothing to gate.
+    if gateway_switches and all(port[CONF_LISTEN_ONLY] for port in config[CONF_PORTS]):
         raise cv.Invalid(
-            "a can_gateway switch gates forwarding on/off, but this gateway "
-            "has no routes to gate; remove the switch (a single-bus node has "
-            "no forwarding to disable)"
+            "a can_gateway switch gates transmission, but a listen-only gateway "
+            "transmits nothing to gate; remove the switch"
         )
 
     shapes = _declared_patch_shapes(config)

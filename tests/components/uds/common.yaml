@@ -220,3 +220,7 @@ text_sensor:
     field: "PRES_Mini_Hex_2Byte@5.0"
     update_interval: 60s
     name: "Dual block high"
+
+switch:
+  - platform: can_gateway
+    name: "CAN transmit"

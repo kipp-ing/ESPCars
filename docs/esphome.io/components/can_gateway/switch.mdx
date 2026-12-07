@@ -1,13 +1,13 @@
 ---
-title: "CAN Gateway Forwarding Switch"
-description: "Control forwarding separately from frame observation and explicit sends."
+title: "CAN Gateway Transmit Switch"
+description: "Gate every new CAN transmission while reception and observation continue."
 ---
 
 import APIRef from '@components/APIRef.astro';
 
 Requires [CAN Gateway](/components/can_gateway/) on ESP32 with ESP-IDF 5.5 or later. ESP32-C5 is rejected.
 Keep the referenced port in `listen_only: true` with no routes or transmit producers for passive observation.
-A forwarding switch requires routes; a passive monitor with no routes deliberately cannot declare one.
+A transmit switch requires at least one port that is not `listen_only`; a single-bus TX-capable node can declare one.
 
 ## Passive Observation
 
@@ -21,28 +21,40 @@ sensor:
       name: "Observed Frames"
 ```
 
-## Forwarding Control
+## Transmit Control
 
-Warning: enabling this switch allows configured routes to transmit on the CAN bus.
-Add it only after commissioning a two-port route. This gates forwarding alone; explicit sends, cyclic sends
-and controller ACKs have separate behavior. A source port's receive taps keep working while forwarding is off.
+Warning: enabling this switch allows configured transmit producers to send on every port of the gateway.
+Use `restore_mode: ALWAYS_OFF` for commissioning. Switching off stops every new data or remote frame admission:
+forwarding, `can_gateway.send`, cyclic sends, isotp sends and automatic flow control, uds polls and actions,
+ccp commands and C++ lambda inject calls.
+
+Controller ACK and error frames continue; use `listen_only` to prevent those too. Reception, receive taps,
+decode entities and bus-off recovery keep working. The sd_logger tap keeps recording received frames.
+Up to `tx_queue_depth` frames per port admitted before switch-off may still go out, including hardware retries
+and replay after bus-off recovery: ESP-IDF 5.5.6 offers no TX flush.
+
+isotp, uds and ccp pause as for a down port and report `"transmit switched off"` once per transition.
+In-flight transfers abort; refused requests, queued actions and pending flow control are dropped and never
+replayed after switch-on. uds publishes polled entities unavailable and sets its status warning.
+A running ccp DAQ collect fails and cannot send its teardown commands.
 
 ```yaml
 switch:
   - platform: can_gateway
     can_gateway_id: gateway
-    name: "Forwarding"
+    name: "CAN transmit"
     restore_mode: ALWAYS_OFF
 ```
 
 ## Configuration variables
 
-- **can_gateway_id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway whose routes are controlled; inferred
+- **can_gateway_id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway whose transmissions are controlled;
+inferred
   when unambiguous.
 - **restore_mode** (*Optional*, enum): Standard switch restoration policy. The schema default is
-  `RESTORE_DEFAULT_ON`; use `ALWAYS_OFF` while commissioning forwarding.
+  `RESTORE_DEFAULT_ON`; use `ALWAYS_OFF` while commissioning transmission.
   Restoration applies `inverted` exactly like subsequent switch commands, before the controllers start.
-  With `inverted: true`, logical ON disables physical forwarding and logical OFF enables it, including at boot.
+  With `inverted: true`, logical ON disables transmission and logical OFF enables it, including at boot.
   `DISABLED` publishes nothing and leaves the gateway's boot default unchanged.
   - `RESTORE_DEFAULT_ON` *(default)*
   - `RESTORE_DEFAULT_OFF`

@@ -43,7 +43,7 @@ void IsoTpProtocol::setup() {
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   // Frames already in the observation ring cannot restart work during an outage.
-  if (!this->port_->operational())
+  if (!this->port_->tx_ready())
     return;
   // view.data dies the moment this returns, so every path below either consumes the bytes now or
   // copies them into our own buffer. Nothing retains the pointer.
@@ -159,7 +159,7 @@ void IsoTpProtocol::loop() {
 }
 
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
-  if (!this->port_->operational()) {
+  if (!this->port_->tx_ready()) {
     ESP_LOGD(TAG, "%s: send refused: CAN port down; no transmission", this->log_name_);
     this->transfers_failed_++;
     this->pending_refusals_++;
@@ -180,7 +180,7 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
 }
 
 bool IsoTpProtocol::inject_frame_(const Frame &frame) {
-  return this->port_->operational() && this->port_->inject(this->tx_id_, this->extended_, false, frame.data, frame.dlc);
+  return this->port_->tx_ready() && this->port_->inject(this->tx_id_, this->extended_, false, frame.data, frame.dlc);
 }
 
 void IsoTpProtocol::deliver_message_() {

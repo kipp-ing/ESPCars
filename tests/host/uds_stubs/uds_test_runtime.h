@@ -109,7 +109,8 @@ class IsoTpConsumer {
 class IsoTpProtocol {
  public:
   can_gateway::PortHealth health{can_gateway::PortHealth::UP};
-  can_gateway::PortHealth port_health() const { return this->health; }
+  bool tx_enabled{true};
+  can_gateway::PortHealth port_health() const { return can_gateway::tx_state(this->health, this->tx_enabled); }
   void set_consumer(IsoTpConsumer *c) { consumer = c; }
   uint16_t get_max_message_size() const { return capacity; }
   bool receiving() const { return rx_busy; }

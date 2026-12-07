@@ -79,7 +79,8 @@ Receives `x.what` and `x.nrc`; the response code is zero for timeout/transport e
 and local request refusals. `x.what` is a static reason string that remains valid
 across `delay:` and subsequent errors; the log includes the group name.
 `"CAN port down"` reports each in-flight or dropped request; `"CAN port down; request refused, no transmission"`
-reports each action refused while down, asynchronously from the next loop pass. Polling pauses and polled entities
+reports each action refused when the port is down or the can_gateway transmit switch is off,
+asynchronously from the next loop pass. Polling pauses and polled entities
 become unavailable. Polling resumes by itself after recovery; dropped and refused actions are never replayed.
 
 ```yaml

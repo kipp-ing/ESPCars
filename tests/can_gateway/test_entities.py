@@ -246,3 +246,13 @@ def test_v08_second_switch_instance_rejected(
     )
     with pytest.raises(cv.Invalid, match="one"):
         FINAL_VALIDATE_SCHEMA(config)
+
+
+def test_switch_defaults_unchanged(set_core_config) -> None:
+    from esphome.components.can_gateway.switch import CONFIG_SCHEMA
+
+    _validated_gateway(set_core_config)
+    validated = CONFIG_SCHEMA({"name": "CAN transmit"})
+    assert validated["restore_mode"] == "RESTORE_DEFAULT_ON"
+    assert validated["icon"] == "mdi:swap-horizontal"
+    assert validated["entity_category"] == "config"

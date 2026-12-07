@@ -115,6 +115,14 @@ class GatewayPort {
   };
   PortHealth health_value{PortHealth::UP};
   PortHealth health() const { return this->health_value; }
+  bool tx_enabled{true};
+  PortHealth tx_state() const { return can_gateway::tx_state(this->health(), this->tx_enabled); }
+  bool tx_ready() const {
+    const bool up = this->tx_state() == PortHealth::UP;
+    if (this->after_operational_check)
+      this->after_operational_check();
+    return up;
+  }
   std::function<void()> after_operational_check;
   bool operational() const {
     const bool up = this->health() == PortHealth::UP;

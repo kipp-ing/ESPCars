@@ -2,8 +2,14 @@
 #include "harness.h"
 #include <optional>
 #include <cstdint>
+#include <string>
+#include <vector>
 
+#define ESP_LOGI(tag, text) info(tag, text)
 namespace gateway_switch_test {
+static constexpr const char *TAG = "can_gateway";
+static std::vector<std::string> switch_logs;
+static void info(const char *, const char *text) { switch_logs.emplace_back(text); }
 template<typename T> using optional = std::optional<T>;
 namespace switch_ {
 // Mirrors ESPHome 2026.11.0 esphome/components/switch/switch.h and switch.cpp:
@@ -83,6 +89,7 @@ struct CanGateway {
   }
 };
 #include "gateway_switch.inc"
+#include "gateway_switch_write.inc"
 
 TEST(gateway_switch_restore_preserves_physical_forwarding) {
   for (bool inverted : {false, true}) {
@@ -140,5 +147,29 @@ TEST(gateway_switch_restore_modes_follow_stock_semantics) {
       }
     }
   }
+}
+}  // namespace gateway_switch_test
+
+namespace gateway_switch_test {
+TEST(gateway_switch_logs_once_per_write) {
+  switch_logs.clear();
+  CanGateway parent;
+  CanGatewaySwitch entity;
+  entity.parent_ = &parent;
+  entity.set_restore_mode(switch_::SWITCH_ALWAYS_OFF);
+  entity.setup();
+  CHECK_EQ(switch_logs.size(), 1u);
+  CHECK_EQ(switch_logs.back(), std::string("Transmit switched off: no new CAN frame on any port; up to tx_queue_depth "
+                                           "frames already queued per port may still go out"));
+  CHECK(!parent.enabled);
+  CHECK(!entity.state);
+  entity.turn_on();
+  CHECK_EQ(switch_logs.size(), 2u);
+  CHECK_EQ(switch_logs.back(), std::string("Transmit switched on"));
+  CHECK(parent.enabled);
+  CHECK(entity.state);
+  entity.turn_on();
+  CHECK_EQ(switch_logs.size(), 3u);
+  CHECK_EQ(parent.writes, 3u);
 }
 }  // namespace gateway_switch_test

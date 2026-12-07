@@ -175,6 +175,8 @@ namespace can_gateway = esphome::can_gateway;
 struct TapPort {
   can_gateway::PortHealth health_value{can_gateway::PortHealth::UP};
   can_gateway::PortHealth health() const { return health_value; }
+  bool tx_enabled{true};
+  can_gateway::PortHealth tx_state() const { return can_gateway::tx_state(this->health(), this->tx_enabled); }
   uint8_t index() const { return 1; }
   can_gateway::ObserveRing<8, can_gateway::TapRecord> rx, tx;
   auto *log_tap_ring() { return &rx; }
@@ -772,3 +774,23 @@ TEST(sd_tap_healthy_no_health_lines) {
   CHECK(logs.empty());
 }
 }  // namespace sd_glue_test_health
+
+TEST(sd_tap_ignores_switch) {
+  logs.clear();
+  SdLogger log;
+  log.mounted_ = false;
+  log.port.tx_enabled = false;
+  for (int i = 0; i < 20; i++)
+    log.loop();
+  CHECK_EQ(sd_glue_test_health::count_logs("CAN port"), 0u);
+  can_gateway::TapRecord tap{};
+  log.port.rx.push(tap);
+  log.port.tx.push(tap);
+  delay_hook = [&] { log.dying_ = true; };
+  std::thread drain([&] { log.tap_drain_loop_(); });
+  drain.join();
+  delay_hook = {};
+  CHECK(log.port.rx.empty());
+  CHECK(log.port.tx.empty());
+  CHECK_EQ(log.card_dropped_.load(), 2u);
+}
