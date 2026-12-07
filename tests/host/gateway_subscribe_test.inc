@@ -36,13 +36,26 @@ static constexpr int on_rx_done_cb = 1, on_tx_done_cb = 2, on_state_change_cb = 
 static int twai_new_node_onchip(twai_onchip_node_config_t *, int *) { return ESP_OK; }
 static int twai_node_register_event_callbacks(int, twai_event_callbacks_t *, void *) { return ESP_OK; }
 static int twai_node_enable(int) { return ESP_OK; }
+struct twai_mask_filter_config_t {
+  uint32_t id = 0, mask = 0;
+  bool is_ext = false;
+};
+static unsigned filter_calls = 0;
+static int twai_node_config_mask_filter(int, int, twai_mask_filter_config_t *) {
+  ++filter_calls;
+  return ESP_OK;
+}
 struct GatewayRoute {
-  void mark_observed() {}
+  RouteTable table_{};
+  std::vector<RuleEntry> rules_;
+  bool observed_ = false;
+#include "gateway_mark_observed.inc"
 };
 #include "gateway_consumer.inc"
 struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<bool> *, uint8_t);
-  void try_hw_filter_offload_(const GatewayRoute *) {}
+  void try_hw_filter_offload_(const GatewayRoute *);
+  bool hw_filter_engaged_ = false;
   void build_observation_(GatewayRoute *);
   void drain_observations_();
 #include "gateway_subscribe.inc"
@@ -68,6 +81,7 @@ struct GatewayPort {
   bool listen_only_ = true, self_test_ = false, open_drain_tx_ = false;
 };
 #include "gateway_port_start.inc"
+#include "gateway_offload.inc"
 #include "gateway_build_observation_.inc"
 #include "gateway_drain_observations_.inc"
 

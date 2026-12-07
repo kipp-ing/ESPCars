@@ -23,8 +23,15 @@ def extract(text: str, start: str, end: str) -> str:
 for filename, marker in (
     ("gateway_switch.inc", "class CanGatewaySwitch :"),
     ("gateway_frame_data.inc", "struct CanGatewayFrameData {"),
+    ("gateway_cyclic.inc", "class CyclicSend {"),
+    ("gateway_inject_action.inc", "template<typename... Ts>\nclass InjectAction :"),
+    ("gateway_data_payload.inc", "template<typename... Ts> class DataPayload {"),
 ):
     (BUILD / filename).write_text(extract(HEADER, marker, r"^};"))
+
+(BUILD / "gateway_mark_observed.inc").write_text(
+    extract(HEADER, "  void mark_observed() {", r"\}")
+)
 
 for name, signature in (
     ("owns_slot_", "bool owns_slot_(const TxSlot *slot) const {"),
@@ -51,6 +58,11 @@ for name, marker in (
     ("port_loop", "void GatewayPort::loop_("),
     ("setup", "void CanGateway::setup()"),
     ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
+    ("rx", "void IRAM_ATTR GatewayPort::handle_rx_isr()"),
+    ("observe_frame", "void IRAM_ATTR GatewayPort::observe_frame_("),
+    ("receive_staging", "void IRAM_ATTR GatewayPort::receive_into_staging_("),
+    ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
+    ("state_change", "void IRAM_ATTR GatewayPort::handle_state_change_isr("),
     ("reclaim", "void IRAM_ATTR GatewayPort::reclaim_orphan_("),
     ("decode_sensor", "void CanGatewayDecodeSensor::on_frame("),
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),

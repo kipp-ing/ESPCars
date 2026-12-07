@@ -206,7 +206,7 @@ $(GEN): $(CORE_DIR)/can_gateway.h | $(BUILD)
 	@grep -q 'void set_byte' $@ || { \
 	  echo "ERROR: extracted RulePatch is missing set_byte; see $<." >&2; rm -f $@; exit 1; }
 
-$(BUILD)/test_glue_gateway_hal_v1.o $(BUILD)/test_glue_gateway_hal_v2.o $(BUILD)/test_glue_gateway_decode.o $(BUILD)/test_glue_gateway_port.o $(BUILD)/test_glue_gateway_rx.o $(BUILD)/test_glue_gateway_switch.o $(BUILD)/test_glue_gateway_frame_data.o: $(RUNTIME_GEN)
+$(BUILD)/test_glue_gateway_hal_v1.o $(BUILD)/test_glue_gateway_hal_v2.o $(BUILD)/test_glue_gateway_decode.o $(BUILD)/test_glue_gateway_port.o $(BUILD)/test_glue_gateway_rx.o $(BUILD)/test_glue_gateway_switch.o $(BUILD)/test_glue_gateway_frame_data.o $(BUILD)/test_glue_gateway_forward.o $(BUILD)/test_glue_gateway_senders.o: $(RUNTIME_GEN)
 
 $(RUNTIME_GEN): extract_gateway_runtime.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
 	@echo "  GEN   gateway runtime (repository code only)"
