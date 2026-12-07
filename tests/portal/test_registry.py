@@ -71,7 +71,7 @@ def _register(**kw):
 
 
 def test_registry_ships_empty() -> None:
-    """PS-M1-04: the portal ships no providers (an unknown provider is rejected, naming it)."""
+    """PS-M1-04: unknown provider rejected, naming it; shipped registry checked below."""
     with pytest.raises(cv.Invalid) as e:
         validate(
             portal(
@@ -387,3 +387,30 @@ def test_series_thunk_returns_false_before_body_when_source_is_null(
     assert m, "series thunk not found"
     body = m.group(0)
     assert body.index("nullptr") < body.index("index >= 1"), body
+
+
+def test_shipped_provider_registries_are_exact() -> None:
+    """PTL-M1-04 / D11: check the production declarations in a fresh import.
+
+    Other tests register extensions; the subprocess must see only shipped providers.
+    """
+    import subprocess
+    import sys
+
+    from .common import REPO
+
+    probe = """
+import sys
+import esphome.components
+esphome.components.__path__.insert(0, sys.argv[1])
+from esphome.components import portal
+assert set(portal.ABSENT_PROVIDERS) == {"switch_off"}, portal.ABSENT_PROVIDERS
+assert portal.SERIES_PROVIDERS == {}, portal.SERIES_PROVIDERS
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(REPO / "components")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

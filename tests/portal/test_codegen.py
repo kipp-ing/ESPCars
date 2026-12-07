@@ -86,8 +86,8 @@ def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
     """4.8: each sizing define is >= 1 even for a tree with no values/series/actions."""
     gen = _gen(tmp_path, portal(tree=[tree_node(segment="only")]))
     d = gen.defines_h
+    assert _define(d, "PORTAL_MAX_NODES").group(1) == "2"
     for name in (
-        "PORTAL_MAX_NODES",
         "PORTAL_MAX_VALUES",
         "PORTAL_MAX_SERIES",
         "PORTAL_MAX_ACTIONS",
@@ -95,6 +95,8 @@ def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
     ):
         m = _define(d, name)
         assert m and int(m.group(1)) >= 1, f"{name}: {m and m.group(0)}"
+        if name != "PORTAL_TEXT_MAX":
+            assert m.group(1) == "1"
 
 
 def test_auth_emits_both_webserver_auth_defines(tmp_path: Path) -> None:
@@ -150,6 +152,8 @@ def test_web_server_base_is_loaded_and_web_server_is_not(tmp_path: Path) -> None
     gen = _gen(tmp_path, portal())
     assert "web_server_base" in gen.main_cpp
     assert "httpd_start" not in gen.main_cpp
+    assert "web_server::" not in gen.main_cpp
+    assert not _define(gen.defines_h, "USE_WEB_SERVER")
 
 
 def test_root_label_reaches_the_firmware(tmp_path: Path) -> None:
@@ -226,13 +230,19 @@ def test_actions_storage_follows_declared_actions(
     """PS-M3-02: PORTAL_MAX_ACTIONS reflects the declared actions (>=1 floor), so a build without
     actions carries no per-action storage beyond the floor."""
     tree = (
-        [tree_node(segment="dev", actions=[action_entry("button")])]
+        [
+            tree_node(
+                segment="dev", actions=[action_entry("button"), action_entry("switch")]
+            )
+        ]
         if with_actions
         else [tree_node(segment="dev")]
     )
     cfg = portal(tree=tree, auth=AUTH if with_actions else None)
-    m = _define(_gen(tmp_path, cfg).defines_h, "PORTAL_MAX_ACTIONS")
-    assert m and m.group(1) == "1"
+    gen = _gen(tmp_path, cfg)
+    m = _define(gen.defines_h, "PORTAL_MAX_ACTIONS")
+    assert m and m.group(1) == ("2" if with_actions else "1")
+    assert gen.main_cpp.count("->add_action_") == (2 if with_actions else 0)
 
 
 def test_domains_without_entities_do_not_break_generation(tmp_path: Path) -> None:
@@ -251,3 +261,51 @@ def test_domains_without_entities_do_not_break_generation(tmp_path: Path) -> Non
     )
     gen = generate(tmp_path, text)
     assert gen.returncode == 0, gen.output
+
+
+def test_action_calls_ignore_page_only_hints(tmp_path: Path) -> None:
+    """PTL-ACT-13: all four firmware declarations are identical with/without UI hints."""
+    import copy
+    import json
+
+    actions = [
+        action_entry(control) for control in ("switch", "button", "select", "number")
+    ]
+    plain = portal(tree=[tree_node(segment="dev", actions=actions)], auth=AUTH)
+    hinted = copy.deepcopy(plain)
+    for action in hinted["tree"][0]["actions"]:
+        action.update(confirm="hold", group="Settings")
+        if "switch" not in action:
+            action["before"] = [{"action": "dev/act_switch", "value": True}]
+    outputs = []
+    for name, cfg in (("plain", plain), ("hinted", hinted)):
+        root = tmp_path / name
+        root.mkdir()
+        cpp = _gen(root, cfg).main_cpp
+        calls = re.findall(r"^.*->add_action_.*;$", cpp, re.MULTILINE)
+        assert len(calls) == 4, cpp
+        outputs.append(calls)
+        if name == "hinted":
+            pages = [
+                gzip.decompress(a) for a in _byte_arrays(cpp) if a[:2] == b"\x1f\x8b"
+            ]
+            assert len(pages) == 1
+            assert b'"confirm":"hold"' in pages[0]
+            assert b'"before":' in pages[0]
+            assert json.dumps("Settings").encode() in pages[0]
+    assert outputs[0] == outputs[1]
+
+
+def test_minimal_compile_fixture_has_no_captive_portal(tmp_path: Path) -> None:
+    """PTL-AP-1: the actual minimal CI fixture emits no captive portal define."""
+    from .common import BUILD_DIR, full_yaml
+
+    gen = generate(
+        tmp_path,
+        full_yaml(
+            f"logger: {{}}\npackages:\n  portal: !include {BUILD_DIR / 'test-minimal.esp32-c6-idf.yaml'}\n"
+        ),
+    )
+    assert gen.returncode == 0, gen.output
+    assert not _define(gen.defines_h, "USE_CAPTIVE_PORTAL")
+    assert "captive_portal::" not in gen.main_cpp

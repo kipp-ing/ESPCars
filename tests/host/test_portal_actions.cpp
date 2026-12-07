@@ -274,6 +274,7 @@ TEST(actions_ps_m3_04_wrong_json_type_is_400_wrong_type) {
     CHECK(o.verdict == Verdict::REFUSE);
     CHECK_EQ(o.http, 400);
     CHECK(o.code == ActionCode::WRONG_TYPE || o.code == ActionCode::INVALID_BODY);
+    CHECK_EQ(o.code, std::strcmp(b, "{\"value\":[true]}") == 0 ? ActionCode::INVALID_BODY : ActionCode::WRONG_TYPE);
   }
   auto n = json(def("n", Control::NUMBER), number_sample(1, 0, 10, 1), "{\"value\":\"5\"}");
   CHECK(n.verdict == Verdict::REFUSE && n.http == 400 && n.code == ActionCode::WRONG_TYPE);
@@ -317,6 +318,7 @@ TEST(actions_ps_m3_04_number_range_and_non_finite) {
     auto o = json(d, s, b);
     CHECK(o.verdict == Verdict::REFUSE);
     CHECK(o.code == ActionCode::OUT_OF_RANGE || o.code == ActionCode::INVALID_BODY);
+    CHECK_EQ(o.code, ActionCode::INVALID_BODY);
   }
 }
 
@@ -377,18 +379,19 @@ TEST(actions_ps_m3_04_form_body_per_control) {
   CHECK(!form_value("other=1", 7, v, sizeof v));
 
   ActionDef sw = def("a", Control::SWITCH);
-  for (const char *t : {"true", "on", "1"}) {
+  for (const char *t : {"true", "on", "1", "TRUE", "On"}) {
     auto o = evaluate_action_text(sw, plain(), false, true, t, std::strlen(t));
     CHECK(o.verdict == Verdict::ACCEPT);
     CHECK(o.value.kind == ValueKind::BOOL && o.value.boolean);
   }
-  for (const char *t : {"false", "off", "0"}) {
+  for (const char *t : {"false", "off", "0", "FALSE", "Off"}) {
     auto o = evaluate_action_text(sw, plain(), false, true, t, std::strlen(t));
     CHECK(o.verdict == Verdict::ACCEPT);
     CHECK(o.value.kind == ValueKind::BOOL && !o.value.boolean);
   }
   auto bad = evaluate_action_text(sw, plain(), false, true, "maybe", 5);
   CHECK(bad.verdict == Verdict::REFUSE && bad.http == 400);
+  CHECK_EQ(bad.code, ActionCode::WRONG_TYPE);
   auto none = evaluate_action_text(sw, plain(), false, false, "", 0);
   CHECK(none.verdict == Verdict::REFUSE && none.http == 400 && none.code == ActionCode::INVALID_BODY);
 
@@ -400,6 +403,7 @@ TEST(actions_ps_m3_04_form_body_per_control) {
   CHECK(oor.verdict == Verdict::REFUSE && oor.http == 422 && oor.code == ActionCode::OUT_OF_RANGE);
   auto junk = evaluate_action_text(num, ns, false, true, "abc", 3);
   CHECK(junk.verdict == Verdict::REFUSE && junk.http == 400);
+  CHECK_EQ(junk.code, ActionCode::WRONG_TYPE);
 
   ActionDef sel = def("m", Control::SELECT);
   CHECK(evaluate_action_text(sel, plain(), false, true, "two", 3).verdict == Verdict::ACCEPT);

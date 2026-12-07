@@ -352,3 +352,46 @@ def test_value_entries_still_resolve_with_entities_present(tmp_path: Path) -> No
         )
     ]
     assert errors_of(tmp_path, portal_yaml(portal(tree=tree))) == []
+
+
+def test_portal_registers_three_tcp_sockets(tmp_path: Path) -> None:
+    """PTL-V-6: validation registers production's socket reservation, listener elsewhere."""
+    from esphome.components import socket
+    from esphome.core import CORE
+
+    config_of(tmp_path, portal_yaml())
+    assert CORE.data[socket.KEY_SOCKET_CONSUMERS_TCP]["portal"] == 3
+    assert "portal" not in CORE.data.get(socket.KEY_SOCKET_CONSUMERS_TCP_LISTEN, {})
+    assert "portal" not in CORE.data.get(socket.KEY_SOCKET_CONSUMERS_UDP, {})
+
+
+def test_compile_fixture_exercises_every_v15_key(tmp_path: Path) -> None:
+    """PTL-M6-09: validate the actual CI fixture, then inspect explicit keys, not defaults."""
+    from esphome import yaml_util
+
+    from .common import BUILD_DIR, full_yaml
+
+    fixture = BUILD_DIR / "test.esp32-c6-idf.yaml"
+    config_of(
+        tmp_path, full_yaml(f"logger: {{}}\npackages:\n  portal: !include {fixture}\n")
+    )
+    cfg = yaml_util.load_yaml(BUILD_DIR / "common.yaml")["portal"]
+    assert cfg["lang"] == "de"
+    assert cfg["layout"]["tabs"]
+    assert set(cfg["layout"]["tabs"][0]) == {"label", "glance", "nodes"}
+    nodes = cfg["tree"][0]["children"]
+    values = [value for node in nodes for value in node.get("values", [])]
+    assert any(value.get("expert") is True for value in values)
+    for level in ("warn", "bad"):
+        assert any(set(value.get(level, {})) == {"above", "below"} for value in values)
+    assert any("warn_when" in value and "bad_when" in value for value in values)
+    actions = [action for node in nodes for action in node.get("actions", [])]
+    assert any(action.get("confirm") == "hold" for action in actions)
+    assert any(action.get("group") for action in actions)
+    assert any(action.get("before") for action in actions)
+    unit = next(node for node in nodes if node["segment"] == "units")["children"][0]
+    assert unit["on_demand"] is True
+    assert len(unit["borrow"]) >= 2
+    assert any(entry.get("before") for entry in unit["borrow"])
+    monitor = next(node for node in nodes if node["segment"] == "monitor")
+    assert monitor["absent_when"]["provider"] == "switch_off"

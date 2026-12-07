@@ -104,9 +104,10 @@ def origin_probe(tmp_path_factory):
 
 
 @pytest.mark.parametrize("policy", ["default", "allowlist", "any"])
-def test_portal_origin_policy_before_dispatch_and_body(
+def test_portal_origin_policy_before_dispatch_and_body_as_is(
     origin_probe, policy: str
 ) -> None:
+    # D6: as-is; a fix must invert this assertion, do not delete
     result = subprocess.run(
         [str(origin_probe / policy)], capture_output=True, text=True, check=False
     )
