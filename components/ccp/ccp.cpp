@@ -69,6 +69,9 @@ bool CcpHub::write_allowed_(uint8_t command) const {
 bool CcpHub::send_(Cro cro, CommandCallback callback) {
   if (!this->port_->operational()) {
     ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port down; no transmission", cro.data[0]);
+    // Direct commands report here; sequences and DAQ steps own their refusal completion.
+    if (!callback)
+      this->error_callback_.call(cro.data[0], CCP_PORT_DOWN);
     return false;
   }
   if (!this->enabled_) {
@@ -112,7 +115,11 @@ void CcpHub::finish_(bool success, uint8_t code, const uint8_t *data, uint8_t le
     if (command == DISCONNECT)
       this->connected_ = false;
   } else {
-    ESP_LOGW(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    if (code == CCP_PORT_DOWN) {
+      ESP_LOGD(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    } else {
+      ESP_LOGW(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    }
     this->status_set_warning();
     this->error_callback_.call(command, code);
   }

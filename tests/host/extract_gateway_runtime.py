@@ -95,3 +95,8 @@ for name in ("build_observation_", "drain_observations_"):
     extract(HEADER, "class CanGatewayFrameConsumer {", r"^};")
     + extract(HEADER, "inline void can_gateway_consumer_trampoline(", r"^}")
 )
+
+# Compile the production health accessors alongside setup/inject in the port harness.
+(BUILD / "gateway_health.inc").write_text(
+    extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))")
+)

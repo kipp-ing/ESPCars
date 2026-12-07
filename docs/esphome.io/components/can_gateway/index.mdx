@@ -30,10 +30,12 @@ can_gateway:
           - logger.log: "CAN frame observed"
 ```
 
-## Configuration variables
-
 Dependents pause requests while a port is bus-off or the gateway failed to start, and report the cause once per
 transition. Turning the gateway switch off does not count as a down port.
+
+`can_gateway.send` and inject are refused with "port not running" when the gateway failed to start.
+
+## Configuration variables
 
 - **id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway identifier.
 - **ports** (**Required**, list): One or two ports, limited by the target's controller count.

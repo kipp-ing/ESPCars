@@ -153,6 +153,7 @@ void IsoTpProtocol::loop() {
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
   if (!this->port_->operational()) {
     ESP_LOGD(TAG, "%s: send refused: CAN port down; no transmission", this->log_name_);
+    this->report_error_(IsoTpError::PORT_DOWN);
     return false;
   }
   if (data == nullptr || size == 0 || size > this->cfg_.max_message_size) {

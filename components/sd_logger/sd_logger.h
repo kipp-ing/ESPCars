@@ -924,8 +924,8 @@ class SdLogger : public Component {
   struct CanTap {
     can_gateway::GatewayPort *port{nullptr};
     uint8_t source{0};
-    const char *label{""};
     can_gateway::HealthWatch health_watch;  // Main-loop only; the drain task never reads it.
+    const char *label{""};
     // Last value written into this tap's `#drop` marker. Per tap, not summed:
     // one segment falling behind is a different diagnosis from both doing so.
     uint32_t marked_dropped{0};

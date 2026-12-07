@@ -311,7 +311,7 @@ class TxTransfer {
   }
 
   bool abort(IsoTpError error) {
-    if (!this->is_busy())
+    if (this->state_ != State::SEND_FIRST && this->state_ != State::WAIT_FC && this->state_ != State::SEND_CF)
       return false;
     this->error_ = error;
     this->state_ = State::IDLE;

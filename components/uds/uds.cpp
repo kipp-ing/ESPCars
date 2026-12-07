@@ -277,13 +277,13 @@ void UdsHub::loop() {
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
     ESP_LOGW(TAG, "%s: CAN port %s", this->log_name_, can_gateway::port_health_str(health));
     this->status_set_warning();
-    this->abort_port_down_();
     // Release queued ownership before callbacks, including callbacks that re-enter actions.
     const uint8_t dropped = this->ondemand_count_;
     const bool raw_dropped = this->raw_pending_len_ != 0;
     this->ondemand_count_ = 0;
     this->ondemand_head_ = 0;
     this->raw_pending_len_ = 0;
+    this->abort_port_down_();
     for (uint8_t i = 0; i < dropped; i++)
       this->error_callback_.call(UdsError{"CAN port down", 0});
     if (raw_dropped)

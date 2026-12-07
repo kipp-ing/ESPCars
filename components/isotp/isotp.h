@@ -143,12 +143,12 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t tx_id_;
   uint32_t rx_id_;
   bool extended_;
+  can_gateway::HealthWatch health_watch_;
 
   /// Defaults to the component name so an instance whose codegen predates set_log_name() still
   /// logs something sensible rather than an empty prefix.
   const char *log_name_{"isotp"};
 
-  can_gateway::HealthWatch health_watch_;
   IsoTpConfig cfg_;
   TxTransfer tx_;
   RxTransfer rx_;

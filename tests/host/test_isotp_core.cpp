@@ -232,3 +232,36 @@ TEST(tx_abort_then_begin_works) {
   tx.confirm_sent(cfg, 1);
   CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::COMPLETE);
 }
+
+TEST(tx_abort_with_error_preserves_done) {
+  uint8_t buffer[32]{}, data[]{1};
+  TxTransfer tx;
+  Frame frame{};
+  IsoTpConfig cfg;
+  tx.init(buffer, sizeof(buffer));
+  CHECK(tx.begin(data, sizeof(data), 0));
+  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::SEND_FRAME);
+  tx.confirm_sent(cfg, 0);
+  CHECK(!tx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(tx.error(), IsoTpError::NONE);
+  CHECK_EQ(tx.poll(cfg, 1, &frame), TxAction::COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::NOTHING);
+}
+TEST(tx_abort_with_error_preserves_failed_cause) {
+  uint8_t buffer[32]{}, data[9]{};
+  TxTransfer tx;
+  Frame frame{};
+  IsoTpConfig cfg;
+  tx.init(buffer, sizeof(buffer));
+  CHECK(tx.begin(data, sizeof(data), 0));
+  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::SEND_FRAME);
+  tx.confirm_sent(cfg, 0);
+  PciInfo overflow{};
+  overflow.status = FlowStatus::BUFFER_OVERFLOW;
+  tx.on_flow_control(overflow, 1);
+  CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
+  CHECK(!tx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
+  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::FAILED);
+  CHECK_EQ(tx.poll(cfg, 3, &frame), TxAction::NOTHING);
+}

@@ -812,9 +812,9 @@ TEST(isotp_port_down_aborts_tx_once_and_refuses_send) {
     CHECK(!tp.send(data, 9));
   }
   CHECK(!tp.is_busy());
-  CHECK_EQ(errors, 1u);
-  CHECK_EQ(consumer.errors, 1u);
-  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
+  CHECK_EQ(consumer.errors, 22u);
+  CHECK_EQ(tp.transfers_failed(), 22u);
   CHECK_EQ(port.sent.size(), sent);
 }
 TEST(isotp_port_down_drops_pending_fc_no_replay_after_recovery) {
@@ -924,10 +924,11 @@ TEST(ccp_port_down_refuses_before_counter_and_reports_fc) {
   });
   port.health_value = PortHealth::BUS_OFF;
   CHECK(!hub.connect());
+  CHECK_EQ(errors, 1u);
   CHECK_EQ(hub.counter(), 0);
   CHECK_EQ(port.inject_calls, 0u);
   CHECK(!hub.read_memory(0, 0x1000, 1, {}));
-  CHECK_EQ(errors, 1u);
+  CHECK_EQ(errors, 2u);
   CHECK_EQ(hub.counter(), 0);
 }
 TEST(ccp_port_down_fails_in_flight_once) {
@@ -992,6 +993,7 @@ TEST(ccp_cause_once_per_transition) {
   can_gateway::GatewayPort port;
   ccp::CcpHub hub(&port);
   for (int cycle = 0; cycle < 2; cycle++) {
+    CHECK(hub.connect());  // The down edge must also finish an in-flight CRO.
     port.health_value = PortHealth::BUS_OFF;
     for (int i = 0; i < 20; i++) {
       hub.loop();
@@ -1035,4 +1037,71 @@ TEST(ccp_port_down_refusal_code_survives_completion_callback) {
     port.health_value = can_gateway::PortHealth::UP;
   }));
   CHECK_EQ(errors, 1u);
+}
+
+TEST(isotp_port_down_refused_send_reports_once_per_request) {
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  ErrorConsumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](isotp::IsoTpError e) {
+    CHECK_EQ(e, isotp::IsoTpError::PORT_DOWN);
+    errors++;
+  });
+  const uint8_t data[]{1};
+  port.health_value = PortHealth::NOT_RUNNING;
+  for (unsigned i = 1; i <= 5; i++) {
+    CHECK(!tp.send(data, sizeof(data)));
+    CHECK_EQ(errors, i);
+    CHECK_EQ(consumer.errors, i);
+    CHECK(!tp.is_busy());
+    tp.loop();
+    CHECK_EQ(errors, i);
+  }
+  CHECK_EQ(port.inject_calls, 0u);
+  port.health_value = PortHealth::UP;
+  tp.loop();
+  CHECK(port.sent.empty());
+}
+class IsoTpInjectProbe : public isotp::IsoTpProtocol {
+ public:
+  using IsoTpProtocol::IsoTpProtocol;
+  using IsoTpProtocol::inject_frame_;
+};
+TEST(isotp_inject_frame_refuses_down_port) {
+  can_gateway::GatewayPort port;
+  IsoTpInjectProbe tp(&port, 0x700, 0x708, false);
+  isotp::Frame fc{};
+  fc.data[0] = 0x30;
+  fc.dlc = 3;
+  for (auto health : {PortHealth::BUS_OFF, PortHealth::NOT_RUNNING}) {
+    port.health_value = health;
+    CHECK(!tp.inject_frame_(fc));
+    CHECK_EQ(port.inject_calls, 0u);
+    CHECK(port.sent.empty());
+  }
+  port.health_value = PortHealth::UP;
+  CHECK(tp.inject_frame_(fc));
+  CHECK_EQ(port.inject_calls, 1u);
+}
+TEST(ccp_port_down_direct_refusals_report_once_per_request) {
+  can_gateway::GatewayPort port;
+  CcpHealthHub hub(&port);
+  unsigned errors = 0;
+  hub.add_on_error_callback([&](uint8_t command, uint8_t code) {
+    CHECK_EQ(command, ccp::CONNECT);
+    CHECK_EQ(code, ccp::CCP_PORT_DOWN);
+    errors++;
+  });
+  port.health_value = PortHealth::NOT_RUNNING;
+  for (unsigned i = 1; i <= 5; i++) {
+    CHECK(!hub.connect());
+    CHECK_EQ(errors, i);
+    hub.loop();
+    CHECK_EQ(errors, i);
+  }
+  CHECK_EQ(hub.counter(), 0);
+  CHECK_EQ(port.inject_calls, 0u);
 }

@@ -21,6 +21,7 @@
 /// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
 /// and never again — a diagnostic session runs for weeks and must not fragment the heap.
 
+#include "esphome/components/can_gateway/gateway_core.h"
 #include "esphome/components/isotp/isotp.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
@@ -294,7 +295,6 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   static void copy_bounded(char *dst, size_t cap, const char *src);
 
   isotp::IsoTpProtocol *isotp_;
-  can_gateway::HealthWatch health_watch_;
 
   /// Defaults to the component name so a hub whose codegen predates set_log_name() still logs
   /// something sensible rather than an empty prefix.
@@ -313,6 +313,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   const char *ecu_name_{nullptr};
   EcuView ecu_{};
   bool ecu_valid_{false};
+  can_gateway::HealthWatch health_watch_;
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};
 #ifdef USE_ESP32

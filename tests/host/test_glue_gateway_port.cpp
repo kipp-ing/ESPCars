@@ -120,9 +120,8 @@ struct GatewayPort {
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
   void loop_(uint32_t);
-  std::atomic<bool> running_{false};
-  PortHealth health() const { return port_health(this->running_.load(std::memory_order_relaxed), this->is_bus_off()); }
-  bool operational() const { return this->health() == PortHealth::UP; }
+  std::atomic<uint8_t> running_{0};
+#include "gateway_health.inc"
   bool is_bus_off() const { return this->state_.load() == TWAI_ERROR_BUS_OFF; }
   bool read_error_counters(uint16_t &, uint16_t &) const { return false; }
   bool owns_slot_(const TxSlot *slot) const {

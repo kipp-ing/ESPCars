@@ -545,3 +545,25 @@ TEST(uds_hub_port_down_retains_ondemand_binding_in_polled_group) {
   CHECK(std::isnan(polled.state));
   CHECK_EQ(ondemand.state, 37);
 }
+
+TEST(uds_hub_port_down_clears_queue_before_in_flight_callback) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  r.tick(0);  // A poll owns the in-flight slot.
+  CHECK(r.hub.request_read("mini"));
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  CHECK_EQ(r.hub.queued(), 2u);
+  unsigned errors = 0;
+  r.hub.add_on_error_callback([&](UdsError e) {
+    CHECK_EQ(std::string(e.what), std::string("CAN port down"));
+    CHECK_EQ(r.hub.queued(), 0u);
+    errors++;
+  });
+  r.tp.health = PortHealth::BUS_OFF;
+  r.tick(1);
+  CHECK_EQ(errors, 3u);
+  r.tick(2);
+  CHECK_EQ(errors, 3u);
+}
