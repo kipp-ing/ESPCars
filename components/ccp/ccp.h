@@ -104,8 +104,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
 
  protected:
   using CommandCallback = std::function<void(bool, uint8_t, const uint8_t *, uint8_t)>;
-  bool send_(Cro cro, CommandCallback callback = {});
-  bool send_sequence_(Cro cro, CommandCallback callback);
+  bool send_(Cro cro, CommandCallback callback = {}, bool user_visible = true, uint8_t *refusal_code = nullptr);
+  bool send_sequence_(Cro cro, CommandCallback callback, bool user_visible = true);
   bool write_allowed_(uint8_t command) const;
   bool has_daq_anchor_() const { return !this->daq_anchor_expect_.empty(); }
   void finish_(bool success, uint8_t code, const uint8_t *data, uint8_t len);

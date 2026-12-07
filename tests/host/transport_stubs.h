@@ -115,7 +115,13 @@ class GatewayPort {
   };
   PortHealth health_value{PortHealth::UP};
   PortHealth health() const { return this->health_value; }
-  bool operational() const { return this->health() == PortHealth::UP; }
+  std::function<void()> after_operational_check;
+  bool operational() const {
+    const bool up = this->health() == PortHealth::UP;
+    if (this->after_operational_check)
+      this->after_operational_check();
+    return up;
+  }
   unsigned inject_calls{0};
   bool accept{true};
   std::vector<Sent> sent;
