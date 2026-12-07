@@ -412,6 +412,8 @@ TEST(uds_hub_port_down_refuses_actions_and_drops_queue_no_replay) {
   CHECK(!r.hub.request_read("mini"));
   CHECK(!r.hub.request_execute("other"));
   CHECK(!r.hub.send_raw(raw, 3));
+  CHECK_EQ(r.errors.size(), 3u);
+  r.tick(2);
   CHECK_EQ(r.errors.size(), 6u);
   for (size_t i = 3; i < r.errors.size(); i++)
     CHECK_EQ(std::string(r.errors[i].what), std::string("CAN port down; request refused, no transmission"));
@@ -566,4 +568,51 @@ TEST(uds_hub_port_down_clears_queue_before_in_flight_callback) {
   CHECK_EQ(errors, 3u);
   r.tick(2);
   CHECK_EQ(errors, 3u);
+}
+
+TEST(uds_hub_port_down_reentrant_refusal_is_deferred_and_recovers) {
+  for (unsigned kind : {0u, 1u, 2u, 3u}) {  // read, execute, raw, in-flight abort
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    const uint8_t raw[]{0x22, 1, 1};
+    const auto send = [&]() {
+      if (kind == 1)
+        return r.hub.request_execute("mini");
+      if (kind == 2)
+        return r.hub.send_raw(raw, sizeof(raw));
+      return r.hub.request_read("mini");
+    };
+    if (kind == 3)
+      r.tick(0);
+    unsigned errors = 0, depth = 0, max_depth = 0;
+    r.hub.add_on_error_callback([&](UdsError e) {
+      CHECK(std::string(e.what).find("CAN port down") == 0);
+      ++errors;
+      max_depth = std::max(max_depth, ++depth);
+      if (depth < 4)
+        CHECK_EQ(send(), r.tp.health == PortHealth::UP);
+      --depth;
+    });
+    r.tp.health = PortHealth::BUS_OFF;
+    if (kind != 3) {
+      CHECK(!send());
+      CHECK_EQ(errors, 0u);
+    }
+    const unsigned attempts = r.tp.attempts;
+    for (unsigned i = 1; i <= 20; ++i) {
+      r.tick(i);
+      CHECK_EQ(errors, i);
+      CHECK_EQ(max_depth, 1u);
+      CHECK_EQ(r.tp.attempts, attempts);
+      CHECK_EQ(r.hub.queued(), 0u);
+    }
+    r.tp.health = PortHealth::UP;
+    r.tick(21);
+    CHECK_EQ(errors, 21u);
+    CHECK_EQ(max_depth, 1u);
+    CHECK_EQ(r.tp.attempts, attempts + 1);
+    r.tick(22);
+    CHECK_EQ(r.tp.attempts, attempts + 1);
+  }
 }

@@ -272,6 +272,9 @@ void UdsHub::log_report_() {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::loop() {
+  // Snapshot before edge callbacks too: actions refused there wait for the next pass.
+  const uint32_t refusals = this->pending_refusals_;
+  this->pending_refusals_ = 0;
   const auto health = this->isotp_->port_health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -293,6 +296,8 @@ void UdsHub::loop() {
   } else if (edge == can_gateway::HealthWatch::CAME_UP) {
     ESP_LOGI(TAG, "%s: CAN port recovered", this->log_name_);
   }
+  for (uint32_t i = 0; i < refusals; i++)
+    this->error_callback_.call(UdsError{"CAN port down; request refused, no transmission", 0});
   if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
@@ -603,7 +608,7 @@ bool UdsHub::check_port_() {
     return true;
   static const char *const REASON = "CAN port down; request refused, no transmission";
   ESP_LOGD(TAG, "%s: %s", this->log_name_, REASON);
-  this->error_callback_.call(UdsError{REASON, 0});
+  this->pending_refusals_++;
   return false;
 }
 

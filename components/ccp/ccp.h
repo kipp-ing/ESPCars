@@ -1,6 +1,7 @@
 // ESPHome CCP 2.1 master hub and YAML automation actions over can_gateway.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -131,6 +132,9 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool connected_{false};
   bool in_flight_{false};
   can_gateway::HealthWatch health_watch_;
+  std::array<uint8_t, 8> pending_refusals_{};
+  uint8_t pending_refusal_count_{0};
+  uint32_t dropped_refusals_{0};
   uint8_t ctr_{0};
   uint8_t in_flight_ctr_{0};
   uint8_t in_flight_command_{0};

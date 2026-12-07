@@ -19,6 +19,15 @@ void CcpHub::register_receive_id(uint32_t id) {
 }
 
 void CcpHub::loop() {
+  // Free the fixed queue before callbacks; re-entrant refusals wait for the next pass.
+  const auto refusals = this->pending_refusals_;
+  const uint8_t refusal_count = this->pending_refusal_count_;
+  this->pending_refusal_count_ = 0;
+  const uint32_t dropped = this->dropped_refusals_;
+  this->dropped_refusals_ = 0;
+  if (dropped != 0) {
+    ESP_LOGD(TAG, "CCP dropped %" PRIu32 " port-down refusal notifications (queue full)", dropped);
+  }
   const auto health = this->port_->health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -32,6 +41,8 @@ void CcpHub::loop() {
   } else if (edge == can_gateway::HealthWatch::CAME_UP) {
     ESP_LOGI(TAG, "CCP CRO 0x%03X: CAN port recovered", static_cast<unsigned>(this->command_id_));
   }
+  for (uint8_t i = 0; i < refusal_count; i++)
+    this->error_callback_.call(refusals[i], CCP_PORT_DOWN);
   if (health != can_gateway::PortHealth::UP)
     return;
   const uint32_t now = App.get_loop_component_start_time();
@@ -69,9 +80,11 @@ bool CcpHub::write_allowed_(uint8_t command) const {
 bool CcpHub::send_(Cro cro, CommandCallback callback) {
   if (!this->port_->operational()) {
     ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port down; no transmission", cro.data[0]);
-    // Direct commands report here; sequences and DAQ steps own their refusal completion.
-    if (!callback)
-      this->error_callback_.call(cro.data[0], CCP_PORT_DOWN);
+    if (this->pending_refusal_count_ < this->pending_refusals_.size()) {
+      this->pending_refusals_[this->pending_refusal_count_++] = cro.data[0];
+    } else {
+      this->dropped_refusals_++;
+    }
     return false;
   }
   if (!this->enabled_) {
@@ -341,7 +354,9 @@ bool CcpHub::send_sequence_(Cro cro, CommandCallback callback) {
   const uint8_t code = this->port_->operational() ? CCP_SEND_REFUSED : CCP_PORT_DOWN;
   this->status_set_warning();
   this->fail_sequence_();
-  this->error_callback_.call(cro.data[0], code);
+  // Port-down refusals, including sequences and DAQ, were queued by send_().
+  if (code != CCP_PORT_DOWN)
+    this->error_callback_.call(cro.data[0], code);
   return false;
 }
 

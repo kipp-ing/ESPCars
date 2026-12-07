@@ -314,6 +314,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   EcuView ecu_{};
   bool ecu_valid_{false};
   can_gateway::HealthWatch health_watch_;
+  uint32_t pending_refusals_{0};
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};
 #ifdef USE_ESP32

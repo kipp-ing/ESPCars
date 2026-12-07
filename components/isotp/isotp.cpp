@@ -92,6 +92,9 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
 }
 
 void IsoTpProtocol::loop() {
+  // Snapshot before any callbacks: re-entrant refusals belong to the next pass.
+  const uint32_t refusals = this->pending_refusals_;
+  this->pending_refusals_ = 0;
   const auto health = this->port_health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -106,6 +109,11 @@ void IsoTpProtocol::loop() {
       this->report_error_(IsoTpError::PORT_DOWN);
   } else if (edge == can_gateway::HealthWatch::CAME_UP) {
     ESP_LOGI(TAG, "%s: CAN port recovered", this->log_name_);
+  }
+  for (uint32_t i = 0; i < refusals; i++) {
+    if (this->consumer_ != nullptr)
+      this->consumer_->on_error(IsoTpError::PORT_DOWN);
+    this->error_callback_.call(IsoTpError::PORT_DOWN);
   }
   if (health != can_gateway::PortHealth::UP)
     return;
@@ -153,7 +161,8 @@ void IsoTpProtocol::loop() {
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
   if (!this->port_->operational()) {
     ESP_LOGD(TAG, "%s: send refused: CAN port down; no transmission", this->log_name_);
-    this->report_error_(IsoTpError::PORT_DOWN);
+    this->transfers_failed_++;
+    this->pending_refusals_++;
     return false;
   }
   if (data == nullptr || size == 0 || size > this->cfg_.max_message_size) {

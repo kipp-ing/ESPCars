@@ -144,6 +144,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t rx_id_;
   bool extended_;
   can_gateway::HealthWatch health_watch_;
+  uint32_t pending_refusals_{0};
 
   /// Defaults to the component name so an instance whose codegen predates set_log_name() still
   /// logs something sensible rather than an empty prefix.
