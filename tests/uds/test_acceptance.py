@@ -42,8 +42,8 @@ def test_send_has_one_production_call_site():
 
 
 SESSION_SECURITY = re.compile(r"\b(?:GROUP_FLAG_NEEDS_\w+|\w*security_level\w*)")
-# A bit test on any `...flags` value, and its right-hand operand.
-FLAG_TEST = re.compile(r"\w*flags\s*(?:&(?!=)|>>)\s*(\w+)")
+# A bit test on any `...flags` value, and its right-hand operand, parentheses before it skipped.
+FLAG_TEST = re.compile(r"\w*flags\s*(?:&(?!=)|>>)[\s(]*(\w+)")
 
 
 def test_session_security_flags_unused_as_is():
@@ -66,9 +66,11 @@ def test_session_security_flags_unused_as_is():
         else:
             assert uses == [], (path.name, uses)
         # SESSION_SECURITY matches symbol names only, so a bit test by a literal mask
-        # (`flags & 0x6`) would slip past it. Every flag test must therefore name a *_FLAG_*
-        # constant; the one literal is group_security_level's own `>> 8` in uds_catalog.h. A
-        # read through a differently named variable or helper is beyond what a regex can see.
+        # (`flags & 0x6`, `flags & (0x6)`) would slip past it. Every flag test must therefore
+        # name a *_FLAG_* constant; the one literal is group_security_level's own `>> 8` in
+        # uds_catalog.h. Beyond what this regex sees: a read through a differently named
+        # variable or helper, the mask on the left (`0x6 & flags`) and a parenthesized flags
+        # value (`(g.flags) & 0x6`).
         for operand in FLAG_TEST.findall(source):
             if path.name == "uds_catalog.h" and operand == "8":
                 continue

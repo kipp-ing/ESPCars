@@ -122,7 +122,9 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
 TEST(uds_hub_catalog_refusal_synchronous_as_is) {
   // D6: as-is; a fix must invert this assertion, do not delete
   // UDS-TX-11: a catalog-not-ready refusal and a raw request over isotp's capacity raise on_error
-  // inside the action itself, before it returns, not from the next loop pass.
+  // inside the action itself, before it returns, not from the next loop pass. Only the timing is
+  // as-is: the reasons and the absent transmission are acceptance, asserted after loop passes by
+  // uds_hub_unresolved_ecu_refuses_every_action and uds_hub_oversized_raw_fails_once_and_polling_progresses.
   Rig r;
   r.hub.set_ecu_name("missing");
   r.hub.set_allow_active_services(true);
@@ -141,8 +143,7 @@ TEST(uds_hub_catalog_refusal_synchronous_as_is) {
   big.hub.setup();
   const uint8_t oversized[9] = {0x31};
   CHECK(!big.hub.send_raw(oversized, sizeof(oversized)));
-  check_error(big.errors, "raw request exceeds isotp max_message_size; request refused, no transmission");
-  CHECK_EQ(big.tp.attempts, 0u);
+  CHECK_EQ(big.errors.size(), 1u);
 }
 
 TEST(uds_hub_error_reason_survives_delayed_automation) {
@@ -170,6 +171,7 @@ TEST(uds_hub_oversized_raw_fails_once_and_polling_progresses) {
   r.tick(1001);
   check_error(r.errors, "raw request exceeds isotp max_message_size; request refused, no transmission");
   CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(r.tp.sent[0] == POLL_REQUEST);  // the one transmission is the poll; the raw never went out
   CHECK_EQ(r.tp.attempts, 1u);
 }
 
@@ -530,6 +532,7 @@ TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
     Rig r;
     r.hub.set_allow_active_services(true);
     r.hub.setup();
+    CHECK(!r.hub.request_execute("unknown"));  // allow_active_services: true, group not in the catalog
     const uint8_t raw[] = {0x22, 0, 0};
     CHECK(!r.hub.send_raw(raw, 0));
     CHECK(!r.hub.send_raw(raw, UDS_MAX_REQUEST + 1));
