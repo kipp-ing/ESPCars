@@ -51,8 +51,12 @@ def test_shared_uart_port_rejected(
     setup_esp32(set_core_config)
     clash = instance(LIN1, uart_port="UART_NUM_1")
 
-    with pytest.raises(cv.Invalid, match=r"uart_port UART_NUM_1 is already used"):
+    with pytest.raises(
+        cv.Invalid, match=r"uart_port UART_NUM_1 is already used"
+    ) as exc:
         final_validate([LIN0, clash], set_component_config, index=index)
+    owner = "lin1" if index == 0 else "lin0"
+    assert f"linbus '{owner}'" in str(exc.value)
 
 
 @pytest.mark.parametrize(

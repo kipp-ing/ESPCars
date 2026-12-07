@@ -4,9 +4,12 @@
 #include <string>
 #include <vector>
 namespace linbus_test {
+inline bool capture_logs = true;
 inline std::mutex log_mutex;
 inline std::vector<std::string> logs;
 template<typename... Args> void log(const char *format, Args... args) {
+  if (!capture_logs)
+    return;
   char buf[512];
   if constexpr (sizeof...(args) == 0)
     snprintf(buf, sizeof(buf), "%s", format);
