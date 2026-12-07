@@ -123,6 +123,7 @@ class GatewayPort {
  public:
   struct Subscriber {
     uint32_t id;
+    bool extended;
     CanGatewayFrameConsumer *consumer;
   };
   struct Sent {
@@ -157,8 +158,8 @@ class GatewayPort {
   std::vector<Sent> offered;
   std::vector<Subscriber> subscribers;
   std::vector<uint32_t> frozen_ids;
-  void subscribe_consumer(uint32_t id, bool, CanGatewayFrameConsumer *consumer) {
-    this->subscribers.push_back({id, consumer});
+  void subscribe_consumer(uint32_t id, bool extended, CanGatewayFrameConsumer *consumer) {
+    this->subscribers.push_back({id, extended, consumer});
   }
   void freeze() {
     for (const auto &subscriber : this->subscribers)
@@ -168,10 +169,16 @@ class GatewayPort {
     if (std::find(this->frozen_ids.begin(), this->frozen_ids.end(), view.can_id) == this->frozen_ids.end())
       return;
     for (const auto &subscriber : this->subscribers) {
-      if (subscriber.id == view.can_id)
+      if (subscriber.id == view.can_id && subscriber.extended == view.extended)
         subscriber.consumer->on_frame(view);
     }
   }
+  // The S3 context case feeds the production gateway drain with a real ring.
+  std::vector<FrameSubscriber> subscribers_;
+  ObserveRing<16> observation_ring;
+  ObserveRing<16> *observe_ring_{&observation_ring};
+  uint8_t max_frames_per_loop_{16};
+  void drain_observations_();
   bool inject(uint32_t id, bool extended, bool rtr, const uint8_t *data, uint8_t dlc) {
     this->inject_calls++;
     Sent frame{id, {}, dlc, extended, rtr};
