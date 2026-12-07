@@ -405,6 +405,7 @@ TEST(gateway_inject_null_switch_is_off) {
   submissions = warnings = 0;
   GatewayPort port;
   CHECK(port.start_(nullptr, nullptr, 2));  // Deliberate fail-closed fault injection.
+  port.running_.store(1);                   // setup() would; isolate the switch gate from NOT_RUNNING.
   CHECK(!port.inject(0x100, false, false, nullptr, 0));
   CHECK_EQ(submissions, 0u);
   CHECK_EQ(port.inject_pool_.in_use(), 0u);
