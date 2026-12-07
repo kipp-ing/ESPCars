@@ -1,6 +1,6 @@
 """Compile the real transport glue with host substitutes for ESPHome and CAN IO.
 
-Like RulePatch's extraction in Makefile, only platform includes and optional diagnostics are removed;
+Like RulePatch's extraction in Makefile, only platform includes are removed;
 the hub declarations and every runtime method are copied verbatim, never reimplemented.
 """
 
@@ -19,12 +19,6 @@ def generate() -> None:
     for name in ("ccp", "isotp"):
         folder = root / "components" / name
         header = (folder / f"{name}.h").read_text()
-        if name == "isotp":
-            header = (
-                header.split("#ifdef USE_SENSOR\n/// Optional diagnostic")[0]
-                + "/// `isotp.send` action."
-                + header.split("/// `isotp.send` action.")[1]
-            )
         # Keep the real automation classes so payload size conversions are exercised too.
         source = (folder / f"{name}.cpp").read_text()
         parts.extend(

@@ -354,6 +354,8 @@ TEST(isotp_runtime_overflow_notifies_consumer_callback_counter_once) {
   protocol.on_frame({0x708, cf, 3, false, false});
   CHECK_EQ(protocol.messages_received(), 1u);
   CHECK_EQ(errors, 1u);
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(protocol.transfers_failed(), 1u);
 }
 
 TEST(ccp_b2_connect_busy_preserves_first_callback) {
@@ -482,6 +484,8 @@ TEST(isotp_b2_pending_fc_dropped_on_transfer_end) {
 
 TEST(isotp_b2_refused_overflow_fc_retry_expires) {
   transport_now = 0;
+  transport_logs.clear();
+  transport_log_levels.clear();
   can_gateway::GatewayPort port;
   isotp::IsoTpProtocol protocol(&port, 0x700, 0x708, false);
   protocol.set_max_message_size(8);
@@ -493,6 +497,12 @@ TEST(isotp_b2_refused_overflow_fc_retry_expires) {
   port.accept = true;
   protocol.loop();
   CHECK(port.sent.empty());
+  CHECK_EQ(protocol.transfers_failed(), 1u);
+  CHECK_EQ(std::count_if(
+               transport_logs.begin(), transport_logs.end(),
+               [](const std::string &line) { return line.find("dropping expired flow control") != std::string::npos; }),
+           1);
+  protocol.loop();
   CHECK_EQ(protocol.transfers_failed(), 1u);
   transport_now = 0;
 }
@@ -899,6 +909,7 @@ TEST(isotp_cause_once_per_transition) {
       CHECK(!tp.send(data, 1));
     }
     CHECK_EQ(level_logs('W', "bus-off"), cycle + 1u);
+    CHECK_EQ(level_logs('D', "mini_tp: send refused: CAN port bus-off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.health_value = PortHealth::UP;
     tp.loop();
@@ -1694,7 +1705,8 @@ TEST(isotp_switch_off_delivers_single_frames) {
   CHECK_EQ(port.inject_calls, 0u);
 }
 
-TEST(isotp_listen_only_port_unaffected_by_switch) {
+TEST(isotp_listen_only_port_unaffected_by_switch_as_is) {
+  // D6: as-is; a fix must invert this assertion, do not delete
   transport_now = 0;
   transport_logs.clear();
   transport_log_levels.clear();
@@ -1715,7 +1727,9 @@ TEST(isotp_listen_only_port_unaffected_by_switch) {
   const uint8_t cf[]{0x21, 7, 8, 9};
   tp.on_frame({0x708, ff, 8, false, false});
   CHECK(tp.receiving());
+  CHECK_EQ(port.inject_calls, 1u);
   tp.loop();
+  CHECK_EQ(port.inject_calls, 2u);
   tp.on_frame({0x708, cf, 4, false, false});
   CHECK_EQ(consumer.messages.size(), 2u);
   if (consumer.messages.size() == 2) {

@@ -51,3 +51,26 @@ def test_codegen_configures_distinct_extended_receive_address(set_core_config) -
     generated = _generate(config)
     assert "set_address_extension(0x13);" in generated
     assert "set_receive_address(0xF1);" in generated
+
+
+def test_codegen_subscribes_once_per_instance_with_id_and_ide(set_core_config):
+    setup_c6(set_core_config)
+    normal = validate(isotp(id="normal_transport"))
+    extended = validate(
+        isotp(
+            id="extended_transport",
+            tx_id=0x18DA0102,
+            rx_id=0x18DA0201,
+            use_extended_id=True,
+        )
+    )
+    CORE.register_variable(normal["port_id"], cg.MockObj(PORT_ID, "->"))
+    generated = _generate(normal, extended)
+    subscriptions = [
+        line for line in generated.splitlines() if "subscribe_consumer(" in line
+    ]
+    assert subscriptions == [
+        "diag_bus->subscribe_consumer(2024, false, normal_transport);",
+        "diag_bus->subscribe_consumer(416940545, true, extended_transport);",
+    ]
+    assert any(define.name == "USE_CAN_GATEWAY_OBSERVE" for define in CORE.defines)

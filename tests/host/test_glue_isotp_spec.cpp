@@ -1,0 +1,814 @@
+// S3: acceptance criteria from docs/isotp-spec.md, executed against production glue.
+#include "harness.h"
+#define USE_SENSOR
+#define LOG_UPDATE_INTERVAL(...) ((void) 0)
+#define LOG_SENSOR(...) ((void) 0)
+#include "transport_runtime.h"
+#include <array>
+#include <cstdlib>
+#include <new>
+
+namespace {
+bool count_allocations = false;
+size_t allocation_count = 0;
+size_t allocated_bytes = 0;
+}  // namespace
+void *operator new(size_t size) {
+  if (count_allocations) {
+    ++allocation_count;
+    allocated_bytes += size;
+  }
+  if (void *ptr = std::malloc(size ? size : 1))
+    return ptr;
+  throw std::bad_alloc();
+}
+void *operator new[](size_t size) { return ::operator new(size); }
+void operator delete(void *ptr) noexcept { std::free(ptr); }
+void operator delete[](void *ptr) noexcept { std::free(ptr); }
+void operator delete(void *ptr, size_t) noexcept { std::free(ptr); }
+void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
+
+using namespace esphome;
+using namespace esphome::isotp;
+namespace {
+struct Consumer : IsoTpConsumer {
+  unsigned errors{0}, messages{0}, sent{0};
+  IsoTpError error{IsoTpError::NONE};
+  std::array<uint8_t, 430> bytes{};
+  uint16_t size{0};
+  void on_message(const MessageView &msg) override {
+    ++messages;
+    size = msg.size;
+    CHECK(msg.size <= bytes.size());
+    if (msg.size <= bytes.size())
+      std::copy(msg.data, msg.data + msg.size, bytes.begin());
+  }
+  void on_error(IsoTpError value) override {
+    ++errors;
+    error = value;
+  }
+  void on_sent() override { ++sent; }
+};
+void receive(IsoTpProtocol &tp, std::initializer_list<uint8_t> bytes, bool rtr = false) {
+  tp.on_frame({0x708, bytes.begin(), static_cast<uint8_t>(bytes.size()), false, rtr});
+}
+void clear_logs() {
+  transport_logs.clear();
+  transport_log_levels.clear();
+}
+size_t logs(char level, const char *text) {
+  size_t count = 0;
+  for (size_t i = 0; i < transport_logs.size(); ++i)
+    count += transport_log_levels[i] == level && transport_logs[i].find(text) != std::string::npos;
+  return count;
+}
+void same_frame(const can_gateway::GatewayPort::Sent &a, const can_gateway::GatewayPort::Sent &b) {
+  CHECK_EQ(a.id, b.id);
+  CHECK_EQ(a.extended, b.extended);
+  CHECK_EQ(a.rtr, b.rtr);
+  CHECK_EQ(a.dlc, b.dlc);
+  CHECK_BYTES(a.data, b.data, a.dlc);
+}
+}  // namespace
+
+TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(8);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](IsoTpError) { ++errors; });
+  tp.setup();
+  uint8_t data[]{1, 2, 3, 4, 5, 6, 7, 8};
+  CHECK(tp.send(data, sizeof(data)));
+  data[0] = 99;  // The accepted message belongs to the instance now.
+  clear_logs();
+  CHECK(!tp.send(data, 1));
+  CHECK_EQ(logs('W', "a transfer is already in flight"), 1u);
+  for (size_t size : {0u, 9u, 65537u}) {
+    clear_logs();
+    CHECK(!tp.send(data, size));
+    CHECK_EQ(logs('W', "1-8 bytes (max_message_size)"), 1u);
+  }
+  CHECK(!tp.send(nullptr, 1));
+  tp.loop();
+  const uint8_t ff[]{0x10, 8, 1, 2, 3, 4, 5, 6};
+  CHECK_EQ(port.sent.size(), 1u);
+  if (!port.sent.empty())
+    CHECK_BYTES(port.sent[0].data, ff, 8);
+  CHECK_EQ(errors, 0u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+  CHECK_EQ(tp.frames_ignored(), 0u);
+  CHECK_EQ(tp.messages_sent(), 0u);
+  CHECK_EQ(tp.messages_received(), 0u);
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+}
+
+TEST(isotp_spec_wire_bytes_address_padding_and_flags) {
+  for (bool ae : {false, true})
+    for (bool padded : {false, true})
+      for (bool ide : {false, true}) {
+        transport_now = 0;
+        can_gateway::GatewayPort port;
+        const uint32_t tx_id = ide ? 0x18DA0102 : 0x700;
+        IsoTpProtocol tp(&port, tx_id, 0x708, ide);
+        if (ae) {
+          tp.set_address_extension(0x13);
+          tp.set_receive_address(0xF1);
+        }
+        if (padded)
+          tp.set_padding(0xCC);
+        tp.setup();
+        const uint8_t data[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        const auto check = [&](size_t index, std::initializer_list<uint8_t> content) {
+          CHECK(port.sent.size() > index);
+          if (port.sent.size() <= index)
+            return;
+          const auto &f = port.sent[index];
+          CHECK_EQ(f.id, tx_id);
+          CHECK_EQ(f.extended, ide);
+          CHECK(!f.rtr);
+          CHECK_EQ(f.dlc, padded ? 8u : content.size());
+          CHECK_BYTES(f.data, content.begin(), content.size());
+          if (padded)
+            for (size_t i = content.size(); i < 8; ++i)
+              CHECK_EQ(f.data[i], 0xCC);
+        };
+        CHECK(tp.send(data, 1));
+        tp.loop();
+        if (ae)
+          check(0, {0x13, 1, 1});
+        else
+          check(0, {1, 1});
+        // Exact SF capacity, then one above: AE capacities SF/FF/CF = 6/5/6.
+        CHECK(tp.send(data, ae ? 6 : 7));
+        tp.loop();
+        if (ae)
+          check(1, {0x13, 6, 1, 2, 3, 4, 5, 6});
+        else
+          check(1, {7, 1, 2, 3, 4, 5, 6, 7});
+        CHECK(tp.send(data, sizeof(data)));
+        tp.loop();
+        if (ae) {
+          check(2, {0x13, 0x10, 12, 1, 2, 3, 4, 5});
+          receive(tp, {0xF1, 0x30, 0, 0});
+          tp.loop();
+          check(3, {0x13, 0x21, 6, 7, 8, 9, 10, 11});
+          check(4, {0x13, 0x22, 12});
+          receive(tp, {0xF1, 0x10, 8, 1, 2, 3, 4, 5});
+          check(5, {0x13, 0x30, 8, 0});
+        } else {
+          check(2, {0x10, 12, 1, 2, 3, 4, 5, 6});
+          receive(tp, {0x30, 0, 0});
+          tp.loop();
+          check(3, {0x21, 7, 8, 9, 10, 11, 12});
+          receive(tp, {0x10, 8, 1, 2, 3, 4, 5, 6});
+          check(4, {0x30, 8, 0});
+        }
+      }
+}
+
+TEST(isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred) {
+  for (bool overflow : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    unsigned errors = 0;
+    const auto expected = overflow ? IsoTpError::OVERFLOW_REMOTE : IsoTpError::TIMEOUT_FC;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      CHECK_EQ(e, expected);
+      ++errors;
+    });
+    tp.setup();
+    uint8_t data[8]{};
+    CHECK(tp.send(data, 8));
+    tp.loop();
+    transport_now = 900;
+    receive(tp, {0x31, 0, 0});
+    transport_now = 1899;
+    tp.loop();
+    CHECK(tp.is_busy());
+    CHECK_EQ(errors, 0u);
+    if (overflow)
+      receive(tp, {0x32, 0, 0});
+    CHECK_EQ(errors, 0u);
+    CHECK_EQ(consumer.errors, 0u);
+    transport_now = 1900;
+    tp.loop();
+    CHECK(!tp.is_busy());
+    CHECK_EQ(errors, 1u);
+    CHECK_EQ(consumer.errors, 1u);
+    CHECK_EQ(consumer.error, expected);
+    CHECK_EQ(tp.transfers_failed(), 1u);
+    CHECK_EQ(port.sent.size(), 1u);
+    tp.loop();
+    CHECK_EQ(errors, 1u);
+  }
+}
+
+TEST(isotp_spec_fc_outside_wait_changes_nothing) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  const auto noise = [&]() {
+    for (uint8_t status : {0x30, 0x31, 0x32})
+      receive(tp, {status, 1, 127});
+  };
+  noise();  // IDLE
+  uint8_t data[24]{};
+  CHECK(tp.send(data, 24));
+  noise();
+  tp.loop();  // SEND_FIRST
+  CHECK_EQ(port.sent.size(), 1u);
+  receive(tp, {0x30, 0, 20});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);
+  noise();  // SEND_CF: must not change pacing, block size, timer or failure.
+  transport_now = 19;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);
+  transport_now = 20;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 3u);
+  transport_now = 40;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 4u);
+  CHECK_EQ(consumer.sent, 1u);
+  noise();
+  tp.loop();
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+  CHECK_EQ(tp.frames_ignored(), 0u);
+  CHECK_EQ(tp.messages_received(), 0u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+}
+
+TEST(isotp_spec_stmin_ticks_and_eight_frame_cap_as_is) {
+  // D3: as-is; a fix must invert this assertion, do not delete
+  for (unsigned raw = 0; raw <= 255; ++raw) {
+    const unsigned expected = raw <= 127 ? raw : (raw >= 0xF1 && raw <= 0xF9 ? 1 : 127);
+    CHECK_EQ(st_min_to_ms(static_cast<uint8_t>(raw)), expected);
+  }
+  for (uint8_t raw : {0, 0xF5, 0x80}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    tp.setup();
+    uint8_t data[100]{};
+    CHECK(tp.send(data, sizeof(data)));
+    tp.loop();
+    receive(tp, {0x30, 0, raw});
+    tp.loop();
+    CHECK_EQ(port.sent.size(), raw == 0 ? 9u : 2u);
+    if (raw != 0) {
+      transport_now = raw == 0xF5 ? 0 : 126;
+      tp.loop();
+      CHECK_EQ(port.sent.size(), 2u);
+      ++transport_now;
+      tp.loop();
+      CHECK_EQ(port.sent.size(), 3u);
+    } else {
+      tp.loop();
+      CHECK_EQ(port.sent.size(), 15u);
+      CHECK_EQ(tp.messages_sent(), 1u);
+    }
+  }
+}
+
+TEST(isotp_spec_refused_cf_retries_identically_and_stall_deadline) {
+  for (bool recover : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    tp.set_tx_stall_timeout(100);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    unsigned errors = 0;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      CHECK_EQ(e, IsoTpError::TX_STALLED);
+      ++errors;
+    });
+    tp.setup();
+    uint8_t data[24];
+    for (unsigned i = 0; i < 24; ++i)
+      data[i] = i;
+    CHECK(tp.send(data, sizeof(data)));
+    tp.loop();
+    receive(tp, {0x30, 0, 0});
+    port.accept = false;
+    tp.loop();
+    CHECK_EQ(port.offered.size(), 2u);
+    const auto refused = port.offered.back();
+    CHECK_EQ(refused.data[0], 0x21);
+    transport_now = 99;
+    tp.loop();
+    same_frame(refused, port.offered.back());
+    CHECK_EQ(port.sent.size(), 1u);
+    CHECK_EQ(errors, 0u);
+    if (recover) {
+      port.accept = true;
+      tp.loop();
+      CHECK_EQ(port.sent.size(), 4u);
+      if (port.sent.size() > 1)
+        same_frame(refused, port.sent[1]);
+      CHECK_EQ(consumer.sent, 1u);
+      CHECK_EQ(errors, 0u);
+    } else {
+      const auto calls = port.inject_calls;
+      transport_now = 100;
+      tp.loop();
+      CHECK_EQ(port.inject_calls, calls);
+      CHECK_EQ(errors, 1u);
+      CHECK_EQ(consumer.errors, 1u);
+      CHECK_EQ(consumer.error, IsoTpError::TX_STALLED);
+      CHECK_EQ(tp.transfers_failed(), 1u);
+      CHECK_EQ(consumer.sent, 0u);
+      tp.loop();
+      CHECK_EQ(errors, 1u);
+    }
+  }
+}
+
+TEST(isotp_spec_long_wait_without_refusal_is_not_stalled) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_tx_stall_timeout(100);
+  tp.set_n_bs_timeout(2000);
+  tp.setup();
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  uint8_t data[24]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  transport_now = 900;
+  receive(tp, {0x31, 0, 0});
+  transport_now = 2500;
+  tp.loop();
+  CHECK(tp.is_busy());
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+}
+
+TEST(isotp_spec_overflow_fc_zero_fields_and_inline_cts) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(8);
+  tp.set_block_size(3);
+  tp.set_st_min_raw(0xF5);
+  tp.setup();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  CHECK_EQ(port.sent.size(), 1u);
+  const uint8_t overflow[]{0x32, 0, 0};
+  if (!port.sent.empty()) {
+    CHECK_EQ(port.sent[0].dlc, 3);
+    CHECK_BYTES(port.sent[0].data, overflow, 3);
+  }
+  receive(tp, {0x10, 8, 1, 2, 3, 4, 5, 6});
+  CHECK_EQ(port.sent.size(), 2u);
+  const uint8_t cts[]{0x30, 3, 0xF5};
+  if (port.sent.size() > 1)
+    CHECK_BYTES(port.sent[1].data, cts, 3);
+}
+
+TEST(isotp_spec_malformed_pci_vectors_count_once) {
+  for (bool ae : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    IsoTpConfig cfg;
+    if (ae) {
+      tp.set_address_extension(0x13);
+      tp.set_receive_address(0xF1);
+      cfg.address_extension_len = 1;
+      cfg.receive_address = 0xF1;
+    }
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    tp.setup();
+    const std::vector<std::vector<uint8_t>> invalid{{},
+                                                    {0x40},
+                                                    {0},
+                                                    {8, 1, 2, 3, 4, 5, 6, 7},
+                                                    {1},
+                                                    {0x10},
+                                                    {0x10, 8, 1, 2, 3, 4},
+                                                    {0x10, 6, 1, 2, 3, 4, 5, 6},
+                                                    {0x10, 0, 1, 2, 3, 4, 5, 6},
+                                                    {0x21},
+                                                    {0x30},
+                                                    {0x30, 1},
+                                                    {0x33, 0, 0}};
+    unsigned ignored = 0;
+    for (auto bytes : invalid) {
+      if (ae)
+        bytes.insert(bytes.begin(), 0xF1);
+      // AE capacity is 6, so length 7 is also malformed even at full DLC.
+      if (ae && bytes.size() > 8)
+        bytes.resize(8);
+      CHECK_EQ(decode_pci(cfg, bytes.data(), bytes.size()).type, PciType::INVALID);
+      tp.on_frame({0x708, bytes.data(), static_cast<uint8_t>(bytes.size()), false, false});
+      CHECK_EQ(tp.frames_ignored(), ++ignored);
+      CHECK(!tp.receiving());
+      CHECK_EQ(consumer.messages, 0u);
+      CHECK_EQ(consumer.errors, 0u);
+      CHECK_EQ(port.inject_calls, 0u);
+    }
+  }
+}
+
+TEST(isotp_spec_sf_replaces_reassembly_silently_as_is) {
+  // D4: as-is; a fix must invert this assertion, do not delete
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](IsoTpError) { ++errors; });
+  tp.setup();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  CHECK(tp.receiving());
+  receive(tp, {3, 0x62, 1, 2});
+  CHECK(!tp.receiving());
+  CHECK_EQ(consumer.messages, 1u);
+  const uint8_t expected[]{0x62, 1, 2};
+  CHECK_EQ(consumer.size, 3);
+  CHECK_BYTES(consumer.bytes.data(), expected, 3);
+  transport_now = 1000;
+  tp.loop();
+  CHECK_EQ(errors, 0u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+}
+
+TEST(isotp_spec_wrong_sequence_reports_reason_and_stray_cf_counts) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](IsoTpError e) {
+    CHECK_EQ(e, IsoTpError::WRONG_SEQUENCE);
+    ++errors;
+  });
+  tp.setup();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  receive(tp, {0x22, 7, 8, 9});
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::WRONG_SEQUENCE);
+  CHECK(!tp.receiving());
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  receive(tp, {0x21, 7, 8, 9});
+  CHECK_EQ(tp.frames_ignored(), 1u);
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(consumer.messages, 0u);
+}
+
+TEST(isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  uint8_t data[]{3, 0x62, 1, 2};
+  unsigned calls = 0;
+  tp.add_on_message_callback([&](MessageView msg) {
+    CHECK_EQ(consumer.messages, 1u);
+    CHECK_EQ(tp.messages_received(), 1u);
+    CHECK_EQ(msg.size, 3);
+    CHECK_BYTES(msg.data, data + 1, 3);
+    CHECK(msg.data != data + 1);
+    ++calls;
+  });
+  tp.on_frame({0x708, data, 4, false, false});
+  CHECK_EQ(calls, 1u);
+  CHECK_EQ(tp.messages_received(), 1u);
+}
+
+TEST(isotp_spec_rtr_ff_sends_fc_as_is) {
+  // D5: as-is; a fix must invert this assertion, do not delete
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6}, true);
+  CHECK(tp.receiving());
+  CHECK_EQ(port.sent.size(), 1u);
+  const uint8_t fc[]{0x30, 8, 0};
+  if (!port.sent.empty()) {
+    CHECK_BYTES(port.sent[0].data, fc, 3);
+    CHECK(!port.sent[0].rtr);
+  }
+}
+
+TEST(isotp_spec_dispatch_filters_id_and_ide) {
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  // Real gateway dispatcher, not the transport stub's simplified subscriber implementation.
+  can_gateway::FrameSubscriber sub{
+      0x708, false, false,
+      [](void *ctx, const can_gateway::FrameView &v) { static_cast<IsoTpProtocol *>(ctx)->on_frame(v); }, &tp};
+  can_gateway::FrameRecord record{};
+  record.can_id = 0x708;
+  record.extended = true;
+  record.dlc = 2;
+  record.data[0] = 1;
+  record.data[1] = 42;
+  can_gateway::dispatch_record(&sub, 1, record);
+  CHECK_EQ(tp.messages_received(), 0u);
+  record.can_id = 0x709;
+  record.extended = false;
+  can_gateway::dispatch_record(&sub, 1, record);
+  CHECK_EQ(tp.messages_received(), 0u);
+  record.can_id = 0x708;
+  can_gateway::dispatch_record(&sub, 1, record);
+  CHECK_EQ(tp.messages_received(), 1u);
+}
+
+TEST(isotp_spec_diagnostics_first_zero_then_changed_only) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(8);
+  tp.setup();
+  sensor::Sensor sent, received, failed, ignored;
+  IsoTpDiagnostics diag;
+  diag.set_parent(&tp);
+  diag.set_messages_sent_sensor(&sent);
+  diag.set_messages_received_sensor(&received);
+  diag.set_transfers_failed_sensor(&failed);
+  diag.set_frames_ignored_sensor(&ignored);
+  diag.update();
+  diag.update();
+  for (auto *s : {&sent, &received, &failed, &ignored}) {
+    CHECK_EQ(s->samples.size(), 1u);
+    if (!s->samples.empty())
+      CHECK_EQ(s->samples[0], 0.0f);
+  }
+  const uint8_t data[]{42};
+  CHECK(tp.send(data, 1));
+  tp.loop();
+  receive(tp, {1, 42});
+  receive(tp, {0x21, 42});
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  diag.update();
+  diag.update();
+  for (auto *s : {&sent, &received, &failed, &ignored}) {
+    CHECK_EQ(s->samples.size(), 2u);
+    if (!s->samples.empty())
+      CHECK_EQ(s->samples.back(), 1.0f);
+  }
+  receive(tp, {1, 42});
+  diag.update();
+  CHECK_EQ(received.samples.size(), 3u);
+  CHECK_EQ(received.samples.back(), 2.0f);
+  for (auto *s : {&sent, &failed, &ignored})
+    CHECK_EQ(s->samples.size(), 2u);
+  IsoTpDiagnostics absent;
+  absent.set_parent(&tp);
+  absent.update();
+}
+
+TEST(isotp_spec_transfer_warn_names_instance_and_reason) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_log_name("synthetic_transport");
+  tp.setup();
+  clear_logs();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  receive(tp, {0x22, 7, 8, 9});
+  CHECK_EQ(logs('W', "synthetic_transport: transfer failed: wrong sequence number"), 1u);
+}
+
+TEST(isotp_spec_buffers_allocate_once_and_430_byte_paths_allocate_nothing) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  port.sent.reserve(128);
+  port.offered.reserve(128);
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(430);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  transport_capture_logs = false;  // Host log recording is not production allocation.
+  allocation_count = allocated_bytes = 0;
+  count_allocations = true;
+  tp.setup();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 2u);
+  CHECK_EQ(allocated_bytes, 860u);
+  std::array<uint8_t, 430> payload;
+  for (unsigned i = 0; i < payload.size(); ++i)
+    payload[i] = i * 11 + 5;
+  allocation_count = allocated_bytes = 0;
+  count_allocations = true;
+  const bool accepted = tp.send(payload.data(), payload.size());
+  tp.loop();
+  receive(tp, {0x30, 0, 0});
+  for (unsigned i = 0; i < 9; ++i)
+    tp.loop();
+  const uint8_t ff[]{0x11, 0xAE, payload[0], payload[1], payload[2], payload[3], payload[4], payload[5]};
+  tp.on_frame({0x708, ff, 8, false, false});
+  size_t offset = 6;
+  unsigned sn = 1;
+  while (offset < payload.size()) {
+    uint8_t cf[8]{static_cast<uint8_t>(0x20 | (sn++ & 15))};
+    const size_t n = std::min(size_t(7), payload.size() - offset);
+    std::copy_n(payload.data() + offset, n, cf + 1);
+    offset += n;
+    tp.on_frame({0x708, cf, static_cast<uint8_t>(n + 1), false, false});
+    tp.loop();
+  }
+  count_allocations = false;
+  CHECK(accepted);
+  CHECK_EQ(allocation_count, 0u);
+  CHECK_EQ(allocated_bytes, 0u);
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(consumer.size, 430);
+  CHECK_BYTES(consumer.bytes.data(), payload.data(), payload.size());
+  // Production SendAction creates the lambda's vector on each play; setup is outside the measurement.
+  SendAction<> action;
+  action.set_parent(&tp);
+  action.set_data_template([]() { return std::vector<uint8_t>{42}; });
+  for (unsigned i = 0; i < 2; ++i) {
+    allocation_count = 0;
+    count_allocations = true;
+    action.play();
+    tp.loop();
+    count_allocations = false;
+    CHECK_EQ(allocation_count, 1u);
+  }
+  transport_capture_logs = true;
+}
+
+TEST(isotp_spec_foreign_frames_count_and_timeout_reason) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_address_extension(0x13);
+  tp.set_receive_address(0xF1);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  receive(tp, {0x14, 1, 42});
+  receive(tp, {0x14, 0x10, 8, 1, 2, 3, 4, 5});
+  CHECK_EQ(tp.frames_ignored(), 2u);
+  CHECK_EQ(port.inject_calls, 0u);
+  receive(tp, {0xF1, 0x10, 8, 1, 2, 3, 4, 5});
+  transport_now = 900;
+  receive(tp, {0x14, 0x21, 6, 7, 8});
+  receive(tp, {0x14, 0x30, 0, 0});
+  CHECK_EQ(tp.frames_ignored(), 4u);
+  CHECK_EQ(consumer.messages, 0u);
+  transport_now = 999;
+  tp.loop();
+  CHECK(tp.receiving());
+  transport_now = 1000;
+  tp.loop();
+  CHECK(!tp.receiving());
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_CF);
+}
+
+TEST(isotp_spec_n_cr_boundary_and_wrap_reports_once) {
+  for (uint32_t start : {0u, 0xFFFFFFF0u}) {
+    transport_now = start;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    unsigned errors = 0;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      CHECK_EQ(e, IsoTpError::TIMEOUT_CF);
+      ++errors;
+    });
+    tp.setup();
+    receive(tp, {0x10, 24, 1, 2, 3, 4, 5, 6});
+    transport_now = start + 500;
+    receive(tp, {0x21, 7, 8, 9});  // Partial CF restarts N_Cr.
+    transport_now = start + 1499;
+    tp.loop();
+    CHECK(tp.receiving());
+    CHECK_EQ(errors, 0u);
+    transport_now = start + 1500;
+    tp.loop();
+    CHECK(!tp.receiving());
+    CHECK_EQ(errors, 1u);
+    CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_CF);
+    tp.loop();
+    CHECK_EQ(consumer.errors, 1u);
+    CHECK_EQ(tp.transfers_failed(), 1u);
+  }
+}
+
+TEST(isotp_spec_down_frames_leave_machines_counters_and_port_untouched) {
+  for (auto health : {can_gateway::PortHealth::BUS_OFF, can_gateway::PortHealth::NOT_RUNNING})
+    for (bool enabled : {false, true}) {
+      transport_now = 0;
+      can_gateway::GatewayPort port;
+      IsoTpProtocol tp(&port, 0x700, 0x708, false);
+      tp.setup();
+      Consumer consumer;
+      tp.set_consumer(&consumer);
+      port.health_value = health;
+      port.tx_enabled = enabled;
+      receive(tp, {3, 0x62, 1, 2});
+      receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+      receive(tp, {0x21, 7, 8, 9});
+      receive(tp, {0x32, 0, 0});
+      CHECK(!tp.receiving());
+      CHECK(!tp.is_busy());
+      CHECK_EQ(port.inject_calls, 0u);
+      CHECK_EQ(consumer.messages, 0u);
+      CHECK_EQ(consumer.errors, 0u);
+      CHECK_EQ(tp.frames_ignored(), 0u);
+      CHECK_EQ(tp.transfers_failed(), 0u);
+      CHECK_EQ(tp.messages_received(), 0u);
+      CHECK_EQ(tp.messages_sent(), 0u);
+    }
+}
+
+TEST(isotp_spec_switch_off_fc_cannot_release_waiting_sender) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  uint8_t data[8]{};
+  CHECK(tp.send(data, 8));
+  tp.loop();
+  port.tx_enabled = false;
+  receive(tp, {0x30, 0, 0});
+  port.tx_enabled = true;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK(tp.is_busy());
+  CHECK_EQ(tp.frames_ignored(), 0u);
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+}
+
+TEST(isotp_spec_down_edge_parks_both_before_callbacks_as_is) {
+  // D2: as-is; a fix must invert this assertion, do not delete
+  for (bool switched : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    tp.setup();
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    uint8_t data[8]{};
+    CHECK(tp.send(data, 8));
+    tp.loop();
+    port.accept = false;
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    CHECK(tp.is_busy());
+    CHECK(tp.receiving());
+    unsigned errors = 0;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      CHECK_EQ(e, IsoTpError::PORT_DOWN);
+      CHECK(!tp.is_busy());
+      CHECK(!tp.receiving());
+      ++errors;
+    });
+    if (switched)
+      port.tx_enabled = false;
+    else
+      port.health_value = can_gateway::PortHealth::BUS_OFF;
+    const auto calls = port.inject_calls;
+    tp.loop();
+    tp.loop();
+    CHECK_EQ(errors, 2u);
+    CHECK_EQ(consumer.errors, 2u);
+    CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+    CHECK_EQ(tp.transfers_failed(), 2u);
+    CHECK_EQ(port.inject_calls, calls);
+    port.accept = true;
+    port.tx_enabled = true;
+    port.health_value = can_gateway::PortHealth::UP;
+    tp.loop();
+    CHECK_EQ(port.inject_calls, calls);
+    CHECK_EQ(errors, 2u);
+  }
+}

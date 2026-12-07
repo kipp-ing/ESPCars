@@ -179,7 +179,7 @@ $(BUILD)/test_glue_portal.o: $(BUILD)/portal_runtime.h
 $(BUILD)/portal_runtime.h: generate_portal_runtime.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
 	@python3 generate_portal_runtime.py
 
-$(BUILD)/test_glue_transport_runtime.o: $(BUILD)/transport_runtime.h
+$(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o: $(BUILD)/transport_runtime.h
 
 $(BUILD)/transport_runtime.h: generate_transport_runtime.py $(CCP_DIR)/ccp.h $(CCP_DIR)/ccp.cpp $(ISOTP_DIR)/isotp.h $(ISOTP_DIR)/isotp.cpp | $(BUILD)
 	@python3 generate_transport_runtime.py

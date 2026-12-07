@@ -22,6 +22,7 @@
 
 namespace esphome {
 inline std::vector<std::string> transport_logs;
+inline bool transport_capture_logs = true;
 template<typename... Args> void transport_log(const char *, const char *format, const Args &...args) {
   if constexpr (sizeof...(args) == 0) {
     transport_logs.emplace_back(format);
@@ -34,6 +35,8 @@ template<typename... Args> void transport_log(const char *, const char *format, 
 inline std::vector<char> transport_log_levels;
 template<typename... Args>
 void transport_log_level(char level, const char *tag, const char *format, const Args &...args) {
+  if (!transport_capture_logs)
+    return;
   transport_log_levels.push_back(level);
   transport_log(tag, format, args...);
 }
@@ -84,6 +87,17 @@ class Component {
   void status_clear_warning() { warning = false; }
   bool warning{false};
 };
+class PollingComponent : public Component {
+ public:
+  virtual void update() {}
+};
+namespace sensor {
+class Sensor {
+ public:
+  std::vector<float> samples;
+  void publish_state(float value) { this->samples.push_back(value); }
+};
+}  // namespace sensor
 template<typename Signature> class LazyCallbackManager;
 template<typename... Args> class LazyCallbackManager<void(Args...)> {
  public:
@@ -112,6 +126,8 @@ class GatewayPort {
     uint32_t id;
     uint8_t data[8];
     uint8_t dlc;
+    bool extended;
+    bool rtr;
   };
   PortHealth health_value{PortHealth::UP};
   PortHealth health() const { return this->health_value; }
@@ -135,6 +151,7 @@ class GatewayPort {
   unsigned inject_calls{0};
   bool accept{true};
   std::vector<Sent> sent;
+  std::vector<Sent> offered;
   std::vector<Subscriber> subscribers;
   std::vector<uint32_t> frozen_ids;
   void subscribe_consumer(uint32_t id, bool, CanGatewayFrameConsumer *consumer) {
@@ -152,12 +169,13 @@ class GatewayPort {
         subscriber.consumer->on_frame(view);
     }
   }
-  bool inject(uint32_t id, bool, bool, const uint8_t *data, uint8_t dlc) {
+  bool inject(uint32_t id, bool extended, bool rtr, const uint8_t *data, uint8_t dlc) {
     this->inject_calls++;
+    Sent frame{id, {}, dlc, extended, rtr};
+    std::copy(data, data + dlc, frame.data);
+    this->offered.push_back(frame);
     if (!this->accept || this->listen_only)  // production inject: CANNOT_TRANSMIT
       return false;
-    Sent frame{id, {}, dlc};
-    std::copy(data, data + dlc, frame.data);
     this->sent.push_back(frame);
     return true;
   }
