@@ -119,7 +119,8 @@ def test_component_registers_via_web_server_base() -> None:
 def test_entity_calls_are_not_made_from_the_request_handler() -> None:
     """PS-M3-09 (grep level): turn_on/turn_off/press/make_call only appear in loop()-side code.
 
-    D12: include serve_action_ and its request-side helpers in the scan.
+    Scans every request-side function, serve_action_ and its helpers included, and fails if
+    one of them is no longer found.
     """
     cpp = (COMPONENT / "portal.cpp").read_text()
     for fn in (

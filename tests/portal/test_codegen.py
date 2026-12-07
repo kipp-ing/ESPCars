@@ -47,6 +47,19 @@ def _byte_arrays(cpp: str) -> list[bytes]:
     return out
 
 
+def _strip_byte_arrays(cpp: str) -> str:
+    """main_cpp with every byte-array literal _byte_arrays() would return blanked."""
+
+    def blank(m: re.Match) -> str:
+        return (
+            "{}"
+            if len(re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(1))) >= 16
+            else m.group(0)
+        )
+
+    return re.sub(r"\{((?:\s*(?:0x[0-9a-fA-F]+|\d+)\s*,?)+)\}", blank, cpp)
+
+
 SIZING_TREE = [
     tree_node(
         segment="a",
@@ -264,7 +277,7 @@ def test_domains_without_entities_do_not_break_generation(tmp_path: Path) -> Non
 
 
 def test_action_calls_ignore_page_only_hints(tmp_path: Path) -> None:
-    """PTL-ACT-13: all four firmware declarations are identical with/without UI hints."""
+    """PTL-ACT-13: main.cpp code, the embedded page aside, is identical with and without UI hints."""
     import copy
     import json
 
@@ -284,7 +297,10 @@ def test_action_calls_ignore_page_only_hints(tmp_path: Path) -> None:
         cpp = _gen(root, cfg).main_cpp
         calls = re.findall(r"^.*->add_action_.*;$", cpp, re.MULTILINE)
         assert len(calls) == 4, cpp
-        outputs.append(calls)
+        # Everything but the config echo comments and the embedded asset (bytes, length).
+        code = re.sub(r"^\s*//.*\n", "", _strip_byte_arrays(cpp), flags=re.MULTILINE)
+        code = re.sub(r"(set_web_asset\(\w+, )\d+\)", r"\1<len>)", code)
+        outputs.append(code.replace(str(root), "<root>"))
         if name == "hinted":
             pages = [
                 gzip.decompress(a) for a in _byte_arrays(cpp) if a[:2] == b"\x1f\x8b"

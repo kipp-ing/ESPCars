@@ -104,10 +104,14 @@ def origin_probe(tmp_path_factory):
 
 
 @pytest.mark.parametrize("policy", ["default", "allowlist", "any"])
-def test_portal_origin_policy_before_dispatch_and_body_as_is(
+def test_portal_origin_policy_before_dispatch_and_body(
     origin_probe, policy: str
 ) -> None:
-    # D6: as-is; a fix must invert this assertion, do not delete
+    """PTL-ACT-5: a foreign Origin gets 403, no dispatch and no body under each policy.
+
+    The probe's request type has no HTTP method, so the guard compiled against it cannot
+    tell GET from POST: the verdict holds for both.
+    """
     result = subprocess.run(
         [str(origin_probe / policy)], capture_output=True, text=True, check=False
     )

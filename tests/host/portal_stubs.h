@@ -20,7 +20,9 @@
 #define USE_SELECT
 #define USE_BUTTON
 #define USE_NUMBER
+#ifndef PORTAL_TEST_NO_AUTH
 #define USE_WEBSERVER_AUTH
+#endif
 #ifndef PORTAL_TEST_NO_CAPTIVE
 #define USE_CAPTIVE_PORTAL
 #endif
@@ -37,6 +39,8 @@ inline std::timed_mutex portal_test_mutex;
 inline std::vector<unsigned> portal_test_lock_timeouts;
 inline std::function<void()> portal_test_after_unlock;
 inline std::thread::id portal_test_http_thread;
+inline unsigned portal_test_query_copies = 0;
+inline uint32_t portal_test_now_ms = 100;
 inline void portal_test_log(const char *fmt, ...) {
   char buf[256];
   va_list args;
@@ -82,6 +86,8 @@ struct httpd_req_t {
 };
 inline size_t httpd_req_get_url_query_len(httpd_req_t *r) { return r->query.size(); }
 inline int httpd_req_get_url_query_str(httpd_req_t *r, char *out, size_t cap) {
+  portal_test_query_copies++;
+  // As ESP-IDF: refuses a query that does not fit with its NUL, copies nothing.
   if (!r->query_extractable || r->query.size() >= cap)
     return ESP_ERR_INVALID_SIZE;
   std::memcpy(out, r->query.c_str(), r->query.size() + 1);
@@ -134,7 +140,7 @@ inline void esp_fill_random(void *data, size_t size) {
 }
 struct AsyncWebServerRequest {
   httpd_req_t req;
-  std::string form_value;
+  std::string form_value, authorization;
   bool form{false}, authenticated{true};
   unsigned authentication_calls{0};
   std::string username, password;
@@ -146,8 +152,12 @@ struct AsyncWebServerRequest {
     password = pass;
     return authenticated;
   }
-  std::optional<std::string> get_header(const char *) {
-    return form ? std::optional<std::string>("application/x-www-form-urlencoded") : std::nullopt;
+  std::optional<std::string> get_header(const char *name) {
+    if (std::strcmp(name, "Content-Type") == 0 && form)
+      return std::string("application/x-www-form-urlencoded");
+    if (std::strcmp(name, "Authorization") == 0 && !authorization.empty())
+      return authorization;
+    return std::nullopt;
   }
   bool hasArg(const char *) { return form; }
   std::string arg(const char *) { return form_value; }
@@ -160,7 +170,7 @@ struct AsyncWebHandler {
   virtual void handleBody(AsyncWebServerRequest *, uint8_t *, size_t, size_t, size_t) {}
 };
 namespace esphome {
-inline uint32_t millis() { return 100; }
+inline uint32_t millis() { return portal_test_now_ms; }
 namespace setup_priority {
 inline constexpr float WIFI = 250;
 }
@@ -240,14 +250,24 @@ struct Select {
     requested = text;
     return *this;
   }
-  void perform() { perform_calls++; }
+  std::function<void()> on_call;
+  void perform() {
+    perform_calls++;
+    if (on_call)
+      on_call();
+  }
   std::optional<size_t> active{0};
 };
 }  // namespace select
 namespace button {
 struct Button {
   unsigned presses{0};
-  void press() { presses++; }
+  std::function<void()> on_call;
+  void press() {
+    presses++;
+    if (on_call)
+      on_call();
+  }
 };
 }  // namespace button
 namespace number {
@@ -275,7 +295,12 @@ struct Number {
     requested = value;
     return *this;
   }
-  void perform() { perform_calls++; }
+  std::function<void()> on_call;
+  void perform() {
+    perform_calls++;
+    if (on_call)
+      on_call();
+  }
 };
 }  // namespace number
 namespace captive_portal {

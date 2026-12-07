@@ -70,8 +70,8 @@ def _register(**kw):
     )
 
 
-def test_registry_ships_empty() -> None:
-    """PS-M1-04: unknown provider rejected, naming it; shipped registry checked below."""
+def test_unknown_provider_is_rejected_naming_it() -> None:
+    """PS-M1-04: an unknown provider is rejected, naming it; the shipped set is checked below."""
     with pytest.raises(cv.Invalid) as e:
         validate(
             portal(

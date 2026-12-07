@@ -920,8 +920,8 @@ shows `accepted`/`applied`.
 runs; the TX gates of the reached rows are loop-only.
 
 **PTL-ACT-4** Each accepted POST shall cause exactly one entity call: while an action's slot is
-pending, a further POST to it shall answer `409 {"error":"busy"}` without touching the slot or the
-recorded `running` result, and `run_actions_` shall clear the slot under the mutex after the call
+pending and the action stays enabled, a further POST to it shall answer `409 {"error":"busy"}`
+without touching the slot or the recorded `running` result, and `run_actions_` shall clear the slot under the mutex after the call
 (waiting without timeout for the record, so the call is never repeated). `run_actions_` uses a
 zero-wait mutex try and leaves the remaining actions to the next pass on contention (as-is, see D9).
 *Acceptance:* two POSTs before one `loop()` → 202 then 409, result stays `running`, one entity call.
@@ -934,17 +934,19 @@ WARN `no action dispatched`, and its body chunks never reach `handleBody` (as-is
 buffered body; no `Origin` or an allowed one is dispatched.
 *Source:* `portal/portal.cpp:17-35`, `:217-218`; esphome `components/web_server_base/web_server_base.cpp:78-87`.
 
-**PTL-ACT-6** With `auth:` the action route shall require a valid Digest response before anything
-else in `serve_action_`: a POST without one gets `401` with a fresh
+**PTL-ACT-6** With `auth:` the action route shall require a Digest response that `web_server_idf`
+accepts (as-is, see D14) before anything else in `serve_action_`: a POST without one gets `401` with a fresh
 `WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce, opaque`, an empty body, and no
 record, no `seq` change, no slot (as-is, see D7: also for an unknown node/key). Without `auth:` the
 route shall take no credentials; codegen shall log one warning `actions are reachable without a
 login` when actions exist. GET routes never check credentials.
 *Acceptance:* with `auth:`, POST without credentials → 401 and `seq` unchanged; with credentials →
 202; without `auth:` → 202 and exactly one warning at codegen.
-*Source:* `portal/portal.cpp:593-632`, `:720-723`; `portal/__init__.py:1352-1360`.
+*Source:* `portal/portal.cpp:593-632`, `:720-723`; `portal/__init__.py:1352-1360`; esphome 2026.11.0
+`components/web_server_idf/web_server_idf.cpp` `check_digest_auth`.
 *Rationale:* the login guards only writes; viewing stays open (G6, §10 D2). See D10 for the
-unauthenticated default.
+unauthenticated default and D14 for what the Digest check does not cover (replay, request path,
+body).
 
 **PTL-ACT-7** A POST whose `<node>/<key>` names no declared action shall get `404` with an empty
 body and no record; a path with a `/` inside the node part or an empty part shall not be claimed.
@@ -962,8 +964,9 @@ empty body and nothing recorded.
 NUL in a form value (`400 invalid_body`), unparseable JSON, a JSON NUL or a missing `value` on a
 non-button (`400 invalid_body`), wrong type (`400 wrong_type`), non-finite or outside the sampled
 `[min, max]` (`422 out_of_range`), not an option or longer than 63 bytes (`422 unknown_option`);
-otherwise `202`, recorded `running`/`queued`. A button accepts an empty body or `{}`; form switch
-values are `true/false/on/off` (case-insensitive) and `1/0`.
+otherwise `202`, recorded `running`/`queued`. A button accepts any parseable JSON object (empty
+body, `{}`, `{"value":false}`, `{"x":1}`) and any form body, ignores the value and presses
+(as-is, see D13); form switch values are `true/false/on/off` (case-insensitive) and `1/0`.
 *Acceptance:* each row of the §6.2 table yields its HTTP code and `why.code`; exactly 256 bytes is
 accepted, 257 is `body_too_large`; evaluation changes no sample.
 *Source:* `portal/portal_core.h:2132-2175`, `:2183-2263`; `portal/portal.cpp:748-771`.
@@ -984,13 +987,15 @@ always enabled.
 with `NaN` state is disabled.
 *Source:* `portal/portal.cpp:193-216`, `:241-296`; `portal/portal_core.h:2132-2134`.
 
-**PTL-ACT-12** Every refused or accepted POST shall be recorded in the action's result (state, code,
-parsed value, time) under the mutex, advance `seq` per the fingerprint, and be answered with
-`{"seq","node","key","result"}` (`age_ms` 0, `Cache-Control: no-store`); `run_actions_` shall record
+**PTL-ACT-12** Every evaluated POST except busy (PTL-ACT-4) shall be recorded in the action's result
+(state, code, parsed value, time) under the mutex, advance `seq` per the fingerprint, and be
+answered with `{"seq","node","key","result"}` (`age_ms` 0, `Cache-Control: no-store`); 401, 404 and
+503 (PTL-ACT-6, -7, -8) are not evaluated and record nothing; `run_actions_` shall record
 `accepted`/`applied` after the entity call whether or not the entity acted on it (as-is, see D8).
-*Acceptance:* the response `seq` equals the next state's `seq`; after `loop()` the result is
+*Acceptance:* the response `seq` equals the next state's `seq` and its `age_ms` is 0 while the next
+state reports the result's age since it was recorded; after `loop()` the result is
 `accepted`/`applied` with the requested value.
-*Source:* `portal/portal.cpp:405-415`, `:785-823`; `portal/portal_core.h:1386-1397`.
+*Source:* `portal/portal.cpp:405-415`, `:474-475`, `:785-823`; `portal/portal_core.h:1386-1397`.
 
 **PTL-ACT-13** `confirm`, `group` and `before` shall reach only the page's injected hints JSON; the
 firmware's action table shall receive key, label, entity and `decimals` only, so a client that
@@ -1194,8 +1199,13 @@ PTL-M5-01..02, PTL-M6-01..09.
 Host tests are named as the harness prints them. `tests/host/test_portal_core.cpp`,
 `test_portal_actions.cpp`, `test_portal_limits.cpp` and `test_portal_review_b2.cpp` run the
 freestanding `portal_core.h`; `tests/host/test_glue_portal.cpp` runs the real `portal.h`/`portal.cpp`
-(generated by `tests/host/generate_portal_runtime.py`) against `tests/host/portal_stubs.h`, whose
-`authenticate()` always passes and which does not call `loop()` in any test today.
+(generated by `tests/host/generate_portal_runtime.py`) against `tests/host/portal_stubs.h`, and its
+tests drive `handleBody`/`handleRequest`, `loop()` and `sample_()` directly. The stub's
+`authenticate()` returns the request's `authenticated` flag and counts its calls
+(`authentication_calls`); it checks no Digest arithmetic, so the real round trip is bench work.
+Its `millis()` is settable (`portal_test_now_ms`) and its entity methods can run a hook
+(`on_call`). The same file is built twice more: `test_glue_portal_no_ap.cpp` without
+`USE_CAPTIVE_PORTAL` and `test_glue_portal_no_auth.cpp` without `USE_WEBSERVER_AUTH`.
 `tests/portal/test_origin_guard.py` compiles `tests/host/portal_origin_probe.cpp` against the
 installed ESPHome's origin policy. `tests/portal/test_page_actions.py` and `test_page_core.py` skip
 without `node`. `tests/portal/test_handler_rules.py` and parts of `test_asset.py` are static (grep)
@@ -1210,16 +1220,16 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 |---|---|---|
 | PTL-ACT-1 | `tests/portal/test_schema.py::test_zero_entity_keys_is_rejected`, `::test_two_entity_keys_is_rejected`, `::test_each_control_type_is_accepted`; `tests/portal/test_config_full.py::test_action_bound_to_a_missing_entity_is_rejected`, `::test_action_bound_to_the_wrong_domain_is_rejected`; `tests/portal/test_codegen.py::test_actions_storage_follows_declared_actions`; `tests/host/test_portal_actions.cpp: actions_ps_m3_02_post_route_is_not_claimed_without_actions` | covered |
 | PTL-ACT-2 | `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (switch `true`/`false`, button, select, number: one matching stub call with the parsed value after `loop()`, no other entity touched) | covered |
-| PTL-ACT-3 | `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler` (scans `handleRequest`/`handleBody`/`canHandle`, `serve_action_` and the other request-side helpers, D12); `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (POST from a second thread → 202, entity unchanged and result `running`/`queued`; `loop()` → the call runs on the loop thread outside the mutex, result `accepted`/`applied`) | covered |
-| PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (as-is reproduction of D9, not acceptance) | covered |
-| PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body_as_is` (parametrized over the three policies; as-is reproduction of D6, not acceptance) | covered |
-| PTL-ACT-6 | `tests/portal/test_codegen.py::test_actions_without_auth_generate_with_one_warning`, `::test_actions_with_auth_generate_without_that_warning`, `::test_no_actions_no_warning`, `::test_auth_emits_both_webserver_auth_defines`; `tests/host/test_glue_portal.cpp: portal_s4_auth_precedes_unknown_route_as_is` (stub `authenticate()` false → 401, fresh Digest `WWW-Authenticate`, empty body, state and `seq` unchanged, no slot; with credentials → 202; GET never asks; as-is reproduction of D7 for an unknown node/key, not acceptance), `portal_s4_actions_without_auth_are_reachable_as_is` (as-is reproduction of D10, not acceptance) | partial. **GAP (bench)**: real Digest round trip (PS-M2-09, #143). |
+| PTL-ACT-3 | `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler` (scans `handleRequest`/`handleBody`/`canHandle`, `serve_action_` and the other request-side helpers, asserts each was found, and bans `perform_action_(`/`run_actions_(` there; resolves D12); `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (POST from a second thread → 202, entity unchanged and result `running`/`queued`; `loop()` → each of the four controls' calls runs on the loop thread while a helper thread can take the mutex, result `accepted`/`applied`) | covered |
+| PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (as-is reproduction of D9, not acceptance), `portal_s4_disable_while_pending_overwrites_running_as_is` (as-is reproduction of D9, not acceptance) | covered |
+| PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body` (parametrized over the three policies; the probe request carries no method, so the verdict holds for GET and POST alike, see D6) | covered |
+| PTL-ACT-6 | `tests/portal/test_codegen.py::test_actions_without_auth_generate_with_one_warning`, `::test_actions_with_auth_generate_without_that_warning`, `::test_no_actions_no_warning`, `::test_auth_emits_both_webserver_auth_defines`; `tests/host/test_glue_portal.cpp: portal_s4_action_route_requires_digest` (stub `authenticate()` false → 401, fresh Digest `WWW-Authenticate` per refusal, empty body, state and `seq` unchanged, no slot; with credentials → 202; GET never asks), `portal_s4_auth_precedes_unknown_route_as_is` (as-is reproduction of D7, not acceptance), `portal_s4_actions_without_auth_are_reachable_as_is` (as-is reproduction of D10 with auth compiled in but not configured, not acceptance), `portal_s4_digest_replay_is_not_detected_by_the_portal_as_is` (as-is reproduction of D14 on the portal side, not acceptance); `tests/host/test_glue_portal_no_auth.cpp: portal_s4_build_without_auth_support_reaches_actions_as_is` (as-is reproduction of D10 in a build without `USE_WEBSERVER_AUTH`, not acceptance) | partial. **GAP (bench)**: real Digest round trip (PS-M2-09, #143) and a replayed `Authorization` header against `web_server_idf` (D14). |
 | PTL-ACT-7 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_malformed_action_paths_are_not_claimed`; `tests/host/test_glue_portal.cpp: portal_s4_unknown_actions_leave_tree_and_sequence_unchanged` | covered |
 | PTL-ACT-8 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` (static); `tests/host/test_glue_portal.cpp: portal_s4_mutex_timeout_records_nothing` (mutex held by another thread: POST waits 200 ms → 503, empty body, no slot, state unchanged) | covered |
-| PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample` | covered |
+| PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample`; `tests/host/test_glue_portal.cpp: portal_s4_button_ignores_value_as_is` (as-is reproduction of D13, not acceptance) | covered |
 | PTL-ACT-10 | `tests/host/test_portal_review_b2.cpp: portal_b2_json_nul_cannot_alias_key_or_select_option`, `portal_b2_oversized_utf8_request_does_not_echo_a_partial_character`, `portal_b2_form_decoder_rejects_nul_and_overflow_without_a_prefix`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` | covered |
 | PTL-ACT-11 | `tests/host/test_glue_portal.cpp: portal_b2_dynamic_select_overflow_is_disabled_without_partial_utf8`, `portal_b2_select_exact_byte_capacity_preserved`, `portal_b2_dynamic_select_state_overflow_is_unavailable`, `portal_s4_number_nan_is_disabled_with_reason`; `tests/host/test_portal_actions.cpp: actions_ps_m3_03_select_and_number_without_state_are_disabled_entity_unavailable`, `actions_ps_m3_03_switch_and_button_are_always_enabled` | covered |
-| PTL-ACT-12 | `tests/host/test_portal_actions.cpp: actions_ps_m3_03_result_is_emitted_per_5_5`, `actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` (result JSON carries the code), `portal_s4_post_response_matches_next_snapshot` (exact `{"seq","node","key","result"}` with `age_ms` 0 and `no-store` for a refused and an accepted POST, `seq` equal to the next snapshot's, `accepted`/`applied` after `loop()`), `portal_s4_entity_ignored_call_still_reports_applied_as_is` (as-is reproduction of D8, not acceptance) | covered |
+| PTL-ACT-12 | `tests/host/test_portal_actions.cpp: actions_ps_m3_03_result_is_emitted_per_5_5`, `actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` (result JSON carries the code), `portal_s4_post_response_matches_next_snapshot` (exact `{"seq","node","key","result"}` with `age_ms` 0 and `no-store` for a refused and an accepted POST, `seq` equal to the next snapshot's, the snapshot's `age_ms` 250 after the stub clock advanced 250 ms, `accepted`/`applied` after `loop()`), `portal_s4_entity_ignored_call_still_reports_applied_as_is` (as-is reproduction of D8, not acceptance) | covered. The response's `result.age_ms = 0` (`portal/portal.cpp:797`) is defensive: the stored result never carries an age (it is computed on copy-out, `:475`), so deleting that line changes no output and no test can see it. |
 | PTL-ACT-13 | `tests/portal/test_daumen.py::test_ui_hints_json_shape`, `::test_codegen_injects_hints_into_a_web_asset_with_the_token` (hints reach the page); `tests/portal/test_codegen.py::test_action_calls_ignore_page_only_hints` | covered |
 | PTL-ACT-14 | `tests/portal/test_daumen.py::test_before_accepts_and_types_select_number_switch`, `::test_before_rejections`, `::test_before_on_itself_is_rejected`, `::test_unknown_ref_error_lists_the_valid_ones`, `::test_before_select_value_must_be_an_option`, `::test_before_number_value_must_be_in_range`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PTL-ACT-15 | `tests/portal/test_page_actions.py::test_failed_prerequisite_aborts_main_action_with_visible_error` (parametrized over nine failure scenarios incl. `late`, `refused`, `timeout`), `::test_prerequisites_complete_in_order_before_main_action` | covered |
@@ -1248,7 +1258,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-SCH-6 | `tests/portal/test_wire_v15.py` (all 13 tests) | covered |
 | PTL-HTTP-1 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_match_route_claims_exactly_the_three_routes`, `actions_ps_m2_05_malformed_action_paths_are_not_claimed`, `actions_ps_m2_05_ap_inactive_matcher_is_unchanged_by_the_ap_flag_default` | covered |
 | PTL-HTTP-2 | `tests/host/test_glue_portal.cpp: portal_s4_frontend_headers_and_bytes` | covered |
-| PTL-HTTP-3 | `tests/host/test_portal_core.cpp: parse_after_accepts_zero_and_uint32_max`, `parse_after_rejects_overflow_by_exactly_one`, `parse_after_rejects_empty_string`, `parse_after_rejects_trailing_garbage`, `parse_after_rejects_a_minus_sign`, `parse_after_rejects_a_leading_plus_sign`; `tests/host/test_portal_actions.cpp: actions_ps_m2_08_parse_after_accepts_only_decimal_uint32`; `tests/host/test_glue_portal.cpp: portal_b2_configured_long_paths_with_after_are_served`, `portal_s4_state_query_errors_and_path_precedence` | covered |
+| PTL-HTTP-3 | `tests/host/test_portal_core.cpp: parse_after_accepts_zero_and_uint32_max`, `parse_after_rejects_overflow_by_exactly_one`, `parse_after_rejects_empty_string`, `parse_after_rejects_trailing_garbage`, `parse_after_rejects_a_minus_sign`, `parse_after_rejects_a_leading_plus_sign`; `tests/host/test_portal_actions.cpp: actions_ps_m2_08_parse_after_accepts_only_decimal_uint32`; `tests/host/test_glue_portal.cpp: portal_b2_configured_long_paths_with_after_are_served`, `portal_s4_state_query_errors_and_path_precedence` (a valid `after=0&…` query of exactly the capacity → 400 before any copy, one byte shorter → 200) | covered |
 | PTL-HTTP-4 | `tests/host/test_portal_core.cpp: has_node_true_for_a_known_deep_path`, `has_node_false_for_an_unknown_path`, `has_node_false_for_the_empty_string`, `has_node_is_case_sensitive`; `tests/host/test_glue_portal.cpp: portal_s4_state_query_errors_and_path_precedence` | covered |
 | PTL-HTTP-5 | `tests/portal/test_handler_rules.py::test_state_route_503_when_the_snapshot_cannot_be_taken` (static: counts the 503 strings); `tests/host/test_glue_portal.cpp: portal_s4_mutex_timeout_records_nothing` (mutex held: GET waits 100 ms → 503, empty body) | covered |
 | PTL-HTTP-6 | `tests/host/test_portal_core.cpp: chunkwriter_*` (6 cases), `write_envelope_of_a_large_tree_spans_multiple_chunk_boundaries`, `write_envelope_propagates_a_flush_failure`; `tests/portal/test_envelope_parity.py::test_large_scenario_crosses_the_4096_byte_frame_boundary`; `tests/host/test_glue_portal.cpp: portal_b2_absence_snapshot_is_frozen_from_main_loop`, `portal_b2_link_count_copied_before_mutex_release` | covered |
@@ -1262,7 +1272,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-M1-01 | `tests/portal/test_asset.py::test_component_layout_exists`, `::test_portal_core_includes_only_the_freestanding_headers`, `::test_portal_core_allocates_nothing`; host build of `tests/host/test_portal_core.cpp` | covered |
 | PTL-M1-02 | `tests/portal/test_schema.py` (rules of §4.1, §4.3–§4.5: segments, keys, duplicates, exclusivity, evidence-gated codes, budget derivation and every null spelling, binary cadence/budget, series, roles, `unknown_when`/`trust_from`, `text_max`, ports); `tests/portal/test_review_b2.py` (boundaries) | covered |
 | PTL-M1-03 | `tests/portal/test_config_full.py::test_owns_entry_naming_no_node_is_rejected`, `::test_owns_duplicate_is_rejected`, `::test_complete_identity_without_owns_is_rejected`, `::test_complete_identity_with_empty_owns_is_rejected`, `::test_compiled_isotp_does_not_force_owns`, `::test_compiled_isotp_does_not_satisfy_identity`, `::test_resolved_owns_equal_yaml` (and the accepting cases) | covered |
-| PTL-M1-04 | `tests/portal/test_registry.py` (all 20 tests, incl. `::test_shipped_provider_registries_are_exact`: the shipped absent registry is exactly `{switch_off}` and the series registry empty, in a fresh import); `tests/portal/test_daumen.py::test_switch_off_defaults_absent_to_switched_off_and_keeps_values`, `::test_switch_off_rejects_extra_args_and_needs_a_source` | covered (see D11) |
+| PTL-M1-04 | `tests/portal/test_registry.py` (all 20 tests, incl. `::test_unknown_provider_is_rejected_naming_it` and `::test_shipped_provider_registries_are_exact`: the shipped absent registry is exactly `{switch_off}` and the series registry empty, in a fresh import; resolves D11); `tests/portal/test_daumen.py::test_switch_off_defaults_absent_to_switched_off_and_keeps_values`, `::test_switch_off_rejects_extra_args_and_needs_a_source` | covered |
 | PTL-M1-05 | `tests/portal/test_codegen.py::test_root_label_reaches_the_firmware`; `tests/portal/test_schema.py::test_root_label_override`, `::test_root_label_must_not_be_empty`; `tests/host/test_portal_core.cpp: is_skeleton_node_marks_the_car_root_skeleton_above_an_owned_subtree`, `has_node_true_for_the_root_itself` | covered |
 | PTL-M1-06 | `tests/portal/test_config_full.py::test_pack_index_base_*` (5), `::test_null_frame_*` (2), `::test_duplicate_submodule_position_is_rejected`, `::test_distinct_submodule_positions_are_accepted`, `::test_submodule_position_without_submodule_size_is_rejected`, `::test_submodule_size_without_any_position_is_accepted`; `tests/portal/test_schema.py::test_submodule_position_must_be_positive`, `::test_submodule_size_must_be_positive` | covered |
 | PTL-M1-07 | `tests/host/test_portal_core.cpp` (all 106 cases, ASan/UBSan by default `SAN` in `tests/host/Makefile`) | covered |
@@ -1290,7 +1300,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-M3-04 | as PTL-ACT-9 | covered |
 | PTL-M3-05 | `tests/host/test_portal_actions.cpp: actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`, `actions_ps_m3_05_number_and_select_state_change_the_fingerprint` | partial. **GAP (bench)**: `?after=<old seq>` returns a body after a POST (#143). |
 | PTL-M3-06 | — | **GAP (bench)**: switch, select and number round trip on a board (#143). |
-| PTL-M3-07 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` | partial. **GAP (bench)**: 404, 401 with `seq` unchanged, 422 recorded on a board (#143). |
+| PTL-M3-07 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` (static); `tests/host/test_glue_portal.cpp: portal_s4_unknown_actions_leave_tree_and_sequence_unchanged` (404, `seq` unchanged), `portal_s4_action_route_requires_digest` (401, `seq` unchanged), `portal_s4_mutex_timeout_records_nothing` (503, nothing recorded) | partial. **GAP (bench)**: 404, 401 with `seq` unchanged, 422 recorded on a board (#143). |
 | PTL-M3-08 | `tests/portal/test_asset.py::test_page_renders_each_control`, `::test_page_sends_json_via_fetch_post`, `::test_page_script_parses_with_node`, `::test_page_shows_envelope_links_and_never_asks_for_get_credentials` | covered |
 | PTL-M3-09 | as PTL-ACT-3 | covered |
 | PTL-M3-10 | `tests/portal/test_page_core.py` (all 7 tests) | partial. **GAP (bench)**: focus kept and clocks counting on a board (#143). |
@@ -1338,7 +1348,12 @@ is a `std::vector`, `portal/portal.h:153`).
   (`portal/portal.cpp:403-415`). Affects PTL-ACT-12.
 - **D9.** §6.2 says `accepted`/`applied` follows "on the next main-loop pass"; `run_actions_` uses a
   zero-wait mutex try and returns on contention (`portal/portal.cpp:394-395`), so an action can slip
-  one or more passes while the httpd task holds the mutex. Affects PTL-ACT-4.
+  one or more passes while the httpd task holds the mutex. While the slot stays pending, a
+  `sample_()` that disables the select/number (entity state lost) lets the next POST record
+  `refused`/`disabled` over the `running` result, because disabled is checked before busy
+  (`portal/portal_core.h:2185-2192`, `portal/portal.cpp:785-793`); the slot stays set, and the next
+  `run_actions_` still makes the queued call and records `accepted`/`applied`. Rare: it needs a
+  deferred `run_actions_` and a state loss in between. Affects PTL-ACT-4.
 - **D10 (TX safety).** Without `auth:` every declared action is reachable by any client on the network
   that passes the origin policy, and a request without an `Origin` header (`curl`) always passes; this
   is only a codegen warning (`portal/__init__.py:1352-1357`), by decision §10 D2. No config rule stops
@@ -1346,12 +1361,27 @@ is a `std::vector`, `portal/portal.h:153`).
   warns in prose (`docs/esphome.io/components/portal.mdx:163-167`). The default (no `actions:`) has
   no write path, so no default is widened. Whether a TX-reaching binding should require `auth:` is
   for Jan. Affects PTL-ACT-1, PTL-ACT-6.
-- **D11 (test text).** PS-M1-04 says "only `switch_off` by default (v1.5)", but
-  `tests/portal/test_registry.py::test_registry_ships_empty` says "the portal ships no providers"
-  (`tests/portal/test_registry.py:73-86`) and asserts only that an unknown provider is rejected.
+- **D11 (test text) — resolved.** PS-M1-04 says "only `switch_off` by default (v1.5)"; the test
+  that claimed "the portal ships no providers" is now
+  `tests/portal/test_registry.py::test_unknown_provider_is_rejected_naming_it`, and
+  `::test_shipped_provider_registries_are_exact` asserts the shipped set `{switch_off}`.
   Affects PTL-M1-04.
-- **D12 (test strength).** `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler`
-  claims PS-M3-09 but scans only the bodies of `handleRequest`, `handleBody` and `canHandle`
-  (`tests/portal/test_asset.py:119-143`), not `serve_action_`, which `handleRequest` calls
-  (`portal/portal.cpp:566-567`). The code is correct today; the test would not catch a regression
-  there. Affects PTL-ACT-3, PTL-M3-09.
+- **D12 (test strength) — resolved.** `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler`
+  scanned only `handleRequest`, `handleBody` and `canHandle`; it now also scans `serve_action_` and
+  the other request-side helpers, fails if one is not found, and bans `perform_action_(` and
+  `run_actions_(` there. Affects PTL-ACT-3, PTL-M3-09.
+- **D13 (TX safety, doc).** §6.2 names only an empty body or `{}` for a button, but the code accepts
+  any parseable JSON object and any form body for a button, ignores the value and presses
+  (`portal/portal_core.h:2199-2204`, `:2228-2233`): `{"value":false}`, `{"x":1}` and form
+  `value=off` all answer 202 and press once. A client that sends "off" to a button whose automation
+  transmits gets a transmission. The body is not a TX gate (the origin policy and `auth:` are), and
+  the §12.2 table's "any or no body" agrees with the code. Affects PTL-ACT-9.
+- **D14 (TX safety).** With `auth:` the only gate on an action POST is `request->authenticate(...)`
+  (`portal/portal.cpp:597`), and the portal adds no check of its own. In esphome 2026.11.0,
+  `web_server_idf/web_server_idf.cpp` `check_digest_auth` is stateless ("the nonce we issued is not
+  tracked"), hashes the `uri` the client echoes without comparing it to the request path, and with
+  `qop="auth"` leaves the body out of the hash; `AsyncWebServerRequest::requestAuthentication`
+  states that it "does not defend against replay". So one `Authorization` header captured over
+  plain HTTP authorizes any action route with any value, indefinitely. A portal-side mitigation
+  that stays external-component-safe would compare the echoed `uri` with `req->uri` and track
+  issued nonces and `nc`. Decision pending, tracked in a GitHub issue. Affects PTL-ACT-6.

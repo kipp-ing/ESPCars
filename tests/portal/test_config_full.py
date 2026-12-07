@@ -366,16 +366,13 @@ def test_portal_registers_three_tcp_sockets(tmp_path: Path) -> None:
 
 
 def test_compile_fixture_exercises_every_v15_key(tmp_path: Path) -> None:
-    """PTL-M6-09: validate the actual CI fixture, then inspect explicit keys, not defaults."""
-    from esphome import yaml_util
-
+    """PTL-M6-09: validate the actual CI fixture and inspect the keys of that validated config."""
     from .common import BUILD_DIR, full_yaml
 
     fixture = BUILD_DIR / "test.esp32-c6-idf.yaml"
-    config_of(
+    cfg = config_of(
         tmp_path, full_yaml(f"logger: {{}}\npackages:\n  portal: !include {fixture}\n")
     )
-    cfg = yaml_util.load_yaml(BUILD_DIR / "common.yaml")["portal"]
     assert cfg["lang"] == "de"
     assert cfg["layout"]["tabs"]
     assert set(cfg["layout"]["tabs"][0]) == {"label", "glance", "nodes"}

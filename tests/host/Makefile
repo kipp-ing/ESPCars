@@ -174,7 +174,7 @@ $(BUILD)/%.o: %.cpp | $(GEN) $(RUNTIME_GEN)
 	@echo "  CXX   $<"
 	@$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/test_glue_portal.o $(BUILD)/test_glue_portal_no_ap.o: $(BUILD)/portal_runtime.h
+$(BUILD)/test_glue_portal.o $(BUILD)/test_glue_portal_no_ap.o $(BUILD)/test_glue_portal_no_auth.o: $(BUILD)/portal_runtime.h
 
 $(BUILD)/portal_runtime.h: generate_portal_runtime.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
 	@python3 generate_portal_runtime.py

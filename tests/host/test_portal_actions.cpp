@@ -273,7 +273,6 @@ TEST(actions_ps_m3_04_wrong_json_type_is_400_wrong_type) {
     auto o = json(def("a", Control::SWITCH), plain(), b);
     CHECK(o.verdict == Verdict::REFUSE);
     CHECK_EQ(o.http, 400);
-    CHECK(o.code == ActionCode::WRONG_TYPE || o.code == ActionCode::INVALID_BODY);
     CHECK_EQ(o.code, ActionCode::WRONG_TYPE);  // well-formed JSON, value of the wrong type
   }
   auto n = json(def("n", Control::NUMBER), number_sample(1, 0, 10, 1), "{\"value\":\"5\"}");
@@ -317,7 +316,6 @@ TEST(actions_ps_m3_04_number_range_and_non_finite) {
   for (const char *b : {"{\"value\":NaN}", "{\"value\":Infinity}"}) {
     auto o = json(d, s, b);
     CHECK(o.verdict == Verdict::REFUSE);
-    CHECK(o.code == ActionCode::OUT_OF_RANGE || o.code == ActionCode::INVALID_BODY);
     CHECK_EQ(o.code, ActionCode::INVALID_BODY);
   }
 }
