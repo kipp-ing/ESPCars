@@ -844,7 +844,7 @@ TEST(isotp_spec_down_edge_parks_both_before_callbacks_as_is) {
   }
 }
 
-// Reuses the Verifier's burst probe, with assertions on both delivery paths.
+// ITP-HLT-4: a burst of refusals before one loop() is delivered in that pass, on both delivery paths.
 TEST(isotp_spec_port_down_refusal_burst) {
   transport_now = 0;
   can_gateway::GatewayPort port;

@@ -550,7 +550,7 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
   than the first offer (`:461-472`). If an isotp `loop()` error callback re-sends after `millis()` ticks,
   `begin()` sees a later time than the loop-start snapshot (`isotp/isotp.cpp:125`, `:180`); unsigned
   elapsed time wraps and gives `TX_STALLED` without offering the frame. This stops TX and reports an
-  error; it cannot emit a wrong or extra frame and is not TX safety. Code bug: #178;
+  error; it cannot emit a wrong or extra frame and is not TX safety. Code bug: [#178](https://github.com/kipp-ing/ESPCars/issues/178);
   clear `pending_` in `abort(IsoTpError)`/`begin()` there. Affects ITP-TX-7, ITP-HLT-4.
 - **D14 (TX safety, open question for Jan).** A valid FF on `rx_id` meant for another tester makes
   this instance transmit CTS; an oversize FF makes it transmit OVFLW (`isotp/isotp_core.h:550`,
