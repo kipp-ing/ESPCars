@@ -23,7 +23,7 @@ can_gateway:
       observe_queue_depth: 32
 
 isotp:
-  # 11-bit normal addressing, the Mercedes powertrain pair.
+  # 11-bit normal addressing, a fictional powertrain request/response pair.
   - id: ecu_engine
     port_id: diag_bus
     tx_id: 0x7E0
@@ -42,7 +42,7 @@ isotp:
           format: "engine transport error %d"
           args: ["(int) x"]
 
-  # Body ECU: identifiers are unrelated to the request id on Mercedes, no +8 rule.
+  # Body ECU: the response id is unrelated to the request id, no +8 rule.
   - id: ecu_body
     port_id: diag_bus
     tx_id: 0x0400

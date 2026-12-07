@@ -22,6 +22,7 @@
 
 namespace esphome {
 inline std::vector<std::string> transport_logs;
+inline bool transport_capture_logs = true;
 template<typename... Args> void transport_log(const char *, const char *format, const Args &...args) {
   if constexpr (sizeof...(args) == 0) {
     transport_logs.emplace_back(format);
@@ -34,13 +35,18 @@ template<typename... Args> void transport_log(const char *, const char *format, 
 inline std::vector<char> transport_log_levels;
 template<typename... Args>
 void transport_log_level(char level, const char *tag, const char *format, const Args &...args) {
+  if (!transport_capture_logs)
+    return;
   transport_log_levels.push_back(level);
   transport_log(tag, format, args...);
 }
 inline uint32_t transport_now = 0;
+// Opt in when a callback advances millis() within a component loop pass.
+inline bool transport_snapshot = false;
+inline uint32_t transport_loop_start = 0;
 inline uint32_t millis() { return transport_now; }
 struct Application {
-  uint32_t get_loop_component_start_time() const { return transport_now; }
+  uint32_t get_loop_component_start_time() const { return transport_snapshot ? transport_loop_start : transport_now; }
 };
 inline Application App;
 template<typename T> class Parented {
@@ -84,6 +90,17 @@ class Component {
   void status_clear_warning() { warning = false; }
   bool warning{false};
 };
+class PollingComponent : public Component {
+ public:
+  virtual void update() {}
+};
+namespace sensor {
+class Sensor {
+ public:
+  std::vector<float> samples;
+  void publish_state(float value) { this->samples.push_back(value); }
+};
+}  // namespace sensor
 template<typename Signature> class LazyCallbackManager;
 template<typename... Args> class LazyCallbackManager<void(Args...)> {
  public:
@@ -106,12 +123,15 @@ class GatewayPort {
  public:
   struct Subscriber {
     uint32_t id;
+    bool extended;
     CanGatewayFrameConsumer *consumer;
   };
   struct Sent {
     uint32_t id;
     uint8_t data[8];
     uint8_t dlc;
+    bool extended;
+    bool rtr;
   };
   PortHealth health_value{PortHealth::UP};
   PortHealth health() const { return this->health_value; }
@@ -135,10 +155,11 @@ class GatewayPort {
   unsigned inject_calls{0};
   bool accept{true};
   std::vector<Sent> sent;
+  std::vector<Sent> offered;
   std::vector<Subscriber> subscribers;
   std::vector<uint32_t> frozen_ids;
-  void subscribe_consumer(uint32_t id, bool, CanGatewayFrameConsumer *consumer) {
-    this->subscribers.push_back({id, consumer});
+  void subscribe_consumer(uint32_t id, bool extended, CanGatewayFrameConsumer *consumer) {
+    this->subscribers.push_back({id, extended, consumer});
   }
   void freeze() {
     for (const auto &subscriber : this->subscribers)
@@ -148,16 +169,23 @@ class GatewayPort {
     if (std::find(this->frozen_ids.begin(), this->frozen_ids.end(), view.can_id) == this->frozen_ids.end())
       return;
     for (const auto &subscriber : this->subscribers) {
-      if (subscriber.id == view.can_id)
+      if (subscriber.id == view.can_id && subscriber.extended == view.extended)
         subscriber.consumer->on_frame(view);
     }
   }
-  bool inject(uint32_t id, bool, bool, const uint8_t *data, uint8_t dlc) {
+  // The S3 context case feeds the production gateway drain with a real ring.
+  std::vector<FrameSubscriber> subscribers_;
+  ObserveRing<16> observation_ring;
+  ObserveRing<16> *observe_ring_{&observation_ring};
+  uint8_t max_frames_per_loop_{16};
+  void drain_observations_();
+  bool inject(uint32_t id, bool extended, bool rtr, const uint8_t *data, uint8_t dlc) {
     this->inject_calls++;
+    Sent frame{id, {}, dlc, extended, rtr};
+    std::copy(data, data + dlc, frame.data);
+    this->offered.push_back(frame);
     if (!this->accept || this->listen_only)  // production inject: CANNOT_TRANSMIT
       return false;
-    Sent frame{id, {}, dlc};
-    std::copy(data, data + dlc, frame.data);
     this->sent.push_back(frame);
     return true;
   }

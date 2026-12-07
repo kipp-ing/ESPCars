@@ -45,6 +45,7 @@ TEST(ccp_proto_decodes_response_matches_counter_and_routes_daq) {
   CHECK_EQ(dto.return_code, 0);
   CHECK_EQ(dto.ctr, 0x42);
   CHECK_EQ(dto.data_len, 5);
+  CHECK_BYTES(dto.data, response + 3, 5);
   CHECK(matches_response(dto, 0x42));
   CHECK(!matches_response(dto, 0x43));
   const uint8_t daq[] = {0x01, 9, 8, 7};
@@ -52,6 +53,7 @@ TEST(ccp_proto_decodes_response_matches_counter_and_routes_daq) {
   CHECK_EQ(sample.kind, DtoKind::DAQ);
   CHECK_EQ(sample.pid, 1);
   CHECK_EQ(sample.data_len, 3);
+  CHECK_BYTES(sample.data, daq + 1, 3);
   const uint8_t runt[] = {0xFF, 0x00};
   CHECK_EQ(decode_dto(runt, sizeof(runt)).kind, DtoKind::INVALID);
 }
@@ -112,4 +114,68 @@ TEST(ccp_proto_read_memory_chunks_twelve_bytes_as_five_five_two) {
 TEST(ccp_port_down_code_is_distinct) {
   static_assert(CCP_PORT_DOWN == 0xFC);
   static_assert(CCP_PORT_DOWN != CCP_TIMEOUT && CCP_PORT_DOWN != CCP_SEND_REFUSED && CCP_PORT_DOWN != 0xFF);
+}
+
+// Mutation: alter any parameter offset, zero padding, or byte order in an encoder.
+TEST(ccp_s3_encoder_layouts_both_byte_orders) {
+  const auto check = [](const Cro &frame, const uint8_t *expected) { CHECK_BYTES(frame.data, expected, 8); };
+  for (ByteOrder order : {ByteOrder::LITTLE, ByteOrder::BIG}) {
+    const bool little = order == ByteOrder::LITTLE;
+    const uint8_t address[]{static_cast<uint8_t>(little ? 0x40 : 0x10), static_cast<uint8_t>(little ? 0x30 : 0x20),
+                            static_cast<uint8_t>(little ? 0x20 : 0x30), static_cast<uint8_t>(little ? 0x10 : 0x40)};
+    const uint8_t lo = little ? 0x34 : 0x12, hi = little ? 0x12 : 0x34;
+    const uint8_t station[]{0x01, 0x42, lo, hi, 0, 0, 0, 0};
+    check(connect(0x42, 0x1234, order), station);
+    for (bool end : {false, true}) {
+      const uint8_t expected[]{0x07, 0x42, static_cast<uint8_t>(end), 0, lo, hi, 0, 0};
+      check(disconnect(0x42, end, 0x1234, order), expected);
+    }
+    const uint8_t mta[]{0x02, 0x42, 1, 2, address[0], address[1], address[2], address[3]};
+    check(set_mta(0x42, 1, 2, 0x10203040, order), mta);
+    const uint8_t short_read[]{0x0F, 0x42, 5, 2, address[0], address[1], address[2], address[3]};
+    check(short_up(0x42, 5, 2, 0x10203040, order), short_read);
+    const uint8_t daq[]{0x14, 0x42, 3, 0, address[0], address[1], address[2], address[3]};
+    check(get_daq_size(0x42, 3, 0x10203040, order), daq);
+    const uint8_t ptr[]{0x15, 0x42, 3, 4, 5, 0, 0, 0};
+    check(set_daq_ptr(0x42, 3, 4, 5), ptr);
+    const uint8_t field[]{0x16, 0x42, 4, 2, address[0], address[1], address[2], address[3]};
+    check(write_daq(0x42, 4, 2, 0x10203040, order), field);
+    const uint8_t start[]{0x06, 0x42, 1, 2, 3, 4, lo, hi};
+    check(start_stop(0x42, 1, 2, 3, 4, 0x1234, order), start);
+    const uint8_t all[]{0x08, 0x42, 1, 0, 0, 0, 0, 0};
+    check(start_stop_all(0x42, 1), all);
+    const uint8_t status[]{0x0C, 0x42, 0x82, 0, 0, 0, 0, 0};
+    check(set_s_status(0x42, 0x82), status);
+    const uint8_t bytes[]{9, 8, 7, 6, 5, 4};
+    const uint8_t six[]{0x23, 0x42, 9, 8, 7, 6, 5, 4};
+    check(dnload6(0x42, bytes), six);
+    const uint8_t down[]{0x03, 0x42, 2, 9, 8, 0, 0, 0};
+    check(dnload(0x42, bytes, 2), down);
+    const uint8_t up[]{0x04, 0x42, 5, 0, 0, 0, 0, 0};
+    check(upload(0x42, 5), up);
+  }
+}
+
+// D5: as-is; a fix must invert this assertion, do not delete
+// Mutation: treat FE as invalid instead of DAQ, or permit an empty DTO.
+TEST(ccp_s3_empty_dto_invalid_and_event_pid_as_is) {
+  const uint8_t data[]{0xFE, 9, 8};
+  CHECK_EQ(decode_dto(data, 0).kind, DtoKind::INVALID);
+  CHECK_EQ(decode_dto(nullptr, 0).kind, DtoKind::INVALID);
+  const Dto dto = decode_dto(data, 3);
+  CHECK_EQ(dto.kind, DtoKind::DAQ);
+  CHECK_EQ(dto.pid, 0xFE);
+  CHECK_EQ(dto.data_len, 2);
+  CHECK_BYTES(dto.data, data + 1, 2);
+  static_assert(CCP_PORT_DOWN != CCP_TIMEOUT && CCP_PORT_DOWN != CCP_SEND_REFUSED);
+  static_assert(CCP_TIMEOUT != CCP_SEND_REFUSED && CCP_TIMEOUT != CCP_RESPONSE_MARKER);
+  static_assert(CCP_SEND_REFUSED != CCP_RESPONSE_MARKER);
+}
+
+// Mutation: copy size 6 in dnload, overrunning the CRO under ASan.
+TEST(ccp_s3_oversize_dnload_codec_copies_no_data) {
+  const uint8_t data[]{1, 2, 3, 4, 5, 6};
+  const uint8_t expected[]{0x03, 0x42, 6, 0, 0, 0, 0, 0};
+  const Cro frame = dnload(0x42, data, 6);
+  CHECK_BYTES(frame.data, expected, 8);
 }

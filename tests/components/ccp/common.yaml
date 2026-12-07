@@ -43,11 +43,14 @@ script:
   - id: exercise_ccp
     then:
       - ccp.connect: {id: bms_ccp}
+      - ccp.disconnect: {id: bms_ccp, end: true}
       - ccp.get_version: {id: bms_ccp}
       - ccp.exchange_id: {id: bms_ccp}
       - ccp.set_mta: {id: bms_ccp, mta: 0, ext: 0, address: 0x10203040}
       - ccp.upload: {id: bms_ccp, size: 5}
       - ccp.short_upload: {id: bms_ccp, size: 2, ext: 0, address: 0x10203040}
+      - ccp.download: {id: bms_ccp, data: [1]}
+      - ccp.write_memory: {id: bms_ccp, ext: 0, address: 0x10203040, data: [1]}
       - ccp.select_cal_page: {id: bms_ccp}
       - ccp.read_memory: {id: bms_ccp, ext: 0, address: 0x10203040, length: 12}
       - ccp.daq_read:
@@ -61,4 +64,5 @@ script:
       - ccp.start_daq: {id: bms_ccp}
       - ccp.stop_daq: {id: bms_ccp}
       - ccp.raw: {id: bms_ccp, data: [0x1B]}
+      - ccp.raw: {id: bms_ccp, data: [0x0C, 0, 0x82]}
       - ccp.set_enabled: {id: bms_ccp, enabled: true}

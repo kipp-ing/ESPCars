@@ -29,7 +29,9 @@ def test_v4_max_message_size_accepted(set_core_config, size: int) -> None:
 def test_v4_max_message_size_rejected(set_core_config, size: int) -> None:
     """Below one CAN frame is meaningless; above 4095 needs the 2016 escape."""
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid):
+    with pytest.raises(
+        cv.Invalid, match=r"value must be at (?:least|most).*max_message_size"
+    ):
         validate(isotp(max_message_size=size))
 
 
@@ -39,7 +41,7 @@ def test_v4_max_message_size_rejected(set_core_config, size: int) -> None:
 def test_v6_block_size_zero_rejected(set_core_config) -> None:
     """Granting 0 invites the peer to send every remaining frame back to back."""
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid):
+    with pytest.raises(cv.Invalid, match=r"value must be at least 1.*block_size"):
         validate(isotp(block_size=0))
 
 
@@ -52,7 +54,7 @@ def test_v6_block_size_accepted(set_core_config, size: int) -> None:
 def test_v6_block_size_above_255_rejected(set_core_config) -> None:
     """The STmin/BS fields are single bytes on the wire."""
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid):
+    with pytest.raises(cv.Invalid, match=r"value must be at most 255.*block_size"):
         validate(isotp(block_size=256))
 
 
@@ -114,13 +116,13 @@ def test_padding_accepts_a_byte(set_core_config) -> None:
 
 def test_padding_rejects_values_above_a_byte(set_core_config) -> None:
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid):
+    with pytest.raises(cv.Invalid, match=r"value must be at most 255.*padding"):
         validate(isotp(padding=0x100))
 
 
 def test_unknown_key_rejected(set_core_config) -> None:
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid):
+    with pytest.raises(cv.Invalid, match=r"extra keys not allowed.*not_a_real_key"):
         validate(isotp(not_a_real_key=1))
 
 
@@ -310,3 +312,10 @@ def test_send_for_other_instance_on_listen_only_port_accepted(set_core_config):
     config = validate(isotp(id="transport"))
     action = SEND_ACTION_SCHEMA({"id": "other", "data": [1]})
     assert _run_listen_only_final(config, [{"isotp.send": action}]) is config
+
+
+@pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
+def test_zero_timeouts_accepted_as_is(set_core_config, key):
+    # D8: as-is; a fix must invert this assertion, do not delete
+    setup_c6(set_core_config)
+    assert validate(isotp(**{key: "0ms"}))[key].total_milliseconds == 0
