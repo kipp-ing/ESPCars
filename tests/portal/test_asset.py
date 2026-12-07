@@ -119,13 +119,26 @@ def test_component_registers_via_web_server_base() -> None:
 def test_entity_calls_are_not_made_from_the_request_handler() -> None:
     """PS-M3-09 (grep level): turn_on/turn_off/press/make_call only appear in loop()-side code.
 
-    Heuristic: inside handleRequest/handleBody bodies none of the entity verbs may appear.
+    Scans every request-side function, serve_action_ and its helpers included, and fails if
+    one of them is no longer found.
     """
     cpp = (COMPONENT / "portal.cpp").read_text()
-    for fn in ("handleRequest", "handleBody", "canHandle"):
-        for m in re.finditer(
-            rf"\b{fn}\s*\([^)]*\)\s*(?:const\s*)?(?:override\s*)?\{{", cpp
-        ):
+    for fn in (
+        "handleRequest",
+        "handleBody",
+        "canHandle",
+        "serve_action_",
+        "authorized_",
+        "send_unauthorized_",
+        "serve_state_",
+        "serve_frontend_",
+        "serve_redirect_",
+    ):
+        matches = list(
+            re.finditer(rf"\b{fn}\s*\([^)]*\)\s*(?:const\s*)?(?:override\s*)?\{{", cpp)
+        )
+        assert matches, f"request helper {fn} was not scanned"
+        for m in matches:
             depth, i = 1, m.end()
             while depth and i < len(cpp):
                 depth += {"{": 1, "}": -1}.get(cpp[i], 0)
@@ -139,6 +152,8 @@ def test_entity_calls_are_not_made_from_the_request_handler() -> None:
                 ".press(",
                 "->press(",
                 "make_call(",
+                "perform_action_(",
+                "run_actions_(",
             ):
                 assert verb not in body, f"{verb} inside {fn}"
 
@@ -330,3 +345,11 @@ def test_page_shows_envelope_links_and_never_asks_for_get_credentials() -> None:
     t = PAGE.read_text()
     assert re.search(r"\blinks\b", t) and re.search(r"\.href|href\s*=", t)
     assert not re.search(r"""WWW-Authenticate|Authorization|prompt\(""", t)
+
+
+def test_portal_user_guide_and_readme_entry_exist() -> None:
+    """PTL-M4-03: public guide and component list are shipped."""
+    assert (REPO / "docs" / "portal-user-guide.md").is_file()
+    assert re.search(
+        r"\[`portal`\]\(docs/portal-user-guide\.md\)", (REPO / "README.md").read_text()
+    )

@@ -49,10 +49,11 @@ portal:
               cadence_ms: 1000
               sensor: supply_voltage
               warn: {below: 12.0, above: 15.0}
-              bad: {below: 11.0}
+              bad: {below: 11.0, above: 16.0}
             - key: link
               label: Link
               binary_sensor: link_up
+              warn_when: true
               bad_when: false
             - key: errors
               label: RX errors

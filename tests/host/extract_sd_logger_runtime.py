@@ -8,15 +8,15 @@ HEADER = (ROOT / "components/sd_logger/sd_logger.h").read_text()
 BUILD = ROOT / "tests/host/build"
 
 
-def function(marker):
-    start = SOURCE.index(marker)
-    opening = SOURCE.index("{", start)
+def function(marker, source=SOURCE):
+    start = source.index(marker)
+    opening = source.index("{", start)
     depth = 1
     end = opening + 1
     while depth:
-        depth += (SOURCE[end] == "{") - (SOURCE[end] == "}")
+        depth += (source[end] == "{") - (source[end] == "}")
         end += 1
-    return SOURCE[start:end] + "\n"
+    return source[start:end] + "\n"
 
 
 parts = [
@@ -31,6 +31,28 @@ parts = [
         "bool parse_raw_fat32_bpb(",
         "bool load_raw_fat32_geometry(",
         "void SdLogger::unmount_card_()",
+        "bool SdLogger::close_file_(",
+        "void SdLogger::sync_file_()",
+        "bool SdLogger::flush_block_(",
+        "bool SdLogger::ensure_room_(",
+        "void SdLogger::commit_line_(",
+        "void SdLogger::write_record_(",
+        "void SdLogger::write_text_(",
+        "void SdLogger::write_drop_markers_(",
+        "void SdLogger::owe_gap_(",
+        "void SdLogger::retire_gap_if_durable_()",
+        "void SdLogger::drop_unflushed_gap_()",
+        "void SdLogger::emergency_close_()",
+        "void SdLogger::monitor_loop_()",
+        "float SdLogger::vcc_rail_volts_(",
+        "bool SdLogger::try_recover_()",
+        "esp_err_t SdLogger::init_card_with_latched_idle_recovery_(",
+        "void SdLogger::maybe_rotate_(",
+        "void SdLogger::rotate_file_()",
+        "void SdLogger::retention_pass_()",
+        "void SdLogger::writer_loop_()",
+        "bool SdLogger::collection_begin_serve(",
+        "esp_err_t sd_forced_do_transaction(",
         "void SdLogger::publish_debug_writer_frozen_(",
         "void SdLogger::debug_freeze_writer_()",
         "void SdLogger::on_shutdown()",
@@ -60,14 +82,67 @@ for label, start in (
     closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
     end = SOURCE.index(closing, begin) + len(closing)
     parts.append(f"void SdLogger::{label}() {{\n{SOURCE[begin:end]}\n}}\n")
-begin = (
-    SOURCE.rfind(
-        "\n", 0, SOURCE.index("xTaskCreatePinnedToCore(&SdLogger::monitor_trampoline")
-    )
-    + 1
+# The boot mount branch of setup(), verbatim up to the writer-task start. Its early return (no card,
+# recovery off) is preserved; the appended sentinel line is reached only when setup() would go on to
+# start the writer task, so a test can tell the two exits apart.
+begin = SOURCE.index(
+    "  if (this->mount_card_(this->format_if_mount_failed_)) {",
+    SOURCE.index("void SdLogger::setup()"),
 )
-end = SOURCE.index("\n      }", begin)
+end = SOURCE.index("\n  // Writer task at SD_WRITER_PRIORITY", begin)
+parts.append(
+    f"void SdLogger::setup_mount() {{\n{SOURCE[begin:end]}\n"
+    "  this->reached_writer_start_ = true;\n}\n"
+)
+# Preserve the complete ADC setup branch, including both initialization refusals.
+begin = SOURCE.index(
+    "  if (this->vcc_adc_gpio_ >= 0) {", SOURCE.index("void SdLogger::setup()")
+)
+end = SOURCE.index("\n  // S4 last:", begin)
 parts.append(f"void SdLogger::start_monitor() {{\n{SOURCE[begin:end]}\n}}\n")
+# Driver declarations execute on the host without reproducing their values in fakes.
+begin = SOURCE.index("  this->fd_ = open(path.c_str(),")
+end = SOURCE.index("\n", begin)
+parts.append(
+    f"void SdLogger::open_log(const std::string &path) {{\n{SOURCE[begin:end]}\n}}\n"
+)
+begin = SOURCE.index("  mount_cfg.allocation_unit_size =")
+end = SOURCE.index("\n", begin)
+parts.append(
+    f"size_t allocation_unit() {{ MountConfig mount_cfg;\n{SOURCE[begin:end]}\nreturn mount_cfg.allocation_unit_size; }}\n"
+)
+server = (ROOT / "components/sd_logger/collection_server.cpp").read_text()
+parts.append(function("void CollectionServer::backpressure_()", server))
+constants = []
+for source, names in (
+    (
+        SOURCE,
+        (
+            "WRITER_POLL_MS",
+            "MONITOR_POLL_MS",
+            "VCC_TRIP_SAMPLES",
+            "CARD_POWER_OFF_MS",
+            "CARD_POWER_SETTLE_MS",
+            "RETENTION_POLL_MS",
+            "STALL_WARN_US",
+        ),
+    ),
+    (
+        (ROOT / "components/sd_logger/collection_server.h").read_text(),
+        (
+            "SD_LOG_BACKPRESSURE_PERCENT",
+            "SD_LOG_BACKPRESSURE_SLEEP_MS",
+            "SD_LOG_BACKPRESSURE_MAX_SLEEPS",
+        ),
+    ),
+):
+    for name in names:
+        line = next(line for line in source.splitlines() if f" {name} =" in line)
+        constants.append(line)
+parts.insert(0, "\n".join(constants))
+begin = HEADER.index("static const size_t SD_LOGGER_TEXT_SLOT")
+end = HEADER.index("\n};", begin) + 3
+(BUILD / "sd_logger_text.inc").write_text(HEADER[begin:end])
 # Execute header accounting and loop delivery without unrelated formatters/server/stats.
 begin = SOURCE.index(
     "  // Never spend loss baselines", SOURCE.index("void SdLogger::write_file_header_")

@@ -1291,4 +1291,635 @@ wrong turn:
   https://thecavepearlproject.org/2017/05/21/switching-off-sd-cards-for-low-power-data-logging/
 - ESPHome SD prior art is ESP32/S3-only (SDMMC), does not cover the C6:
   https://github.com/n-serrette/esphome_sd_card
-</content>
+
+---
+
+## 14. Requirements and traceability (v1)
+
+### 14.1 Status, scope, form
+
+- **Status:** v1, as-is. This section states what the code at `dedae38` does. It prescribes nothing
+  new. Where code, this spec, the [user guide](sd_logger-user-guide.md), the design docs or code
+  comments disagree, the requirement says `(as-is, see D<n>)` and §14.6 lists the conflict. Nothing
+  there is decided here. In §14, `D<n>` means a §14.6 divergence; the design decisions of §5 are
+  always written "§5 D6" etc.
+- **Scope (traceability package S4, scoped):** the configuration rules of §8 (SDL-V, §14.2); the
+  crash-safe write discipline, recovery and the VCC-sag emergency close of §7 (SDL-W, §14.3); and
+  the normative points of the §12 M6 collection contract (SDL-COL, §14.4). Out of scope: the file
+  format (§6, except the F2c seal SDL-W-5 depends on), the clock ([sd_logger-clock-spec.md](sd_logger-clock-spec.md)),
+  the reader, puller, fleet and decode tools (`docs/sdlog-*-spec.md`), the HTTP wire contract
+  ([sdlog-phase-b-wire-contract.md](sdlog-phase-b-wire-contract.md)) and the debug-freeze `switch` platform.
+- **TX:** sd_logger transmits on no vehicle bus. The `can_gateway` tap is receive-side
+  observation (ARCHITECTURE.md gate matrix); nothing in §14 is TX-safety-relevant.
+- **Hold-up energy** (§7 H6) is a hardware requirement the firmware cannot meet; the adapter board
+  has none ([#86](https://github.com/kipp-ing/ESPCars/issues/86)). Every Layer B criterion
+  that needs a real sag is therefore `GAP (bench)`.
+- **Form:** each requirement is `**SDL-<AREA>-<n>**` (configuration rules keep the code's number:
+  `SDL-V<n>`) and one normative *shall* sentence, then *Acceptance* and *Source*. `file:line` is
+  relative to `components/` unless it names another root. Usage and YAML are in the
+  [user guide](sd_logger-user-guide.md); this section does not repeat them.
+
+### 14.2 Configuration rules (SDL-V)
+
+**ID convention.** `sd_logger/__init__.py:8-14` and the docstring of `tests/sd_logger/test_schema.py`
+number the rules V1–V29; they are kept as **SDL-V1** etc. There is no V0: the `V0` in §7 is the
+hold-up capacitor's start voltage in `E = ½·C·(V0² − Vmin²)`. V4 and V10 have no implementation
+and stay unassigned (D1, D6); a §8 rule the code does not implement is not invented here.
+V22–V26 and V29 are not in §8 but are numbered by the code (D8). Validators that no number cites
+are numbered from SDL-V30 on, each *(new ID, uncited in code)*. All rules run at `esphome config`
+time (`CONFIG_SCHEMA` or `FINAL_VALIDATE_SCHEMA`) except SDL-V34, which resolves at codegen; a
+rejected config produces no firmware. Warnings (V16, V17, V21, V32) do not reject and are asserted
+by capturing the log.
+
+**SDL-V1** — `clk_pin`, `mosi_pin`, `miso_pin` and `cs_pin` shall be required internal GPIO numbers
+(MISO input-capable, the others output-capable), and these four, `card_power_pin` and
+`vcc_monitor.adc_pin`, where present, shall be pairwise distinct.
+*Acceptance:* a config missing any SPI pin is rejected; `mosi_pin` equal to `clk_pin` is rejected
+with "distinct".
+*Source:* `sd_logger/__init__.py:753-756`, `:813-830`.
+
+**SDL-V2** — `clock` shall be a frequency in [400 kHz, 20 MHz] (default 20 MHz) and a value outside
+shall be rejected naming the `SDMMC_FREQ_DEFAULT` ceiling, never clamped.
+*Acceptance:* 25 MHz, 40 MHz and 100 kHz are rejected; 20 MHz and 400 kHz validate to Hz.
+*Source:* `sd_logger/__init__.py:153-155`, `:164-173`, `:757`.
+
+**SDL-V3** — `vcc_monitor.adc_pin` shall be a GPIO number in 0–6 (ADC1 on the C6); `threshold` (a
+voltage) and `divider` (a positive float) shall be required; `adc_full_scale` shall be 1000–3300 mV,
+default 3100 (as-is, see D7).
+*Acceptance:* `adc_pin` 7, 10 and 21 are rejected, 0, 3 and 5 accepted; a block without
+`threshold`/`divider` is rejected.
+*Source:* `sd_logger/__init__.py:157-160`, `:731-745`.
+
+**SDL-V5** — `buffer_depth` shall be a power of two in [256, 16384], default 2048 (as-is, see D2).
+*Acceptance:* 1000 and 3000 are rejected with "power of two"; 128 and 32768 with "between 256 and 16384".
+*Source:* `sd_logger/__init__.py:324-331`, `:760`.
+
+**SDL-V6** — `sync_interval` shall be a non-negative duration, default 2 s, and no value shall
+produce a warning (as-is, see D3).
+*Acceptance:* `5s` validates to 5000 ms; `-1s` is rejected; `0s` is accepted.
+*Source:* `sd_logger/__init__.py:761-763`.
+
+**SDL-V7** — `can_ports:` shall be accepted only when the `can_gateway` component is importable,
+each entry (a mapping or a bare id) shall name a declared `GatewayPort` id, and an entry without
+`source` shall get tag `index + 1` (as-is, see D4).
+*Acceptance:* `[seg1, seg2]` validates to sources 1 and 2; an explicit `source: 7` is kept; with
+`can_gateway` absent the key is rejected pointing to the `sd_logger.log` action.
+*Source:* `sd_logger/__init__.py:63-76`, `:334-343`, `:421-452`.
+
+**SDL-V8** — `card_power_pin`, when present, shall differ from every SPI pin, and
+`vcc_monitor.adc_pin` shall differ from every SPI pin and from `card_power_pin` (one check with SDL-V1).
+*Acceptance:* `card_power_pin` equal to `cs_pin` and `adc_pin: 6` with `clk_pin: GPIO6` are rejected.
+*Source:* `sd_logger/__init__.py:813-830`.
+
+**SDL-V9** — The component shall be accepted only on ESP32 with ESP-IDF, variant ESP32-C6, IDF
+≥ 5.5.0 (as-is, see D5).
+*Acceptance:* ESP8266, ESP32-Arduino, a non-C6 variant and IDF 5.4 are rejected.
+*Source:* `sd_logger/__init__.py:748-749`, `:806-809`.
+
+**SDL-V11** — A `can_ports` port shall be tapped at most once, and its `source` tag shall be in 1–255
+(0 belongs to the `sd_logger.log` action) and unique within `can_ports`, defaulted tags included.
+*Acceptance:* `source: 0` is rejected; a port listed twice is rejected with "tapped twice"; two
+explicit tag 3s, or an explicit 1 against the first port's default 1, are rejected with "distinct source".
+*Source:* `sd_logger/__init__.py:127-129`, `:369`, `:421-452`.
+
+**SDL-V12** — Every `can_ports` port shall have `log_tap: true` in its `can_gateway` port block
+(final validate); a block not found by id is left to `can_gateway`'s own validation.
+*Acceptance:* a tapped port without `log_tap` is rejected; with it the config is accepted; without
+`can_ports` nothing is checked.
+*Source:* `sd_logger/__init__.py:1132-1149`.
+
+**SDL-V13** — Every label shall match `[A-Za-z0-9_-]{1,8}`; a `can_ports` label shall default to
+`C<n>` in 1-based declaration order; labels shall be unique across `can_ports` and `sources`.
+*Acceptance:* `a`, `seg1`, `A-b_9`, `abcdefgh` are accepted and illegal labels rejected; an explicit
+`label: C2` on the first port collides with the second port's default and is rejected.
+*Source:* `sd_logger/__init__.py:135-138`, `:346-360`, `:387-418`, `:455-505`.
+
+**SDL-V14** — A `sources:` entry shall require `tag` in 0–255, `kind` in {`can`, `lin`, `user`}
+(case-insensitive) and `label`; tags shall be unique across `sources` and `can_ports`; the two lists
+together shall hold at most 255 entries.
+*Acceptance:* tag −1 and 256 and kinds `spi`, `canfd`, `isotp`, `""` are rejected; a tag equal to
+a tapped port's is rejected; 256 entries are rejected, 255 accepted; tag 0 is accepted.
+*Source:* `sd_logger/__init__.py:131-140`, `:376-382`, `:455-505`.
+
+**SDL-V15** — `esphome_logs:` shall require a `logger:` block (final validate).
+*Acceptance:* `esphome_logs:` without `logger:` is rejected; with it accepted.
+*Source:* `sd_logger/__init__.py:909-930`.
+
+**SDL-V16** — A warning shall be logged when `logger.level` is more restrictive than
+`esphome_logs.level` (default `INFO`).
+*Acceptance:* capture `DEBUG` under logger `WARN` warns; a logger at least as permissive does not.
+*Source:* `sd_logger/__init__.py:932-950`.
+
+**SDL-V17** — A warning shall be logged when `logger.task_log_buffer_size` is 0.
+*Acceptance:* size 0 warns; size 768 does not.
+*Source:* `sd_logger/__init__.py:952-960`.
+
+**SDL-V18** — `esphome_logs.buffer_depth` shall be a power of two in [8, 256], default 32.
+*Acceptance:* 8, 32, 256 are accepted; 24 and 100 rejected as not a power of two; 4 and 512 as out of range.
+*Source:* `sd_logger/__init__.py:141-144`, `:509-531`.
+
+**SDL-V19** — `recovery.power_cycle` shall default to whether `card_power_pin` is set, and
+`power_cycle: true` without `card_power_pin` shall be rejected.
+*Acceptance:* the default is true with a pin and false without; `true` without a pin is rejected;
+`false` with or without a pin is accepted.
+*Source:* `sd_logger/__init__.py:842-856`.
+
+**SDL-V20** — `recovery.initial_delay` and `max_delay` shall each be in [100 ms, 300 s] (defaults
+1 s / 30 s), and `max_delay` shall not be below `initial_delay`.
+*Acceptance:* 10 ms, 99 ms, 301 s, 10 min are rejected on either key; `max_delay` below
+`initial_delay` is rejected, equal accepted.
+*Source:* `sd_logger/__init__.py:537-553`, `:577`, `:579` (defaults), `:858-866`.
+
+**SDL-V21** — A warning shall be logged when `format_if_mount_failed: true` and `recovery.enabled`,
+saying that retries never format.
+*Acceptance:* the warning contains "never formats"; it is absent without `format_if_mount_failed`
+or with recovery off.
+*Source:* `sd_logger/__init__.py:879-886`.
+
+**SDL-V22** — A `collection:` block with `enabled` and `serve` both true shall require a `wifi:`
+block; Ethernet does not satisfy it (final validate).
+*Acceptance:* collection without `wifi:` is rejected; `enabled: false` or `serve: false` without
+`wifi:` is accepted; re-enabling either fires the rule again.
+*Source:* `sd_logger/__init__.py:963-1002`.
+
+**SDL-V23** — `max_file_seconds` shall be optional with no default, and when present a whole number
+of seconds in [1, 3600], given as a number, a numeric string or a duration; booleans, non-finite
+values and sub-second precision shall be rejected, the last with a precision message, not a range one.
+*Acceptance:* `60`, `'60'`, `60s`, `1h` are accepted; `0`, `3601`, `500ms`, `.inf`, `true` are
+rejected; `1500ms` and `1.9` are rejected as sub-second.
+*Source:* `sd_logger/__init__.py:226-321`, `:772`.
+
+**SDL-V24** — `collection.retention_percent` shall be an integer strictly between 1 and 99 (2–98),
+default 80.
+*Acceptance:* 2, 50, 80, 98 are accepted; −1, 0, 1, 99, 100, 150 rejected.
+*Source:* `sd_logger/__init__.py:600-632`, `:697-705`.
+
+**SDL-V25** — With `collection` enabled and serving, `collection.port` (default 8080) shall differ
+from the port of every `web_server` block, list form included (final validate).
+*Acceptance:* a colliding port is rejected; distinct ports, no `web_server`, `enabled: false` or
+`serve: false` are accepted.
+*Source:* `sd_logger/__init__.py:1004-1017`.
+
+**SDL-V26** — `collection.max_chunks` shall be an integer in [16, 2048], default 256; non-integer,
+boolean, fractional and non-finite values shall be rejected.
+*Acceptance:* 16 and 2048 are accepted, 15 and 2049 rejected; `256.5`, `true`, `inf`, `nan` rejected
+as config errors.
+*Source:* `sd_logger/__init__.py:647-695`, `:697-705`.
+
+**SDL-V27** — `recovery.busy_timeout` and `max_busy_timeout` shall each be in [100 ms, 60 s],
+defaults 2 s / 10 s.
+*Acceptance:* 10 ms, 99 ms, 61 s, 5 min are rejected on either key.
+*Source:* `sd_logger/__init__.py:555-570`, `:594-595` (defaults).
+
+**SDL-V28** — `recovery.max_busy_timeout` shall not be below `busy_timeout`.
+*Acceptance:* below is rejected, equal accepted.
+*Source:* `sd_logger/__init__.py:868-877`.
+
+**SDL-V29** — `confine_bytes` shall be optional and, when present, greater than zero, a multiple of
+512 and in [1 MiB, 0xFFFFFFFF × 512].
+*Acceptance:* 0, `-1MB`, `5TB` and a non-multiple of 512 are rejected; sizes above 32 GiB up to the
+MBR limit are accepted.
+*Source:* `sd_logger/__init__.py:196-223`.
+
+**SDL-V30** *(new ID, uncited in code)* — No `spi:` bus other than sd_logger's shall use hardware
+SPI (`interface_index`), because sd_logger owns SPI2 (final validate).
+*Acceptance:* a hardware `spi:` bus is rejected with "interface: software"; a software bus is accepted.
+*Source:* `sd_logger/__init__.py:1086-1097`.
+
+**SDL-V31** *(new ID, uncited in code)* — With `vcc_monitor` configured, no `sensor:` of platform
+`adc` shall be present (sd_logger claims `ADC_UNIT_1`) (final validate).
+*Acceptance:* an ADC sensor with `vcc_monitor` is rejected; either one alone is accepted.
+*Source:* `sd_logger/__init__.py:1098-1111`.
+
+**SDL-V32** *(new ID, uncited in code)* — A warning shall be logged unless
+`esp32.framework.sdkconfig_options` sets `CONFIG_WL_SECTOR_SIZE` to 512 explicitly and not 4096.
+*Acceptance:* absent or 4096 warns about `FF_MAX_SS`; an explicit 512 is quiet.
+*Source:* `sd_logger/__init__.py:1026-1057`.
+
+**SDL-V33** *(new ID, uncited in code)* — `max_file_size` shall be in [64 KiB, 1 GiB] (default 16 MB,
+`B`/`KB`/`MB` suffixes, finite); `recovery.max_attempts` shall be 0–1000 (0 = unlimited);
+`can_ports` and `sources`, when present, shall be non-empty; unknown keys shall be rejected.
+*Acceptance:* `1KB`, `.inf`, `max_attempts: 1001` and `can_ports: []` are rejected.
+*Source:* `sd_logger/__init__.py:176-202`, `:764-766`, `:583`, `:781-788`.
+
+**SDL-V34** *(new ID, uncited in code)* — The `sd_logger.log` action's `source` shall be 0–255 or a
+label declared under `sources:` or `can_ports:`, resolved to its tag at codegen; an undeclared
+label shall be rejected listing the declared ones.
+*Acceptance:* a declared label resolves to its tag; an undeclared one is rejected.
+*Source:* `sd_logger/__init__.py:1113-1126`, `:1329-1363`.
+
+### 14.3 Crash-safe writing, recovery and the emergency close (SDL-W)
+
+Layer A (§7) is the guarantee; Layer B is best-effort; Layers C and D keep a failed card from
+staying failed. Source paths are `sd_logger/sd_logger.cpp` unless named.
+
+**SDL-W-1** — The writer shall open each log file `O_WRONLY | O_CREAT | O_APPEND`, only ever append
+to it, and hand `write()` whole 512-byte sectors in total per flush (the `#pad` header line aligns
+the stream), with one exception: the final flush of `close_file_()`. A short write shall be retried
+with the remainder until the file offset is sector-aligned again, so a retry's own length need not
+be a multiple of 512.
+*Acceptance:* each flush before the closing one hands `write()` whole sectors in total and leaves the
+file offset on a sector boundary, a short write included; a full pass of records stays
+sector-aligned end to end.
+*Source:* `:1631-1641`, `:2723-2786` (`len -= written` at `:2783`); `sd_logger/log_format.h` (block
+buffer, `#pad`).
+
+**SDL-W-2** — The writer shall `fsync()` the open file when `sync_interval` has elapsed since the
+last sync, checked once per writer pass (poll ≤ 20 ms), and between syncs flush only whole sectors;
+`CONFIG_FATFS_IMMEDIATE_FSYNC` shall not be enabled (as-is, see D3, D6).
+*Acceptance:* over a run of N × `sync_interval` with a steady producer, the writer issues N fsyncs
+(± 1); a hard cut loses at most the records committed since the last fsync.
+*Source:* `:88-90`, `:3868-3887`, `:4000-4007`; `sd_logger/__init__.py` sets no
+`CONFIG_FATFS_IMMEDIATE_FSYNC` option.
+
+**SDL-W-3** — The card shall be mounted with `allocation_unit_size` 16 KB; files are not
+pre-allocated (as-is, see D9).
+*Acceptance:* the mount configuration carries 16384; no `f_expand` or pre-allocation call exists.
+*Source:* `:1036-1039`.
+
+**SDL-W-4** — An orderly end of a file (rotation, shutdown, emergency) shall write the clock line
+and `#close,<t>,<reason>`, flush all of the block, `fsync()`, `close()`, and only then mark the
+chunk SEALED; an `fsync()` failure on that path or on a cadence sync shall go through
+`enter_failed_()`.
+*Acceptance:* a file ended by rotation, shutdown or sag ends in `#close` with `rotate`, `clean` or
+`emergency`; a failing fsync leaves the chunk unsealed and the logger in the failed state.
+*Source:* `:2207-2249`, `:2524-2545`, `:3868-3883`.
+
+**SDL-W-5** — Before the first file of a boot opens, the boot shall seal each of the three newest
+`.LOG` files that lacks a `#close`, exactly as §6 F2c R1–R4 specify (truncate after the last `\n`,
+append `#close,@<t>,recovered`, fsync; a failing step logs one warning and logging continues).
+*Acceptance:* the F2c host criteria: clean close untouched, power-cut tail sealed, torn line and NUL
+tail dropped, idempotent on a second boot, each failing step named.
+*Source:* `:2015-2130`; `sd_logger/torn_seal.h`.
+
+**SDL-W-6** — Every discovery of an unusable file or card (write, fsync, rotate failure) shall go
+through `enter_failed_()`, which sets `mounted_` false, closes the fd, counts the records still in
+the block buffer into `write_lost`, resets the block, clears the chunk index, and then arms the
+retry ladder, or with recovery off logs that logging stops for the run.
+*Acceptance:* after an injected failure `mounted_` is false, `fd_` < 0, unflushed records are counted
+before the block reset, and the next `loop()` raises the component warning, cleared on recovery.
+*Source:* `:2251-2316`.
+
+**SDL-W-7** — When `write()` fails without a single SD command issued during the call, the logger
+shall stop recovery for the run (log one error, `write_recovery_stopped`); when any command was
+issued, it shall keep the ladder.
+*Acceptance:* a failure classified with 0 traced commands is `STOP_NO_BUS_TRAFFIC`; 1 or more is
+`RETRY_RECOVERY`.
+*Source:* `:2289-2300`, `:2740-2778`; `sd_logger/sd_diagnostics.h` (`classify_write_failure`).
+
+**SDL-W-8** — A card that fails to mount, or mounts with no file openable, at boot shall not stop the
+component or the buses: with recovery enabled the writer task shall start and the ladder be armed;
+with recovery off logging shall stay disabled for the run. The boot mount alone may format, and
+only with `format_if_mount_failed: true`.
+*Acceptance:* boot with no card logs "SD card not available — retrying in 1000 ms, buses
+unaffected" and a card inserted later is logged to without a reboot.
+*Source:* `:562-600`.
+
+**SDL-W-9** — While no file is writable, producers shall not fill the rings: `push_record()` and the
+tap drain shall count each record into `card_dropped`, and the writer shall drain nothing.
+*Acceptance:* with `mounted_` false a push returns false and leaves the ring empty, and queued tap
+records are counted into `card_dropped`.
+*Source:* `:2547-2554`, `:4008-4011`; `sd_logger.h:301-305`.
+
+**SDL-W-10** — The retry ladder shall wait `initial_delay` before the first attempt and double the
+delay per failed attempt up to `max_delay`, compare deadlines by signed difference (millis-wrap
+safe), stop after `max_attempts` attempts (0 = never), and restart from scratch after a success.
+*Acceptance:* 1 s, 2 s, 4 s … 30 s, 30 s with the defaults; due exactly at the deadline, also across
+the 2³² ms wrap; exhausted never due again.
+*Source:* `sd_logger/recovery_policy.h:44-50`, `:89-127`.
+
+**SDL-W-11** — Each recovery attempt shall unmount and free the bus; when `power_cycle` and
+`card_power_pin`, drop card power for 150 ms and settle 10 ms; from the second attempt on, with
+`in_band_reset`, run the in-band reset (an `ABORTED` reset skips the mount); mount with formatting
+forbidden; rescan the sequence; open a fresh file.
+*Acceptance:* attempt 1 is a plain remount, attempt 2 resets with the configured busy budget, and no
+attempt formats whatever `format_if_mount_failed` says.
+*Source:* `:103-108`, `:2444-2491`; `sd_logger/recovery_policy.h:70`.
+
+**SDL-W-12** — The in-band reset shall run at 400 kHz on a raw SPI device with CS driven by hand and
+run, in order: a busy wait with CS asserted, 80 clocks with CS deasserted, the Stop Tran token
+`0xFD`, a busy wait, CMD12, a busy wait, CMD0 (retried) and CMD13. Each of the three busy waits gets
+the attempt's whole `busy_timeout_ms` budget, so one attempt can wait up to three budgets; a card
+still busy when the first wait ends is reported still busy and never receives the token. The reset
+shall report outcome, step reached, busy times, CMD0 tries, R1 and the CMD13 status byte, and abort
+when `dying_` is set (checked after the first two waits and between CMD0 tries).
+*Acceptance:* a card in an open multi-block write reaches idle; an absent card is reported mute, not
+busy; a card still busy at the budget is reported still busy and is sent no command; a set `dying_`
+aborts mid-wait.
+*Source:* `:112`, `:2347` (`aborted()` reads `dying_`), `:2363-2427`; `sd_logger/card_reset.h:37`,
+`:130-154`, `:184-282` (waits at `:192`, `:223`, `:235`; still-busy return at `:198-205`).
+
+**SDL-W-13** — The busy budget shall be `busy_timeout` for the first reset (attempt 2), double from
+attempt 3 up to `max_busy_timeout`, apply to the final allowed attempt, and return to
+`busy_timeout` after a success.
+*Acceptance:* defaults give 2 s, 4 s, 8 s, 10 s for attempts 2–5; no overflow at a huge cap.
+*Source:* `sd_logger/recovery_policy.h:61-73`, `:106-115`.
+
+**SDL-W-14** — On an `ESP_ERR_TIMEOUT` card init, the logger shall probe the card (OCR power-up bit
+and a real block read) and only if it proves usable mask bit 0 of the ACMD41 and CMD13 responses
+for the life of that mount and retry once; otherwise the driver's error stands. `unmount_card_()`
+disarms the mask.
+*Acceptance:* a latched-but-working card mounts, logs again and reports `identification_degraded()`; an absent
+card, one still powering up, or one that will not read is refused as before; no other response bit
+changes.
+*Source:* `:835-860`, `:867-904`; `sd_logger/card_reset.h:317-404`.
+
+**SDL-W-15** — A new file's header shall reset no loss baseline (ring, write, tap, text, card), so
+the first marker pass in a recovered file states every loss accrued while no file was writable
+(as-is, see D10).
+*Acceptance:* losses counted during an outage appear as `#drop` deltas in the first recovered file;
+an ordinary rotation emits no marker.
+*Source:* `:1687`, `:1781-1798`.
+
+**SDL-W-16** — With `vcc_monitor`, a task at `SD_VCC_MONITOR_PRIORITY` shall sample the ADC every
+5 ms and, after 2 samples below `threshold` with no good sample between them, log one warning with
+the measured rail, the threshold and calibration state, call `request_emergency_close()` and end
+itself (one-way). A failed read neither counts nor resets the run, and a read that keeps failing is
+neither logged nor flagged (as-is, see D14).
+*Acceptance:* a rail held below threshold for ≥ 10 ms ends the file in `#close,…,emergency`; a single
+low sample does not.
+*Source:* `:91-96`, `:627-660`, `:4147-4172` (no branch for a failed read at `:4151`).
+
+**SDL-W-17** — If the ADC, its channel or the monitor task cannot be set up, the logger shall log it,
+keep logging without the emergency close, and keep the component warning raised. A read that fails
+at run time is not covered (as-is, see D14).
+*Acceptance:* a failed monitor task creation leaves `monitor_task_` null and the warning set, also
+next to a healthy card.
+*Source:* `:627-660` (warning set at task-creation failure, `:654`), `:4185-4188` (`loop()` keeps it raised).
+
+**SDL-W-18** — `request_emergency_close(reason)` shall only store the reason, set the atomic
+`dying_` (release) and notify the writer; no filesystem work shall run in the caller's context.
+*Acceptance:* one call produces exactly one writer notification and no card access.
+*Source:* `sd_logger.h:285-289`.
+
+**SDL-W-19** — On `dying_`, the writer shall run `emergency_close_()`: stop accepting records, add
+the tap rings' remaining entries to `shutdown_lost`, close the collection gate, disable recovery,
+and, only if a file is open, drain the record and text rings into it, write the drop markers and
+`close_file_(reason)`; then unmount, drive `card_power_pin` low, stop the collection server and
+end the writer task (as-is, see D11).
+*Acceptance:* after a sag the last file ends in `#close,…,emergency` with every record that was in
+the ring, the card is unmounted and card power is off; with no file open nothing is drained.
+*Source:* `:3904-3908`, `:4040-4044`, `:4068-4145`.
+
+**SDL-W-20** — While `dying_` is set the writer shall not rotate, start a recovery attempt or run
+retention, and card init shall not take the latched-idle path.
+*Acceptance:* a sag at a rotation boundary leaves one closed file and no fresh one.
+*Source:* `:875`, `:2511-2514`, `:3299-3302`, `:4008`.
+
+**SDL-W-21** — `on_shutdown()` shall request the same close with reason `clean` without blocking the
+main loop, and `teardown()` shall return true only once the writer has stopped.
+*Acceptance:* after `on_shutdown()` the writer is notified and `teardown()` is false until the writer
+reports stopped.
+*Source:* `:4060-4066`.
+
+### 14.4 Collection contract (SDL-COL)
+
+The M6 contract is designed in [sdlog-collection-design.md](sdlog-collection-design.md) (§2 invariant,
+§3 lifecycle, §6 backpressure, §7/§7a retention and `#gap`, §8 one mutator) and not restated here.
+Stop-token wedge recovery is SDL-W-12/13; the latched idle bit SDL-W-14. Source paths are relative
+to `components/sd_logger/`.
+
+**SDL-COL-1** — The collection server shall open chunks read-only and grant a transfer only for a
+SEALED chunk not already being served; the writer shall only append to the OPEN chunk.
+*Acceptance:* the OPEN chunk can be neither marked serving nor confirmed; a SEALED chunk can be
+served once at a time; OPEN and CONFIRMED chunks are refused.
+*Source:* `collection_policy.h:494-500`, `collection_server.cpp:534-538`, `sd_logger.cpp:3767-3806`
+(SEALED only at `:3786`, already serving refused at `:3802`).
+
+**SDL-COL-2** — A chunk shall become SEALED only after its `#close` line and `fsync()` succeeded
+(see SDL-W-4); a boot-sealed torn file shall be restated at its sealed size.
+*Acceptance:* only the OPEN chunk can be sealed; a boot seal restates the index size.
+*Source:* `sd_logger.cpp:2236-2247`; `collection_policy.h:401-433`.
+
+**SDL-COL-3** — Every filesystem mutation (rename, unlink) shall run on the writer task; the httpd
+task shall only post confirm intents into a queue the writer drains, and an intent from an older
+mount generation or one pending across an unmount shall be dropped.
+*Acceptance:* a confirm queued before a remount, or for a replaced card, leaves the chunk SEALED.
+*Source:* `sd_logger.cpp:3369-3480`, `:3291-3360`, `:907-930`.
+
+**SDL-COL-4** — The handler shall mark a SEALED chunk CONFIRMED when it queues the rename intent,
+before any rename runs (as-is, see D13). The writer shall rename `L<seq>.LOG` to `L<seq>.UPL` and
+re-apply CONFIRMED after a rename that succeeded or hit ENOENT; a failed rename leaves the chunk
+CONFIRMED. A confirm of the OPEN chunk shall be refused by the handler and dropped by the writer;
+confirm shall be idempotent and never resurrect a discarded chunk.
+*Acceptance:* POST confirm answers exactly 200; the chunk is listed `.UPL` after the next writer
+pass; a second confirm changes nothing.
+*Source:* `sd_logger.cpp:3824-3851` (CONFIRMED on enqueue at `:3849`), `:3369-3480` (re-applied at
+`:3465-3466`, failed rename at `:3468-3474`); `collection_policy.h:434-449`.
+
+**SDL-COL-5** — Above `retention_percent` card fill, checked every 5 s, retention shall delete the
+oldest CONFIRMED chunk first, else the oldest SEALED one, never the OPEN chunk and never one being
+served, choosing and reserving under one lock.
+*Acceptance:* a served chunk is never unlinked under a live reader; with all chunks confirmed the
+oldest goes first and no loss is billed.
+*Source:* `sd_logger.cpp:122`, `:3291-3360`; `collection_policy.h:535-612`.
+
+**SDL-COL-6** — Only discarded SEALED chunks shall be billed as loss, and the marker pass shall emit
+`#gap,<t>,<chunks>,<bytes>,<first_seq>,<last_seq>` only when that window moved, with the endpoints in
+the order retention emptied them (§7a: a width, not a loss claim).
+*Acceptance:* discarding a CONFIRMED chunk bills nothing; a confirm mid-run punctures the window
+without widening the loss; a window across the seq wrap is not read as the whole card; a healthy
+run has no `#gap`.
+*Source:* `sd_logger.cpp:2884-2922`, `:2959-2978`; `collection_policy.h:563-640`; `log_format.h` (`format_gap`).
+
+**SDL-COL-7** — The writer shall hold a taken `#gap` window until the bytes behind its line have
+passed `write()`, fold it back into the next file if a failure discards the block first, and never
+state a window whose line reached the card a second time.
+*Acceptance:* a write failure right after the `#gap` commit restates the window once in the next
+file; a failure after the line was written does not restate it.
+*Source:* `sd_logger.cpp:2884-2922`, `:2959-3010`, `:2251-2268`.
+
+**SDL-COL-8** — Between served blocks, while the card is mounted and record-ring fill is ≥ 50 %, the
+handler shall sleep 5 ms, at most 8 times per block.
+*Acceptance:* `dropped == 0` while a transfer runs at production load.
+*Source:* `collection_server.cpp:419-433`, `:664-671`; `collection_server.h:81-87`.
+
+**SDL-COL-9** — No transfer shall be granted while the card is down or after the unmount drain, the
+unmount shall wait for in-flight readers, and the emergency close shall close the gate before the
+unmount and stop the server only after the card is down.
+*Acceptance:* every transfer is refused while the card is down; no grant follows the drain; a raw
+transfer cancelled before its next card read reads nothing.
+*Source:* `sd_logger.cpp:907-945`, `:3767-3800`, `:4086-4101`, `:4134-4144`.
+
+**SDL-COL-10** — A file shall rotate when `max_file_size` or `max_file_seconds` is reached,
+whichever first, checked per record with the writer pass's clock; an unset bound shall be
+unbounded, not immediate.
+*Acceptance:* rotation happens exactly at the size bound and exactly at the time bound.
+*Source:* `sd_logger.cpp:2511-2522`; `collection_policy.h:309-320`.
+
+### 14.5 Traceability
+
+`tests/sd_logger/test_schema.py` runs `CONFIG_SCHEMA` (and the final validators) on a C6 / IDF 5.5.4
+core (`tests/sd_logger/common.py`). `tests/host/test_glue_sd_logger.cpp` runs functions extracted
+verbatim from `sd_logger.cpp` by `tests/host/extract_sd_logger_runtime.py` against fakes, among
+them `push_record`, `pop_record_`, `enter_failed_`, `unmount_card_`, `close_file_`, `sync_file_`,
+`flush_block_`, the `#gap` owing (`owe_gap_`, `retire_gap_if_durable_`, `drop_unflushed_gap_`),
+`emergency_close_`, `monitor_loop_`, `try_recover_`, `maybe_rotate_`, `rotate_file_`,
+`writer_loop_`, `drain_confirms_`, `collection_confirm`, `collection_begin_serve`, `on_shutdown`,
+`request_emergency_close`, the header baselines, and three branches of `setup()`: the boot mount,
+the writer-task start and the monitor start. Not extracted, and replaced by fakes: `mount_card_`,
+`open_next_file_`, `scan_next_seq_`, the card probe, and the in-band reset's `CardResetIo` adapter
+with its 400 kHz raw SPI device (`run_card_reset_`, `aborted()` at `sd_logger.cpp:2347`). Status:
+**covered** (the tests assert the acceptance criterion), **partial** (the GAP line names the rest),
+**GAP (host|compile|bench)**.
+The compile fixtures `tests/components/sd_logger/test.esp32-c6-idf.yaml`, `test-taponly…` and
+`validate-cantap…` prove that every key generates and compiles; they assert no behavior. sd_logger
+bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kipp-ing/ESPCars/issues/75),
+[#76](https://github.com/kipp-ing/ESPCars/issues/76)).
+
+| ID | Test(s) | Status |
+|---|---|---|
+| SDL-V1 | `tests/sd_logger/test_schema.py::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
+| SDL-V2 | `tests/sd_logger/test_schema.py::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults` | covered |
+| SDL-V3 | `tests/sd_logger/test_schema.py::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`; `tests/sd_logger/test_schema.py::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
+| SDL-V5 | `tests/sd_logger/test_schema.py::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_defaults` | covered |
+| SDL-V6 | `tests/sd_logger/test_schema.py::test_v6_sync_interval_overridable`, `::test_defaults`; `tests/sd_logger/test_schema.py::test_v6_negative_sync_interval_rejected`, `::test_v6_zero_and_long_interval_without_warning_as_is` (as-is reproduction of D3, not acceptance) | covered |
+| SDL-V7 | `tests/sd_logger/test_schema.py::test_v7_can_ports_bare_ids_get_sequential_source_tags`, `::test_v7_can_ports_explicit_source`; `tests/sd_logger/test_schema.py::test_v7_can_ports_without_can_gateway_rejected` | covered |
+| SDL-V8 | `tests/sd_logger/test_schema.py::test_v8_card_power_pin_must_differ`, `::test_v8_adc_pin_must_differ_from_spi`, `::test_distinct_pins_accepted` | covered |
+| SDL-V9 | `tests/test_platform_limits.py::test_platform_rejected` (parametrized over `sd_logger`: ESP8266, ESP32-Arduino); `tests/sd_logger/test_schema.py::test_v9_variant_and_idf_floor` (ESP32-S3 variant, IDF 5.4) | covered |
+| SDL-V11 | `tests/sd_logger/test_schema.py::test_v11_source_zero_rejected`, `::test_v11_duplicate_port_rejected`, `::test_v11_duplicate_source_tag_rejected`, `::test_v11_explicit_tag_colliding_with_a_default_rejected` | covered |
+| SDL-V12 | `tests/sd_logger/test_schema.py::test_v12_tapped_port_needs_log_tap`, `::test_v12_accepts_ports_with_log_tap`, `::test_v12_noop_without_can_ports` | covered |
+| SDL-V13 | `tests/sd_logger/test_schema.py::test_v13_can_port_label_defaults_to_the_interface_number`, `::test_v13_the_interface_number_follows_declaration_order_not_the_id`, `::test_v13_explicit_label_wins`, `::test_v13_an_explicit_label_that_collides_with_a_default_is_rejected`, `::test_v13_label_accepted`, `::test_v13_bad_label_rejected`, `::test_v13_duplicate_label_across_can_ports_rejected`, `::test_v13_duplicate_label_across_can_ports_and_sources_rejected`, `::test_v13_a_port_id_no_longer_has_to_be_a_usable_label`, `::test_label_trailing_newline_cannot_collide_after_sanitization` | covered |
+| SDL-V14 | `tests/sd_logger/test_schema.py::test_v14_sources_accepted`, `::test_v14_tag_zero_is_allowed_for_a_declared_source`, `::test_v14_unknown_kind_rejected`, `::test_v14_kind_is_case_insensitive`, `::test_v14_tag_out_of_range_rejected`, `::test_v14_tag_colliding_with_a_can_port_rejected`, `::test_v14_duplicate_tag_within_sources_rejected`, `::test_source_table_rejects_256_entries`, `::test_source_table_accepts_255_entries` | covered |
+| SDL-V15 | `tests/sd_logger/test_schema.py::test_v15_esphome_logs_requires_a_logger_block`, `::test_v15_accepts_a_config_with_a_logger`, `::test_v15_noop_without_esphome_logs` | covered |
+| SDL-V16 | `tests/sd_logger/test_schema.py::test_v16_warns_when_the_logger_is_more_restrictive`, `::test_v16_quiet_when_the_logger_is_permissive_enough` | covered |
+| SDL-V17 | `tests/sd_logger/test_schema.py::test_v17_warns_when_the_task_log_buffer_is_disabled`, `::test_v17_quiet_with_a_task_log_buffer` | covered |
+| SDL-V18 | `tests/sd_logger/test_schema.py::test_v18_defaults`, `::test_v18_config_level_is_accepted`, `::test_v18_buffer_depth_accepted`, `::test_v18_buffer_depth_not_power_of_two_rejected`, `::test_v18_buffer_depth_out_of_range_rejected` | covered |
+| SDL-V19 | `tests/sd_logger/test_schema.py::test_v19_power_cycle_defaults_on_with_a_card_power_pin`, `::test_v19_power_cycle_defaults_off_without_one`, `::test_v19_power_cycle_true_without_a_pin_rejected`, `::test_v19_power_cycle_can_be_declined_with_a_pin_present`, `::test_v19_power_cycle_false_without_a_pin_accepted` | covered |
+| SDL-V20 | `tests/sd_logger/test_schema.py::test_v20_delays_accepted`, `::test_v20_delays_out_of_range_rejected`, `::test_v20_both_delays_are_range_checked`, `::test_v20_max_delay_below_initial_rejected`, `::test_v20_max_delay_equal_to_initial_accepted` | covered |
+| SDL-V21 | `tests/sd_logger/test_schema.py::test_v21_warns_that_retries_never_format`, `::test_v21_quiet_without_format_if_mount_failed` | covered |
+| SDL-V22 | `tests/sd_logger/test_schema.py::test_v22_collection_requires_wifi`, `::test_v22_accepts_a_config_with_wifi`, `::test_v22_noop_without_collection`, `::test_v22_disabled_collection_does_not_need_wifi`, `::test_v22_still_fires_when_the_block_is_re_enabled`, `::test_v22_serve_false_does_not_need_wifi`, `::test_v22_still_fires_when_serve_is_turned_back_on`, `::test_v22_ethernet_does_not_satisfy_the_wifi_requirement` | covered |
+| SDL-V23 | `tests/sd_logger/test_schema.py::test_max_file_seconds_absent_by_default`, `::test_v23_max_file_seconds_accepted`, `::test_v23_max_file_seconds_accepts_the_string_form`, `::test_v23_max_file_seconds_out_of_range_rejected`, `::test_v23_max_file_seconds_sub_second_precision_rejected`, `::test_v23_max_file_seconds_non_finite_rejected`, `::test_v23_max_file_seconds_boolean_rejected`, `::test_v23_time_and_size_bounds_coexist` | covered |
+| SDL-V24 | `tests/sd_logger/test_schema.py::test_v24_retention_percent_accepted`, `::test_v24_retention_percent_out_of_range_rejected`, `::test_collection_defaults` | covered |
+| SDL-V25 | `tests/sd_logger/test_schema.py::test_v25_port_colliding_with_web_server_rejected`, `::test_v25_collision_with_the_web_server_default_port_rejected`, `::test_v25_distinct_ports_accepted`, `::test_v25_noop_without_web_server`, `::test_v25_noop_without_collection`, `::test_v25_disabled_collection_may_name_the_web_server_port`, `::test_v25_still_fires_when_the_block_is_re_enabled`, `::test_v25_serve_false_may_name_the_web_server_port`, `::test_v25_web_server_given_as_a_list_is_still_checked`, `::test_v25_web_server_list_without_a_collision_accepted` | covered |
+| SDL-V26 | `tests/sd_logger/test_schema.py::test_v26_max_chunks_accepted`, `::test_v26_max_chunks_defaults_to_256`, `::test_v26_the_schema_default_matches_the_headers_own_fallback`, `::test_v26_max_chunks_out_of_range_rejected`, `::test_v26_max_chunks_accepts_the_string_form`, `::test_v26_max_chunks_non_integer_rejected`, `::test_v26_max_chunks_boolean_rejected`, `::test_v26_max_chunks_fractional_rejected`, `::test_v26_max_chunks_non_finite_rejected`, `::test_v26_nan_is_rejected_as_a_config_error`, `::test_v26_max_chunks_is_a_collection_key_not_a_top_level_one` | covered |
+| SDL-V27 | `tests/sd_logger/test_schema.py::test_v27_busy_timeouts_accepted`, `::test_v27_busy_timeouts_out_of_range_rejected`, `::test_v27_both_budgets_are_range_checked` | covered |
+| SDL-V28 | `tests/sd_logger/test_schema.py::test_v28_max_busy_below_initial_rejected`, `::test_v28_max_busy_equal_to_initial_accepted` | covered |
+| SDL-V29 | `tests/sd_logger/test_schema.py::test_v29_confine_bytes_accepts_data_sizes`, `::test_v29_confine_bytes_rejects_zero_negative_and_absurd_sizes`, `::test_v29_confine_bytes_accepts_cards_above_32_gib`, `::test_v29_confine_bytes_must_be_a_sector_multiple`, `::test_size_nonfinite_is_invalid` | covered |
+| SDL-V30 | `tests/sd_logger/test_schema.py::test_hardware_spi_bus_rejected`, `::test_software_spi_bus_accepted` | covered |
+| SDL-V31 | `tests/sd_logger/test_schema.py::test_adc_sensor_with_vcc_monitor_rejected`, `::test_adc_sensor_without_vcc_monitor_accepted`, `::test_vcc_monitor_without_adc_sensor_accepted` | covered |
+| SDL-V32 | `tests/sd_logger/test_schema.py::test_wl_sector_size_absent_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_4096_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_512_is_quiet` | covered |
+| SDL-V33 | `tests/sd_logger/test_schema.py::test_max_file_size_units`, `::test_max_file_size_too_small_rejected`, `::test_size_nonfinite_is_invalid`, `::test_recovery_max_attempts_accepted`, `::test_recovery_max_attempts_out_of_range_rejected`, `::test_can_ports_empty_list_rejected`, `::test_sources_empty_list_rejected`, `::test_unknown_key_rejected`; `tests/sd_logger/test_schema.py::test_v33_max_file_size_ceiling` | covered |
+| SDL-V34 | `tests/sd_logger/test_schema.py::test_action_source_accepts_a_declared_label`, `::test_action_source_rejects_an_undeclared_label` | covered |
+| SDL-W-1 | `tests/host/test_log_format.cpp: the_block_buffer_only_ever_offers_whole_sectors`, `consuming_a_flush_keeps_the_sub_sector_remainder`, `a_full_pass_of_records_stays_sector_aligned_end_to_end`, `the_pad_line_puts_the_stream_on_a_sector_boundary`; `tests/sd_logger/test_collection_server.py::test_sdl_w1_only_closing_flush_can_write_partial_sectors`; `tests/host/test_glue_sd_logger.cpp: sdl_w1_open_append_and_sector_writes`, `sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary` | covered |
+| SDL-W-2 | `tests/host/test_glue_sd_logger.cpp: sdl_w2_writer_sync_cadence`; `tests/sd_logger/test_collection_server.py::test_sdl_w2_codegen_does_not_enable_immediate_fsync`; `tests/sd_logger/test_schema.py::test_v10_immediate_fsync_validates_as_is` (as-is reproduction of D6, not acceptance) | partial. **GAP (bench)**: a hard cut mid-run loses at most the records committed since the last fsync (FATFS power-loss behaviour; no host fake can show it). |
+| SDL-W-3 | `tests/host/test_glue_sd_logger.cpp: sdl_w3_mount_allocation_unit_is_16k`; `tests/sd_logger/test_collection_server.py::test_sdl_w3_no_preallocation_as_is` (as-is reproduction of D9, not acceptance) | covered |
+| SDL-W-4 | `tests/sd_logger/test_collection_server.py::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `tests/sd_logger/test_sdlog_reader.py::test_each_close_reason_is_read_back` (reader side); `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals`, `sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (rotation driven through `maybe_rotate_()` past the size and the time bound) | covered |
+| SDL-W-5 | `tests/host/test_torn_seal.cpp: torn_seal_R1_R2_a_clean_close_is_never_written`, `torn_seal_R1_a_power_cut_between_lines_gets_a_close`, `torn_seal_R1_a_torn_last_line_is_dropped`, `torn_seal_R1_a_nul_padded_tail_is_dropped`, `torn_seal_R1_a_torn_close_line_is_replaced`, `torn_seal_R1_no_timed_line_seals_at_zero`, `torn_seal_R2_idempotent_a_second_boot_changes_nothing`, `torn_seal_R3_a_read_error_writes_nothing`, `torn_seal_R3_each_failing_step_is_named_and_the_next_boot_recovers` | partial. **GAP (bench)**: power-cut while logging, reboot, the fetched chunk ends `close recovered` (F2c R1 HIL). |
+| SDL-W-6 | `tests/sd_logger/test_collection_server.py::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `tests/host/test_glue_sd_logger.cpp: sdc14_card_warning_on_loop_and_recovery`; `tests/host/test_log_format.cpp: unflushed_frame_records_survive_partial_write_accounting_until_their_line_finishes`; `tests/host/test_glue_sd_logger.cpp: sdl_w6_failure_accounts_before_reset_and_arms_ladder`, `sdl_w6_rotation_successor_open_failure_enters_failed` | covered |
+| SDL-W-7 | `tests/host/test_write_failure_recovery.cpp: write_failure_without_spi_traffic_stops_recovery`, `write_failure_with_any_spi_traffic_keeps_the_ladder`, `write_failure_trace_summary_pins_the_failing_span`; `tests/host/test_glue_sd_logger.cpp: sdl_w7_no_bus_traffic_stops_configured_recovery` | covered |
+| SDL-W-8 | `tests/host/test_glue_sd_logger.cpp: sdl_w8_boot_without_card_arms_ladder_and_logs_once_a_card_appears` (extracted boot mount branch, then the writer's ladder with a faked mount); `sdc7_writer_creation_failure_releases_card` (writer creation failure, not the acceptance) | partial. **GAP (bench)**: boot with no card, insert a real one, logging starts without a reboot. |
+| SDL-W-9 | `tests/host/test_glue_sd_logger.cpp: sdc7_writer_creation_failure_releases_card` (push refused, ring empty), `sdc10_tap_queues_expire_while_unmounted`, `sd_tap_ignores_switch`; `tests/host/test_glue_sd_logger.cpp: sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing` | covered |
+| SDL-W-10 | `tests/host/test_recovery_policy.cpp: recovery_default_constructed_is_disabled`, `recovery_configure_clamps_max_below_initial`, `recovery_arm_schedules_first_retry`, `recovery_due_is_exact_at_the_deadline`, `recovery_arm_while_waiting_does_not_restart_the_ladder`, `recovery_ladder_doubles_to_the_cap`, `recovery_ladder_does_not_overflow_at_a_huge_cap`, `recovery_unlimited_never_exhausts`, `recovery_budget_spends_exactly_max_attempts`, `recovery_exhausted_is_never_due_again`, `recovery_reset_clears_the_ladder_and_the_budget`, `recovery_deadline_across_the_millis_wrap`, `recovery_ladder_across_the_millis_wrap` | covered |
+| SDL-W-11 | `tests/host/test_recovery_policy.cpp: recovery_first_attempt_remounts_without_resetting`, `recovery_second_attempt_resets_at_the_configured_budget`, `recovery_reset_can_be_turned_off_entirely`; `tests/host/test_glue_sd_logger.cpp: sdl_w11_recovery_never_formats_and_power_requires_both` | covered |
+| SDL-W-12 | `tests/host/test_card_reset.cpp: card_reset_crc7_matches_the_spec_vectors`, `card_reset_clean_card_reaches_idle`, `card_reset_waits_out_a_busy_card`, `card_reset_needs_two_nonzero_bytes_to_call_a_card_ready`, `card_reset_ends_an_open_multi_block_write`, `card_reset_open_write_that_is_also_busy`, `card_reset_reports_still_busy_rather_than_dead`, `card_reset_absent_card_is_mute_not_busy`, `card_reset_card_that_answers_but_never_idles`, `card_reset_reports_the_status_byte`, `card_reset_aborts_mid_busy_wait` (each clause asserted at the `card_reset()` core with a fake `aborted()`) | partial. **GAP (compile/bench)**: the production adapter's `dying_` → `aborted()` wiring (`sd_logger.cpp:2347`) and the 400 kHz raw device with CS driven by hand. |
+| SDL-W-13 | `tests/host/test_recovery_policy.cpp: recovery_second_attempt_resets_at_the_configured_budget`, `recovery_busy_budget_doubles_then_clamps`, `recovery_busy_budget_clamp_does_not_overflow`, `recovery_success_rearms_the_reset_ladder`, `recovery_exhausted_budget_stops_the_reset_ladder_too`, `recovery_final_attempt_gets_its_full_busy_budget` | covered |
+| SDL-W-14 | `tests/host/test_card_reset.cpp: card_probe_ready_accepts_a_latched_but_working_card`, `card_probe_ready_refuses_a_card_still_powering_up`, `card_probe_ready_refuses_an_absent_card`, `card_probe_ready_refuses_a_card_that_answers_but_will_not_read`, `card_probe_ready_accepts_a_card_whose_sector_zero_is_not_a_boot_record`, `card_probe_ready_does_not_need_cmd8_to_recover_a_v1_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w14_idle_override_preserves_every_other_response_bit`, `sdl_w14_latched_idle_retry_only_after_a_usable_probe` (the retry decision, with a scripted init) | partial. **GAP (bench)**: a latched card mounts and logs again. |
+| SDL-W-15 | `tests/host/test_glue_sd_logger.cpp: sdc11_rotation_preserves_text_loss`; `tests/sd_logger/test_collection_server.py::test_outage_marker_baselines_are_not_reset_by_a_new_file_header`; `tests/host/test_log_format.cpp: drop_marker_baseline_survives_a_simulated_outage`; `tests/host/test_glue_sd_logger.cpp: sdl_w15_all_loss_baselines_survive_header_as_is` (as-is reproduction of D10, not acceptance) | covered |
+| SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is` (as-is reproduction of D14, not acceptance) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
+| SDL-W-17 | `tests/host/test_glue_sd_logger.cpp: sdc12_monitor_task_creation_failure_visible`, `sdc12_monitor_warning_survives_healthy_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w17_adc_initialization_failures_disable_monitor_visibly` | covered |
+| SDL-W-18 | `tests/host/test_glue_sd_logger.cpp: sdc5_emergency_notifies_frozen_writer`, `sdc3_task_retirement_cannot_overlap_notification`; `tests/host/test_glue_sd_logger.cpp: sdl_w18_request_only_notifies_without_card_access` | covered |
+| SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`; `sdl_w19_emergency_drains_the_whole_ring_without_a_time_bound_as_is` (as-is reproduction of D11, not acceptance) | partial. **GAP (bench)**: sag test with hold-up (#86). |
+| SDL-W-20 | `tests/host/test_glue_sd_logger.cpp: sdl_w20_dying_blocks_rotation_retention_and_recovery`, `sdl_w20_dying_refuses_latched_idle_probe` | covered |
+| SDL-W-21 | `tests/host/test_glue_sd_logger.cpp: sdc3_teardown_waits_for_close`; `tests/host/test_glue_sd_logger.cpp: sdl_w21_shutdown_requests_clean_without_blocking` | covered |
+| SDL-COL-1 | `tests/host/test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `tests/host/test_glue_sd_logger.cpp: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |
+| SDL-COL-2 | `tests/host/test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
+| SDL-COL-3 | `tests/host/test_glue_sd_logger.cpp: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `tests/host/test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |
+| SDL-COL-4 | `tests/host/test_collection_policy.cpp: collection_confirm_promotes_a_sealed_chunk`, `collection_confirm_is_idempotent`, `collection_confirm_of_a_discarded_seq_does_not_resurrect_it`; `tests/sd_logger/test_collection_server.py::test_a_successful_confirm_is_exactly_200_and_never_204`; puller side: `tests/sd_logger/test_collect.py::test_a_confirm_never_precedes_the_verified_bytes_on_disk`, `::test_the_wire_order_is_serve_then_confirm`; `tests/host/test_glue_sd_logger.cpp: sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is` (as-is reproduction of D13, not acceptance) | covered |
+| SDL-COL-5 | `tests/host/test_collection_policy.cpp: collection_retention_is_off_until_configured`, `collection_next_victim_arms_at_the_threshold_not_before`, `collection_next_victim_prefers_the_oldest_confirmed`, `collection_next_victim_takes_a_confirmed_chunk_newer_than_every_sealed_one`, `collection_next_victim_falls_back_to_the_oldest_sealed`, `collection_next_victim_is_never_the_open_chunk`, `collection_next_victim_skips_a_chunk_being_served`, `collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback`, `collection_next_victim_across_the_seq_wrap`, `collection_every_chunk_confirmed_drains_oldest_first_and_costs_nothing`; `tests/host/test_collection_concurrency.cpp: sdlog_retention_never_unlinks_a_chunk_a_reader_holds` | covered |
+| SDL-COL-6 | `tests/host/test_collection_policy.cpp: collection_discard_of_a_confirmed_chunk_is_not_a_gap`, `collection_discard_of_a_sealed_chunk_bills_the_gap`, `collection_every_chunk_sealed_over_threshold_is_billed_as_loss`, `collection_a_confirm_mid_run_punctures_the_window_without_widening_the_loss`, `collection_discard_window_spans_the_seq_wrap`, `collection_take_pending_discards_clears_the_window_but_not_the_totals`; `tests/host/test_log_format.cpp: the_gap_line_is_the_documented_shape`; `tests/sd_logger/test_sdlog_reader.py::test_a_punctured_window_never_claims_the_seqs_inside_it`, `::test_a_window_that_straddles_the_seq_wrap_is_not_the_whole_card`, `::test_a_healthy_run_carries_no_gap_markers` | covered |
+| SDL-COL-7 | `tests/host/test_collection_policy.cpp: collection_clear_forgets_the_chunks_but_not_the_losses`; `tests/host/test_glue_sd_logger.cpp: sdl_col7_gap_restatement_depends_on_written_bytes` | covered |
+| SDL-COL-8 | `tests/host/test_glue_sd_logger.cpp: sdl_col8_backpressure_threshold_and_sleep_budget` | partial. **GAP (bench)**: `dropped == 0` during a transfer at production load. |
+| SDL-COL-9 | `tests/host/test_collection_concurrency.cpp: sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down`, `sdlog_no_transfer_is_granted_after_the_unmount_drain`; `tests/host/test_glue_sd_logger.cpp: sdc1_reader_outlives_drain_deadline`, `sdc1_raw_transfer_cancels_before_next_card_read`; `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_col9_production_gate_refuses_after_unmount` | covered |
+| SDL-COL-10 | `tests/host/test_collection_policy.cpp: collection_rotation_is_unbounded_until_configured`, `collection_rotates_exactly_at_the_size_bound`, `collection_rotates_exactly_at_the_time_bound`, `collection_either_bound_rotates`, `collection_a_zero_bound_is_unbounded_not_immediate`, `collection_time_bound_does_not_overflow_thirty_two_bits`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (the per-record wiring: one below each bound nothing happens, at it the file rotates) | covered |
+
+### 14.6 Divergences and open questions
+
+Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86); D2–D10, D12 and D13 are doc (or missing-validator) fixes in [#194](https://github.com/kipp-ing/ESPCars/issues/194). None of them is TX-safety-relevant: sd_logger transmits on no bus.
+
+**Data loss.** Three items can lose logged data: **D1** (a mis-set threshold stops logging ~10 ms
+after boot, for the run; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)),
+**D11** (a sag mid-drain loses the records since the last cadence sync as well as the ring; tracked in
+[#193](https://github.com/kipp-ing/ESPCars/issues/193)) and **D14** (a monitor whose ADC read keeps failing leaves the emergency close silently
+off; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)). The others lose no logged
+data: they are wording, validation or numbering gaps, and D13's stray `.LOG` is reclaimed by
+retention when retention is enabled (it stays on the card otherwise).
+
+- **D1 (V4).** §8 V4 (`docs/sd_logger-spec.md:1053-1054`) requires `threshold` and `divider` to be
+  consistent with the ADC full scale; no validator exists (`sd_logger/__init__.py:731-745`). A
+  threshold above `divider × adc_full_scale` reads every sample below it, so the monitor trips
+  ~10 ms after boot and logging stops for the run (`sd_logger.cpp:4147-4166`). §8's "Honest status"
+  (`docs/sd_logger-spec.md:1109-1110`) says `__init__.py` names V4 as not implemented; its docstring
+  (`sd_logger/__init__.py:8-14`) names only V10. Pinned by
+  `tests/sd_logger/test_schema.py::test_v4_inconsistent_threshold_validates_as_is`. **Data loss**;
+  tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86).
+- **D2 (V5).** §8 V5 (`docs/sd_logger-spec.md:1055-1057`) adds a warning when the ring is smaller than
+  one latency burst at the highest CAN bit rate; `_validate_buffer_depth` (`sd_logger/__init__.py:324-331`)
+  checks range and power of two only. Affects SDL-V5.
+- **D3 (V6).** §8 V6 (`docs/sd_logger-spec.md:1058-1059`) and the test docstring
+  (`tests/sd_logger/test_schema.py:7`) say "positive" and ask for a warning on a long interval;
+  `cv.positive_time_period_milliseconds` (`sd_logger/__init__.py:761-763`) accepts `0s` (checked
+  against the pinned esphome: "value must be at least 0s") and nothing warns. `0s` fsyncs on every
+  writer pass. Affects SDL-V6, SDL-W-2.
+- **D4 (V7).** §8 V7 (`docs/sd_logger-spec.md:1060`) says every `sources:` entry references a
+  declared `can_gateway`/`linbus` id; `sources:` entries carry `tag`/`kind`/`label` and reference no
+  id (`sd_logger/__init__.py:376-382`), and the code's V7 is "`can_ports:` needs `can_gateway`"
+  (`:334-343`). Affects SDL-V7.
+- **D5 (V9).** §8 "Honest status" (`docs/sd_logger-spec.md:1109-1112`) lists V9 as not implemented and
+  in the same sentence as enforced by `only_on_variant` + `require_framework_version`; the code
+  enforces it (`sd_logger/__init__.py:806-809`), as `tests/test_platform_limits.py::test_platform_rejected`
+  (ESP8266, ESP32-Arduino) and `tests/sd_logger/test_schema.py::test_v9_variant_and_idf_floor`
+  (ESP32-S3 variant, IDF 5.4) show. Affects SDL-V9.
+- **D6 (V10).** §8 V10 (`docs/sd_logger-spec.md:1063-1064`) is not implemented
+  (`sd_logger/__init__.py:10`, "deferred"). sd_logger itself sets no `CONFIG_FATFS_IMMEDIATE_FSYNC`
+  option, but nothing rejects or warns when a user's `sdkconfig_options` does. Pinned by
+  `tests/sd_logger/test_schema.py::test_v10_immediate_fsync_validates_as_is`. Affects SDL-W-2.
+- **D7 (V3 wording).** §8 V3 (`docs/sd_logger-spec.md:1051-1052`) says "when `source: adc`" and
+  "reject … with the pin list"; there is no `source` key and the rejection is `cv.int_range`'s generic
+  range message (`sd_logger/__init__.py:734`). Affects SDL-V3.
+- **D8 (numbering).** §8 omits V22–V26 and V29, which the code and tests number
+  (`sd_logger/__init__.py:12-14`; `tests/sd_logger/test_schema.py:25-31`); V22–V26 live only in
+  `docs/sdlog-collection-design.md:443-475`, V29 in no doc. Three validators carry no number at all
+  (SDL-V30–V32), and §8 says each rule needs accept and reject tests while V16/V17/V21 are warnings.
+- **D9 (Layer A pre-allocation).** §7 Layer A (`docs/sd_logger-spec.md:898`) promises a "Pre-allocated
+  contiguous file (D6)"; §5 D6 (`docs/sd_logger-spec.md:356-361`) and the code
+  (`sd_logger.cpp:1036-1039`) say there is no `f_expand` and only a 16 KB allocation unit. Affects SDL-W-3.
+- **D10 (loss baselines).** §7 Layer C (`docs/sd_logger-spec.md:1035-1038`) says `card` is the
+  **only** baseline `write_file_header_()` does not reset; the code resets none of ring, write, tap,
+  text or card (`sd_logger.cpp:1781-1798`), and `sdc11_rotation_preserves_text_loss` asserts that.
+  Affects SDL-W-15.
+- **D11 (emergency close bound).** §7 Layer B (`docs/sd_logger-spec.md:923-927`) specifies "stop
+  accepting records → flush the block-aligned remainder → f_sync → f_close → unmount" with **every
+  step bounded**; `emergency_close_()` first drains the whole record ring (up to `buffer_depth`,
+  ≤ 16384) and text ring into the file with no time bound of its own (`sd_logger.cpp:4113-4124`),
+  while its comment says "Every step is bounded by the VFS timeouts" (`:4071-4072`). At the measured
+  ~9 300 rec/s writer ceiling (spec header) a full default ring is ~0.2 s and a full 16384 ring
+  ~1.8 s, against the 150–500 ms hold-up budget (`docs/sd_logger-spec.md:931-932`). The drain
+  also runs before `close_file_()`'s fsync (`sd_logger.cpp:4118-4123`, then `:2229`), so a sag
+  mid-drain loses everything committed since the last cadence sync (default 2 s,
+  `sd_logger/__init__.py:762`) as well as the ring. **Data loss**; a software ordering question,
+  independent of the hold-up hardware of #86; tracked in
+  [#193](https://github.com/kipp-ing/ESPCars/issues/193). Affects SDL-W-19.
+- **D12 (V19 reasoning).** The V19 text (`docs/sd_logger-spec.md:1090-1093`) and its rejection
+  message (`sd_logger/__init__.py:850-855`) say a card wedged mid-write needs its power dropped and
+  does not come back from a remount alone; §7 Layers C and D (`docs/sd_logger-spec.md:984-990`, `:1028-1030`)
+  record 12/12 wedges recovered in band without power and call H5 no longer worth fitting. The rule
+  itself is unaffected.
+- **D13 (confirm on enqueue).** The collection design says "SEALED → CONFIRMED is a rename"
+  (`docs/sdlog-collection-design.md:70`, `:159`); the handler marks the chunk CONFIRMED when it queues the intent
+  (`sd_logger.cpp:3849`), and the writer only re-applies it after a rename that succeeded or hit
+  ENOENT (`:3465-3466`). A rename that fails otherwise leaves the chunk CONFIRMED over a `.LOG`
+  file (`:3468-3474`). The writer's re-apply covers a SEALED entry of the current mount generation,
+  which no path produces: every `scan_next_seq_()` follows a `mount_card_()` (`:568`, `:1464`,
+  `:2480`) that bumps the generation (`:1149`), and the unmount resets the queue (`:932`). No data
+  is lost: with retention enabled, its ENOENT branch reclaims the `.LOG`; without it the `.LOG`
+  stays on the card (`:3385-3388`). Pinned by
+  `sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is`. Affects SDL-COL-4.
+- **D14 (monitor read failures).** The code comment on `VCC_TRIP_SAMPLES` (`sd_logger.cpp:94-96`)
+  speaks of consecutive under-threshold samples;
+  `monitor_loop_()` has no branch for a failed `adc_oneshot_read()` (`sd_logger.cpp:4151`), so failed
+  reads between two low samples neither count nor reset the run, and the monitor still trips. A read
+  that keeps failing leaves Layer B off with no log line, no `vcc_monitor_unavailable_` and no
+  component warning. Pinned by `sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is`.
+  **Data loss** (no emergency close on a real sag); tracked in
+  [#86](https://github.com/kipp-ing/ESPCars/issues/86). Affects SDL-W-16, SDL-W-17.

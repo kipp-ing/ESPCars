@@ -2,6 +2,8 @@
 // Hardware boundaries only; generate_portal_runtime.py compiles the complete production binding.
 #include <atomic>
 #include <cmath>
+#include <chrono>
+#include <map>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -16,7 +18,14 @@
 
 #define USE_SWITCH
 #define USE_SELECT
+#define USE_BUTTON
+#define USE_NUMBER
+#ifndef PORTAL_TEST_NO_AUTH
+#define USE_WEBSERVER_AUTH
+#endif
+#ifndef PORTAL_TEST_NO_CAPTIVE
 #define USE_CAPTIVE_PORTAL
+#endif
 #define PORTAL_MAX_NODES 8
 #define PORTAL_MAX_VALUES 8
 #define PORTAL_MAX_SERIES 1
@@ -26,9 +35,12 @@
 
 inline std::vector<std::string> portal_test_logs;
 inline bool portal_test_mutex_failure = false;
-inline std::mutex portal_test_mutex;
+inline std::timed_mutex portal_test_mutex;
+inline std::vector<unsigned> portal_test_lock_timeouts;
 inline std::function<void()> portal_test_after_unlock;
 inline std::thread::id portal_test_http_thread;
+inline unsigned portal_test_query_copies = 0;
+inline uint32_t portal_test_now_ms = 100;
 inline void portal_test_log(const char *fmt, ...) {
   char buf[256];
   va_list args;
@@ -38,24 +50,22 @@ inline void portal_test_log(const char *fmt, ...) {
   portal_test_logs.emplace_back(buf);
 }
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
-#define ESP_LOGE(tag, ...) portal_test_log(__VA_ARGS__)
-#define ESP_LOGW(tag, ...) portal_test_log(__VA_ARGS__)
 template<typename... Args> inline void portal_test_ignore(const Args &...) {}
-#define ESP_LOGD(tag, ...) portal_test_ignore(__VA_ARGS__)
-#define ESP_LOGCONFIG(tag, ...) portal_test_ignore(__VA_ARGS__)
 #define LOG_STR(x) x
 #define LOG_STR_LITERAL(x) x
 
-using SemaphoreHandle_t = std::mutex *;
+using SemaphoreHandle_t = std::timed_mutex *;
 inline constexpr int pdTRUE = 1;
 inline constexpr unsigned portMAX_DELAY = ~0u;
 inline unsigned pdMS_TO_TICKS(unsigned x) { return x; }
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return portal_test_mutex_failure ? nullptr : &portal_test_mutex; }
 inline int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout) {
-  if (timeout == 0)
-    return mutex->try_lock() ? pdTRUE : 0;
-  mutex->lock();
-  return pdTRUE;
+  portal_test_lock_timeouts.push_back(timeout);
+  if (timeout == portMAX_DELAY) {
+    mutex->lock();
+    return pdTRUE;
+  }
+  return mutex->try_lock_for(std::chrono::milliseconds(timeout)) ? pdTRUE : 0;
 }
 inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
   mutex->unlock();
@@ -64,18 +74,25 @@ inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
 }
 inline unsigned uxTaskGetStackHighWaterMark(void *) { return 4096; }
 using esp_err_t = int;
-inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_ERR_INVALID_SIZE = 2;
+inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1;
+// esp_http_server.h: ESP_ERR_HTTPD_BASE (0xb000) + 4.
+inline constexpr int ESP_ERR_HTTPD_RESULT_TRUNC = 0xb000 + 4;
 inline constexpr int HTTP_GET = 0, HTTP_POST = 1, HTTPD_500_INTERNAL_SERVER_ERROR = 500;
 inline constexpr int HTTPD_RESP_USE_STRLEN = -1;
 struct httpd_req_t {
   int method{HTTP_GET};
   const char *uri{"/api/v1/state"};
-  std::string query, status{"200 OK"}, response;
+  std::string query, status{"200 OK"}, response, type;
+  std::map<std::string, std::string> headers;
+  bool query_extractable{true};
 };
 inline size_t httpd_req_get_url_query_len(httpd_req_t *r) { return r->query.size(); }
 inline int httpd_req_get_url_query_str(httpd_req_t *r, char *out, size_t cap) {
-  if (r->query.size() >= cap)
-    return ESP_ERR_INVALID_SIZE;
+  portal_test_query_copies++;
+  // As ESP-IDF v5.5 (httpd_parse.c): a query that does not fit with its NUL returns
+  // ESP_ERR_HTTPD_RESULT_TRUNC and copies nothing.
+  if (!r->query_extractable || r->query.size() >= cap)
+    return ESP_ERR_HTTPD_RESULT_TRUNC;
   std::memcpy(out, r->query.c_str(), r->query.size() + 1);
   return ESP_OK;
 }
@@ -89,7 +106,7 @@ inline int httpd_query_key_value(const char *query, const char *key, char *out, 
     if (q.compare(start, prefix.size(), prefix) == 0) {
       auto val = q.substr(start + prefix.size(), end - start - prefix.size());
       if (val.size() >= cap)
-        return ESP_ERR_INVALID_SIZE;
+        return ESP_ERR_HTTPD_RESULT_TRUNC;  // as ESP-IDF v5.5: nothing copied
       std::memcpy(out, val.c_str(), val.size() + 1);
       return ESP_OK;
     }
@@ -101,8 +118,14 @@ inline int httpd_resp_set_status(httpd_req_t *r, const char *status) {
   r->status = status;
   return ESP_OK;
 }
-inline int httpd_resp_set_type(httpd_req_t *, const char *) { return ESP_OK; }
-inline int httpd_resp_set_hdr(httpd_req_t *, const char *, const char *) { return ESP_OK; }
+inline int httpd_resp_set_type(httpd_req_t *r, const char *type) {
+  r->type = type;
+  return ESP_OK;
+}
+inline int httpd_resp_set_hdr(httpd_req_t *r, const char *key, const char *value) {
+  r->headers[key] = value;
+  return ESP_OK;
+}
 inline int httpd_resp_send(httpd_req_t *r, const char *data, int size) {
   if (data != nullptr)
     r->response.append(data, size == HTTPD_RESP_USE_STRLEN ? std::strlen(data) : size);
@@ -114,16 +137,30 @@ inline int httpd_resp_send_chunk(httpd_req_t *r, const char *data, size_t size) 
   return ESP_OK;
 }
 inline int httpd_resp_send_err(httpd_req_t *, int, const char *) { return ESP_OK; }
-inline void esp_fill_random(void *data, size_t size) { std::memset(data, 1, size); }
+inline void esp_fill_random(void *data, size_t size) {
+  static unsigned char next = 0;
+  std::memset(data, ++next, size);
+}
 struct AsyncWebServerRequest {
   httpd_req_t req;
-  std::string form_value;
-  bool form{false};
+  std::string form_value, authorization;
+  bool form{false}, authenticated{true};
+  unsigned authentication_calls{0};
+  std::string username, password;
   operator httpd_req_t *() { return &req; }
   void send(int status) { req.status = std::to_string(status); }
-  bool authenticate(const char *, const char *) { return true; }
-  std::optional<std::string> get_header(const char *) {
-    return form ? std::optional<std::string>("application/x-www-form-urlencoded") : std::nullopt;
+  bool authenticate(const char *user, const char *pass) {
+    authentication_calls++;
+    username = user;
+    password = pass;
+    return authenticated;
+  }
+  std::optional<std::string> get_header(const char *name) {
+    if (std::strcmp(name, "Content-Type") == 0 && form)
+      return std::string("application/x-www-form-urlencoded");
+    if (std::strcmp(name, "Authorization") == 0 && !authorization.empty())
+      return authorization;
+    return std::nullopt;
   }
   bool hasArg(const char *) { return form; }
   std::string arg(const char *) { return form_value; }
@@ -136,7 +173,7 @@ struct AsyncWebHandler {
   virtual void handleBody(AsyncWebServerRequest *, uint8_t *, size_t, size_t, size_t) {}
 };
 namespace esphome {
-inline uint32_t millis() { return 100; }
+inline uint32_t millis() { return portal_test_now_ms; }
 namespace setup_priority {
 inline constexpr float WIFI = 250;
 }
@@ -181,8 +218,20 @@ struct BinarySensor {
 namespace switch_ {
 struct Switch {
   bool state{false};
-  void turn_on() { state = true; }
-  void turn_off() { state = false; }
+  unsigned on_calls{0}, off_calls{0};
+  std::function<void()> on_call;
+  void turn_on() {
+    on_calls++;
+    state = true;
+    if (on_call)
+      on_call();
+  }
+  void turn_off() {
+    off_calls++;
+    state = false;
+    if (on_call)
+      on_call();
+  }
 };
 }  // namespace switch_
 namespace select {
@@ -193,12 +242,70 @@ struct Select {
   } traits;
   std::optional<size_t> active_index() const { return active; }
   const char *option_at(size_t i) const { return i < traits.options.size() ? traits.options[i] : nullptr; }
-  Select &make_call() { return *this; }
-  Select &set_option(const char *) { return *this; }
-  void perform() {}
+  unsigned make_calls{0}, set_calls{0}, perform_calls{0};
+  std::string requested;
+  Select &make_call() {
+    make_calls++;
+    return *this;
+  }
+  Select &set_option(const char *text) {
+    set_calls++;
+    requested = text;
+    return *this;
+  }
+  std::function<void()> on_call;
+  void perform() {
+    perform_calls++;
+    if (on_call)
+      on_call();
+  }
   std::optional<size_t> active{0};
 };
 }  // namespace select
+namespace button {
+struct Button {
+  unsigned presses{0};
+  std::function<void()> on_call;
+  void press() {
+    presses++;
+    if (on_call)
+      on_call();
+  }
+};
+}  // namespace button
+namespace number {
+struct Number {
+  struct Traits {
+    float get_min_value() const { return 0; }
+    float get_max_value() const { return 10; }
+    float get_step() const { return 0.5f; }
+  } traits;
+  float state{1}, requested{0};
+  unsigned make_calls{0}, set_calls{0}, perform_calls{0};
+  std::string unit{"V"};
+  struct UnitRef {
+    const char *text;
+    bool empty() const { return text[0] == 0; }
+    const char *c_str() const { return text; }
+  };
+  UnitRef get_unit_of_measurement_ref() const { return {unit.c_str()}; }
+  Number &make_call() {
+    make_calls++;
+    return *this;
+  }
+  Number &set_value(float value) {
+    set_calls++;
+    requested = value;
+    return *this;
+  }
+  std::function<void()> on_call;
+  void perform() {
+    perform_calls++;
+    if (on_call)
+      on_call();
+  }
+};
+}  // namespace number
 namespace captive_portal {
 inline struct CaptivePortal {
   bool active{false};

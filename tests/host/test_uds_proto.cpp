@@ -206,6 +206,14 @@ TEST(uds_proto_echo_len_by_service) {
   CHECK_EQ(echo_len(0x1A, 1), 0);
 }
 
+TEST(uds_proto_echo_len_zero_for_other_safe_sids_as_is) {
+  // D1: as-is; a fix must invert this assertion, do not delete
+  // UDS-RX-2: the SAFE_READ SIDs 0x03, 0x07 and 0x17 have no echo rule, so only the SID guards
+  // their responses; the design's rule would echo req_len - 1 bytes.
+  for (uint8_t sid : {0x03, 0x07, 0x17})
+    CHECK_EQ(echo_len(sid, 3), 0);
+}
+
 TEST(uds_proto_local_identifier_echo_guards_0x21) {
   const uint8_t req[] = {0x21, 0x07};
   const uint8_t good[] = {0x61, 0x07, 0x11, 0x22};
