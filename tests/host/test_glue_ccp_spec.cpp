@@ -354,6 +354,107 @@ TEST(ccp_s3_daq_refusal_reasons_and_warning) {
   reason("already in flight");
 }
 
+// Mutation: move the undeclared DTO check before the collect_timeout check.
+TEST(ccp_s3_daq_collect_timeout_precedes_undeclared_id_warning) {
+  for (uint32_t timeout : {0u, 0x80000000u}) {
+    Fixture f;
+    auto req = f.request();
+    req.collect_timeout = timeout;
+    req.dto_id = 0x704;
+    unsigned done = 0;
+    CHECK(!f.hub.warning);
+    CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
+    reason("collect_timeout");
+    CHECK_EQ(transport_logs.size(), 1u);
+    CHECK(!f.hub.warning);
+    CHECK_EQ(f.port.inject_calls, 0u);
+    CHECK(f.port.sent.empty());
+    CHECK_EQ(f.hub.counter(), 0);
+    CHECK_EQ(done, 0u);
+  }
+}
+
+// Mutation: move fields.empty() before the undeclared DTO check.
+TEST(ccp_s3_daq_undeclared_id_precedes_no_fields_warning) {
+  Fixture f;
+  auto req = f.request();
+  req.dto_id = 0x704;
+  req.fields.clear();
+  unsigned done = 0;
+  CHECK(!f.hub.warning);
+  CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
+  reason("was not registered");
+  CHECK_EQ(transport_logs.size(), 1u);
+  CHECK(f.hub.warning);
+  CHECK_EQ(f.port.inject_calls, 0u);
+  CHECK(f.port.sent.empty());
+  CHECK_EQ(f.hub.counter(), 0);
+  CHECK_EQ(done, 0u);
+}
+
+// Mutation for each pair: move the second check before the first in daq_read.
+TEST(ccp_s3_daq_remaining_refusal_order_pairs) {
+  enum Check { TIMEOUT, UNDECLARED_ID, NO_FIELDS, ZERO_SIZE, ANCHOR, WRITE, BUSY, LAYOUT, CHECK_COUNT };
+  const char *reasons[]{"collect_timeout", "was not registered",   "no fields configured", "field size must",
+                        "no daq_anchor",   "allow_write is false", "already in flight",    "layout uses"};
+  for (unsigned first = 0; first < CHECK_COUNT; ++first) {
+    for (unsigned second = first + 1; second < CHECK_COUNT; ++second) {
+      // These pairs cannot fail together: no fields means neither a zero-size field nor an
+      // overfull layout (a configured anchor is at most 7 bytes).
+      if (first == NO_FIELDS && (second == ZERO_SIZE || second == LAYOUT))
+        continue;
+      // Dedicated tests above pin both warning-changing pairs; write-before-busy is below.
+      if ((first == TIMEOUT && second == UNDECLARED_ID) || (first == UNDECLARED_ID && second == NO_FIELDS) ||
+          (first == WRITE && second == BUSY))
+        continue;
+      Fixture f;
+      auto req = f.request();
+      for (unsigned check : {first, second}) {
+        switch (check) {
+          case TIMEOUT:
+            req.collect_timeout = 0;
+            break;
+          case UNDECLARED_ID:
+            req.dto_id = 0x704;
+            break;
+          case NO_FIELDS:
+            req.fields.clear();
+            break;
+          case ZERO_SIZE:
+            req.fields[0].size = 0;
+            break;
+          case ANCHOR:
+            req.require_anchor = true;
+            break;
+          case WRITE:
+            f.hub.set_allow_write(false);
+            break;
+          case BUSY:
+            CHECK(f.hub.connect());
+            break;
+          case LAYOUT:
+            req.fields.push_back({4, 0, 0x2000});
+            req.fields.push_back({4, 0, 0x3000});
+            break;
+        }
+      }
+      const auto sent = f.port.sent.size();
+      const auto injects = f.port.inject_calls;
+      const auto counter = f.hub.counter();
+      unsigned done = 0;
+      CHECK(!f.hub.warning);
+      CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
+      reason(reasons[first]);
+      CHECK_EQ(transport_logs.size(), 1u);
+      CHECK_EQ(f.hub.warning, first == UNDECLARED_ID);
+      CHECK_EQ(f.port.sent.size(), sent);
+      CHECK_EQ(f.port.inject_calls, injects);
+      CHECK_EQ(f.hub.counter(), counter);
+      CHECK_EQ(done, 0u);
+    }
+  }
+}
+
 // Mutation: change any setup opcode/parameter, omit anchor-first, or advance before CRM.
 TEST(ccp_s3_daq_setup_wire_parameters) {
   for (bool anchor : {false, true}) {
@@ -942,6 +1043,7 @@ TEST(ccp_s3_daq_write_gate_precedes_busy_reason) {
     CHECK(!f.hub.daq_read(f.request(), {}));
     reason("allow_write is false");
     CHECK_EQ(transport_logs.size(), 1u);
+    CHECK(!f.hub.warning);
     CHECK_EQ(f.port.inject_calls, injects);
   }
 }

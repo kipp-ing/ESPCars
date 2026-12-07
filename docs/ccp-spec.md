@@ -107,7 +107,8 @@ warning log and not sent. The check reads CRO byte 0, so it applies to `ccp.raw`
 still held by its own `allow_write_`.
 
 **CCP-TX-5** Every other command code shall pass the write gate, including `ACTION_SERVICE`,
-`DIAG_SERVICE`, `UNLOCK`, `GET_SEED`, `TEST`, `START_STOP` and `START_STOP_ALL` (as-is, see D1).
+`DIAG_SERVICE`, `UNLOCK`, `GET_SEED`, `TEST`, `GET_DAQ_SIZE` (`0x14`), `START_STOP` and
+`START_STOP_ALL` (as-is, see D1).
 *Acceptance:* `is_write_command` is false for each listed code; with `allow_write: false`,
 `ccp.raw` with byte 0 `0x21` is sent.
 *Source:* `ccp/ccp_proto.h:213-216`; `ccp/ccp.cpp:245-269`.
@@ -164,8 +165,9 @@ last positive CRM, or `cb(false)` once on the first failure (as-is, see D3 for o
 *Source:* `ccp/ccp.cpp:330-359`.
 *Rationale:* this is the only sequence that writes ECU memory.
 
-**CCP-TX-12** `daq_read` shall refuse before any frame, in this order: `collect_timeout` outside
-1–2147483647 ms; a `dto_id` that is neither the response ID nor registered (warning set);
+**CCP-TX-12** `daq_read` shall refuse before any frame, in this order whenever checks can fail
+together: `collect_timeout` outside 1–2147483647 ms; a `dto_id` that is neither the response ID
+nor registered (warning set);
 no fields; a field of size 0; `require_anchor` without a configured `daq_anchor`; write gate for
 `WRITE_DAQ`; a CRO in flight or a DAQ read active; anchor plus fields over 7 bytes.
 *Acceptance:* each refusal returns false and records no frame.
@@ -453,7 +455,7 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-TX-9 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_payload_actions_reject_before_narrowing`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_payload_boundaries_preserve_write_gate_and_wire_bytes`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_invalid_runtime_arguments_send_nothing` | covered |
 | CCP-TX-10 | `tests/host/test_ccp_proto.cpp: ccp_proto_read_memory_chunks_twelve_bytes_as_five_five_two`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_continuation_refusal_completes_once_and_reenters`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refused_followups_are_silent` (read callback not called on failure); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_twelve_bytes_wire_and_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_negative_and_short_crm_release_request`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_during_write_upload_zero_as_is` | covered; as-is reproduction of D3, not acceptance |
 | CCP-TX-11 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_write_refusal_completes_once_and_recovers`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refusal_code_survives_completion_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_write_seven_bytes_wire_and_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_reentrant_write_loses_first_callback_as_is` | covered; as-is reproduction of D3, not acceptance |
-| CCP-TX-12 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_collect_timeout_rejected_before_tx`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_undeclared_daq_id_refuses_before_tx_and_write_gate_stays_closed`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusal_reasons_and_warning`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_write_gate_precedes_busy_reason` | covered |
+| CCP-TX-12 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_collect_timeout_rejected_before_tx`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_undeclared_daq_id_refuses_before_tx_and_write_gate_stays_closed`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusal_reasons_and_warning`, `ccp_s3_daq_collect_timeout_precedes_undeclared_id_warning`, `ccp_s3_daq_undeclared_id_precedes_no_fields_warning`, `ccp_s3_daq_remaining_refusal_order_pairs`, `ccp_s3_daq_write_gate_precedes_busy_reason` (all 26 pairs that can fail together; no fields excludes a zero-size field or an overfull layout with a valid anchor) | covered |
 | CCP-TX-13 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (five setup replies, then collection); `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_daq_step_in_flight_reports_only_that_step` (five steps); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_wire_parameters`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_failures_keep_first_step` | covered |
 | CCP-TX-14 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_teardown_negative_reply_reports_failure`, `ccp_runtime_teardown_refusal_reports_failure_once`, `ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure`, `ccp_b2_collect_timeout_maximum_across_clock_wrap`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_teardown_failure_matrix_as_is`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_busy_collection_teardown_is_not_replayed_as_is` | covered; as-is reproduction of D2, not acceptance |
 | CCP-TX-15 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_connect_busy_preserves_first_callback`, `ccp_b2_connect_refusal_recovers_and_callback_can_reenter`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_connected_shortcut_and_disconnect_as_is` | covered; as-is reproduction of D6, not acceptance |
