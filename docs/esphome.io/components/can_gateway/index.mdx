@@ -153,8 +153,9 @@ can_gateway:
 Runs when the controller enters bus-off. No callback arguments are provided.
 
 Dependents pause requests while a port is bus-off or the gateway failed to start, and report the cause once per
-transition. With the switch off, isotp/uds/ccp dependents pause as for a down port, with their own cause,
-`"transmit switched off"`. The sd_logger receive tap keeps recording.
+transition. With the switch off, isotp/uds/ccp dependents on a port that is not `listen_only` pause as for a
+down port, with their own cause, `"transmit switched off"`; isotp still delivers single-frame messages.
+The sd_logger receive tap keeps recording.
 
 ```yaml
 can_gateway:

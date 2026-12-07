@@ -54,6 +54,11 @@ constexpr PortHealth tx_state(PortHealth health, bool tx_enabled) {
   return health != PortHealth::UP ? health : (tx_enabled ? PortHealth::UP : PortHealth::TX_OFF);
 }
 
+/// A listen-only port never transmits, so the switch has nothing to gate there: its TX state is its health.
+constexpr PortHealth port_tx_state(PortHealth health, bool listen_only, bool tx_enabled) {
+  return listen_only ? health : tx_state(health, tx_enabled);
+}
+
 enum class InjectRefusal : uint8_t { NONE, WRONG_TASK, CANNOT_TRANSMIT, NOT_RUNNING, TX_OFF, BUS_OFF };
 
 constexpr InjectRefusal inject_gate(bool on_loop_task, bool can_transmit, bool running, bool tx_enabled, bool bus_off) {

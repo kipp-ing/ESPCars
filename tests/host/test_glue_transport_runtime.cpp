@@ -778,6 +778,17 @@ size_t health_logs(const char *text) {
     return line.find(text) != std::string::npos;
   });
 }
+// Lines at one level naming `text`. Per-refusal DEBUG lines name the cause too, so the
+// once-per-transition assertion counts only the WARN line.
+size_t level_logs(char level, const char *text) {
+  CHECK_EQ(transport_logs.size(), transport_log_levels.size());
+  size_t n = 0;
+  for (size_t i = 0; i < transport_logs.size() && i < transport_log_levels.size(); i++) {
+    if (transport_log_levels[i] == level && transport_logs[i].find(text) != std::string::npos)
+      n++;
+  }
+  return n;
+}
 struct ErrorConsumer : isotp::IsoTpConsumer {
   unsigned errors{0};
   void on_message(const isotp::MessageView &) override {}
@@ -887,7 +898,7 @@ TEST(isotp_cause_once_per_transition) {
       tp.loop();
       CHECK(!tp.send(data, 1));
     }
-    CHECK_EQ(health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.health_value = PortHealth::UP;
     tp.loop();
@@ -1076,7 +1087,7 @@ TEST(ccp_cause_once_per_transition) {
       hub.loop();
       CHECK(!hub.connect());
     }
-    CHECK_EQ(health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.health_value = PortHealth::UP;
     hub.loop();
@@ -1184,7 +1195,12 @@ TEST(isotp_inject_frame_refuses_down_port) {
     CHECK_EQ(port.inject_calls, 0u);
     CHECK(port.sent.empty());
   }
+  // Transmit switched off with a healthy controller: the same gate holds.
   port.health_value = PortHealth::UP;
+  port.tx_enabled = false;
+  CHECK(!tp.inject_frame_(fc));
+  CHECK_EQ(port.inject_calls, 0u);
+  port.tx_enabled = true;
   CHECK(tp.inject_frame_(fc));
   CHECK_EQ(port.inject_calls, 1u);
 }
@@ -1436,7 +1452,8 @@ TEST(isotp_switch_off_cause_once_per_transition) {
       tp.loop();
       CHECK(!tp.send(data, 1));
     }
-    CHECK_EQ(health_logs("transmit switched off"), cycle + 1u);
+    CHECK_EQ(level_logs('W', "transmit switched off"), cycle + 1u);
+    CHECK_EQ(level_logs('D', "send refused: CAN port transmit switched off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.tx_enabled = true;
     tp.loop();
@@ -1532,7 +1549,8 @@ TEST(ccp_switch_off_cause_once_per_transition) {
       hub.loop();
       CHECK(!hub.connect());
     }
-    CHECK_EQ(health_logs("transmit switched off"), cycle + 1u);
+    CHECK_EQ(level_logs('W', "transmit switched off"), cycle + 1u);
+    CHECK_EQ(level_logs('D', "refused: CAN port transmit switched off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.tx_enabled = true;
     hub.loop();
@@ -1620,4 +1638,115 @@ TEST(ccp_switch_off_reentrant_refusal_is_deferred_and_recovers) {
     hub.loop();
     CHECK_EQ(port.inject_calls, calls + 1);
   }
+}
+
+namespace {
+struct MessageConsumer : isotp::IsoTpConsumer {
+  std::vector<std::vector<uint8_t>> messages;
+  unsigned errors{0};
+  void on_message(const isotp::MessageView &msg) override { messages.emplace_back(msg.data, msg.data + msg.size); }
+  void on_error(isotp::IsoTpError) override { errors++; }
+};
+}  // namespace
+
+TEST(isotp_switch_off_delivers_single_frames) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  MessageConsumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  unsigned callbacks = 0;
+  tp.add_on_message_callback([&](isotp::MessageView) { callbacks++; });
+  port.tx_enabled = false;
+  tp.loop();  // Switch-off edge.
+  const uint8_t sf[]{0x03, 0x62, 0x01, 0x02};
+  tp.on_frame({0x708, sf, 4, false, false});
+  CHECK_EQ(consumer.messages.size(), 1u);
+  if (!consumer.messages.empty())
+    CHECK(consumer.messages[0] == std::vector<uint8_t>({0x62, 0x01, 0x02}));
+  CHECK_EQ(callbacks, 1u);
+  CHECK_EQ(tp.messages_received(), 1u);
+  // First and Consecutive Frames stay dropped: no flow control now, none after switch-on.
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  const uint8_t cf[]{0x21, 7, 8, 9};
+  tp.on_frame({0x708, ff, 8, false, false});
+  CHECK(!tp.receiving());
+  tp.on_frame({0x708, cf, 4, false, false});
+  tp.loop();
+  CHECK_EQ(consumer.messages.size(), 1u);
+  CHECK_EQ(port.inject_calls, 0u);
+  port.tx_enabled = true;
+  tp.loop();
+  tp.loop();
+  CHECK_EQ(port.inject_calls, 0u);
+  CHECK(port.sent.empty());
+  CHECK_EQ(consumer.errors, 0u);
+  // Bus-off and not-running keep A4's behaviour: nothing is delivered, switch or not.
+  for (auto health : {PortHealth::BUS_OFF, PortHealth::NOT_RUNNING}) {
+    for (bool enabled : {false, true}) {
+      port.health_value = health;
+      port.tx_enabled = enabled;
+      tp.on_frame({0x708, sf, 4, false, false});
+    }
+  }
+  CHECK_EQ(consumer.messages.size(), 1u);
+  CHECK_EQ(port.inject_calls, 0u);
+}
+
+TEST(isotp_listen_only_port_unaffected_by_switch) {
+  transport_now = 0;
+  transport_logs.clear();
+  transport_log_levels.clear();
+  can_gateway::GatewayPort port;
+  port.listen_only = true;
+  port.tx_enabled = false;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  MessageConsumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  for (int i = 0; i < 3; i++)
+    tp.loop();
+  CHECK_EQ(level_logs('W', "transmit switched off"), 0u);  // No switch edge on a listen-only port.
+  const uint8_t sf[]{0x02, 0x50, 0x03};
+  tp.on_frame({0x708, sf, 3, false, false});
+  // Multi-frame: the listen-only port refuses our flow control, another tester's FC drives the peer.
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  const uint8_t cf[]{0x21, 7, 8, 9};
+  tp.on_frame({0x708, ff, 8, false, false});
+  CHECK(tp.receiving());
+  tp.loop();
+  tp.on_frame({0x708, cf, 4, false, false});
+  CHECK_EQ(consumer.messages.size(), 2u);
+  if (consumer.messages.size() == 2) {
+    CHECK(consumer.messages[0] == std::vector<uint8_t>({0x50, 0x03}));
+    CHECK(consumer.messages[1] == std::vector<uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9}));
+  }
+  CHECK_EQ(consumer.errors, 0u);
+  tp.loop();
+  CHECK(port.sent.empty());  // inject refuses a listen-only port (CANNOT_TRANSMIT).
+}
+
+TEST(isotp_inject_frame_gate_catches_switch_off_mid_loop) {
+  // An on_error automation may switch transmit off after loop() read the port as UP; the
+  // inject_frame_ gate is then the one that holds back the queued frame.
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t data[]{42};
+  port.tx_enabled = false;
+  tp.loop();
+  CHECK(!tp.send(data, 1));  // Its refusal is delivered from the next loop pass.
+  port.tx_enabled = true;
+  CHECK(tp.send(data, 1));
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](isotp::IsoTpError) {
+    errors++;
+    port.tx_enabled = false;
+  });
+  tp.loop();
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(port.inject_calls, 0u);
+  CHECK(port.sent.empty());
 }

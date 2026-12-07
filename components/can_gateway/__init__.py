@@ -1113,7 +1113,7 @@ INJECT_ACTION_SCHEMA = cv.All(_warn_inject_deprecated, SEND_ACTION_SCHEMA)
 
 
 # ---------------------------------------------------------------------------
-# Final validation (V10, V11 cross-references, single enable switch)
+# Final validation (V10, V11 cross-references, single transmit switch)
 # ---------------------------------------------------------------------------
 
 
@@ -1162,7 +1162,7 @@ def _final_validate(config):
     full_config = fv.full_config.get()
     routes = config.get(CONF_ROUTES, [])
 
-    # At most one enable switch (V8).
+    # At most one transmit switch (V8).
     gateway_switches = [
         entry
         for entry in full_config.get("switch", [])

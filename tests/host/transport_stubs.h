@@ -17,7 +17,7 @@
 #define ESP_LOGD(...) esphome::transport_log_level('D', __VA_ARGS__)
 #define ESP_LOGI(...) esphome::transport_log_level('I', __VA_ARGS__)
 #define ESP_LOGV(...) esphome::transport_log_level('V', __VA_ARGS__)
-#define ESP_LOGCONFIG(...) esphome::transport_log(__VA_ARGS__)
+#define ESP_LOGCONFIG(...) esphome::transport_log_level('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(value) value
 
 namespace esphome {
@@ -116,13 +116,15 @@ class GatewayPort {
   PortHealth health_value{PortHealth::UP};
   PortHealth health() const { return this->health_value; }
   bool tx_enabled{true};
-  PortHealth tx_state() const { return can_gateway::tx_state(this->health(), this->tx_enabled); }
-  bool tx_ready() const {
-    const bool up = this->tx_state() == PortHealth::UP;
+  bool listen_only{false};
+  // The hook fires after the read, so a test can flip health between a gate and its use.
+  PortHealth tx_state() const {
+    const PortHealth state = can_gateway::port_tx_state(this->health(), this->listen_only, this->tx_enabled);
     if (this->after_operational_check)
       this->after_operational_check();
-    return up;
+    return state;
   }
+  bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
   std::function<void()> after_operational_check;
   bool operational() const {
     const bool up = this->health() == PortHealth::UP;
@@ -152,7 +154,7 @@ class GatewayPort {
   }
   bool inject(uint32_t id, bool, bool, const uint8_t *data, uint8_t dlc) {
     this->inject_calls++;
-    if (!this->accept)
+    if (!this->accept || this->listen_only)  // production inject: CANNOT_TRANSMIT
       return false;
     Sent frame{id, {}, dlc};
     std::copy(data, data + dlc, frame.data);

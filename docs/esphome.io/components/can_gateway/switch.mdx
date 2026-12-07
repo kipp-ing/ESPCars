@@ -30,10 +30,15 @@ ccp commands and C++ lambda inject calls.
 
 Controller ACK and error frames continue; use `listen_only` to prevent those too. Reception, receive taps,
 decode entities and bus-off recovery keep working. The sd_logger tap keeps recording received frames.
+isotp keeps delivering single-frame messages; it drops first and consecutive frames, so it sends no flow
+control. A `listen_only` port never transmits, so the switch does not pause isotp, uds or ccp there.
 Up to `tx_queue_depth` frames per port admitted before switch-off may still go out, including hardware retries
-and replay after bus-off recovery: ESP-IDF 5.5.6 offers no TX flush.
+and replay after bus-off recovery: ESP-IDF 5.5.6 offers no TX flush. On a dual-core ESP32 this set includes a
+frame per route that a receive interrupt already running at switch-off forwards.
 
-isotp, uds and ccp pause as for a down port and report `"transmit switched off"` once per transition.
+isotp, uds and ccp pause as for a down port. Their log names the cause, `"transmit switched off"`: one warning
+per transition and a debug line per refused request. `on_error` carries the same payload as for a down port:
+isotp `PORT_DOWN`, ccp return code `0xFC`, uds `"CAN port down"`.
 In-flight transfers abort; refused requests, queued actions and pending flow control are dropped and never
 replayed after switch-on. uds publishes polled entities unavailable and sets its status warning.
 A running ccp DAQ collect fails and cannot send its teardown commands.

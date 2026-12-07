@@ -43,11 +43,16 @@ void IsoTpProtocol::setup() {
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   // Frames already in the observation ring cannot restart work during an outage.
-  if (!this->port_->tx_ready())
+  const auto state = this->port_->tx_state();
+  if (state != can_gateway::PortHealth::UP && state != can_gateway::PortHealth::TX_OFF)
     return;
   // view.data dies the moment this returns, so every path below either consumes the bytes now or
   // copies them into our own buffer. Nothing retains the pointer.
   const PciInfo info = decode_pci(this->cfg_, view.data, view.dlc);
+  // Transmit switched off: reception continues, but only a Single Frame completes without our
+  // flow control. First, Consecutive and Flow Control frames would start or feed TX work.
+  if (state == can_gateway::PortHealth::TX_OFF && info.type != PciType::SINGLE)
+    return;
 
   if (info.type == PciType::FLOW_CONTROL) {
     // Belongs to the send machine. Its failure (a peer overflow) parks in the machine and is
@@ -159,8 +164,10 @@ void IsoTpProtocol::loop() {
 }
 
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
-  if (!this->port_->tx_ready()) {
-    ESP_LOGD(TAG, "%s: send refused: CAN port down; no transmission", this->log_name_);
+  const auto state = this->port_->tx_state();
+  if (state != can_gateway::PortHealth::UP) {
+    ESP_LOGD(TAG, "%s: send refused: CAN port %s; no transmission", this->log_name_,
+             can_gateway::port_health_str(state));
     this->transfers_failed_++;
     this->pending_refusals_++;
     return false;

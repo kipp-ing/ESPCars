@@ -1,5 +1,5 @@
 # Single-bus node (v0.6, S8/B19): one port, no routes — reads the bus with
-# signal decode and writes it with can_gateway.send. No bridge, no enable switch.
+# signal decode and writes it with can_gateway.send. No bridge, no transmit switch.
 esphome:
   on_boot:
     then:

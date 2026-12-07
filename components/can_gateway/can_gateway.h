@@ -277,12 +277,13 @@ class GatewayPort {
     return port_health(this->running_.load(std::memory_order_relaxed) != 0, this->is_bus_off());
   }
   bool operational() const { return this->health() == PortHealth::UP; }
-  /// Loop-only: TX availability includes the gateway transmit switch.
+  /// Loop-only: TX availability includes the gateway transmit switch. A listen-only port
+  /// never transmits, so the switch does not pause its passive consumers: it reports health().
   PortHealth tx_state() const {
-    return esphome::can_gateway::tx_state(
-        this->health(), this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed));
+    return port_tx_state(this->health(), this->listen_only_,
+                         this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed));
   }
-  /// Loop-only: whether TX is available, independent of listen-only policy.
+  /// Loop-only: tx_state() == UP. inject() still refuses a listen-only port (CANNOT_TRANSMIT).
   bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
   uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
@@ -502,6 +503,7 @@ class GatewayPort {
   SlotPool<CAN_GATEWAY_INJECT_SLOTS> inject_pool_{};
   TxSlot inject_slots_[CAN_GATEWAY_INJECT_SLOTS]{};
   std::atomic<uint32_t> last_inject_warn_ms_{0};
+  std::atomic<uint32_t> last_inject_off_ms_{0};  // TX_OFF DEBUG throttle, separate from WARN
   /// Previous TEC/REC read, for deriving bus_err from their upward movement in
   /// loop_() (loop context only; see the bus_err comment there).
   static constexpr uint32_t ERR_POLL_INTERVAL_MS = 500;

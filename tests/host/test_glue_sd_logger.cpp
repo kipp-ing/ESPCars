@@ -735,6 +735,7 @@ TEST(sd_tap_drain_unaffected_by_health) {
     can_gateway::TapRecord tap{};
     log.port.rx.push(tap);
     log.port.tx.push(tap);
+    timer_us = (1ULL << 32) + 10;  // Past the queue age on its own, not via an earlier test's clock.
     delay_hook = [&] { log.dying_ = true; };
     std::thread drain([&] { log.tap_drain_loop_(); });
     drain.join();
@@ -786,6 +787,7 @@ TEST(sd_tap_ignores_switch) {
   can_gateway::TapRecord tap{};
   log.port.rx.push(tap);
   log.port.tx.push(tap);
+  timer_us = (1ULL << 32) + 10;  // Past the queue age on its own, not via an earlier test's clock.
   delay_hook = [&] { log.dying_ = true; };
   std::thread drain([&] { log.tap_drain_loop_(); });
   drain.join();

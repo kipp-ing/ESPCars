@@ -47,7 +47,8 @@ Two things make this different from a normal ESPHome sensor component:
   before `can_gateway.send`, `cyclic_sends:`, or a `routes:` bridge can put a
   frame on the wire. The gate is the YAML shape itself — declare a second
   port and a route, or a `cyclic_sends:` entry, or call `can_gateway.send`,
-  and it transmits from boot. §6 covers what "passive" actually has to look
+  and it transmits from boot. The optional transmit switch defaults on; it
+  can only turn transmission off. §6 covers what "passive" actually has to look
   like in a config as a result.
 
 ## 2. The three things a working setup needs
@@ -408,8 +409,8 @@ The firmware logs the same transition on its own:
 ```
 
 A port whose *forwarding* is shed for any reason — its own bus-off, the
-destination's bus-off, a full TX queue, or the gateway disabled via the
-switch (§6) — keeps observing, tapping and counting the whole time; only the
+destination's bus-off, a full TX queue, or the transmit switch turned
+off (§6) — keeps observing, tapping and counting the whole time; only the
 forward itself stops. That was Issue #1 (`docs/CONVENTIONS.md`'s "known
 sharp edges"), fixed 2026-07-25: a healthy port used to go silent on every
 counter, not just its forwarding, whenever its sibling shed a frame for any
@@ -422,7 +423,7 @@ destination is the one to look at.
 
 ```
 [C][can_gateway:XXX]: CAN gateway:
-[C][can_gateway:XXX]:   Enabled: YES
+[C][can_gateway:XXX]:   Transmit: enabled
 [C][can_gateway:XXX]:   Interrupt priority: 2
 [C][can_gateway:XXX]:   Port 0 (TWAI0):
 [C][can_gateway:XXX]:     TX pin: GPIO2, RX pin: GPIO3
@@ -447,7 +448,7 @@ send:` lines at all, because those loops are simply empty:
 
 ```
 [C][can_gateway:XXX]: CAN gateway:
-[C][can_gateway:XXX]:   Enabled: YES
+[C][can_gateway:XXX]:   Transmit: enabled
 [C][can_gateway:XXX]:   Interrupt priority: 2
 [C][can_gateway:XXX]:   Port 0 (TWAI0):
 [C][can_gateway:XXX]:     TX pin: GPIO26, RX pin: GPIO25
@@ -669,20 +670,26 @@ Owner is a shared polling hub, `update_interval` default `60s`.
 
 ### `switch: platform: can_gateway`
 
-One instance total per config, and only valid when the gateway has at least
-one route (there'd be nothing to gate otherwise). `write_state` toggles
-forwarding only — reception, decode, diagnostics, recovery and
-`can_gateway.send`/`cyclic_sends` all keep running regardless. Defaults
-`RESTORE_DEFAULT_ON`, and runs its restore *before* the TWAI controllers
-come up, so a persisted OFF is honored from boot; **with no switch declared
-at all, the gateway is enabled from boot by construction** — see §6.
+One instance total per config, and only valid when at least one port is not
+`listen_only` (an all-listen-only gateway transmits nothing to gate). The
+switch is a transmit switch: off refuses every new CAN frame admission on
+every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
+flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
+continue, and up to `tx_queue_depth` frames per port already admitted can
+still go out (ESP-IDF 5.5.6 has no TX flush). Reception, decode, diagnostics,
+recovery and the sd_logger tap keep running; isotp still delivers
+single-frame messages. Defaults `RESTORE_DEFAULT_ON`, and runs its restore
+*before* the TWAI controllers come up, so a persisted OFF is honored from
+boot; **with no switch declared at all, the gateway transmits from boot by
+construction** — see §6.
 
 ## 6. Safety model
 
 TX on a vehicle bus is safety-relevant (repo-wide rule) — but `can_gateway`
-has no single flag that gates it, unlike `uds`'s `allow_active_services`.
-Instead, whether a config can transmit is entirely a property of what you
-declare:
+has no config-time opt-in for it, unlike `uds`'s `allow_active_services`.
+The optional transmit switch gates every new CAN TX admission at runtime, but
+it defaults **on**. Whether a config can transmit is therefore a property of
+what you declare:
 
 - **A single port with no `routes:`, no `cyclic_sends:`, and no
   `can_gateway.send`/`inject` calls anywhere in the config cannot transmit
@@ -694,10 +701,11 @@ declare:
   the instant something calls it.
 - **A route transmits the moment both its ports are up in `setup()`** — no
   separate arm step. The optional `switch: platform: can_gateway` gates
-  forwarding at runtime, but it defaults **on** (`RESTORE_DEFAULT_ON`), and
-  its own config-time validator refuses to let you declare it on a gateway
-  with no routes — it exists to let you turn a bridge off, never to require
-  turning it on.
+  every transmission at runtime (forwarding, sends, cyclic sends,
+  isotp/uds/ccp), but it defaults **on** (`RESTORE_DEFAULT_ON`), and its own
+  config-time validator refuses it only on a gateway whose ports are all
+  `listen_only` — it exists to let you turn transmission off, never to
+  require turning it on. Use `restore_mode: ALWAYS_OFF` while commissioning.
 - **A `cyclic_sends:` entry runs from boot** unless you set `enabled:
   false` explicitly.
 - **`modify.signals` with a `value`, and `data` patches, rewrite frames from

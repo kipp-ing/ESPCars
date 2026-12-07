@@ -180,7 +180,7 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gatew
   config.io_cfg.quanta_clk_out = GPIO_NUM_NC;
   config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
   config.bit_timing.bitrate = this->bit_rate_;
-  config.fail_retry_cnt = -1;  // IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n).
+  config.fail_retry_cnt = -1;  // -1 = retry until ACKed; IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n)
   config.tx_queue_depth = this->tx_queue_depth_;
   config.intr_priority = interrupt_priority;
   config.flags.enable_listen_only = this->listen_only_;
@@ -297,8 +297,9 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // TX contract: the driver rejects the frame unless buffer_len agrees
       // with header.dlc (esp_twai_onchip.c _node_queue_tx).
       slot.frame.buffer_len = rtr ? 0 : len;
-      // Critical section: the bus-off check, the occupancy gate, the transmit
-      // and the tracker push are all one atomic step against the TWAI ISRs.
+      // Critical section: the bus-off check, the switch re-read, the occupancy
+      // gate, the transmit and the tracker push are all one atomic step against
+      // the TWAI ISRs.
       // Interrupt masking on the single-core C6 is sufficient; the ISRs
       // themselves never lock. Both driver calls are non-blocking (timeout 0).
       //
@@ -316,6 +317,10 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // simply stops the machine long enough to overrun both TWAI RX FIFOs
       // (~20 frames on a 500 kbit/s bus), silently losing traffic on both
       // ports. Cost of the re-read: one relaxed atomic load.
+      //
+      // Switch: re-read here too, so a set_enabled(false) that completed on
+      // either core before this point is honored at the hand-off, not only at
+      // the early gate above. One more relaxed atomic load.
       //
       // Occupancy: when the driver's TX queue is full, the task-context branch
       // of _node_queue_tx reports through ESP_RETURN_ON_FALSE -> ESP_LOGE, and
@@ -348,12 +353,15 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       }
     }
   }
-  // A refused hand-off logs at most once per second and counts nothing.
+  // A refused hand-off logs at most once per second and counts nothing. The
+  // switch-off DEBUG line has its own stamp, so cyclic refusals while the
+  // switch is off cannot mask a WARN-class refusal on the same port.
+  const bool tx_off = refusal == InjectRefusal::TX_OFF;
+  std::atomic<uint32_t> &stamp = tx_off ? this->last_inject_off_ms_ : this->last_inject_warn_ms_;
   uint32_t now = millis();
-  uint32_t last_warn = this->last_inject_warn_ms_.load(std::memory_order_relaxed);
-  if (now - last_warn >= 1000 &&
-      this->last_inject_warn_ms_.compare_exchange_strong(last_warn, now, std::memory_order_relaxed)) {
-    if (refusal == InjectRefusal::TX_OFF) {
+  uint32_t last = stamp.load(std::memory_order_relaxed);
+  if (now - last >= 1000 && stamp.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+    if (tx_off) {
       ESP_LOGD(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);
     } else {
       ESP_LOGW(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);

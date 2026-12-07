@@ -21,7 +21,9 @@ namespace gateway_port_test {
 using namespace esphome::can_gateway;
 static unsigned warnings = 0, debug_logs = 0;
 static std::atomic<bool> *switch_off_on_enter = nullptr;
+static unsigned critical_entries = 0;
 static void enter_critical(int *) {
+  ++critical_entries;
   if (switch_off_on_enter) {
     // Real other-core writer completes before admission's critical-section re-read.
     std::thread writer([] { switch_off_on_enter->store(false, std::memory_order_relaxed); });
@@ -159,6 +161,7 @@ struct GatewayPort {
   int mux_ = 0;
   PortCounters counters_;
   std::atomic<uint32_t> last_inject_warn_ms_{0};
+  std::atomic<uint32_t> last_inject_off_ms_{0};
   uint32_t last_err_poll_ms_ = 0;
   static constexpr uint32_t ERR_POLL_INTERVAL_MS = 500;
   bool err_counters_seeded_ = false;
@@ -430,5 +433,80 @@ TEST(gateway_tx_state_follows_switch_health_unchanged) {
   CHECK_EQ(port.tx_state(), PortHealth::BUS_OFF);
   port.running_.store(0);
   CHECK_EQ(port.tx_state(), PortHealth::NOT_RUNNING);
+}
+TEST(gateway_tx_state_listen_only_ignores_switch) {
+  fail_step = 0;
+  submissions = 0;
+  GatewayPort port;
+  port.listen_only_ = true;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  gateway.enabled_.store(false);
+  // A listen-only port never transmits: the switch must not pause its passive consumers.
+  CHECK_EQ(port.tx_state(), PortHealth::UP);
+  CHECK(port.tx_ready());
+  port.state_.store(TWAI_ERROR_BUS_OFF);
+  CHECK_EQ(port.tx_state(), PortHealth::BUS_OFF);
+  port.state_.store(TWAI_ERROR_ACTIVE);
+  // inject still refuses it, before the switch gate.
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  gateway.enabled_.store(true);
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(submissions, 0u);
+}
+TEST(gateway_inject_switch_off_refused_before_slot_acquisition) {
+  fail_step = 0;
+  submissions = 0;
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  gateway.enabled_.store(false);
+  critical_entries = 0;
+  // The early gate refuses: no slot is acquired, so the critical section is never entered.
+  for (int i = 0; i < 3; i++)
+    CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(critical_entries, 0u);
+  CHECK_EQ(submissions, 0u);
+  gateway.enabled_.store(true);
+  CHECK(port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(critical_entries, 1u);
+}
+TEST(gateway_inject_switch_off_debug_does_not_mask_warn) {
+  fail_step = 0;
+  submissions = warnings = debug_logs = 0;
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  gateway.enabled_.store(false);
+  // Cyclic-style refusals while off: one DEBUG line per second.
+  for (int i = 0; i < 5; i++)
+    CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(debug_logs, 1u);
+  CHECK_EQ(warnings, 0u);
+  // A WRONG_TASK refusal in the same second still warns.
+  bool accepted = true;
+  std::thread other([&]() { accepted = port.inject(0x100, false, false, nullptr, 0); });
+  other.join();
+  CHECK(!accepted);
+  CHECK_EQ(warnings, 1u);
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(debug_logs, 1u);
+}
+TEST(gateway_inject_switch_off_debug_does_not_mask_cannot_transmit) {
+  fail_step = 0;
+  warnings = debug_logs = 0;
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  gateway.enabled_.store(false);
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(debug_logs, 1u);
+  port.listen_only_ = true;  // CANNOT_TRANSMIT outranks the switch.
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(warnings, 1u);
 }
 }  // namespace gateway_port_test

@@ -87,7 +87,8 @@ isotp:
 Receives the `IsoTpError` enum as `x`.
 `PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
 is down or the can_gateway transmit switch is off. Refusal errors arrive asynchronously from the next loop pass.
-Nothing refused or dropped is sent later.
+Nothing refused or dropped is sent later. With the switch off, single-frame messages are still delivered;
+first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
 while still attempting overflow flow control.
 

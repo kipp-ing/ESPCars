@@ -15,6 +15,16 @@ TEST(tx_state_mapping) {
   CHECK_EQ(std::string(port_health_str(PortHealth::TX_OFF)), std::string("transmit switched off"));
 }
 
+TEST(port_tx_state_listen_only_ignores_switch) {
+  for (auto health : {PortHealth::UP, PortHealth::BUS_OFF, PortHealth::NOT_RUNNING}) {
+    for (bool enabled : {false, true}) {
+      // A listen-only port never transmits, so its TX state is its controller health.
+      CHECK_EQ(port_tx_state(health, true, enabled), health);
+      CHECK_EQ(port_tx_state(health, false, enabled), tx_state(health, enabled));
+    }
+  }
+}
+
 TEST(inject_gate_order) {
   for (unsigned bits = 0; bits < 32; ++bits) {
     const bool loop = bits & 1, capable = bits & 2, running = bits & 4, enabled = bits & 8, bus_off = bits & 16;

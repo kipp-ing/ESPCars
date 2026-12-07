@@ -383,6 +383,15 @@ size_t uds_health_logs(const char *text) {
     return line.find(text) != std::string::npos;
   });
 }
+// Per-refusal DEBUG lines name the cause too, so the once-per-transition assertion counts WARN.
+size_t uds_level_logs(char level, const char *text) {
+  size_t n = 0;
+  for (size_t i = 0; i < uds_test_logs.size() && i < uds_test_log_levels.size(); i++) {
+    if (uds_test_log_levels[i] == level && uds_test_logs[i].find(text) != std::string::npos)
+      n++;
+  }
+  return n;
+}
 }  // namespace
 TEST(uds_hub_port_down_suppresses_polls_and_resumes) {
   Rig r;
@@ -504,7 +513,7 @@ TEST(uds_hub_cause_once_per_transition) {
       CHECK(!r.hub.request_execute("mini"));
       CHECK(!r.hub.send_raw(raw, 3));
     }
-    CHECK_EQ(uds_health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(uds_level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(std::count(uds_test_log_levels.begin(), uds_test_log_levels.end(), 'W'), cycle + 1u);
     r.hub.set_enabled(false);
     r.tp.health = PortHealth::UP;
@@ -660,7 +669,9 @@ TEST(uds_hub_switch_off_cause_once_per_transition) {
       CHECK(!r.hub.request_execute("mini"));
       CHECK(!r.hub.send_raw(raw, 3));
     }
-    CHECK_EQ(uds_health_logs("transmit switched off"), cycle + 1u);
+    CHECK_EQ(uds_level_logs('W', "transmit switched off"), cycle + 1u);
+    // Three refused actions per tick: each DEBUG line names the switch, the payload stays stable.
+    CHECK_EQ(uds_level_logs('D', "CAN port transmit switched off; request refused"), 60u * (cycle + 1u));
     CHECK_EQ(std::count(uds_test_log_levels.begin(), uds_test_log_levels.end(), 'W'), cycle + 1u);
     r.hub.set_enabled(false);
     r.tp.tx_enabled = true;
@@ -728,4 +739,26 @@ TEST(uds_hub_switch_off_reentrant_refusal_is_deferred_and_recovers) {
     r.tick(22);
     CHECK_EQ(r.tp.attempts, attempts + 1);
   }
+}
+
+TEST(uds_hub_switch_off_single_frame_with_nothing_in_flight_is_ignored) {
+  // isotp keeps delivering Single Frames while transmit is switched off; uds must not act on them.
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tp.complete_send();
+  r.tp.tx_enabled = false;
+  r.tick(1);  // Switch-off edge aborts the in-flight poll.
+  CHECK_EQ(r.errors.size(), 1u);
+  const unsigned publishes = r.sensor.publishes;
+  const uint32_t foreign = r.hub.foreign_responses();
+  const uint8_t late[]{0x62, 0, 0, 42};
+  r.hub.on_message({late, 4});
+  CHECK_EQ(r.hub.foreign_responses(), foreign + 1);
+  for (int i = 0; i < 5; i++)
+    r.tick(2 + i);
+  CHECK_EQ(r.sensor.publishes, publishes);
+  CHECK_EQ(r.errors.size(), 1u);
+  CHECK_EQ(r.tp.sent.size(), 1u);
 }

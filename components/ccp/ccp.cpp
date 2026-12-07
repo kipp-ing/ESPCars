@@ -80,10 +80,12 @@ bool CcpHub::write_allowed_(uint8_t command) const {
 bool CcpHub::send_(Cro cro, CommandCallback callback, bool user_visible, uint8_t *refusal_code) {
   if (refusal_code != nullptr)
     *refusal_code = CCP_SEND_REFUSED;
-  if (!this->port_->tx_ready()) {
+  const auto state = this->port_->tx_state();
+  if (state != can_gateway::PortHealth::UP) {
     if (refusal_code != nullptr)
       *refusal_code = CCP_PORT_DOWN;
-    ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port down; no transmission", cro.data[0]);
+    ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port %s; no transmission", cro.data[0],
+             can_gateway::port_health_str(state));
     if (user_visible) {
       if (this->pending_refusal_count_ < this->pending_refusals_.size()) {
         this->pending_refusals_[this->pending_refusal_count_++] = cro.data[0];

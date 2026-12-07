@@ -225,7 +225,7 @@ def test_v08_enable_switch_accepted(set_core_config) -> None:
     from esphome.components.can_gateway.switch import CONFIG_SCHEMA
 
     _validated_gateway(set_core_config)
-    validated = CONFIG_SCHEMA({"name": "Gateway enable"})
+    validated = CONFIG_SCHEMA({"name": "CAN transmit"})
     # Without explicit restore_mode the gateway boots enabled.
     assert "restore_mode" in validated
 
