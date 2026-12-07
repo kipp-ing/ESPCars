@@ -32,6 +32,11 @@ void *operator new(size_t size) {
 void *operator new[](size_t size) { return ::operator new(size); }
 void operator delete(void *ptr) noexcept { std::free(ptr); }
 void operator delete[](void *ptr) noexcept { std::free(ptr); }
+// GCC (-fsized-deallocation, the default in C++14 and later) calls the sized
+// forms; without them they reach the sanitizer's own delete for memory our
+// operator new took from malloc, and ASan aborts with alloc-dealloc-mismatch.
+void operator delete(void *ptr, size_t) noexcept { std::free(ptr); }
+void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
 
 using namespace esphome::linbus;
 
