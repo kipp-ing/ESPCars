@@ -678,7 +678,8 @@ flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
 continue, and up to `tx_queue_depth` frames per port already admitted can
 still go out (ESP-IDF 5.5.6 has no TX flush). Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers
-single-frame messages. Defaults `RESTORE_DEFAULT_ON`, and runs its restore
+single-frame messages, and isotp/uds/ccp on a `listen_only` port are not
+paused by the switch (such a port never transmits). Defaults `RESTORE_DEFAULT_ON`, and runs its restore
 *before* the TWAI controllers come up, so a persisted OFF is honored from
 boot; **with no switch declared at all, the gateway transmits from boot by
 construction** — see §6.

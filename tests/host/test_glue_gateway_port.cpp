@@ -495,6 +495,24 @@ TEST(gateway_inject_switch_off_debug_does_not_mask_warn) {
   CHECK(!port.inject(0x100, false, false, nullptr, 0));
   CHECK_EQ(debug_logs, 1u);
 }
+TEST(gateway_inject_warn_does_not_mask_switch_off_debug) {
+  fail_step = 0;
+  warnings = debug_logs = 0;
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  // A WARN-class refusal (WRONG_TASK) first, then a switch-off refusal in the same second.
+  bool accepted = true;
+  std::thread other([&]() { accepted = port.inject(0x100, false, false, nullptr, 0); });
+  other.join();
+  CHECK(!accepted);
+  CHECK_EQ(warnings, 1u);
+  gateway.enabled_.store(false);
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(debug_logs, 1u);
+  CHECK_EQ(warnings, 1u);
+}
 TEST(gateway_inject_switch_off_debug_does_not_mask_cannot_transmit) {
   fail_step = 0;
   warnings = debug_logs = 0;

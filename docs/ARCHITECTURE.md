@@ -138,7 +138,7 @@ rule (target); the line below it is the as-is state.
    mirroring and httpd's port-only check remain as decided in #111.
 7. **TX matrix and listen-only.** Every TX path names its gates; a TX action or polled binding
    on a `listen_only` port is a config error. — *matrix: holds* (this doc; its open gap is [#157](https://github.com/kipp-ing/ESPCars/issues/157)); *listen-only: holds* for declared TX constructs; passive hubs remain valid.
-8. **Health propagates** from the port to isotp/ccp/uds/sd-tap. — *holds*: isotp/uds/ccp read `GatewayPort::tx_state()` (health plus the transmit switch), suppress requests and report the cause once per transition; the sd tap reads `GatewayPort::health()`, the switch-free view, and logs per transition (no status JSON change).
+8. **Health propagates** from the port to isotp/ccp/uds/sd-tap. — *holds*: isotp/uds/ccp read `GatewayPort::tx_state()` (health plus the transmit switch; a `listen_only` port ignores the switch), suppress requests and report the cause once per transition; the sd tap reads `GatewayPort::health()`, the switch-free view, and logs per transition (no status JSON change).
 9. **No main-loop wait over 50 ms.** — *broken* → #126, #147.
 10. **No source-extraction tests.** — *broken* → #148.
 

@@ -681,6 +681,17 @@ TEST(uds_hub_switch_off_cause_once_per_transition) {
   }
   CHECK_EQ(r.errors.size(), 120u);
 }
+TEST(uds_hub_switch_off_in_flight_abort_names_cause) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);  // a polled request goes in flight
+  uds_test_logs.clear();
+  uds_test_log_levels.clear();
+  r.tp.tx_enabled = false;
+  r.tick(1);
+  CHECK_EQ(uds_level_logs('D', "CAN port transmit switched off; in-flight request aborted"), 1u);
+  CHECK_EQ(uds_level_logs('D', "CAN port down; in-flight request aborted"), 0u);
+}
 TEST(uds_hub_switch_off_suppresses_polls_and_resumes) {
   Rig r;
   r.hub.setup();
