@@ -2,6 +2,11 @@
 
 namespace gateway_diagnostics_test {
 
+TEST(gateway_diagnostics_real_gateway_default_is_enabled) {
+  CanGateway gateway(2);
+  CHECK(gateway.is_enabled());
+}
+
 TEST(gateway_diagnostics_hub_publishes_matching_counters) {
   Port port;
   GatewayRoute route(&port, &port, 0, true);

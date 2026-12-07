@@ -301,4 +301,27 @@ TEST(hal_completion_checks_original_owner_before_pool_release) {
   CHECK(p.inject_pool_.is_used(0));
   CHECK_EQ(p.counters_.double_release_refusals.load(), 1);
 }
+
+TEST(hal_completion_refuses_foreign_route_destination) {
+  GatewayPort owner, foreign;
+  GatewayRoute route;
+  route.to_ = &owner;
+  auto idx = route.pool_.acquire();
+  CHECK(idx != SLOT_NONE);
+  auto &slot = route.slots_[idx];
+  slot.index = idx;
+  slot.route = &route;
+  // Completion on a foreign destination must not free the owner's route slot,
+  // even when that destination's tracker contains the exact slot pointer.
+  CHECK(foreign.outstanding_.push(&slot));
+  foreign.submit(1);
+  twai_tx_done_event_data_t event{true, &slot.frame};
+  foreign.handle_tx_done_isr(&event);
+  CHECK(route.pool_.is_used(idx));
+  CHECK_EQ(route.pool_.in_use(), 1u);
+  CHECK_EQ(foreign.inject_pool_.in_use(), 1u);
+  CHECK_EQ(owner.inject_pool_.in_use(), 0u);
+  CHECK_EQ(foreign.outstanding_.size(), 1u);
+  CHECK_EQ(foreign.counters_.double_release_refusals.load(), 1u);
+}
 }  // namespace gateway_hal_test

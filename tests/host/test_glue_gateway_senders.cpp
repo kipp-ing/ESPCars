@@ -90,7 +90,7 @@ TEST(gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry) {
   CHECK_EQ(phase.calls, 2u);
 }
 
-TEST(gateway_send_action_calls_inject_once_and_continues_on_refusal) {
+TEST(gateway_send_action_calls_inject_once_with_id_and_data) {
   GatewayPort port;
   InjectAction<> action;
   action.parent_ = &port;
@@ -99,6 +99,8 @@ TEST(gateway_send_action_calls_inject_once_and_continues_on_refusal) {
   action.set_data_static(data, 2);
   unsigned continued = 0;
   action.next = [&] { ++continued; };
+  // Continuation on refusal is structural: production play() returns void.
+  // The host play_complex adapter models that continuation, not ESPHome's scheduler.
   action.play_complex();
   CHECK_EQ(port.calls, 1u);
   CHECK_EQ(continued, 1u);

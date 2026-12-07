@@ -315,6 +315,7 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
   for (int step : {1, 2, 3}) {
     fail_step = step;
     enable_calls = 0;
+    disabled = 0;
     fail_enable_at = 2;
     GatewayPort port, first;
     first.index_ = 0;
@@ -323,14 +324,20 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
     port.bus_off_sensor_ = &sensor;
     CanGateway gateway;
     gateway.ports_ = {&first, &port};
+    GatewayRoute route;
+    route.from_ = &first;
+    gateway.routes_ = {&route};
     gateway.setup();
     CHECK(gateway.failed);
     CHECK(gateway.failure_reason != nullptr);
     CHECK(port.route_out_ == nullptr);
+    CHECK(first.route_out_ == nullptr);
     CHECK_EQ(port.health(), PortHealth::NOT_RUNNING);
     CHECK_EQ(first.health(), PortHealth::NOT_RUNNING);
-    if (step == 3)
+    if (step == 3) {
       CHECK(first.node_ != nullptr);
+      CHECK_EQ(disabled, 1u);
+    }
     CHECK(sensor.samples.empty());
   }
   fail_step = 0;
@@ -396,6 +403,35 @@ TEST(gateway_inject_refused_before_running) {
     CHECK_EQ(submissions, step == 0 ? 1u : 0u);
     CHECK_EQ(first.outstanding_.size(), step == 0 ? 1u : 0u);
   }
+  fail_step = 0;
+}
+
+TEST(gateway_inject_before_start_reports_wrong_task_after_start_not_running) {
+  fail_step = 3;
+  enable_calls = 0;
+  fail_enable_at = 2;
+  submissions = 0;
+  GatewayPort first, second;
+  second.index_ = 1;
+  warning_text.clear();
+  CHECK(!first.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find(inject_refusal_str(InjectRefusal::WRONG_TASK)) != std::string::npos);
+  CHECK_EQ(submissions, 0u);
+  CanGateway gateway;
+  gateway.ports_ = {&first, &second};
+  gateway.setup();
+  CHECK(gateway.failed);
+  // start_ ran, so the task gate now passes; failed setup keeps running_ false.
+  first.last_inject_warn_ms_.store(0);
+  warning_text.clear();
+  CHECK(!first.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find("port not running") != std::string::npos);
+  CHECK_EQ(submissions, 0u);
+  CHECK_EQ(first.outstanding_.size(), 0u);
   fail_step = 0;
 }
 }  // namespace gateway_port_test

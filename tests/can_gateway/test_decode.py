@@ -221,9 +221,8 @@ def test_v25_throttle_accepted(set_core_config) -> None:
 
 def test_v25_text_map_duplicate_keys_rejected(set_core_config) -> None:
     _decode_gateway(set_core_config)
-    # Duplicate keys after normalization (0 and 0x0) are the same integer;
-    # a YAML dict collapses them, so uniqueness is inherent. An explicit empty
-    # map is rejected.
+    # Preserve the existing empty-map rejection; normalized duplicates are
+    # exercised separately below with distinct integer and string dict keys.
     with pytest.raises(cv.Invalid):
         _text_sensor(
             {
@@ -232,6 +231,25 @@ def test_v25_text_map_duplicate_keys_rejected(set_core_config) -> None:
                 "offset": 0,
                 "length": 1,
                 "map": {},
+                "name": "Gear",
+            }
+        )
+
+
+@pytest.mark.parametrize("alias", ["1", "0x1"])
+def test_v25_text_map_normalized_duplicate_keys_rejected(
+    set_core_config, alias
+) -> None:
+    _decode_gateway(set_core_config)
+    # Distinct dict keys become the same integer after schema normalization.
+    with pytest.raises(cv.Invalid, match="duplicate map key"):
+        _text_sensor(
+            {
+                "port_id": "port_a",
+                "can_id": 0x1A0,
+                "offset": 0,
+                "length": 1,
+                "map": {1: "First", alias: "Alias"},
                 "name": "Gear",
             }
         )

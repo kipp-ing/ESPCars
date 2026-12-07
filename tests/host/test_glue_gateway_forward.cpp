@@ -365,7 +365,7 @@ TEST(gateway_forward_and_inject_share_destination_admission_limit) {
   CHECK_EQ(f.route.pool_.in_use(), 1u);
 }
 
-TEST(gateway_tx_done_taps_success_only_before_route_slot_release) {
+TEST(gateway_tx_done_taps_success_only) {
   for (bool success : {false, true}) {
     Fixture f;
     f.source.handle_rx_isr();
@@ -393,6 +393,7 @@ TEST(gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is) {
     // The host driver invokes the hook through the real RX ISR body. Its
     // current-task boundary deliberately returns the recorded loop task, as a
     // hardware ISR interrupting that task can. D1: no separate ISR-context gate.
+    // #157: the fix must invert to CHECK(!inject) and submissions == 1; do not delete.
     CHECK(xPortInIsrContext());
     CHECK(f.dest.inject(0x456, false, false, nullptr, 0));
   };

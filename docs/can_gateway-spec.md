@@ -28,7 +28,7 @@
 | forwarding | the RX ISR of the route's source sends the received frame on the destination port (TX matrix row (c)) |
 | inject | `GatewayPort::inject()`, the loop-side TX entry point (rows (d)–(l)) |
 | admission | a frame handed to `twai_node_transmit` and accepted; from then on the driver owns it until `on_tx_done` |
-| shed | a frame received on a port but not forwarded, for a reason counted on the route |
+| shed | a frame rejected by an early forwarding gate: switch off, destination bus-off, or no route TX slot |
 | switch | `CanGateway::enabled_`, written by `switch: platform: can_gateway` or `set_enabled()` |
 | TX slot | a static `TxSlot` (driver frame + payload) held from admission to completion; route pool (forwarding) or port pool (inject) |
 | outstanding | the per-port `OutstandingTracker` that mirrors the frames the driver holds (mounted + queued) |
@@ -76,7 +76,8 @@ call), bus-load bits and per-ID timing, snapshot ring, observation ring, log tap
 shall run for every retrieved frame (forwarded, filtered or shed) and before `process_frame`,
 so every tap sees the wire frame before patching.
 *Acceptance:* the hook is called first; a patched forwarded frame appears unpatched in the
-observation and tap records; shed frames carry `TAP_FLAG_SHED`.
+observation and tap records; frames rejected by the three early gates (switch off, destination
+bus-off, no route TX slot) carry `TAP_FLAG_SHED` (as-is, see D20).
 *Source:* `can_gateway/can_gateway.h:379-432`; `can_gateway/can_gateway.cpp:719`, `:814-825`.
 
 **CG-ISR-6** On a port with an outbound route the RX ISR shall evaluate, in this order and
@@ -95,8 +96,9 @@ to 8 (an RTR keeps its raw DLC), set `buffer_len` to agree, clear `trigger_time`
 `tx_queue_depth`. An accepted frame shall be pushed onto the destination's tracker and counted
 `forwarded`; a frame not handed over, or refused by the driver, shall release its slot and count
 `tx_full`. A failed retrieve counts nothing.
-*Acceptance:* `forwarded + filtered + tx_full + bus_off + disabled` equals the frames retrieved
-for the route; with the destination's tracker at depth, the driver is not called.
+*Acceptance:* `forwarded + filtered + tx_full + bus_off + disabled` equals RX events on the
+source port minus failed forward-path retrieves; with the destination's tracker at depth, the
+driver is not called.
 *Source:* `can_gateway/can_gateway.cpp:702-767`; `can_gateway/gateway_core.h:511-525`.
 *Rationale:* a driver call that would reject logs from ISR context (busy-wait UART write, fatal in a cache-off window) — comment `:747-755`.
 
@@ -198,7 +200,7 @@ hand-off in the RX ISR and the hand-off in `GatewayPort::inject`; every other CA
 retries and bus-off replay (row (n)) put bits on the bus.
 *Acceptance:* `grep twai_node_transmit components/` finds two call sites; every registered
 action appears in the TX gate matrix.
-*Source:* `can_gateway/can_gateway.cpp:342`, `:757`; [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matrix).
+*Source:* `can_gateway/can_gateway.cpp:341`, `:757`; [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matrix).
 *Rationale:* one choke point is what makes the switch and the health gates complete.
 
 **CG-TX-2** `CanGateway::setup()` shall start every port before it publishes any route or sets
@@ -206,7 +208,7 @@ any port running; on zero ports, a duplicate outbound route or any port start fa
 disable the nodes already enabled, wire no route, leave every port `NOT_RUNNING` and mark the
 component failed.
 *Acceptance:* after a failed setup `route_out_ == nullptr` and `health() == NOT_RUNNING` on
-every port, and inject refuses.
+every port, nodes already enabled are disabled, and inject refuses.
 *Source:* `can_gateway/can_gateway.cpp:910-963`.
 *Rationale:* a route must never forward to a destination whose node does not exist.
 
@@ -219,9 +221,10 @@ unchanged after every patch.
 *Source:* `can_gateway/gateway_core.h:306-358`, `:231-250`.
 
 **CG-TX-4** Runtime rewrite (`set_patch`, `set_signal`) shall stage into the inactive patch bank
-and publish with one atomic commit, so a forwarded frame sees the whole old or the whole new
-patch; `set_signal` with `enabled: false` or NaN shall restore pass-through, and a value shall
-never touch bits outside the declared field.
+and publish with one atomic commit, with writers in loop context only (single writer, ISR's
+core), so a forwarded frame sees the whole old or the whole new patch (as-is, see D10);
+`set_signal` with `enabled: false` or NaN shall restore pass-through, and a value shall never
+touch bits outside the declared field.
 *Acceptance:* before `commit()` the ISR reader sees the old patch; after it the new one; no torn mix.
 *Source:* `can_gateway/gateway_core.h:138-205`; `can_gateway/can_gateway.h:96-135`, `:1027-1089`.
 
@@ -330,8 +333,9 @@ stable-period clock, fire `on_recovered` and publish the sensor `false` (as-is, 
 *Source:* `can_gateway/can_gateway.cpp:389-397`.
 
 **CG-HLT-6** While `BUS_OFF`, the loop shall call `twai_node_recover()` when the backoff is due
-and re-arm it at the doubled delay: 100 ms doubling to a 3.2 s cap, reset to 100 ms only after
-10 s of `TWAI_ERROR_ACTIVE` following a recovery; due times are wrap-safe.
+and re-arm it at the doubled delay: 100 ms doubling to a 3.2 s cap, reset to 100 ms on
+the first ACTIVE loop pass ≥ 10 s after the last recovery with no bus-off in between; due times
+are wrap-safe.
 *Acceptance:* a dead bus settles at one attempt per 3.2 s; a bus-off inside the 10 s window
 voids the reset.
 *Source:* `can_gateway/can_gateway.cpp:426-435`; `can_gateway/gateway_core.h:728-790`.
@@ -343,11 +347,11 @@ right after the node is enabled.
 
 **CG-HLT-8** `setup()` shall set `running_` on every port only after all nodes are up, together
 with route publication, so `NOT_RUNNING` covers the whole bring-up and any failed setup.
-*Acceptance:* inject before setup and after a failed setup is refused with `port not running`
-and never reaches the driver.
+*Acceptance:* inject before setup and after a failed setup is refused (`WRONG_TASK` if
+`start_()` never ran on that port, else `NOT_RUNNING`) and never reaches the driver.
 *Source:* `can_gateway/can_gateway.cpp:956-963`.
 
-**CG-HLT-9** Dependents shall poll the gateway in loop context, never be called by it: isotp,
+**CG-HLT-9** Dependents shall poll health in loop context; the gateway has no health callback: isotp,
 ccp and uds (through `IsoTpProtocol::port_health()`) read `tx_state()`; the sd_logger tap reads
 `health()`; each keeps its own `HealthWatch` and reports a cause once per transition.
 *Acceptance:* each dependent logs one line per down/up transition and none while healthy; the sd
@@ -425,9 +429,9 @@ validation. Two opposite routes validate.
 **CG-V2** — A filter rule's `can_id` and `modify.can_id` shall fit the ID width of their own frame
 type. A rule that changes the frame type from extended to standard, or that changes the frame
 type on a masked rule, shall declare `modify.can_id`.
-*Acceptance:* `can_id` 0x800 on a standard rule, a standard→extended `modify.can_id` above 0x7FF,
+*Acceptance:* `can_id` 0x800 on a standard rule, a standard-output `modify.can_id` above 0x7FF,
 `use_extended_id: false` on an extended rule without `modify.can_id`, and a type change on a
-masked rule without one are all rejected.
+masked rule without one are all rejected; a promoted-to-extended 29-bit ID is accepted.
 *Source:* `components/can_gateway/__init__.py:267-270`, `:315-331`
 
 **CG-V3** — `can_id_mask` shall default to the full width of the rule's ID type and shall not
@@ -679,7 +683,7 @@ shall also reject the switch (CG-V21). Receive-side constructs stay valid (decod
 *Acceptance:* a default port validates with `listen_only: false`. A listen-only port with decode
 sensors, `on_frame` and `log_tap` validates.
 *TX:* the default `false` means the controller ACKs and emits error frames from node start
-(TX gate matrix row (a)). This default must not be widened (CONVENTIONS, D3). isotp, uds and
+(TX gate matrix row (a)). This default must not be widened (CONVENTIONS, PLAN D3). isotp, uds and
 ccp apply the same refusal (A3) through CG-V45.
 *Source:* `components/can_gateway/__init__.py:686`, `:1438-1439`; `components/can_gateway/can_gateway.cpp:186`
 
@@ -965,8 +969,9 @@ null.
 
 **CG-LOG-2** — Every frame a tapped port retrieves shall be pushed as a 20-byte `TapRecord`: an
 ISR timestamp (`esp_timer` µs, truncated to 32 bits), `can_id`, DLC, data, flags (extended,
-RTR, `SHED` when not forwarded) and `source` = port index. This covers forwarded, filtered and
-shed frames, and frames on a route-less port even with no other consumer. *(as-is, see D19)*
+RTR, `SHED` only on the three early gates: switch off, destination bus-off, no route TX slot)
+and `source` = port index. This covers forwarded, filtered and shed frames, and frames on a
+route-less port even with no other consumer. *(as-is, see D19, D20)*
 *Acceptance:* a route-less port with only `log_tap` receives and records the frame. A frame shed
 with the switch off is recorded with `SHED`.
 *Source:* `components/can_gateway/can_gateway.h:412-431`, `:437-460`;
@@ -998,10 +1003,10 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-ISR-2 | `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-3 | `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-4 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_statistics_only_receives`, `gateway_route_less_snapshot_only_receives`, `gateway_route_less_observe_only_receives`, `gateway_route_less_log_tap_only_receives`, `gateway_route_less_hook_only_receives`, `gateway_route_less_without_consumers_discards`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/can_gateway/test_isr_hook.py::test_hook_arms_a_route_less_port` | covered |
-| CG-ISR-5 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`; the six `gateway_route_less_*` cases above | partial: hook order, pre-patch taps and early-gate SHED flags. **GAP (host)**: filtered and destination-queue-full log records lack `TAP_FLAG_SHED`; the failing acceptance reproduction is kept outside the tree. |
+| CG-ISR-5 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`; the six `gateway_route_less_*` cases above | covered (hook order, pre-patch taps and early-gate SHED flags) |
 | CG-ISR-6 | `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | covered |
 | CG-ISR-7 | `tests/host/test_rules.cpp: patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_normalizes_data_dlc_but_preserves_rtr_dlc`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_refusal_filter_and_failed_retrieve_release_slot`, `gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_and_inject_share_destination_admission_limit`, `gateway_forward_full_destination_keeps_rx_consumers` | covered |
-| CG-ISR-8 | `tests/host/gateway_hal_test.inc: v2_untracked_completion_refuses_release_and_counts` [glue_gateway_hal_v2], `hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release` [both glue_gateway_hal_v1/v2]; `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_forward.cpp: gateway_tx_done_taps_success_only_before_route_slot_release` | covered |
+| CG-ISR-8 | `tests/host/gateway_hal_test.inc: v2_untracked_completion_refuses_release_and_counts` [glue_gateway_hal_v2], `hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release` [both glue_gateway_hal_v1/v2]; `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_forward.cpp: gateway_tx_done_taps_success_only` | covered |
 | CG-ISR-9 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`, `observe_ring_preserves_arrival_order`; `tests/host/test_tap.cpp: tap_ring_sheds_newest_when_full`, `tap_ring_spsc_survives_a_real_thread`; `tests/host/test_ring_wrap.cpp: observe_ring_depth48_threaded_rollover`; `tests/host/test_snapshot.cpp: snapshot_ring_overwrites_the_oldest_and_counts_the_misses`; `tests/host/test_glue_gateway_forward.cpp: gateway_observe_membership_padding_and_overflow_are_applied_in_isr` | covered |
 | CG-ISR-10 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`, `::test_hook_arms_a_route_less_port`; `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_hook_only_receives` | covered (the inject-from-hook gap is D1) |
 | CG-ISR-11 | `tests/host/gateway_hal_test.inc: v2_loop_and_batch_callbacks_overlap_on_real_threads` [glue_gateway_hal_v2] (exclusion modeled by a mutex) | partial. **GAP (bench)**: both ports' interrupts on the loop task's core at one priority. |
@@ -1021,27 +1026,27 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-TX-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_switch_rechecked_in_critical_section`, `gateway_admission_counts_mounted_and_queued_together`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_bus_off_rechecked_inside_critical_section` | covered |
 | CG-TX-7 | `tests/host/test_glue_gateway_port.cpp: gateway_admission_counts_mounted_and_queued_together`; `tests/can_gateway/test_variants.py::test_c5_batch_does_not_inflate_total_admission_or_pool_sizing`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_and_inject_share_destination_admission_limit` | covered |
 | CG-TX-8 | `tests/can_gateway/test_slot_sizing.py::test_default_queue_keeps_the_historic_floor`, `::test_tiny_queue_falls_back_to_the_minimum`, `::test_pool_follows_the_deepest_tx_queue`, `::test_cyclic_sends_still_raise_the_floor`, `::test_deepest_queue_wins_over_cyclic_count`; `tests/host/test_slots.cpp: slot_pool_acquires_every_slot_then_reports_exhaustion`; `tests/can_gateway/test_runtime_contracts.py::test_runtime_codegen_emits_cache_safety_and_route_pool_size` | covered |
-| CG-TX-9 | `tests/host/gateway_hal_test.inc: hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release` [glue_gateway_hal_v1/v2]; `tests/host/test_slots.cpp: slot_pool_double_release_frees_a_slot_only_once` | covered |
+| CG-TX-9 | `tests/host/gateway_hal_test.inc: hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release`, `hal_completion_refuses_foreign_route_destination` [glue_gateway_hal_v1/v2]; `tests/host/test_slots.cpp: slot_pool_double_release_frees_a_slot_only_once` | covered |
 | CG-TX-10 | `tests/host/gateway_hal_test.inc: v2_recovery_replay_keeps_payload_and_drains_pool` [glue_gateway_hal_v2], `v1_bus_off_reclaims_one_and_lazy_completion_self_heals` [glue_gateway_hal_v1]; `tests/host/test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` | covered |
 | CG-TX-11 | `tests/host/gateway_hal_test.inc: v1_bus_off_reclaims_one_and_lazy_completion_self_heals`, `v1_eager_reclaim_checks_pool_owner_before_pop` [glue_gateway_hal_v1], `v2_bus_off_mounted_batch_and_queued`, `v2_completion_before_loop_reclaim_thread`, `v2_completion_after_loop_reclaim_thread`, `v2_out_of_order_batch_preserves_other_driver_owners` [glue_gateway_hal_v2]; `tests/host/test_slots.cpp: tracker_reclaims_each_orphan_exactly_once`, `tracker_reclaim_head_then_complete_never_double_releases`; `tests/host/test_slots_v2.cpp: v2_tracker_all_batch_orders_keep_other_owners` | covered |
 | CG-TX-12 | `tests/host/test_glue_gateway_senders.cpp: gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry` | covered |
-| CG-TX-13 | `tests/host/test_glue_gateway_senders.cpp: gateway_send_action_calls_inject_once_and_continues_on_refusal` (synchronous automation adapter) | covered |
+| CG-TX-13 | `tests/host/test_glue_gateway_senders.cpp: gateway_send_action_calls_inject_once_with_id_and_data` (continuation is structural: void `play`; synchronous automation adapter) | covered |
 | CG-TX-14 | `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_listen_only_ignores_switch` (inject refused both ways); `tests/host/test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` | covered |
 | CG-HLT-1 | `tests/host/test_port_health.cpp: port_health_mapping`; `tests/host/test_glue_gateway_port.cpp: gateway_health_follows_setup_and_bus_off`, `gateway_start_failure_persists_reason_and_never_wires_routes` | covered |
 | CG-HLT-2 | `tests/host/test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` | covered |
 | CG-HLT-3 | `tests/host/test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `tests/host/test_tx_gate.cpp: health_watch_tx_off_edges` | covered |
 | CG-HLT-4 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | covered |
-| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | partial: direct BUS_OFF → ACTIVE log, counter, callback and sensor. **GAP (host)**: the D3 sequence BUS_OFF → WARNING/PASSIVE → ACTIVE was reproduced outside the tree; no regression case is retained. |
+| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | **GAP (host)** → [#167](https://github.com/kipp-ing/ESPCars/issues/167): D3, reproduced on host. |
 | CG-HLT-6 | `tests/host/test_backoff.cpp: backoff_constants_match_the_documented_schedule`, `backoff_doubles_then_saturates_at_the_cap`, `backoff_should_attempt_fires_exactly_once`, `backoff_stable_tick_resets_only_after_the_full_window`, `backoff_bus_off_inside_the_window_voids_the_measurement`, `backoff_full_dead_bus_settles_at_the_cap`, `backoff_due_time_is_millis_wrap_safe`, `backoff_stable_window_is_millis_wrap_safe`; `tests/host/test_glue_gateway_port.cpp: gateway_loop_attempts_recovery_only_when_bus_off_and_due` | covered |
 | CG-HLT-7 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` | covered |
-| CG-HLT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off` | covered |
+| CG-HLT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` | covered |
 | CG-HLT-9 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `tests/host/test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines` | covered (against a stub port; CG-HLT-2 covers the real accessor) |
-| CG-GATE-1 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write) | covered |
-| CG-GATE-2 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics` | covered |
+| CG-GATE-1 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` | covered |
+| CG-GATE-2 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` | covered |
 | CG-GATE-3 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | partial: inject and forwarding host gates and RX taps. **GAP (bench)**: no frame on the wire beyond the admitted residue after switch-off, under traffic. |
 | CG-GATE-4 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_logs_once_per_write` | covered |
 | CG-GATE-5 | `tests/host/test_tx_gate.cpp: inject_gate_order`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`, `gateway_inject_refused_before_running`, `gateway_inject_switch_off_refused_before_slot_acquisition`, `gateway_inject_null_switch_is_off`, `gateway_tx_state_listen_only_ignores_switch` | covered |
-| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is` | covered (as-is, D1: RX-hook inject with the recorded loop-task handle is admitted; host ISR context is simulated) |
+| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is` | as-is reproduction of D1 (#157), not acceptance (host ISR context is simulated) |
 | CG-GATE-7 | `tests/host/test_tx_gate.cpp: inject_refusal_strings_stable`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_off_debug_does_not_mask_warn`, `gateway_inject_warn_does_not_mask_switch_off_debug`, `gateway_inject_switch_off_debug_does_not_mask_cannot_transmit` | covered |
 | CG-V1 | `tests/can_gateway/test_gateway_schema.py::test_v01_route_from_equals_to_rejected`, `::test_v01_route_to_undeclared_port_rejected`, `::test_v01_duplicate_direction_rejected`, `::test_v01_bidirectional_routes_accepted` | covered |
 | CG-V2 | `tests/can_gateway/test_gateway_schema.py::test_v02_standard_id_bounds`, `::test_v02_extended_id_bounds`, `::test_v02_modify_id_checked_against_output_type`, `::test_v02_demotion_to_standard_requires_explicit_id`, `::test_v02_type_change_on_masked_rule_requires_explicit_id` | covered |
@@ -1067,7 +1072,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-V22 | `tests/can_gateway/test_send.py::test_v22_omitted_port_resolves_on_single_bus`, `::test_v22_omitted_port_two_ports_rejected` | covered |
 | CG-V23 | `tests/can_gateway/test_single_bus.py::test_v23_max_frames_per_loop_defaults_to_depth`, `::test_v23_max_frames_per_loop_over_depth_rejected` | covered |
 | CG-V24 | `tests/can_gateway/test_single_bus.py::test_v24_bus_load_on_pure_destination_rejected`, `::test_v24_bus_load_on_single_bus_port_accepted`, `::test_v24_bus_load_on_route_source_accepted`; `tests/can_gateway/test_statistics.py::test_bus_load_requires_route_source_port` | covered (as-is, D11) |
-| CG-V25 | `tests/can_gateway/test_decode.py::test_v25_text_map_duplicate_keys_rejected`; `tests/can_gateway/test_spec_gaps.py::test_v25_text_map_requires_nonempty_mapping` | covered |
+| CG-V25 | `tests/can_gateway/test_decode.py::test_v25_text_map_duplicate_keys_rejected`, `::test_v25_text_map_normalized_duplicate_keys_rejected`; `tests/can_gateway/test_spec_gaps.py::test_v25_text_map_requires_nonempty_mapping` | covered |
 | CG-V26 | `tests/can_gateway/test_actions.py::test_v26_inject_alias_warns_deprecated`, `::test_v26_send_does_not_warn`, `::test_v26_inject_alias_warning_is_deduped`, `::test_v26_inject_alias_still_validates`, `::test_v26_inject_alias_still_generates_code` | covered |
 | CG-V27 | `tests/can_gateway/test_variants.py::test_v27_c5_rejected_for_unverified_hal`, `::test_v27_rejection_names_the_reason_and_the_pointer`, `::test_v27_does_not_reject_verified_two_controller_variants`, `::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults`, `::test_c5_explicit_false_is_still_rejected`; `tests/components/can_gateway/test.esp32-c5-idf.yaml` (compile) | covered |
 | CG-V28 | `tests/can_gateway/test_log_tap.py::test_log_tap_defaults_off`, `::test_define_emitted_exactly_when_a_port_taps` | covered |
@@ -1120,7 +1125,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-STAT-7 | `tests/can_gateway/test_statistics.py::test_statistics_id_timings`, `::test_statistics_id_timings_max_bounds_rejected`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_id_mean_overflow_and_one_line_per_pass` | covered |
 | CG-STAT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/components/can_gateway/test-bridge.esp32-c6-idf.yaml` (compile, offload body); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observed_route_and_snapshot_disable_offload`, `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_build_disables_offload` | covered |
 | CG-LOG-1 | `tests/can_gateway/test_log_tap.py::test_tap_only_port_accepted`, `::test_tap_only_single_port_accepted`, `::test_define_emitted_exactly_when_a_port_taps`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tap_exists_at_enable_and_observes_route` | covered |
-| CG-LOG-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_log_tap_only_receives`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/host/test_tap.cpp: tap_record_is_twenty_bytes`, `tap_flags_are_distinct_bits`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow` | covered |
+| CG-LOG-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_log_tap_only_receives`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/host/test_tap.cpp: tap_record_is_twenty_bytes`, `tap_flags_are_distinct_bits`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow` | partial: early-gate SHED and route-less receipt. **GAP (host)**: characterize the absence of SHED on filtered, late tx_full and route-less records (D20). |
 | CG-LOG-3 | `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tx_tap_success_failure_rtr_and_overflow` | covered |
 | CG-LOG-4 | `tests/host/test_tap.cpp: tap_ring_sheds_newest_when_full`, `tap_ring_preserves_order`, `tap_ring_refills_after_drain`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow`, `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tx_tap_success_failure_rtr_and_overflow` | covered |
 
@@ -1139,13 +1144,13 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
   guide says only that up to `tx_queue_depth` frames "may still go out"
   (`docs/can_gateway-user-guide.md:678-679`), not that they retry without bound. Affects CG-TX-10.
-- **D3.** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
+- **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
   (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
   (`can_gateway/gateway_core.h:34-36`). If the loop first sees `WARNING` or `PASSIVE` after a
   bus-off, no `recovered` line, no `on_recovered`, no `recoveries` count, the bus-off sensor stays
   `true`, and the backoff never starts its reset window (`gateway_core.h:761-773`), while
   dependents see `UP`. The user guide promises `on_recovered` on recovery
-  (`docs/can_gateway-user-guide.md:380-404`). Derived from the code; not reproduced. Affects CG-HLT-5.
+  (`docs/can_gateway-user-guide.md:380-404`). Reproduced on host. Affects CG-HLT-5.
 - **D4.** The user guide documents `observe_queue_depth` per port
   (`docs/can_gateway-user-guide.md:569`); codegen sizes every observing port's ring to the largest
   value across ports (`can_gateway/__init__.py:1410-1417`, `can_gateway/can_gateway.cpp:524`).
@@ -1176,7 +1181,7 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   reason logged is `tx queue full`, even though the occupancy gate had passed
   (`can_gateway/can_gateway.cpp:342-349`); forwarding counts any driver refusal as `tx_full`
   (`:759-762`). The counter and the log name a cause that may not be the cause. Affects CG-TX-6, CG-ISR-7.
-- **D10 (open question).** The rewrite writers `RulePatch::stage`/`commit` (`set_patch`,
+- **D10 (TX safety, open question).** The rewrite writers `RulePatch::stage`/`commit` (`set_patch`,
   `set_signal`) are "loop context only" by comment (`can_gateway/gateway_core.h:140-145`) but are
   neither tagged in ARCHITECTURE's context-tag table nor enforced; a lambda on another task would
   race the writer side of the bank flip. Should they get a tag, a check, or both? Affects CG-TX-4.
@@ -1226,3 +1231,7 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   `can_gateway.cpp:783`) and the RX log tap (`can_gateway.h:424-425`) copy `dlc` bytes of the
   receive buffer for RTR frames, and that buffer keeps stale bytes across remote requests
   (`tests/host/test_glue_gateway_decode.cpp:61-62`). Not TX-relevant.
+- **D20** — Filtered, late `tx_full` and route-less frames are tapped without
+  `TAP_FLAG_SHED`; only the three early forwarding gates set it. But
+  `sd_logger/tap_translate.h:12` and the user guide §3.8 describe SHED as "received but not
+  forwarded". Not a TX-safety item. Affects CG-ISR-5, CG-LOG-2.
