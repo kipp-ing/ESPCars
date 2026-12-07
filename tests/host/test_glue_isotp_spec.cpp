@@ -746,6 +746,37 @@ TEST(isotp_spec_down_frames_leave_machines_counters_and_port_untouched) {
       CHECK_EQ(tp.messages_received(), 0u);
       CHECK_EQ(tp.messages_sent(), 0u);
     }
+
+  // Exercise an FC with a sender actually waiting for it. No down loop pass observes
+  // the edge, so health recovery cannot hide a leaked FC by aborting the sender.
+  for (auto health : {can_gateway::PortHealth::BUS_OFF, can_gateway::PortHealth::NOT_RUNNING}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    tp.setup();
+    const uint8_t data[9]{};
+    CHECK(tp.send(data, sizeof(data)));
+    tp.loop();
+    CHECK_EQ(port.sent.size(), 1u);
+    CHECK(tp.is_busy());
+    port.health_value = health;
+    receive(tp, {0x32, 0, 0});
+    CHECK_EQ(consumer.errors, 0u);
+    CHECK_EQ(tp.transfers_failed(), 0u);
+    port.health_value = can_gateway::PortHealth::UP;
+    tp.loop();
+    CHECK(tp.is_busy());
+    CHECK_EQ(port.sent.size(), 1u);
+    CHECK_EQ(consumer.errors, 0u);
+    CHECK_EQ(tp.transfers_failed(), 0u);
+    receive(tp, {0x30, 0, 0});
+    tp.loop();
+    CHECK_EQ(consumer.sent, 1u);
+    CHECK_EQ(consumer.errors, 0u);
+    CHECK_EQ(port.sent.size(), 2u);
+  }
 }
 
 TEST(isotp_spec_switch_off_fc_cannot_release_waiting_sender) {
@@ -811,4 +842,290 @@ TEST(isotp_spec_down_edge_parks_both_before_callbacks_as_is) {
     CHECK_EQ(port.inject_calls, calls);
     CHECK_EQ(errors, 2u);
   }
+}
+
+// Reuses the Verifier's burst probe, with assertions on both delivery paths.
+TEST(isotp_spec_port_down_refusal_burst) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](IsoTpError e) {
+    CHECK_EQ(e, IsoTpError::PORT_DOWN);
+    ++errors;
+  });
+  tp.setup();
+  port.health_value = can_gateway::PortHealth::NOT_RUNNING;
+  const uint8_t data[]{1};
+  for (unsigned i = 0; i < 5; ++i)
+    CHECK(!tp.send(data, sizeof(data)));
+  CHECK_EQ(errors, 0u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 5u);
+  tp.loop();
+  CHECK_EQ(errors, 5u);
+  CHECK_EQ(consumer.errors, 5u);
+  CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+  tp.loop();
+  CHECK_EQ(errors, 5u);
+  CHECK_EQ(consumer.errors, 5u);
+  CHECK_EQ(port.inject_calls, 0u);
+}
+
+TEST(isotp_spec_eighth_frame_completion_deferred_as_is) {
+  // D11: as-is; a fix must invert this assertion, do not delete
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  const uint8_t data[62]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 9u);
+  CHECK_EQ(consumer.sent, 0u);
+  CHECK_EQ(tp.messages_sent(), 0u);
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(port.sent.size(), 9u);
+}
+
+TEST(isotp_spec_zero_n_bs_fails_in_ff_pass_as_is) {
+  // D8: as-is; a fix must invert this assertion, do not delete
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_n_bs_timeout(0);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  const uint8_t data[20]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_FC);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK(!tp.is_busy());
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+}
+
+TEST(isotp_spec_zero_stall_only_fails_after_refusal_as_is) {
+  // D8: as-is; a fix must invert this assertion, do not delete
+  for (bool refuse : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    tp.set_tx_stall_timeout(0);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    tp.setup();
+    const uint8_t data[20]{};
+    CHECK(tp.send(data, sizeof(data)));
+    port.accept = !refuse;
+    tp.loop();
+    CHECK_EQ(port.offered.size(), 1u);
+    CHECK_EQ(consumer.errors, 0u);
+    port.accept = true;
+    // Same clock tick: the next poll after a refusal already reaches the deadline.
+    tp.loop();
+    if (refuse) {
+      CHECK_EQ(consumer.errors, 1u);
+      CHECK_EQ(consumer.error, IsoTpError::TX_STALLED);
+      CHECK_EQ(port.offered.size(), 1u);
+      CHECK(port.sent.empty());
+    } else {
+      receive(tp, {0x30, 0, 0});
+      tp.loop();
+      CHECK_EQ(consumer.sent, 1u);
+      CHECK_EQ(consumer.errors, 0u);
+      CHECK_EQ(port.sent.size(), 3u);
+    }
+    tp.loop();
+    CHECK_EQ(consumer.errors, refuse ? 1u : 0u);
+    CHECK_EQ(tp.transfers_failed(), refuse ? 1u : 0u);
+    CHECK_EQ(tp.messages_sent(), refuse ? 0u : 1u);
+  }
+}
+
+TEST(isotp_spec_zero_n_cr_requires_all_cfs_before_loop_as_is) {
+  // D8: as-is; a fix must invert this assertion, do not delete
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_n_cr_timeout(0);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  receive(tp, {0x21, 7, 8, 9});
+  tp.loop();
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(consumer.errors, 0u);
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_CF);
+  receive(tp, {0x21, 7, 8, 9});
+  tp.loop();
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+}
+
+TEST(isotp_spec_parked_outcome_survives_down_edge_as_is) {
+  // D12: as-is; a fix must invert this assertion, do not delete
+  for (bool overflow : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    unsigned errors = 0;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      CHECK_EQ(e, IsoTpError::OVERFLOW_REMOTE);
+      ++errors;
+    });
+    tp.setup();
+    const uint8_t data[62]{};
+    CHECK(tp.send(data, sizeof(data)));
+    tp.loop();
+    if (overflow) {
+      receive(tp, {0x32, 0, 0});
+    } else {
+      receive(tp, {0x30, 0, 0});
+      tp.loop();
+    }
+    const auto frames = port.sent.size();
+    CHECK_EQ(frames, overflow ? 1u : 9u);
+    port.health_value = can_gateway::PortHealth::BUS_OFF;
+    for (unsigned i = 0; i < 5; ++i) {
+      tp.loop();
+      CHECK_EQ(consumer.sent, 0u);
+      CHECK_EQ(consumer.errors, 0u);
+      CHECK_EQ(errors, 0u);
+      CHECK_EQ(tp.transfers_failed(), 0u);
+      CHECK_EQ(tp.messages_sent(), 0u);
+    }
+    port.health_value = can_gateway::PortHealth::UP;
+    clear_logs();
+    CHECK(!tp.send(data, 2));
+    CHECK_EQ(logs('W', "already in flight"), 1u);
+    CHECK_EQ(consumer.errors, 0u);
+    CHECK_EQ(errors, 0u);
+    CHECK_EQ(tp.transfers_failed(), 0u);
+    tp.loop();
+    CHECK_EQ(consumer.sent, overflow ? 0u : 1u);
+    CHECK_EQ(tp.messages_sent(), overflow ? 0u : 1u);
+    CHECK_EQ(consumer.errors, overflow ? 1u : 0u);
+    CHECK_EQ(errors, overflow ? 1u : 0u);
+    if (overflow)
+      CHECK_EQ(consumer.error, IsoTpError::OVERFLOW_REMOTE);
+    CHECK_EQ(tp.transfers_failed(), overflow ? 1u : 0u);
+    tp.loop();
+    CHECK_EQ(consumer.sent, overflow ? 0u : 1u);
+    CHECK_EQ(consumer.errors, overflow ? 1u : 0u);
+    CHECK_EQ(errors, overflow ? 1u : 0u);
+    CHECK_EQ(port.sent.size(), frames);
+  }
+}
+
+TEST(isotp_spec_stale_pending_recovery_callback_stalls_without_offer_as_is) {
+  // D13: as-is; a fix must invert this assertion, do not delete
+  for (bool stale : {false, true}) {
+    transport_now = 0;
+    transport_snapshot = true;
+    const auto pass = [](IsoTpProtocol &tp) {
+      transport_loop_start = transport_now;
+      tp.loop();
+    };
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    tp.setup();
+    const uint8_t data[]{0x3E, 0};
+    std::vector<IsoTpError> errors;
+    bool retry = true;
+    bool tick = false;
+    tp.add_on_error_callback([&](IsoTpError e) {
+      errors.push_back(e);
+      if (!retry)
+        return;
+      if (tick)
+        ++transport_now;
+      const bool accepted = tp.send(data, sizeof(data));
+      CHECK_EQ(accepted, port.health_value == can_gateway::PortHealth::UP);
+    });
+    if (stale) {
+      CHECK(tp.send(data, sizeof(data)));
+      port.accept = false;
+      pass(tp);
+      CHECK_EQ(port.offered.size(), 1u);
+    }
+    port.health_value = can_gateway::PortHealth::BUS_OFF;
+    transport_now = 10;
+    pass(tp);
+    if (!stale)
+      CHECK(!tp.send(data, sizeof(data)));
+    CHECK_EQ(errors.size(), stale ? 1u : 0u);
+    if (stale)
+      CHECK_EQ(errors[0], IsoTpError::PORT_DOWN);
+    port.accept = true;
+    port.health_value = can_gateway::PortHealth::UP;
+    tick = true;
+    transport_now = 20;
+    pass(tp);
+    CHECK_EQ(port.offered.size(), 1u);  // Only the old refused SF in the stale case.
+    CHECK_EQ(port.sent.size(), stale ? 0u : 1u);
+    CHECK_EQ(consumer.sent, stale ? 0u : 1u);
+    CHECK_EQ(errors.size(), stale ? 3u : 1u);
+    if (errors.size() == (stale ? 3u : 1u)) {
+      CHECK_EQ(errors[stale ? 1 : 0], IsoTpError::PORT_DOWN);
+      if (stale)
+        CHECK_EQ(errors[2], IsoTpError::TX_STALLED);
+    }
+    CHECK_EQ(consumer.errors, stale ? 3u : 1u);
+    CHECK_EQ(consumer.error, stale ? IsoTpError::TX_STALLED : IsoTpError::PORT_DOWN);
+    CHECK_EQ(tp.transfers_failed(), stale ? 3u : 1u);
+    retry = false;
+    transport_snapshot = false;
+  }
+}
+
+TEST(isotp_spec_inflight_port_down_logs_one_warn_and_debug_failure) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_log_name("synthetic_transport");
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  const uint8_t data[9]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  clear_logs();
+  port.health_value = can_gateway::PortHealth::BUS_OFF;
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+  CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), 1);
+  CHECK_EQ(logs('W', "synthetic_transport: CAN port bus-off"), 1u);
+  CHECK_EQ(logs('D', "synthetic_transport: transfer failed: CAN port down"), 1u);
+  tp.loop();
+  CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), 1);
+  CHECK_EQ(logs('D', "synthetic_transport: transfer failed: CAN port down"), 1u);
 }

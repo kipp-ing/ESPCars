@@ -41,9 +41,12 @@ void transport_log_level(char level, const char *tag, const char *format, const 
   transport_log(tag, format, args...);
 }
 inline uint32_t transport_now = 0;
+// Opt in when a callback advances millis() within a component loop pass.
+inline bool transport_snapshot = false;
+inline uint32_t transport_loop_start = 0;
 inline uint32_t millis() { return transport_now; }
 struct Application {
-  uint32_t get_loop_component_start_time() const { return transport_now; }
+  uint32_t get_loop_component_start_time() const { return transport_snapshot ? transport_loop_start : transport_now; }
 };
 inline Application App;
 template<typename T> class Parented {
