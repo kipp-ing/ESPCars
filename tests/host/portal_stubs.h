@@ -74,7 +74,9 @@ inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
 }
 inline unsigned uxTaskGetStackHighWaterMark(void *) { return 4096; }
 using esp_err_t = int;
-inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_ERR_INVALID_SIZE = 2;
+inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1;
+// esp_http_server.h: ESP_ERR_HTTPD_BASE (0xb000) + 4.
+inline constexpr int ESP_ERR_HTTPD_RESULT_TRUNC = 0xb000 + 4;
 inline constexpr int HTTP_GET = 0, HTTP_POST = 1, HTTPD_500_INTERNAL_SERVER_ERROR = 500;
 inline constexpr int HTTPD_RESP_USE_STRLEN = -1;
 struct httpd_req_t {
@@ -87,9 +89,10 @@ struct httpd_req_t {
 inline size_t httpd_req_get_url_query_len(httpd_req_t *r) { return r->query.size(); }
 inline int httpd_req_get_url_query_str(httpd_req_t *r, char *out, size_t cap) {
   portal_test_query_copies++;
-  // As ESP-IDF: refuses a query that does not fit with its NUL, copies nothing.
+  // As ESP-IDF v5.5 (httpd_parse.c): a query that does not fit with its NUL returns
+  // ESP_ERR_HTTPD_RESULT_TRUNC and copies nothing.
   if (!r->query_extractable || r->query.size() >= cap)
-    return ESP_ERR_INVALID_SIZE;
+    return ESP_ERR_HTTPD_RESULT_TRUNC;
   std::memcpy(out, r->query.c_str(), r->query.size() + 1);
   return ESP_OK;
 }
@@ -103,7 +106,7 @@ inline int httpd_query_key_value(const char *query, const char *key, char *out, 
     if (q.compare(start, prefix.size(), prefix) == 0) {
       auto val = q.substr(start + prefix.size(), end - start - prefix.size());
       if (val.size() >= cap)
-        return ESP_ERR_INVALID_SIZE;
+        return ESP_ERR_HTTPD_RESULT_TRUNC;  // as ESP-IDF v5.5: nothing copied
       std::memcpy(out, val.c_str(), val.size() + 1);
       return ESP_OK;
     }

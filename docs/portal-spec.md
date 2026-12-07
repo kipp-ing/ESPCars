@@ -1384,4 +1384,4 @@ is a `std::vector`, `portal/portal.h:153`).
   states that it "does not defend against replay". So one `Authorization` header captured over
   plain HTTP authorizes any action route with any value, indefinitely. A portal-side mitigation
   that stays external-component-safe would compare the echoed `uri` with `req->uri` and track
-  issued nonces and `nc`. Decision pending, tracked in a GitHub issue. Affects PTL-ACT-6.
+  issued nonces and `nc`. Decision pending; no issue filed yet. Affects PTL-ACT-6.
