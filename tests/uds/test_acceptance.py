@@ -1,4 +1,4 @@
-"""S4 spec acceptance through production validation/codegen and the fictional mini catalog."""
+"""Spec acceptance (docs/uds-spec.md) through production validation, codegen and the fictional mini catalog."""
 
 from dataclasses import replace
 import re
@@ -39,12 +39,28 @@ def test_send_has_one_production_call_site():
     assert len(re.findall(r"\bisotp_\s*->\s*send\s*\(", choke)) == 1
 
 
+SESSION_SECURITY = re.compile(r"\b(?:GROUP_FLAG_NEEDS_\w+|\w*security_level\w*)")
+
+
 def test_session_security_flags_unused_as_is():
     # D3: as-is; a fix must invert this assertion, do not delete
-    for name in ("uds.cpp", "uds.h"):
-        source = (REPO_ROOT / "components/uds" / name).read_text()
-        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
-        assert not re.search(r"\bGROUP_FLAG_NEEDS_\w+|\bsecurity_level\b", source)
+    # UDS-TX-12: no C++ in components/uds reads NEEDS_SESSION, NEEDS_SECURITY or the security
+    # level; uds_catalog.h only defines them, once each.
+    sources = sorted((REPO_ROOT / "components/uds").glob("*.cpp")) + sorted(
+        (REPO_ROOT / "components/uds").glob("*.h")
+    )
+    assert any(path.name == "uds.cpp" for path in sources)
+    for path in sources:
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.DOTALL)
+        uses = SESSION_SECURITY.findall(source)
+        if path.name == "uds_catalog.h":
+            assert sorted(uses) == [
+                "GROUP_FLAG_NEEDS_SECURITY",
+                "GROUP_FLAG_NEEDS_SESSION",
+                "group_security_level",
+            ], uses
+        else:
+            assert uses == [], (path.name, uses)
 
 
 def test_reader_refuses_sid_request_disagreement():
@@ -121,10 +137,17 @@ def test_ambiguous_mini_field_names_both_groups(set_core_config, tmp_path):
         assert name in str(error.value)
 
 
-@pytest.mark.parametrize("service", [0xFFFF, "0xFFFF"])
-def test_reserved_did_refused(set_core_config, service):
+@pytest.mark.parametrize(
+    "service, reason",
+    [
+        (0xFFFF, r"at most 65534"),
+        # the DID string is looked up, and NO_INDEX (0xFFFF, the routine's "not a DID") never matches
+        ("0xFFFF", r"no group in ECU 'MINI' reads DID 0xFFFF"),
+    ],
+)
+def test_reserved_did_refused(set_core_config, service, reason):
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid, match="65534|0xFFFF"):
+    with pytest.raises(cv.Invalid, match=reason):
         bind("DT_Mini_Voltage_Maximum_Cell", service=service)
 
 
@@ -153,16 +176,24 @@ def test_static_raw_thirty_three_bytes_refused(set_core_config):
     from esphome.automation import ACTION_REGISTRY
 
     schema = ACTION_REGISTRY["uds.raw"].schema
-    with pytest.raises(cv.Invalid, match="32"):
+    schema({"id": "bms", "data": [0x22] * 32})
+    with pytest.raises(cv.Invalid, match="length of value must be at most 32"):
         schema({"id": "bms", "data": [0x22] * 33})
 
 
 @pytest.mark.parametrize(
-    "platform", [PlatformFramework.ESP32_ARDUINO, PlatformFramework.ESP8266_ARDUINO]
+    "platform, reason",
+    [
+        (
+            PlatformFramework.ESP32_ARDUINO,
+            r"only available with framework\(s\) esp-idf",
+        ),
+        (PlatformFramework.ESP8266_ARDUINO, r"only available on .*esp32"),
+    ],
 )
-def test_unsupported_platform_refused(set_core_config, platform):
+def test_unsupported_platform_refused(set_core_config, platform, reason):
     set_core_config(platform)
-    with pytest.raises(cv.Invalid, match="esp-idf|ESP32"):
+    with pytest.raises(cv.Invalid, match=reason):
         validate(hub())
 
 

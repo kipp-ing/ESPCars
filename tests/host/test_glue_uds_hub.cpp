@@ -878,6 +878,28 @@ TEST(uds_hub_active_default_refuses_execute_and_raw) {
   CHECK_EQ(uds_level_logs('W', "this hub sets allow_active_services: false"), 2u);
 }
 
+TEST(uds_hub_active_refused_again_at_send) {
+  // The send-side gate on its own: both actions were queued while allowed, then the flag dropped.
+  MiniRig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(r.hub.request_execute(ROUTINE));
+  const uint8_t raw[] = {0x31, 1, 3, 0};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  r.hub.set_allow_active_services(false);
+  r.tick(0);
+  r.tick(1);
+  r.tick(10000);
+  CHECK_EQ(r.tp.attempts, 0u);
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK_EQ(r.errors.size(), 2u);
+  for (const auto &e : r.errors) {
+    CHECK_EQ(std::string(e.what), std::string("active services disabled; request refused, no transmission"));
+    CHECK_EQ(e.nrc, 0);
+  }
+  CHECK(r.hub.warning);
+}
+
 TEST(uds_hub_group_outside_selected_ecu_refused) {
   MiniRig r;
   r.blob = mini_blob("../uds/fixtures/mini-multi.dcat");
@@ -922,6 +944,10 @@ TEST(uds_hub_queue_limits_and_priority) {
   r.answer();
   r.tick(6);
   CHECK_EQ(r.tp.sent.size(), 6u);
+  for (const auto &bytes : r.tp.sent) {
+    CHECK(bytes != std::vector<uint8_t>({0x22, 3, 0x18}));
+    CHECK(bytes != std::vector<uint8_t>(rejected, rejected + sizeof(rejected)));
+  }
   CHECK(r.errors.empty());
   CHECK_EQ(uds_level_logs('W', "queue full"), 1u);
   CHECK_EQ(uds_level_logs('W', "already queued"), 1u);
@@ -954,8 +980,7 @@ TEST(uds_hub_disabled_holds_actions_as_is) {
   CHECK(r.errors.empty());
 }
 
-TEST(uds_hub_disable_does_not_cancel_in_flight_as_is) {
-  // D4: as-is; a fix must invert this assertion, do not delete
+TEST(uds_hub_disable_does_not_cancel_in_flight) {
   MiniRig r(1000);
   r.hub.setup();
   r.tick(0);
@@ -1189,11 +1214,26 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
   r.tick(5);
   CHECK_EQ(state.state, std::string(""));
   CHECK_EQ(r.hub.decode_unmatched(), 1u);
+  CHECK(r.hub.request_read("DT_Mini_Contactor_State"));
+  r.tick(6);
+  r.answer({0x62, 0xD0, 0, 0xFF});  // INVALID row with text "SNA".
+  r.tick(7);
+  CHECK_EQ(state.state, std::string("SNA"));
+  // UDS-RX-15 also says this INVALID-row text counts decode_unmatched; the code does not (reported,
+  // not pinned here), so the counter is only checked relative to this point.
+  const uint32_t unmatched = r.hub.decode_unmatched();
+  CHECK(r.hub.request_read("DT_Mini_Contactor_State"));
+  r.tick(8);
+  r.answer({0x62, 0xD0, 0, 2});  // TEXT row: not unmatched.
+  r.tick(9);
+  CHECK_EQ(state.state, std::string("closed"));
+  CHECK_EQ(r.hub.decode_unmatched(), unmatched);
   r.read();
   r.answer({0x62, 1, 1, 0xFF, 0xFF, 0, 0});
-  r.tick(6);
+  r.tick(10);
   CHECK(std::isnan(r.value.state));
-  CHECK_EQ(r.hub.decode_unmatched(), 2u);
+  CHECK_EQ(r.hub.decode_unmatched(), unmatched + 1);
+  CHECK(r.errors.empty());
 }
 
 TEST(uds_hub_publish_budget_and_value_event) {
@@ -1291,23 +1331,29 @@ TEST(uds_hub_corrupt_catalog_inert_and_dump_reason) {
 
 TEST(uds_hub_crc_mismatch_uses_catalog_and_missing_name_is_nan) {
   MiniRig r(1000);
-  sensor::Sensor vanished;
+  sensor::Sensor vanished, beyond;
   vanished.state = 42;
+  beyond.state = 42;
   r.hub.add_sensor_binding(VOLTAGE, "vanished", 0, 1000, &vanished);
+  r.hub.add_sensor_binding(VOLTAGE, MAXIMUM, 1, 1000, &beyond);
   r.hub.set_expected_crc(load_u32(r.blob.data() + 0x10) ^ 1);
   r.hub.setup();
   CHECK(r.hub.catalog_ready());
   CHECK(!r.hub.is_failed());
   CHECK_EQ(uds_level_logs('W', "differs from"), 1u);
   CHECK_EQ(uds_level_logs('W', "unresolved: field 'vanished'"), 1u);
+  CHECK_EQ(uds_level_logs('W', "cannot serve element 1"), 1u);
   r.tick(0);
   CHECK_EQ(r.tp.attempts, 1u);
   CHECK(std::isnan(vanished.state));
   CHECK_EQ(vanished.publishes, 1u);
+  CHECK(std::isnan(beyond.state));
+  CHECK_EQ(beyond.publishes, 1u);
   r.answer();
   r.tick(1);
   CHECK_EQ(r.value.state, 2.5f);
   CHECK_EQ(vanished.publishes, 1u);
+  CHECK_EQ(beyond.publishes, 1u);
   r.hub.dump_config();
   CHECK_EQ(uds_level_logs('W', "DIFFERS from the config-time"), 1u);
 }
@@ -1326,9 +1372,11 @@ TEST(uds_hub_logs_name_each_hub_and_dump_found_state) {
   uds_test_log_levels.clear();
   a.hub.dump_config();
   CHECK_EQ(uds_test_logs.front(), std::string("UDS client 'mini_a':"));
+  const std::string size = std::to_string(a.blob.size()) + " bytes";
+  CHECK_EQ(uds_health_logs(("Catalog: embedded, " + size).c_str()), 1u);
+  CHECK_EQ(uds_health_logs(("Catalog size: " + size + ", format version 1").c_str()), 1u);
   for (const char *part :
-       {"Catalog: embedded, 1830 bytes", "Catalog size: 1830 bytes, format version 1",
-        "no config-time value to compare", "ECU: 'MINI', request 0x7E7, response 0x7EF",
+       {"no config-time value to compare", "ECU: 'MINI', request 0x7E7, response 0x7EF",
         "Timing: P2 150 ms, P2* 2000 ms", "Polled groups: 1", "every 1000 ms", "Active services: refused"})
     CHECK_EQ(uds_health_logs(part), 1u);
 }
@@ -1444,15 +1492,17 @@ TEST(uds_hub_invalid_group_request_is_refused_before_transport) {
 TEST(uds_hub_not_running_health_names_cause_once) {
   MiniRig r(1000);
   r.hub.setup();
+  uint32_t now = 0;
   for (unsigned cycle = 1; cycle <= 2; cycle++) {
+    const unsigned before = r.tp.attempts;
     r.tp.health = PortHealth::NOT_RUNNING;
     for (unsigned i = 0; i < 20; i++)
-      r.tick(i);
-    CHECK_EQ(r.tp.attempts, 0u);
+      r.tick(now += 100);
+    CHECK_EQ(r.tp.attempts, before);
     CHECK_EQ(uds_level_logs('W', "CAN port not running"), cycle);
-    r.hub.set_enabled(false);
     r.tp.health = PortHealth::UP;
-    r.tick(20);
+    r.tick(now += 100);
     CHECK_EQ(uds_level_logs('I', "CAN port recovered"), cycle);
+    CHECK_EQ(r.tp.attempts, before + 1);  // the overdue poll leaves on the first healthy pass
   }
 }
