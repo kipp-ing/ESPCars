@@ -272,7 +272,33 @@ void UdsHub::log_report_() {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::loop() {
-  if (this->catalog_ready()) {
+  // Snapshot before edge callbacks too: actions refused there wait for the next pass.
+  const uint32_t refusals = this->pending_refusals_;
+  this->pending_refusals_ = 0;
+  const auto health = this->isotp_->port_health();
+  const auto edge = this->health_watch_.update(health);
+  if (edge == can_gateway::HealthWatch::WENT_DOWN) {
+    ESP_LOGW(TAG, "%s: CAN port %s", this->log_name_, can_gateway::port_health_str(health));
+    this->status_set_warning();
+    // Release queued ownership before callbacks, including callbacks that re-enter actions.
+    const uint8_t dropped = this->ondemand_count_;
+    const bool raw_dropped = this->raw_pending_len_ != 0;
+    this->ondemand_count_ = 0;
+    this->ondemand_head_ = 0;
+    this->raw_pending_len_ = 0;
+    this->abort_port_down_();
+    for (uint8_t i = 0; i < dropped; i++)
+      this->error_callback_.call(UdsError{"CAN port down", 0});
+    if (raw_dropped)
+      this->error_callback_.call(UdsError{"CAN port down", 0});
+    for (uint8_t i = 0; i < this->sched_.size(); i++)
+      this->publish_group_unavailable_(this->sched_.entry(i).group_index, true);
+  } else if (edge == can_gateway::HealthWatch::CAME_UP) {
+    ESP_LOGI(TAG, "%s: CAN port recovered", this->log_name_);
+  }
+  for (uint32_t i = 0; i < refusals; i++)
+    this->error_callback_.call(UdsError{"CAN port down; request refused, no transmission", 0});
+  if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
     // is mid-reassembly, the answer has started: a multi-block response paced at the granted
@@ -566,7 +592,31 @@ void UdsHub::suspend_in_flight_(uint8_t nrc) {
   this->report_group_error_(gi, "group unsupported", nrc);
 }
 
+void UdsHub::abort_port_down_() {
+  if (this->in_flight_ == InFlight::NONE)
+    return;
+  if (this->in_flight_ == InFlight::POLLED)
+    this->sched_.cancel_in_flight();
+  this->finish_in_flight_();
+  this->status_set_warning();
+  ESP_LOGD(TAG, "%s: CAN port down; in-flight request aborted", this->log_name_);
+  this->error_callback_.call(UdsError{"CAN port down", 0});
+}
+
+bool UdsHub::check_port_() {
+  if (this->isotp_->port_health() == can_gateway::PortHealth::UP)
+    return true;
+  static const char *const REASON = "CAN port down; request refused, no transmission";
+  ESP_LOGD(TAG, "%s: %s", this->log_name_, REASON);
+  this->pending_refusals_++;
+  return false;
+}
+
 void UdsHub::on_error(isotp::IsoTpError error) {
+  if (error == isotp::IsoTpError::PORT_DOWN) {
+    this->abort_port_down_();
+    return;
+  }
   if (this->in_flight_ == InFlight::NONE)
     return;  // a transport failure on someone else's transfer; isotp already logged it
   this->fail_in_flight_(millis(), "transport error", 0);
@@ -672,10 +722,10 @@ void UdsHub::publish_dirty_() {
   }
 }
 
-void UdsHub::publish_group_unavailable_(uint16_t group_index) {
+void UdsHub::publish_group_unavailable_(uint16_t group_index, bool polled_only) {
   for (uint16_t i = 0; i < this->binding_count_; i++) {
     UdsBinding &b = this->bindings_[i];
-    if (!b.resolved || b.group_index != group_index)
+    if (!b.resolved || b.group_index != group_index || (polled_only && b.interval_ms == UDS_INTERVAL_NEVER))
       continue;
     b.valid = false;
     b.dirty = true;
@@ -740,6 +790,8 @@ bool UdsHub::enqueue_(uint16_t group_index, bool allow_active) {
 }
 
 bool UdsHub::request_read(const char *group_name) {
+  if (!this->check_port_())
+    return false;
   if (!this->check_ready_()) {
     return false;
   }
@@ -759,6 +811,8 @@ bool UdsHub::request_read(const char *group_name) {
 }
 
 bool UdsHub::request_execute(const char *group_name) {
+  if (!this->check_port_())
+    return false;
   if (!this->check_ready_())
     return false;
   if (!this->allow_active_services_) {
@@ -774,6 +828,8 @@ bool UdsHub::request_execute(const char *group_name) {
 }
 
 bool UdsHub::send_raw(const uint8_t *data, size_t len) {
+  if (!this->check_port_())
+    return false;
   if (!this->check_ready_())
     return false;
   if (!this->allow_active_services_) {

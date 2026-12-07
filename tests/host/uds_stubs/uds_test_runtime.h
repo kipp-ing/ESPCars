@@ -1,5 +1,6 @@
 #pragma once
 // Test-only ESPHome boundary: the production UdsHub and catalog/scheduler code run unchanged.
+#include "gateway_core.h"
 #include <cmath>
 #include <cinttypes>
 #include <cstdarg>
@@ -13,8 +14,10 @@
 namespace esphome {
 inline uint32_t uds_test_now = 0;
 inline std::vector<std::string> uds_test_logs;
+inline std::vector<char> uds_test_log_levels;
 inline uint32_t millis() { return uds_test_now; }
-inline void uds_test_log(const char *, const char *fmt, ...) {
+inline void uds_test_log(char level, const char *, const char *fmt, ...) {
+  uds_test_log_levels.push_back(level);
   char buf[512];
   va_list args;
   va_start(args, fmt);
@@ -78,7 +81,11 @@ inline TestApplication App;
 namespace sensor {
 struct Sensor {
   float state{NAN};
-  void publish_state(float value) { state = value; }
+  unsigned publishes{0};
+  void publish_state(float value) {
+    state = value;
+    publishes++;
+  }
 };
 }  // namespace sensor
 namespace text_sensor {
@@ -88,7 +95,7 @@ struct TextSensor {
 };
 }  // namespace text_sensor
 namespace isotp {
-enum class IsoTpError { TIMEOUT };
+enum class IsoTpError { TIMEOUT, PORT_DOWN };
 struct MessageView {
   const uint8_t *data;
   uint16_t size;
@@ -101,6 +108,8 @@ class IsoTpConsumer {
 };
 class IsoTpProtocol {
  public:
+  can_gateway::PortHealth health{can_gateway::PortHealth::UP};
+  can_gateway::PortHealth port_health() const { return this->health; }
   void set_consumer(IsoTpConsumer *c) { consumer = c; }
   uint16_t get_max_message_size() const { return capacity; }
   bool receiving() const { return rx_busy; }
@@ -126,11 +135,11 @@ class IsoTpProtocol {
 }  // namespace isotp
 }  // namespace esphome
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
-#define ESP_LOGE(...) esphome::uds_test_log(__VA_ARGS__)
-#define ESP_LOGW(...) esphome::uds_test_log(__VA_ARGS__)
-#define ESP_LOGI(...) esphome::uds_test_log(__VA_ARGS__)
-#define ESP_LOGD(...) esphome::uds_test_log(__VA_ARGS__)
-#define ESP_LOGCONFIG(...) esphome::uds_test_log(__VA_ARGS__)
+#define ESP_LOGE(...) esphome::uds_test_log('E', __VA_ARGS__)
+#define ESP_LOGW(...) esphome::uds_test_log('W', __VA_ARGS__)
+#define ESP_LOGI(...) esphome::uds_test_log('I', __VA_ARGS__)
+#define ESP_LOGD(...) esphome::uds_test_log('D', __VA_ARGS__)
+#define ESP_LOGCONFIG(...) esphome::uds_test_log('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(x) x
 #define LOG_STR(x) x
 #define LOG_SENSOR(...) ((void) 0)

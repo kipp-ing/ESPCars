@@ -19,6 +19,32 @@ void CcpHub::register_receive_id(uint32_t id) {
 }
 
 void CcpHub::loop() {
+  // Free the fixed queue before callbacks; re-entrant refusals wait for the next pass.
+  const auto refusals = this->pending_refusals_;
+  const uint8_t refusal_count = this->pending_refusal_count_;
+  this->pending_refusal_count_ = 0;
+  const uint32_t dropped = this->dropped_refusals_;
+  this->dropped_refusals_ = 0;
+  if (dropped != 0) {
+    ESP_LOGD(TAG, "CCP dropped %" PRIu32 " port-down refusal notifications (queue full)", dropped);
+  }
+  const auto health = this->port_->health();
+  const auto edge = this->health_watch_.update(health);
+  if (edge == can_gateway::HealthWatch::WENT_DOWN) {
+    ESP_LOGW(TAG, "CCP CRO 0x%03X: CAN port %s", static_cast<unsigned>(this->command_id_),
+             can_gateway::port_health_str(health));
+    this->status_set_warning();
+    if (this->in_flight_)
+      this->finish_(false, CCP_PORT_DOWN, nullptr, 0);
+    if (this->daq_collecting_)
+      this->complete_daq_read_("port_down");
+  } else if (edge == can_gateway::HealthWatch::CAME_UP) {
+    ESP_LOGI(TAG, "CCP CRO 0x%03X: CAN port recovered", static_cast<unsigned>(this->command_id_));
+  }
+  for (uint8_t i = 0; i < refusal_count; i++)
+    this->error_callback_.call(refusals[i], CCP_PORT_DOWN);
+  if (health != can_gateway::PortHealth::UP)
+    return;
   const uint32_t now = App.get_loop_component_start_time();
   if (this->in_flight_ && static_cast<int32_t>(now - this->deadline_) >= 0) {
     ESP_LOGW(TAG, "CCP 0x%03X response timeout for command 0x%02X", static_cast<unsigned>(this->response_id_),
@@ -51,7 +77,22 @@ bool CcpHub::write_allowed_(uint8_t command) const {
   return false;
 }
 
-bool CcpHub::send_(Cro cro, CommandCallback callback) {
+bool CcpHub::send_(Cro cro, CommandCallback callback, bool user_visible, uint8_t *refusal_code) {
+  if (refusal_code != nullptr)
+    *refusal_code = CCP_SEND_REFUSED;
+  if (!this->port_->operational()) {
+    if (refusal_code != nullptr)
+      *refusal_code = CCP_PORT_DOWN;
+    ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port down; no transmission", cro.data[0]);
+    if (user_visible) {
+      if (this->pending_refusal_count_ < this->pending_refusals_.size()) {
+        this->pending_refusals_[this->pending_refusal_count_++] = cro.data[0];
+      } else {
+        this->dropped_refusals_++;
+      }
+    }
+    return false;
+  }
   if (!this->enabled_) {
     ESP_LOGW(TAG, "CCP command 0x%02X refused: component disabled", cro.data[0]);
     return false;
@@ -93,7 +134,11 @@ void CcpHub::finish_(bool success, uint8_t code, const uint8_t *data, uint8_t le
     if (command == DISCONNECT)
       this->connected_ = false;
   } else {
-    ESP_LOGW(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    if (code == CCP_PORT_DOWN) {
+      ESP_LOGD(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    } else {
+      ESP_LOGW(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
+    }
     this->status_set_warning();
     this->error_callback_.call(command, code);
   }
@@ -243,17 +288,18 @@ bool CcpHub::read_memory(uint8_t ext, uint32_t address, uint16_t len,
   this->read_data_.clear();
   this->read_data_.reserve(len);
   this->read_remaining_ = len;
-  return this->send_sequence_(
-      ccp::set_mta(0, 0, ext, address, this->byte_order_), [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
-        if (!ok) {
-          this->fail_sequence_();
-          return;
-        }
-        const uint8_t n = read_chunk(this->read_remaining_);
-        this->send_sequence_(ccp::upload(0, n), [this](bool success, uint8_t, const uint8_t *data, uint8_t len) {
-          this->continue_read_(success, data, len);
-        });
-      });
+  return this->send_sequence_(ccp::set_mta(0, 0, ext, address, this->byte_order_), [this](bool ok, uint8_t,
+                                                                                          const uint8_t *, uint8_t) {
+    if (!ok) {
+      this->fail_sequence_();
+      return;
+    }
+    const uint8_t n = read_chunk(this->read_remaining_);
+    this->send_sequence_(
+        ccp::upload(0, n),
+        [this](bool success, uint8_t, const uint8_t *data, uint8_t len) { this->continue_read_(success, data, len); },
+        false);
+  });
 }
 void CcpHub::continue_read_(bool success, const uint8_t *data, uint8_t len) {
   if (!success || len < read_chunk(this->read_remaining_)) {
@@ -272,9 +318,12 @@ void CcpHub::continue_read_(bool success, const uint8_t *data, uint8_t len) {
     return;
   }
   const uint8_t next = read_chunk(this->read_remaining_);
-  this->send_sequence_(ccp::upload(0, next), [this](bool ok, uint8_t, const uint8_t *response, uint8_t response_len) {
-    this->continue_read_(ok, response, response_len);
-  });
+  this->send_sequence_(
+      ccp::upload(0, next),
+      [this](bool ok, uint8_t, const uint8_t *response, uint8_t response_len) {
+        this->continue_read_(ok, response, response_len);
+      },
+      false);
 }
 bool CcpHub::write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
                           std::function<void(bool)> callback) {
@@ -304,17 +353,20 @@ void CcpHub::continue_write_(bool success) {
   Cro c = n == 6 ? ccp::dnload6(0, this->write_data_.data() + this->write_offset_)
                  : ccp::dnload(0, this->write_data_.data() + this->write_offset_, n);
   this->write_offset_ += n;
-  this->send_sequence_(c, [this](bool ok, uint8_t, const uint8_t *, uint8_t) { this->continue_write_(ok); });
+  this->send_sequence_(c, [this](bool ok, uint8_t, const uint8_t *, uint8_t) { this->continue_write_(ok); }, false);
 }
 
-bool CcpHub::send_sequence_(Cro cro, CommandCallback callback) {
-  if (this->send_(cro, std::move(callback)))
+bool CcpHub::send_sequence_(Cro cro, CommandCallback callback, bool user_visible) {
+  uint8_t code;
+  if (this->send_(cro, std::move(callback), user_visible, &code))
     return true;
   // Rejected submissions have no timeout. Release ownership before notifying callers,
   // which may immediately start another operation from their callback.
   this->status_set_warning();
   this->fail_sequence_();
-  this->error_callback_.call(cro.data[0], CCP_SEND_REFUSED);
+  // Only user-issued port-down refusals were queued by send_(); follow-ups stay silent.
+  if (code != CCP_PORT_DOWN)
+    this->error_callback_.call(cro.data[0], code);
   return false;
 }
 
@@ -403,7 +455,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
 }
 
 bool CcpHub::send_daq_step_(Cro cro, const char *step, CommandCallback callback) {
-  if (this->send_(cro, std::move(callback)))
+  if (this->send_(cro, std::move(callback), false))
     return true;
   this->complete_daq_read_(step);
   return false;
@@ -495,20 +547,26 @@ void CcpHub::complete_daq_read_(const char *failed_step) {
 
 void CcpHub::teardown_daq_read_() {
   const auto status = [this]() {
-    if (!this->send_(ccp::set_s_status(0, 0), [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
-          if (!ok)
-            this->fail_daq_teardown_("teardown SET_S_STATUS");
-          this->fire_daq_read_();
-        })) {
+    if (!this->send_(
+            ccp::set_s_status(0, 0),
+            [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
+              if (!ok)
+                this->fail_daq_teardown_("teardown SET_S_STATUS");
+              this->fire_daq_read_();
+            },
+            false)) {
       this->fail_daq_teardown_("teardown SET_S_STATUS");
       this->fire_daq_read_();
     }
   };
-  if (!this->send_(ccp::start_stop_all(0, 0), [this, status](bool ok, uint8_t, const uint8_t *, uint8_t) {
-        if (!ok)
-          this->fail_daq_teardown_("teardown START_STOP_ALL");
-        status();
-      })) {
+  if (!this->send_(
+          ccp::start_stop_all(0, 0),
+          [this, status](bool ok, uint8_t, const uint8_t *, uint8_t) {
+            if (!ok)
+              this->fail_daq_teardown_("teardown START_STOP_ALL");
+            status();
+          },
+          false)) {
     this->fail_daq_teardown_("teardown START_STOP_ALL");
     status();
   }

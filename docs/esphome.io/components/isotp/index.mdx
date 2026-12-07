@@ -85,6 +85,8 @@ isotp:
 ### `on_error` Trigger
 
 Receives the `IsoTpError` enum as `x`.
+`PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
+is down. Refusal errors arrive asynchronously from the next loop pass. Nothing refused or dropped is sent later.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
 while still attempting overflow flow control.
 

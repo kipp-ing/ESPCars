@@ -152,6 +152,9 @@ can_gateway:
 
 Runs when the controller enters bus-off. No callback arguments are provided.
 
+Dependents pause requests while a port is bus-off or the gateway failed to start, and report the cause once per
+transition. Turning the gateway switch off does not count as a down port.
+
 ```yaml
 can_gateway:
   ports:
@@ -194,6 +197,8 @@ can_gateway:
 
 Warning: this operation transmits on the CAN bus or changes subsequently transmitted frames.
 Send one classic CAN frame. A listen-only target is rejected.
+
+`can_gateway.send` and inject are refused with "port not running" when the gateway failed to start.
 
 ```yaml
 then:

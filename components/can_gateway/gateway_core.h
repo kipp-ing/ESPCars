@@ -28,6 +28,39 @@
 
 namespace esphome::can_gateway {
 
+/// Controller health, independent of forwarding policy. Read in loop context.
+enum class PortHealth : uint8_t { UP, BUS_OFF, NOT_RUNNING };
+
+constexpr PortHealth port_health(bool running, bool bus_off) {
+  return !running ? PortHealth::NOT_RUNNING : (bus_off ? PortHealth::BUS_OFF : PortHealth::UP);
+}
+
+inline const char *port_health_str(PortHealth health) {
+  switch (health) {
+    case PortHealth::UP:
+      return "up";
+    case PortHealth::BUS_OFF:
+      return "bus-off";
+    case PortHealth::NOT_RUNNING:
+      return "not running (can_gateway setup failed)";
+  }
+  return "unknown";
+}
+
+class HealthWatch {
+ public:
+  enum Edge : uint8_t { NONE, WENT_DOWN, CAME_UP };
+  Edge update(PortHealth health) {
+    const bool up = health == PortHealth::UP;
+    const Edge edge = up == this->up_ ? NONE : (up ? CAME_UP : WENT_DOWN);
+    this->up_ = up;
+    return edge;
+  }
+
+ protected:
+  bool up_{true};
+};
+
 /// Classic CAN payload limit (ISO 11898-1); CAN FD is out of scope.
 static constexpr uint8_t MAX_FRAME_DATA_LEN = 8;
 /// Largest valid 11-bit (standard) CAN identifier.

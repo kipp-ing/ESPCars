@@ -272,6 +272,12 @@ class GatewayPort {
   bool is_bus_off() const {
     return this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF);
   }
+  /// Loop-only: controller health excludes the forwarding switch and listen-only policy.
+  PortHealth health() const {
+    return port_health(this->running_.load(std::memory_order_relaxed) != 0, this->is_bus_off());
+  }
+  bool operational() const { return this->health() == PortHealth::UP; }
+  uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
   uint32_t bit_rate() const { return this->bit_rate_; }
   /// TEC/REC gauges for the sensor hub, via twai_node_get_info().
@@ -478,6 +484,8 @@ class GatewayPort {
   /// check) and the control plane (recovery).
   std::atomic<uint8_t> state_{static_cast<uint8_t>(TWAI_ERROR_ACTIVE)};
   uint8_t last_loop_state_{static_cast<uint8_t>(TWAI_ERROR_ACTIVE)};
+  // Published once, after all ports started successfully. Next to state_ so it fills that group's padding.
+  std::atomic<uint8_t> running_{0};
   RecoveryBackoff backoff_{};
   PortCounters counters_{};
   /// The (single) route whose `from` is this port; nullptr for

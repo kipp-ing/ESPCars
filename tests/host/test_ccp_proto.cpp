@@ -108,3 +108,8 @@ TEST(ccp_proto_read_memory_chunks_twelve_bytes_as_five_five_two) {
   }
   CHECK_EQ(remaining, 0);
 }
+
+TEST(ccp_port_down_code_is_distinct) {
+  static_assert(CCP_PORT_DOWN == 0xFC);
+  static_assert(CCP_PORT_DOWN != CCP_TIMEOUT && CCP_PORT_DOWN != CCP_SEND_REFUSED && CCP_PORT_DOWN != 0xFF);
+}

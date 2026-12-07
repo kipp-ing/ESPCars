@@ -924,6 +924,7 @@ class SdLogger : public Component {
   struct CanTap {
     can_gateway::GatewayPort *port{nullptr};
     uint8_t source{0};
+    can_gateway::HealthWatch health_watch;  // Main-loop only; the drain task never reads it.
     const char *label{""};
     // Last value written into this tap's `#drop` marker. Per tap, not summed:
     // one segment falling behind is a different diagnosis from both doing so.
@@ -949,6 +950,7 @@ class SdLogger : public Component {
   // fill is exactly what the collection server's backpressure_() throttles transfers on.
   static void tap_drain_trampoline(void *arg) { static_cast<SdLogger *>(arg)->tap_drain_loop_(); }
   void tap_drain_loop_();
+  void report_tap_health_();
   TaskHandle_t tap_drain_task_{nullptr};
 #endif
 };

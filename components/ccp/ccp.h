@@ -1,6 +1,7 @@
 // ESPHome CCP 2.1 master hub and YAML automation actions over can_gateway.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -103,8 +104,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
 
  protected:
   using CommandCallback = std::function<void(bool, uint8_t, const uint8_t *, uint8_t)>;
-  bool send_(Cro cro, CommandCallback callback = {});
-  bool send_sequence_(Cro cro, CommandCallback callback);
+  bool send_(Cro cro, CommandCallback callback = {}, bool user_visible = true, uint8_t *refusal_code = nullptr);
+  bool send_sequence_(Cro cro, CommandCallback callback, bool user_visible = true);
   bool write_allowed_(uint8_t command) const;
   bool has_daq_anchor_() const { return !this->daq_anchor_expect_.empty(); }
   void finish_(bool success, uint8_t code, const uint8_t *data, uint8_t len);
@@ -130,6 +131,10 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool enabled_{true};
   bool connected_{false};
   bool in_flight_{false};
+  can_gateway::HealthWatch health_watch_;
+  std::array<uint8_t, 8> pending_refusals_{};
+  uint8_t pending_refusal_count_{0};
+  uint32_t dropped_refusals_{0};
   uint8_t ctr_{0};
   uint8_t in_flight_ctr_{0};
   uint8_t in_flight_command_{0};

@@ -45,6 +45,7 @@ parts = [
         "void SdLogger::enter_failed_(",
         "bool SdLogger::collection_raw_read_sector(",
         "void SdLogger::tap_drain_loop_()",
+        "void SdLogger::report_tap_health_()",
     )
 ]
 # These are real setup/restart branches, with every return preserved in a void wrapper.

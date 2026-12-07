@@ -21,6 +21,7 @@
 /// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
 /// and never again — a diagnostic session runs for weeks and must not fragment the heap.
 
+#include "esphome/components/can_gateway/gateway_core.h"
 #include "esphome/components/isotp/isotp.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
@@ -264,6 +265,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void finish_in_flight_();
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
+  void abort_port_down_();
+  bool check_port_();
   void suspend_in_flight_(uint8_t nrc);
 
   void decode_group_(uint16_t group_index, const uint8_t *resp, size_t resp_len, bool partial);
@@ -272,7 +275,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   /// and logs it once by name.
   void note_uncovered_(UdsBinding &b);
   void publish_dirty_();
-  void publish_group_unavailable_(uint16_t group_index);
+  void publish_group_unavailable_(uint16_t group_index, bool polled_only = false);
   void mark_all_unavailable_();
   void report_error_(const char *what, uint8_t nrc);
   /// Log the group separately from the static reason passed to the automation. The hub prefix
@@ -310,6 +313,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   const char *ecu_name_{nullptr};
   EcuView ecu_{};
   bool ecu_valid_{false};
+  can_gateway::HealthWatch health_watch_;
+  uint32_t pending_refusals_{0};
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};
 #ifdef USE_ESP32

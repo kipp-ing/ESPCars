@@ -13,8 +13,10 @@
 #include <vector>
 
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
-#define ESP_LOGW(...) esphome::transport_log(__VA_ARGS__)
-#define ESP_LOGV(...) esphome::transport_log(__VA_ARGS__)
+#define ESP_LOGW(...) esphome::transport_log_level('W', __VA_ARGS__)
+#define ESP_LOGD(...) esphome::transport_log_level('D', __VA_ARGS__)
+#define ESP_LOGI(...) esphome::transport_log_level('I', __VA_ARGS__)
+#define ESP_LOGV(...) esphome::transport_log_level('V', __VA_ARGS__)
 #define ESP_LOGCONFIG(...) esphome::transport_log(__VA_ARGS__)
 #define LOG_STR_LITERAL(value) value
 
@@ -28,6 +30,12 @@ template<typename... Args> void transport_log(const char *, const char *format, 
     std::snprintf(message, sizeof(message), format, args...);
     transport_logs.emplace_back(message);
   }
+}
+inline std::vector<char> transport_log_levels;
+template<typename... Args>
+void transport_log_level(char level, const char *tag, const char *format, const Args &...args) {
+  transport_log_levels.push_back(level);
+  transport_log(tag, format, args...);
 }
 inline uint32_t transport_now = 0;
 inline uint32_t millis() { return transport_now; }
@@ -105,6 +113,16 @@ class GatewayPort {
     uint8_t data[8];
     uint8_t dlc;
   };
+  PortHealth health_value{PortHealth::UP};
+  PortHealth health() const { return this->health_value; }
+  std::function<void()> after_operational_check;
+  bool operational() const {
+    const bool up = this->health() == PortHealth::UP;
+    if (this->after_operational_check)
+      this->after_operational_check();
+    return up;
+  }
+  unsigned inject_calls{0};
   bool accept{true};
   std::vector<Sent> sent;
   std::vector<Subscriber> subscribers;
@@ -125,6 +143,7 @@ class GatewayPort {
     }
   }
   bool inject(uint32_t id, bool, bool, const uint8_t *data, uint8_t dlc) {
+    this->inject_calls++;
     if (!this->accept)
       return false;
     Sent frame{id, {}, dlc};

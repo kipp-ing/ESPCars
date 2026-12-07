@@ -27,7 +27,7 @@ At least one counter is required. All counters are monotonic totals.
 - **isotp_id** (*Optional*, [ID](/guides/configuration-types/#id)): Transport instance; inferred when unambiguous.
 - **messages_sent** (*Optional*, sensor): Completed messages sent.
 - **messages_received** (*Optional*, sensor): Completed messages received.
-- **transfers_failed** (*Optional*, sensor): Failed transfers.
+- **transfers_failed** (*Optional*, sensor): Failed transfers, including requests refused while the CAN port is down.
 - **frames_ignored** (*Optional*, sensor): Frames ignored by the transport.
 - **update_interval** (*Optional*, [Time](/guides/configuration-types/#time)): Counter publication interval. Defaults to
   `60s`.

@@ -48,7 +48,7 @@ sd_logger:
   timestamps to UTC.
 - **origin** (*Optional*, string): Text written as a `#origin` header in each file; omitted by default.
 - **can_ports** (*Optional*, list): Native [CAN Gateway](/components/can_gateway/) taps. Each port needs `log_tap:
-  true`.
+  true`. Each tap logs one line per down/up transition of its CAN port.
   - **port** (**Required**, [ID](/guides/configuration-types/#id)): Gateway port; a bare ID is accepted instead of a
     mapping.
   - **source** (*Optional*, int): Unique tag, 1–255. Defaults to the entry's one-based position.
