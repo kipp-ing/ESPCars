@@ -475,7 +475,6 @@ class GatewayPort {
   bool open_drain_tx_{false};
   uint8_t tx_queue_depth_{8};
 
-  std::atomic<bool> running_{false};  // Published once, after all ports started successfully.
   twai_node_handle_t node_{nullptr};
   TaskHandle_t loop_task_{nullptr};  // captured before allocating the TWAI interrupts
   bool hw_filter_engaged_{false};
@@ -483,6 +482,8 @@ class GatewayPort {
   /// check) and the control plane (recovery).
   std::atomic<uint8_t> state_{static_cast<uint8_t>(TWAI_ERROR_ACTIVE)};
   uint8_t last_loop_state_{static_cast<uint8_t>(TWAI_ERROR_ACTIVE)};
+  // Published once, after all ports started successfully. Next to state_ so it fills that group's padding.
+  std::atomic<bool> running_{false};
   RecoveryBackoff backoff_{};
   PortCounters counters_{};
   /// The (single) route whose `from` is this port; nullptr for
