@@ -47,6 +47,90 @@ from esphome.core import ID
 
 from .common import logger_config, recovery, sd_logger, setup_c6, validate, vcc_monitor
 
+
+@pytest.mark.parametrize(
+    ("variant", "version", "reason"),
+    [("ESP32S3", (5, 5, 4), "ESP32C6"), ("ESP32C6", (5, 4, 0), "5.5.0")],
+)
+def test_v9_variant_and_idf_floor(set_core_config, variant, version, reason) -> None:
+    from esphome.components.esp32.const import KEY_BOARD, KEY_VARIANT
+    from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
+
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        core_data={KEY_FRAMEWORK_VERSION: cv.Version(*version)},
+        platform_data={KEY_BOARD: "esp32-s3-devkitc-1" if variant == "ESP32S3" else "esp32-c6-devkitc-1", KEY_VARIANT: variant},
+    )
+    with pytest.raises(cv.Invalid, match=reason):
+        validate(sd_logger())
+
+
+def test_v4_inconsistent_threshold_validates_as_is(set_core_config) -> None:
+    # D1: as-is; a fix must invert this assertion, do not delete
+    setup_c6(set_core_config)
+    monitor = validate(sd_logger(vcc_monitor=vcc_monitor(threshold="20V")))[
+        "vcc_monitor"
+    ]
+    assert monitor["threshold"] == 20.0
+    assert monitor["threshold"] > monitor["divider"] * monitor["adc_full_scale"] / 1000
+
+
+def test_v10_immediate_fsync_validates_as_is(set_core_config) -> None:
+    # D6: as-is; a fix must invert this assertion, do not delete
+    setup_c6(set_core_config)
+    config = validate(sd_logger())
+    assert _run_final_validate(
+        config, sdkconfig_options={"CONFIG_FATFS_IMMEDIATE_FSYNC": True}
+    ) is config
+
+
+@pytest.mark.parametrize("value", [999, 3301])
+def test_v3_adc_full_scale_bounds(set_core_config, value) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="at (least 1000|most 3300)"):
+        validate(sd_logger(vcc_monitor=vcc_monitor(adc_full_scale=value)))
+
+
+def test_v3_adc_full_scale_default(set_core_config) -> None:
+    setup_c6(set_core_config)
+    assert validate(sd_logger(vcc_monitor=vcc_monitor()))["vcc_monitor"][
+        "adc_full_scale"
+    ] == 3100
+
+
+def test_v6_negative_sync_interval_rejected(set_core_config) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="at least 0"):
+        validate(sd_logger(sync_interval="-1s"))
+
+
+@pytest.mark.parametrize("interval", ["0s", "300s"])
+def test_v6_zero_and_long_interval_without_warning_as_is(
+    set_core_config, caplog, interval
+) -> None:
+    # D3: as-is; a fix must invert this assertion, do not delete
+    setup_c6(set_core_config)
+    result = validate(sd_logger(sync_interval=interval))
+    assert result["sync_interval"].total_milliseconds == int(interval[:-1]) * 1000
+    assert not caplog.records
+
+
+def test_v7_without_gateway_rejected_as_is(set_core_config, monkeypatch) -> None:
+    # D4: as-is; a fix must invert this assertion, do not delete
+    from esphome.components import sd_logger as module
+
+    setup_c6(set_core_config)
+    monkeypatch.setattr(module, "HAS_CAN_GATEWAY", False)
+    with pytest.raises(cv.Invalid, match=r"sd_logger\.log"):
+        validate(sd_logger(can_ports=["seg1"]))
+
+
+def test_v33_max_file_size_ceiling(set_core_config) -> None:
+    setup_c6(set_core_config)
+    assert validate(sd_logger(max_file_size=1024**3))["max_file_size"] == 1024**3
+    with pytest.raises(cv.Invalid, match="at most"):
+        validate(sd_logger(max_file_size=1024**3 + 1))
+
 # --------------------------------------------------------------------- defaults
 
 

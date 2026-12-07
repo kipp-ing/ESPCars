@@ -328,3 +328,44 @@ def test_the_server_is_started_from_loop_and_never_from_setup() -> None:
         "initialised lwip, and the board dies inside FreeRTOS with "
         "'assert failed: xQueueSemaphoreTake queue.c:1709' on every boot."
     )
+
+
+def test_sdl_w1_only_closing_flush_can_write_partial_sectors() -> None:
+    import re
+
+    source = _logger_source()
+    # Ignore comments: this is a call-site invariant over production code.
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
+    partial_calls = list(re.finditer(r"flush_block_\(\s*true\s*\)", code))
+    close_body = _function_body(code, "bool SdLogger::close_file_")
+    assert len(partial_calls) == 1
+    assert "flush_block_(true)" in close_body
+    writable_opens = re.findall(r"\bopen\([^;]*O_(?:WRONLY|RDWR)[^;]*;", code)
+    assert len(writable_opens) == 1
+    assert "O_WRONLY | O_CREAT | O_APPEND" in writable_opens[0]
+
+
+def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
+    from esphome.components import sd_logger as module
+
+    tree = ast.parse(inspect.getsource(module))
+    # Inspect production declarations, excluding prose in comments/docstrings.
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    options = [
+        node.args[0].value
+        for node in calls
+        if isinstance(node.func, ast.Name)
+        and node.func.id == "add_idf_sdkconfig_option"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    ]
+    assert options  # The collector must actually reach the SDK option declarations.
+    assert "CONFIG_FATFS_IMMEDIATE_FSYNC" not in options
+
+
+def test_sdl_w3_no_preallocation_as_is() -> None:
+    # D9: as-is; a fix must invert this assertion, do not delete
+    import re
+
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", _logger_source(), flags=re.DOTALL)
+    assert not re.search(r"\b(?:f_expand|fallocate|posix_fallocate)\s*\(", code)
