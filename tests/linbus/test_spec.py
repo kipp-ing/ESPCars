@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_only_two_wire_write_callers():
     """LIN-TX-1: pin all callers, including future setup/action paths."""
     calls = []
+    driver_calls = []
     for path in sorted((ROOT / "components/linbus").glob("*")):
         if path.suffix not in (".cpp", ".h"):
             continue
@@ -29,12 +30,25 @@ def test_only_two_wire_write_callers():
                 (function, call)
                 for call in re.findall(r"(?:->|\.)(send_break|write_bytes)\s*\(", line)
             )
+            driver_calls.extend(
+                (path.name, function, call)
+                for call in re.findall(
+                    r"\b(uart_write_bytes|uart_tx_chars|uart_write_bytes_with_break)\s*\(",
+                    line,
+                )
+            )
     assert sorted(calls) == sorted(
         [
             ("LinProtocolHandler::on_id", "write_bytes"),
             ("LinProtocolHandler::commander_send", "send_break"),
             ("LinProtocolHandler::commander_send", "write_bytes"),
             ("LinProtocolHandler::commander_send", "write_bytes"),
+        ]
+    )
+    assert sorted(driver_calls) == sorted(
+        [
+            ("lin_serial.cpp", "LinSerial::write_bytes", "uart_write_bytes"),
+            ("lin_serial.cpp", "LinSerial::send_break", "uart_write_bytes"),
         ]
     )
 
@@ -76,10 +90,13 @@ def test_table_limits_duplicates_and_id_range(set_core_config, key, limit):
         validate(instance(LIN0, **{key: [entry(key, 64)]}))
 
 
-@pytest.mark.parametrize("interval", ["0ms"])
-def test_schedule_interval_floor(set_core_config, interval):
+@pytest.mark.parametrize(
+    "interval,reason",
+    [("0ms", "at least 1ms"), ("500us", "Maximum precision is milliseconds")],
+)
+def test_schedule_interval_floor(set_core_config, interval, reason):
     setup_esp32(set_core_config)
-    with pytest.raises(cv.Invalid, match="at least 1ms"):
+    with pytest.raises(cv.Invalid, match=reason):
         validate(instance(LIN0, schedule=[{"lin_id": 4, "interval": interval}]))
 
 

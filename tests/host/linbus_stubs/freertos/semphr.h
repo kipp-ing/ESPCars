@@ -5,6 +5,7 @@
 using SemaphoreHandle_t = std::mutex *;
 namespace linbus_test {
 inline bool fail_mutex = false;
+inline unsigned mutex_deletions = 0;
 inline std::function<void()> before_take;
 inline std::function<void(TickType_t)> taking;
 }  // namespace linbus_test
@@ -20,4 +21,7 @@ inline int xSemaphoreTake(SemaphoreHandle_t mutex, TickType_t timeout) {
   return pdTRUE;
 }
 inline void xSemaphoreGive(SemaphoreHandle_t mutex) { mutex->unlock(); }
-inline void vSemaphoreDelete(SemaphoreHandle_t mutex) { delete mutex; }
+inline void vSemaphoreDelete(SemaphoreHandle_t mutex) {
+  ++linbus_test::mutex_deletions;
+  delete mutex;
+}

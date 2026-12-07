@@ -51,6 +51,7 @@ void reset() {
   linbus_test::flush = {};
   linbus_test::queue_receive = {};
   linbus_test::taking = {};
+  linbus_test::mutex_deletions = 0;
   linbus_test::capture_logs = true;
 }
 unsigned log_count(const char *text) {
@@ -284,6 +285,7 @@ TEST(linbus_task_failure_unwinds_resources_and_retains_reason) {
   CHECK(!bus.failure_reason.empty());
   CHECK(!linbus_test::installed);
   CHECK_EQ(linbus_test::deletes, 1);
+  CHECK_EQ(linbus_test::mutex_deletions, 1);
   CHECK(bus.lin_comm_ == nullptr);
 }
 
@@ -557,7 +559,9 @@ TEST(linbus_listener_with_action_entries_never_transmits) {
   bus.loop();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   frame(h, 0x12, {1, 2});
-  h.commander_send();
+  linbus_test::now_us += 1000;  // Make the scheduled header eligible on an idle bus.
+  CHECK_EQ(h.commander_send(), 0);
+  CHECK_EQ(linbus_test::write_count, 0);  // Includes the break write at half baud.
   h.on_uart_break();
   h.on_frame_error();
   h.on_inter_byte_timeout();
@@ -645,7 +649,13 @@ TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
     linbus_test::fail_wait = break_failure;
     linbus_test::fail_write_at = break_failure ? UINT32_MAX : linbus_test::write_count + 1;
     const auto failures = h.get_statistics().commander_send_failures_total;
+    const auto n = linbus_test::write_count;
     h.commander_send();
+    if (!break_failure) {
+      CHECK_EQ(linbus_test::write_count, n + 3);
+      CHECK_EQ(linbus_test::writes[n].bytes[0], 0);
+      CHECK_EQ(linbus_test::writes[n + 2].bytes[0], 0x3C);  // PID still attempted after failed sync.
+    }
     CHECK_EQ(linbus_test::baud, 19200);
     CHECK_EQ(linbus_test::last_tx_wait, 20);
     CHECK_EQ(h.echo_count_, 0);
@@ -663,6 +673,7 @@ TEST(linbus_responder_answers_new_action_id_and_ignores_absent_id) {
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
   bus.setup();
+  // as-is, D1/#155
   bus.update_response(0x12, {1, 2});
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   header(h, 0x12);  // No header was transmitted locally.
@@ -701,6 +712,114 @@ TEST(linbus_refused_id_and_full_table_preserve_publications) {
   }
 }
 
+TEST(linbus_oversized_update_logs_without_component_warning_as_is) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_RESPONDER);
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  const auto before = bus.lin_comm_->responses_[0];
+  bus.update_response(0x12, std::vector<uint8_t>(9, 7));
+  CHECK_EQ(log_count("data too long (9 bytes, max 8)"), 1);
+  // D12: as-is; a fix must invert this assertion, do not delete
+  CHECK(!bus.warning);
+  CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
+              reinterpret_cast<const uint8_t *>(&before), sizeof(before));
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  header(h, 0x12);
+  CHECK_EQ(linbus_test::write_count, 1);
+  CHECK_EQ(linbus_test::writes[0].len, 3);
+  const uint8_t expected[] = {1, 2, 0x6A};
+  CHECK_BYTES(linbus_test::writes[0].bytes.data(), expected, 3);
+}
+
+TEST(linbus_incomplete_self_test_warns_in_component_loop) {
+  for (unsigned failure = 0; failure < 3; ++failure) {
+    reset();
+    Bus bus;
+    for (uint8_t id = 2; id < 18; ++id) {
+      if (failure == 0)
+        bus.add_schedule_item(id, 888);
+      else if (failure == 1)
+        bus.add_response(id, {0x42}, true);
+    }
+    if (failure == 2)
+      bus.add_response(0x12, {0x42}, true);
+    bus.setup();
+    auto &comm = *bus.lin_comm_;
+    LinScheduleItem schedule[LIN_MAX_ID_RQ_COUNT];
+    LinRespondData responses[LIN_MAX_RESPONSES];
+    memcpy(schedule, comm.schedule_, sizeof(schedule));
+    memcpy(responses, comm.responses_, sizeof(responses));
+    bus.run_self_test(true);
+    CHECK(!bus.warning);
+    const auto mutex = comm.data_mutex_;
+    if (failure == 2)
+      comm.data_mutex_ = nullptr;  // Exercise the specified no-table-lock installation refusal.
+    bus.loop();
+    comm.data_mutex_ = mutex;
+    CHECK(comm.self_test_incomplete());
+    CHECK(!comm.self_test_passed());
+    CHECK(bus.warning);
+    CHECK_EQ(log_count(failure == 2 ? "INCOMPLETE: no TX table lock; test traffic refused"
+                                    : "INCOMPLETE: tables full at ID 0x00; test traffic refused"),
+             1);
+    CHECK_BYTES(reinterpret_cast<const uint8_t *>(comm.schedule_), reinterpret_cast<const uint8_t *>(schedule),
+                sizeof(schedule));
+    CHECK_BYTES(reinterpret_cast<const uint8_t *>(comm.responses_), reinterpret_cast<const uint8_t *>(responses),
+                sizeof(responses));
+    // The failed install must not leave a diagnostic response available to send.
+    comm.lin_protocol_handler_->on_id(0x3C);
+    CHECK_EQ(linbus_test::write_count, 0);
+    bus.loop();
+    CHECK(bus.warning);
+  }
+}
+
+TEST(linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is) {
+  // No-hint control, then shorter derived and explicit payload lengths for ID 0.
+  for (unsigned hint = 0; hint < 5; ++hint) {
+    reset();
+    Bus bus;
+    const uint8_t length = hint <= 2 ? hint : hint - 2;
+    if (hint == 1 || hint == 2)
+      bus.add_response(0, std::vector<uint8_t>(length, 0x42), true);
+    if (hint == 3 || hint == 4)
+      bus.add_rx_hint(0, length, -1);
+    bus.setup();
+    bus.run_self_test(true);
+    bus.loop();
+    auto &comm = *bus.lin_comm_;
+    auto &h = *comm.lin_protocol_handler_;
+    CHECK(!comm.self_test_incomplete());
+    CHECK_EQ(comm.self_test_count_, 9);
+    for (unsigned lap = 0; lap < 2; ++lap) {
+      linbus_test::now_us += 3'000'000;
+      for (const auto &response : comm.responses_) {
+        if (response.dataLength == 0)
+          continue;
+        header(h, response.id);
+        for (unsigned i = 0; i < response.dataLength; ++i)
+          h.receive_decode(response.responseData[i], 0);
+        h.on_inter_byte_timeout();
+      }
+      bus.loop();
+    }
+    LinDiscoveredId got{};
+    CHECK_EQ(comm.get_response_4id(0, &got), hint == 0);
+    CHECK_EQ(h.get_statistics().checksum_errors_total, hint == 0 ? 0 : 2);
+    CHECK_EQ(h.get_statistics().frames_received_total, hint == 0 ? 18 : 16);
+    CHECK_EQ(comm.self_test_stats_[0].seen_updates, hint == 0 ? 2 : 0);
+    if (hint == 0) {
+      CHECK(comm.self_test_passed());
+    } else {
+      CHECK_EQ(h.expected_frame_bytes_(0), length + 1);
+      // D11: as-is; a fix must invert this assertion, do not delete
+      CHECK(!comm.self_test_passed());
+    }
+  }
+}
+
 TEST(linbus_noncommander_self_test_installs_nothing) {
   for (auto mode : {LIN_MODE_LISTENER, LIN_MODE_RESPONDER}) {
     reset();
@@ -713,6 +832,7 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
     memcpy(before, comm.responses_, sizeof(before));
     bus.run_self_test(true);
     bus.loop();
+    CHECK(!bus.warning);  // as-is, D2: silently ignored outside commander mode.
     CHECK(!comm.self_test_initialized_);
     CHECK(!comm.self_test_passed());
     CHECK_EQ(comm.self_test_count_, 0);
@@ -720,7 +840,6 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
                 sizeof(before));
     for (const auto &slot : comm.schedule_)
       CHECK_EQ(slot.updateInterval, 0);
-    comm.lin_protocol_handler_->commander_send();
     comm.lin_protocol_handler_->on_id(0x3C);
     CHECK_EQ(linbus_test::write_count, 0);
   }
@@ -787,6 +906,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   CHECK_EQ(got.dataLength, 8);
   CHECK_EQ(got.data[7], 8);
   CHECK_EQ(h.state_, READ_STATE_BREAK);
+  // as-is, D5
   CHECK_EQ(h.get_statistics().data_bytes_received_total, 9);
   header(h, 0x13);
   h.receive_decode(1, 0);
@@ -986,6 +1106,7 @@ TEST(linbus_all_error_classes_fire_once_per_pass_for_every_trigger) {
     linbus_test::fail_write = false;
   }
   bus.loop();
+  // as-is, D4
   const std::vector<std::string> expected = {"checksum", "framing", "pid", "collision", "send", "no_response"};
   CHECK(first == expected);
   CHECK(second == expected);
