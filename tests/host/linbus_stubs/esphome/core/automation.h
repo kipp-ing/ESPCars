@@ -16,7 +16,8 @@ template<typename... Ts> class Action {
   virtual void play(const Ts &...) = 0;
 };
 template<typename T> struct TemplateValue {
-  template<typename... Ts> T value(Ts...) { return T{}; }
+  T stored{};
+  template<typename... Ts> T value(Ts...) { return stored; }
 };
 }  // namespace esphome
 #define TEMPLATABLE_VALUE(type, name) esphome::TemplateValue<type> name##_;

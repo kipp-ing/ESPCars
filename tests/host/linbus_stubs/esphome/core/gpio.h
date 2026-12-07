@@ -5,7 +5,11 @@ class GPIOPin {
   virtual ~GPIOPin() = default;
   virtual void setup() {}
   virtual bool is_internal() { return false; }
-  virtual void digital_write(bool value) { physical = value != inverted; }
+  virtual void digital_write(bool value) {
+    ++writes;
+    physical = value != inverted;
+  }
+  unsigned writes = 0;
   bool inverted = false;
   bool physical = false;
 };

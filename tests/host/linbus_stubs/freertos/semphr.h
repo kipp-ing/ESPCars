@@ -6,9 +6,12 @@ using SemaphoreHandle_t = std::mutex *;
 namespace linbus_test {
 inline bool fail_mutex = false;
 inline std::function<void()> before_take;
+inline std::function<void(TickType_t)> taking;
 }  // namespace linbus_test
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return linbus_test::fail_mutex ? nullptr : new std::mutex; }
 inline int xSemaphoreTake(SemaphoreHandle_t mutex, TickType_t timeout) {
+  if (linbus_test::taking)
+    linbus_test::taking(timeout);
   if (linbus_test::before_take)
     linbus_test::before_take();
   if (timeout == 0)
