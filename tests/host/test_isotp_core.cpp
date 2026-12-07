@@ -188,3 +188,47 @@ TEST(isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF) {
   CHECK_EQ(static_cast<int>(r.tx_error), static_cast<int>(IsoTpError::TIMEOUT_FC));
   CHECK_EQ(static_cast<int>(r.rx_error), static_cast<int>(IsoTpError::TIMEOUT_CF));
 }
+
+TEST(tx_abort_with_error_only_when_busy) {
+  uint8_t buffer[32]{}, data[9]{};
+  TxTransfer tx;
+  tx.init(buffer, sizeof(buffer));
+  CHECK(!tx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(tx.error(), IsoTpError::NONE);
+  CHECK(tx.begin(data, sizeof(data), 0));
+  CHECK(tx.abort(IsoTpError::PORT_DOWN));
+  CHECK(!tx.is_busy());
+  CHECK_EQ(tx.error(), IsoTpError::PORT_DOWN);
+  CHECK(!tx.abort(IsoTpError::ABORTED));
+  CHECK_EQ(tx.error(), IsoTpError::PORT_DOWN);
+}
+TEST(rx_abort_with_error_only_when_receiving) {
+  uint8_t buffer[32]{};
+  Frame out{};
+  IsoTpConfig cfg;
+  RxTransfer rx;
+  rx.init(buffer, sizeof(buffer));
+  CHECK(!rx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(rx.error(), IsoTpError::NONE);
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  CHECK_EQ(rx.on_frame(cfg, ff, 8, 0, &out), RxAction::SEND_FLOW_CONTROL);
+  CHECK(rx.abort(IsoTpError::PORT_DOWN));
+  CHECK(!rx.is_busy());
+  CHECK_EQ(rx.error(), IsoTpError::PORT_DOWN);
+  CHECK(!rx.abort(IsoTpError::ABORTED));
+  CHECK_EQ(rx.error(), IsoTpError::PORT_DOWN);
+}
+TEST(tx_abort_then_begin_works) {
+  uint8_t buffer[32]{}, data[]{1};
+  Frame out{};
+  IsoTpConfig cfg;
+  TxTransfer tx;
+  tx.init(buffer, sizeof(buffer));
+  CHECK(tx.begin(data, 1, 0));
+  CHECK(tx.abort(IsoTpError::PORT_DOWN));
+  CHECK(tx.begin(data, 1, 1));
+  CHECK_EQ(tx.error(), IsoTpError::NONE);
+  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::SEND_FRAME);
+  tx.confirm_sent(cfg, 1);
+  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::COMPLETE);
+}

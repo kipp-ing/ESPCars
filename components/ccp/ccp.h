@@ -130,6 +130,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool enabled_{true};
   bool connected_{false};
   bool in_flight_{false};
+  can_gateway::HealthWatch health_watch_;
   uint8_t ctr_{0};
   uint8_t in_flight_ctr_{0};
   uint8_t in_flight_command_{0};

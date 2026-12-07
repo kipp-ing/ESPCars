@@ -5,6 +5,7 @@
 #include "sd_diagnostics.h"
 #include "recovery_policy.h"
 #include "tap_translate.h"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -23,10 +24,20 @@ using namespace esphome::sd_logger;
 #define USE_SD_LOGGER_COLLECTION_SERVER
 static constexpr const char *TAG = "sd_logger";
 static std::vector<std::string> logs;
-template<typename... Ts> static void fake_log(const char *, const char *fmt, const Ts &...) { logs.emplace_back(fmt); }
-#define ESP_LOGW(...) fake_log(__VA_ARGS__)
-#define ESP_LOGE(...) fake_log(__VA_ARGS__)
-#define ESP_LOGI(...) fake_log(__VA_ARGS__)
+static std::vector<char> log_levels;
+template<typename... Ts> static void fake_log(char level, const char *, const char *fmt, const Ts &...args) {
+  log_levels.push_back(level);
+  if constexpr (sizeof...(args) == 0) {
+    logs.emplace_back(fmt);
+  } else {
+    char line[512];
+    std::snprintf(line, sizeof(line), fmt, args...);
+    logs.emplace_back(line);
+  }
+}
+#define ESP_LOGW(...) fake_log('W', __VA_ARGS__)
+#define ESP_LOGE(...) fake_log('E', __VA_ARGS__)
+#define ESP_LOGI(...) fake_log('I', __VA_ARGS__)
 #define LOG_STR(s) s
 #define portENTER_CRITICAL(m) (m)->lock()
 #define portEXIT_CRITICAL(m) (m)->unlock()
@@ -162,6 +173,9 @@ struct Resettable {
 };
 namespace can_gateway = esphome::can_gateway;
 struct TapPort {
+  can_gateway::PortHealth health_value{can_gateway::PortHealth::UP};
+  can_gateway::PortHealth health() const { return health_value; }
+  uint8_t index() const { return 1; }
   can_gateway::ObserveRing<8, can_gateway::TapRecord> rx, tx;
   auto *log_tap_ring() { return &rx; }
   auto *log_tap_tx_ring() { return &tx; }
@@ -183,11 +197,14 @@ class SdLogger {
   void restart_writer();
   void start_monitor();
   void tap_drain_loop_();
+  void report_tap_health_();
   bool collection_raw_read_sector(uint32_t, uint8_t *, char *, size_t);
   bool collection_transfer_cancelled() const { return transfers_cancelled_.load(); }
   struct Tap {
     TapPort *port;
     uint8_t source = 1;
+    const char *label = "mini";
+    can_gateway::HealthWatch health_watch{};
     uint64_t rx_observed_us = 0, tx_observed_us = 0;
     std::atomic<uint32_t> drained{0}, record_ring_accepted{0};
   };
@@ -678,3 +695,80 @@ static void check_continuous_tap_stream(bool tx) {
 
 TEST(sdc10_tap_rx_stream_stays_nonempty_without_expiry) { check_continuous_tap_stream(false); }
 TEST(sdc10_tap_tx_stream_stays_nonempty_without_expiry) { check_continuous_tap_stream(true); }
+
+namespace sd_glue_test_health {
+using can_gateway::PortHealth;
+size_t count_logs(const char *text) {
+  size_t count = 0;
+  for (const auto &line : logs) {
+    CHECK(line.find("degraded") == std::string::npos);
+    if (line.find(text) != std::string::npos)
+      count++;
+  }
+  return count;
+}
+TEST(sd_tap_port_down_logged_once_per_transition) {
+  logs.clear();
+  SdLogger log;
+  log.mounted_ = true;
+  log.port.health_value = PortHealth::NOT_RUNNING;
+  for (int i = 0; i < 20; i++)
+    log.loop();
+  CHECK_EQ(count_logs("not running (can_gateway setup failed)"), 1u);
+  CHECK_EQ(count_logs("can tap 'mini': CAN port 1"), 1u);
+  CHECK(!log.warning);
+  log.port.health_value = PortHealth::BUS_OFF;
+  log.loop();
+  CHECK_EQ(count_logs("bus-off"), 0u);  // down-to-down is not a transition
+  log.port.health_value = PortHealth::UP;
+  log.loop();
+  log.loop();
+  CHECK_EQ(count_logs("recovered"), 1u);
+}
+TEST(sd_tap_drain_unaffected_by_health) {
+  for (auto health : {PortHealth::UP, PortHealth::BUS_OFF, PortHealth::NOT_RUNNING}) {
+    SdLogger log;
+    log.port.health_value = health;
+    log.mounted_ = false;
+    can_gateway::TapRecord tap{};
+    log.port.rx.push(tap);
+    log.port.tx.push(tap);
+    delay_hook = [&] { log.dying_ = true; };
+    std::thread drain([&] { log.tap_drain_loop_(); });
+    drain.join();
+    delay_hook = {};
+    CHECK(log.port.rx.empty());
+    CHECK(log.port.tx.empty());
+    CHECK_EQ(log.card_dropped_.load(), 2u);
+  }
+}
+TEST(sd_tap_cause_once_per_transition) {
+  logs.clear();
+  log_levels.clear();
+  SdLogger log;
+  log.mounted_ = true;
+  for (int cycle = 0; cycle < 2; cycle++) {
+    log.port.health_value = PortHealth::BUS_OFF;
+    for (int i = 0; i < 20; i++)
+      log.loop();
+    CHECK_EQ(count_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(std::count(log_levels.begin(), log_levels.end(), 'W'), cycle + 1u);
+    log.port.health_value = PortHealth::UP;
+    log.loop();
+    log.loop();
+    CHECK_EQ(count_logs("recovered"), cycle + 1u);
+    CHECK_EQ(std::count(log_levels.begin(), log_levels.end(), 'I'), cycle + 1u);
+  }
+  CHECK_EQ(logs.size(), 4u);
+  CHECK(!log.warning);
+}
+TEST(sd_tap_healthy_no_health_lines) {
+  logs.clear();
+  SdLogger log;
+  log.mounted_ = true;
+  for (int i = 0; i < 20; i++)
+    log.loop();
+  CHECK_EQ(count_logs("can tap"), 0u);
+  CHECK(logs.empty());
+}
+}  // namespace sd_glue_test_health

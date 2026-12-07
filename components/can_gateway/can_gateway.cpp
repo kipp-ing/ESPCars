@@ -274,6 +274,8 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
   const char *fail_reason = nullptr;
   if (xTaskGetCurrentTaskHandle() != this->loop_task_) {
     fail_reason = "inject requires ESPHome main-loop task";
+  } else if (!this->running_.load(std::memory_order_relaxed)) {
+    fail_reason = "port not running";
   } else if (this->node_ == nullptr || this->listen_only_) {
     fail_reason = "port cannot transmit";
   } else if (this->is_bus_off()) {
@@ -948,8 +950,10 @@ void CanGateway::setup() {
   // Both nodes are up; make the ports forward. The ISRs may already be
   // running: a single aligned pointer store publishes each route (a frame
   // arriving mid-loop sees either nullptr — discarded — or the full route).
-  for (size_t i = 0; i < this->ports_.size(); i++)
+  for (size_t i = 0; i < this->ports_.size(); i++) {
+    this->ports_[i]->running_.store(true, std::memory_order_relaxed);
     this->ports_[i]->route_out_ = route_for[i];
+  }
 }
 
 void CanGateway::loop() {

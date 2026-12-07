@@ -3074,6 +3074,20 @@ uint32_t SdLogger::get_tap_record_ring_accepted_records() const {
   return total;
 }
 
+void SdLogger::report_tap_health_() {
+  for (uint8_t i = 0; i < this->can_tap_count_; i++) {
+    auto &tap = this->can_taps_[i];
+    const auto health = tap.port->health();
+    const auto edge = tap.health_watch.update(health);
+    if (edge == can_gateway::HealthWatch::WENT_DOWN) {
+      ESP_LOGW(TAG, "can tap '%s': CAN port %u %s; nothing to record until it recovers", tap.label, tap.port->index(),
+               can_gateway::port_health_str(health));
+    } else if (edge == can_gateway::HealthWatch::CAME_UP) {
+      ESP_LOGI(TAG, "can tap '%s': CAN port %u recovered", tap.label, tap.port->index());
+    }
+  }
+}
+
 void SdLogger::tap_drain_loop_() {
   // The tap rings' single consumer, decoupled from the card on purpose: this loop never makes a
   // filesystem call, so a card that goes internally busy for hundreds of ms (and the writer
@@ -4159,6 +4173,9 @@ void SdLogger::monitor_loop_() {
 }
 
 void SdLogger::loop() {
+#ifdef USE_SD_LOGGER_CAN_TAP
+  this->report_tap_health_();
+#endif
 #ifdef USE_SWITCH
   if (this->debug_writer_frozen_pending_.exchange(false, std::memory_order_acq_rel) &&
       this->debug_writer_freeze_switch_ != nullptr)

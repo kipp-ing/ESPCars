@@ -64,6 +64,7 @@ enum class IsoTpError : uint8_t {
   OVERFLOW_REMOTE,  ///< their flow control reported overflow
   TX_STALLED,       ///< the CAN layer refused our frame for too long
   ABORTED,          ///< cancelled by the layer above
+  PORT_DOWN,        ///< CAN controller stopped or bus-off
 };
 
 /// One CAN frame's payload, as produced by the codec. The caller supplies the identifier.
@@ -309,6 +310,14 @@ class TxTransfer {
     return true;
   }
 
+  bool abort(IsoTpError error) {
+    if (!this->is_busy())
+      return false;
+    this->error_ = error;
+    this->state_ = State::IDLE;
+    return true;
+  }
+
   void abort() {
     if (this->state_ != State::IDLE) {
       this->error_ = IsoTpError::ABORTED;
@@ -507,6 +516,14 @@ class RxTransfer {
   /// PCI. Surfaced as a diagnostic rather than an error because a shared bus carries traffic that
   /// is simply not ours.
   uint32_t ignored() const { return this->ignored_; }
+
+  bool abort(IsoTpError error) {
+    if (!this->is_busy())
+      return false;
+    this->error_ = error;
+    this->state_ = State::IDLE;
+    return true;
+  }
 
   void reset() {
     this->state_ = State::IDLE;

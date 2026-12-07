@@ -98,6 +98,8 @@ ccp:
 ### `on_error` Trigger
 
 Receives `command` and `return_code`. The logging callback adds no commands.
+Return code `0xFC` means the CAN port is down. Nothing refused or dropped is re-sent after recovery,
+including DAQ teardown commands.
 
 ```yaml
 ccp:

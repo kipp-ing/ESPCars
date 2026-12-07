@@ -24,6 +24,8 @@ static const char *error_to_string(IsoTpError error) {
       return "peer reported overflow";
     case IsoTpError::TX_STALLED:
       return "transmit stalled";
+    case IsoTpError::PORT_DOWN:
+      return "CAN port down";
     case IsoTpError::ABORTED:
       return "aborted";
   }
@@ -40,6 +42,9 @@ void IsoTpProtocol::setup() {
 }
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
+  // Frames already in the observation ring cannot restart work during an outage.
+  if (!this->port_->operational())
+    return;
   // view.data dies the moment this returns, so every path below either consumes the bytes now or
   // copies them into our own buffer. Nothing retains the pointer.
   const PciInfo info = decode_pci(this->cfg_, view.data, view.dlc);
@@ -87,6 +92,23 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
 }
 
 void IsoTpProtocol::loop() {
+  const auto health = this->port_health();
+  const auto edge = this->health_watch_.update(health);
+  if (edge == can_gateway::HealthWatch::WENT_DOWN) {
+    ESP_LOGW(TAG, "%s: CAN port %s", this->log_name_, can_gateway::port_health_str(health));
+    this->has_pending_fc_ = false;
+    // Park both machines before callbacks, which may re-enter send().
+    const bool tx_aborted = this->tx_.abort(IsoTpError::PORT_DOWN);
+    const bool rx_aborted = this->rx_.abort(IsoTpError::PORT_DOWN);
+    if (tx_aborted)
+      this->report_error_(IsoTpError::PORT_DOWN);
+    if (rx_aborted)
+      this->report_error_(IsoTpError::PORT_DOWN);
+  } else if (edge == can_gateway::HealthWatch::CAME_UP) {
+    ESP_LOGI(TAG, "%s: CAN port recovered", this->log_name_);
+  }
+  if (health != can_gateway::PortHealth::UP)
+    return;
   const uint32_t now = App.get_loop_component_start_time();
 
   // Expire the transfer before retrying permission to send any more of it.
@@ -129,6 +151,10 @@ void IsoTpProtocol::loop() {
 }
 
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
+  if (!this->port_->operational()) {
+    ESP_LOGD(TAG, "%s: send refused: CAN port down; no transmission", this->log_name_);
+    return false;
+  }
   if (data == nullptr || size == 0 || size > this->cfg_.max_message_size) {
     ESP_LOGW(TAG, "%s: send rejected: message must contain 1-%u bytes (max_message_size)", this->log_name_,
              this->cfg_.max_message_size);
@@ -144,7 +170,7 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
 }
 
 bool IsoTpProtocol::inject_frame_(const Frame &frame) {
-  return this->port_->inject(this->tx_id_, this->extended_, false, frame.data, frame.dlc);
+  return this->port_->operational() && this->port_->inject(this->tx_id_, this->extended_, false, frame.data, frame.dlc);
 }
 
 void IsoTpProtocol::deliver_message_() {
@@ -160,7 +186,11 @@ void IsoTpProtocol::deliver_message_() {
 
 void IsoTpProtocol::report_error_(IsoTpError error) {
   this->transfers_failed_++;
-  ESP_LOGW(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
+  if (error == IsoTpError::PORT_DOWN) {
+    ESP_LOGD(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
+  } else {
+    ESP_LOGW(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
+  }
   if (this->consumer_ != nullptr)
     this->consumer_->on_error(error);
   this->error_callback_.call(error);

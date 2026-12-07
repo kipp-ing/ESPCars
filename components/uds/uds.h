@@ -264,6 +264,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void finish_in_flight_();
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
+  void abort_port_down_();
+  bool check_port_();
   void suspend_in_flight_(uint8_t nrc);
 
   void decode_group_(uint16_t group_index, const uint8_t *resp, size_t resp_len, bool partial);
@@ -272,7 +274,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   /// and logs it once by name.
   void note_uncovered_(UdsBinding &b);
   void publish_dirty_();
-  void publish_group_unavailable_(uint16_t group_index);
+  void publish_group_unavailable_(uint16_t group_index, bool polled_only = false);
   void mark_all_unavailable_();
   void report_error_(const char *what, uint8_t nrc);
   /// Log the group separately from the static reason passed to the automation. The hub prefix
@@ -292,6 +294,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   static void copy_bounded(char *dst, size_t cap, const char *src);
 
   isotp::IsoTpProtocol *isotp_;
+  can_gateway::HealthWatch health_watch_;
 
   /// Defaults to the component name so a hub whose codegen predates set_log_name() still logs
   /// something sensible rather than an empty prefix.

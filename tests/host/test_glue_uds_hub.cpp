@@ -22,6 +22,8 @@ class Hub : public UdsHub {
   using UdsHub::UdsHub;
   using UdsHub::report_group_error_;
   using UdsHub::send_group_;
+  const PollEntry &poll_entry() const { return this->sched_.entry(0); }
+  unsigned queued() const { return this->ondemand_count_ + (this->raw_pending_len_ ? 1 : 0); }
 };
 
 struct Rig {
@@ -34,6 +36,7 @@ struct Rig {
   Rig(uint16_t flags = GROUP_FLAG_SAFE_READ, size_t request_size = 3) : blob(hub_blob(flags, request_size)) {
     uds_test_now = 0;
     uds_test_logs.clear();
+    uds_test_log_levels.clear();
     hub.set_catalog_embedded(blob.data(), blob.size());
     hub.reserve_bindings(1);
     hub.reserve_poll_slots(1);
@@ -370,4 +373,175 @@ TEST(uds_hub_p2_start_and_receive_extension_survive_clock_wrap) {
   CHECK_EQ(r.hub.timeouts(), 0u);
   r.tick(650);
   CHECK_EQ(r.hub.timeouts(), 1u);
+}
+
+namespace {
+using can_gateway::PortHealth;
+size_t uds_health_logs(const char *text) {
+  return std::count_if(uds_test_logs.begin(), uds_test_logs.end(), [text](const std::string &line) {
+    CHECK(line.find("degraded") == std::string::npos);
+    return line.find(text) != std::string::npos;
+  });
+}
+}  // namespace
+TEST(uds_hub_port_down_suppresses_polls_and_resumes) {
+  Rig r;
+  r.hub.setup();
+  r.tp.health = PortHealth::NOT_RUNNING;
+  for (int i = 0; i < 20; i++)
+    r.tick(1000 + i);
+  CHECK_EQ(r.tp.attempts, 0u);
+  CHECK(r.hub.warning);
+  r.tp.health = PortHealth::UP;
+  r.tick(1020);
+  CHECK_EQ(r.tp.attempts, 1u);
+}
+TEST(uds_hub_port_down_refuses_actions_and_drops_queue_no_replay) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  r.hub.set_enabled(false);
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.request_read("mini"));
+  CHECK(r.hub.request_execute("other"));
+  CHECK(r.hub.send_raw(raw, 3));
+  r.tp.health = PortHealth::BUS_OFF;
+  r.tick(1);
+  CHECK_EQ(r.errors.size(), 3u);
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK(!r.hub.request_read("mini"));
+  CHECK(!r.hub.request_execute("other"));
+  CHECK(!r.hub.send_raw(raw, 3));
+  CHECK_EQ(r.errors.size(), 6u);
+  for (size_t i = 3; i < r.errors.size(); i++)
+    CHECK_EQ(std::string(r.errors[i].what), std::string("CAN port down; request refused, no transmission"));
+  for (int i = 0; i < 20; i++)
+    r.tick(2 + i);
+  r.tp.health = PortHealth::UP;
+  r.tick(25);
+  CHECK(r.tp.sent.empty());
+  CHECK_EQ(r.hub.queued(), 0u);
+}
+TEST(uds_hub_port_down_in_flight_reports_once_without_backoff) {
+  for (bool transport_first : {false, true}) {
+    for (unsigned kind : {0u, 1u, 2u}) {
+      Rig r;
+      r.hub.set_allow_active_services(true);
+      r.hub.setup();
+      if (kind == 1)
+        CHECK(r.hub.request_read("mini"));
+      const uint8_t raw[]{0x22, 1, 1};
+      if (kind == 2)
+        CHECK(r.hub.send_raw(raw, 3));
+      r.tick(0);
+      r.tp.complete_send();
+      const auto before = r.hub.poll_entry();
+      const uint8_t pending[]{0x7F, 0x22, 0x78};
+      r.hub.on_message({pending, 3});
+      r.tp.health = PortHealth::BUS_OFF;
+      if (transport_first)
+        r.hub.on_error(isotp::IsoTpError::PORT_DOWN);
+      r.tick(1);
+      if (!transport_first)
+        r.hub.on_error(isotp::IsoTpError::PORT_DOWN);
+      CHECK_EQ(r.errors.size(), 1u);
+      if (!r.errors.empty())
+        CHECK_EQ(std::string(r.errors[0].what), std::string("CAN port down"));
+      CHECK_EQ(r.hub.timeouts(), 0u);
+      CHECK_EQ(r.hub.poll_entry().consecutive_failures, before.consecutive_failures);
+      CHECK_EQ(r.hub.poll_entry().next_due_ms, before.next_due_ms);
+      for (int i = 0; i < 20; i++)
+        r.tick(100 + i);
+      CHECK_EQ(r.errors.size(), 1u);
+      CHECK_EQ(r.tp.sent.size(), 1u);
+      r.tp.health = PortHealth::UP;
+      r.tick(200);
+      CHECK_EQ(r.tp.sent.size(), 2u);  // Ordinary scheduler, no outage backoff.
+    }
+  }
+}
+TEST(uds_hub_port_down_publishes_polled_unavailable_once) {
+  Rig r;
+  r.hub.setup();
+  r.sensor.state = 42;
+  const auto count = r.sensor.publishes;
+  r.tp.health = PortHealth::BUS_OFF;
+  for (int i = 0; i < 20; i++)
+    r.tick(i);
+  CHECK(std::isnan(r.sensor.state));
+  CHECK_EQ(r.sensor.publishes, count + 1);
+  // An on-demand-only group retains its last reading.
+  auto blob = hub_blob();
+  isotp::IsoTpProtocol tp;
+  Hub hub(&tp);
+  sensor::Sensor value;
+  hub.set_catalog_embedded(blob.data(), blob.size());
+  hub.reserve_bindings(1);
+  hub.reserve_poll_slots(0);
+  hub.add_sensor_binding("mini", "value", 0, 0, &value);
+  hub.setup();
+  value.state = 37;
+  const auto publishes = value.publishes;
+  tp.health = PortHealth::BUS_OFF;
+  hub.loop();
+  CHECK_EQ(value.state, 37);
+  CHECK_EQ(value.publishes, publishes);
+}
+TEST(uds_hub_cause_once_per_transition) {
+  Rig r;
+  r.hub.setup();
+  r.hub.set_allow_active_services(true);
+  uds_test_logs.clear();
+  uds_test_log_levels.clear();
+  const uint8_t raw[]{0x22, 1, 1};
+  for (int cycle = 0; cycle < 2; cycle++) {
+    r.tp.health = PortHealth::BUS_OFF;
+    for (int i = 0; i < 20; i++) {
+      r.tick(i);
+      CHECK(!r.hub.request_read("mini"));
+      CHECK(!r.hub.request_execute("mini"));
+      CHECK(!r.hub.send_raw(raw, 3));
+    }
+    CHECK_EQ(uds_health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(std::count(uds_test_log_levels.begin(), uds_test_log_levels.end(), 'W'), cycle + 1u);
+    r.hub.set_enabled(false);
+    r.tp.health = PortHealth::UP;
+    r.tick(20);
+    r.tick(21);
+    CHECK_EQ(uds_health_logs("recovered"), cycle + 1u);
+  }
+  CHECK_EQ(r.errors.size(), 120u);
+}
+TEST(uds_hub_healthy_no_health_lines) {
+  Rig r;
+  r.hub.setup();
+  uds_test_logs.clear();
+  for (int i = 0; i < 20; i++) {
+    r.tick(i * 1000);
+    r.tp.complete_send();
+    const uint8_t success[]{0x62, 0, 0, 42};
+    r.hub.on_message({success, 4});
+  }
+  CHECK_EQ(r.tp.sent.size(), 20u);
+  CHECK_EQ(uds_health_logs("CAN port"), 0u);
+  CHECK_EQ(uds_health_logs("recovered"), 0u);
+}
+
+TEST(uds_hub_port_down_retains_ondemand_binding_in_polled_group) {
+  auto blob = hub_blob();
+  isotp::IsoTpProtocol tp;
+  Hub hub(&tp);
+  sensor::Sensor polled, ondemand;
+  hub.set_catalog_embedded(blob.data(), blob.size());
+  hub.reserve_bindings(2);
+  hub.reserve_poll_slots(1);
+  hub.add_sensor_binding("mini", "value", 0, 1000, &polled);
+  hub.add_sensor_binding("mini", "value", 0, UDS_INTERVAL_NEVER, &ondemand);
+  hub.setup();
+  polled.state = 42;
+  ondemand.state = 37;
+  tp.health = PortHealth::BUS_OFF;
+  hub.loop();
+  CHECK(std::isnan(polled.state));
+  CHECK_EQ(ondemand.state, 37);
 }

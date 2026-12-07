@@ -78,6 +78,9 @@ uds:
 Receives `x.what` and `x.nrc`; the response code is zero for timeout/transport errors
 and local request refusals. `x.what` is a static reason string that remains valid
 across `delay:` and subsequent errors; the log includes the group name.
+`"CAN port down"` reports an aborted or dropped request: polling pauses, polled entities become unavailable,
+and actions are refused while down. Polling resumes by itself after recovery; dropped and refused actions
+are never replayed.
 
 ```yaml
 uds:

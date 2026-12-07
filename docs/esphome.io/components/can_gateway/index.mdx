@@ -32,6 +32,9 @@ can_gateway:
 
 ## Configuration variables
 
+Dependents pause requests while a port is bus-off or the gateway failed to start, and report the cause once per
+transition. Turning the gateway switch off does not count as a down port.
+
 - **id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway identifier.
 - **ports** (**Required**, list): One or two ports, limited by the target's controller count.
   - **id** (**Required**, [ID](/guides/configuration-types/#id)): Unique port identifier.

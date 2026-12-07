@@ -272,6 +272,10 @@ class GatewayPort {
   bool is_bus_off() const {
     return this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF);
   }
+  /// Loop-only: controller health excludes the forwarding switch and listen-only policy.
+  PortHealth health() const { return port_health(this->running_.load(std::memory_order_relaxed), this->is_bus_off()); }
+  bool operational() const { return this->health() == PortHealth::UP; }
+  uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
   uint32_t bit_rate() const { return this->bit_rate_; }
   /// TEC/REC gauges for the sensor hub, via twai_node_get_info().
@@ -471,6 +475,7 @@ class GatewayPort {
   bool open_drain_tx_{false};
   uint8_t tx_queue_depth_{8};
 
+  std::atomic<bool> running_{false};  // Published once, after all ports started successfully.
   twai_node_handle_t node_{nullptr};
   TaskHandle_t loop_task_{nullptr};  // captured before allocating the TWAI interrupts
   bool hw_filter_engaged_{false};

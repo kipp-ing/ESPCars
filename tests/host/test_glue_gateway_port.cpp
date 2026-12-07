@@ -64,6 +64,8 @@ struct twai_mask_filter_config_t {
 };
 static Node node;
 static int fail_step = 0;
+static unsigned enable_calls = 0;
+static unsigned fail_enable_at = 1;
 static unsigned submissions = 0, disabled = 0, filter_calls = 0;
 static twai_mask_filter_config_t installed_filter;
 static int twai_new_node_onchip(twai_onchip_node_config_t *, twai_node_handle_t *out) {
@@ -75,7 +77,7 @@ static int twai_new_node_onchip(twai_onchip_node_config_t *, twai_node_handle_t 
 static int twai_node_register_event_callbacks(Node *, twai_event_callbacks_t *, void *) {
   return fail_step == 2 ? -1 : ESP_OK;
 }
-static int twai_node_enable(Node *) { return fail_step == 3 ? -1 : ESP_OK; }
+static int twai_node_enable(Node *) { return fail_step == 3 && ++enable_calls == fail_enable_at ? -1 : ESP_OK; }
 static int twai_node_disable(Node *) {
   disabled++;
   return ESP_OK;
@@ -118,6 +120,9 @@ struct GatewayPort {
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
   void loop_(uint32_t);
+  std::atomic<bool> running_{false};
+  PortHealth health() const { return port_health(this->running_.load(std::memory_order_relaxed), this->is_bus_off()); }
+  bool operational() const { return this->health() == PortHealth::UP; }
   bool is_bus_off() const { return this->state_.load() == TWAI_ERROR_BUS_OFF; }
   bool read_error_counters(uint16_t &, uint16_t &) const { return false; }
   bool owns_slot_(const TxSlot *slot) const {
@@ -176,7 +181,9 @@ TEST(gateway_inject_rejects_other_task_before_touching_tracker) {
   submissions = 0;
   warnings = 0;
   GatewayPort port;
-  CHECK(port.start_(nullptr, nullptr, 2));
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
   // Real thread stands in for a task on the other core. Even with spare
   // slots/queue capacity it must fail before driver/tracker mutation.
   bool accepted = true;
@@ -239,17 +246,41 @@ TEST(gateway_bus_off_initial_state_and_recovery_are_published) {
 }
 
 TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
+  CanGateway empty;
+  empty.setup();
+  CHECK(empty.failed);
+  GatewayPort first, second;
+  second.index_ = 1;
+  GatewayRoute a, b;
+  a.from_ = b.from_ = &first;
+  CanGateway duplicate;
+  duplicate.ports_ = {&first, &second};
+  duplicate.routes_ = {&a, &b};
+  duplicate.setup();
+  CHECK(duplicate.failed);
+  CHECK_EQ(first.health(), PortHealth::NOT_RUNNING);
+  CHECK_EQ(second.health(), PortHealth::NOT_RUNNING);
+  CHECK(first.route_out_ == nullptr);
+  CHECK(second.route_out_ == nullptr);
   for (int step : {1, 2, 3}) {
     fail_step = step;
-    GatewayPort port;
+    enable_calls = 0;
+    fail_enable_at = 2;
+    GatewayPort port, first;
+    first.index_ = 0;
+    port.index_ = 1;
     binary_sensor::BinarySensor sensor;
     port.bus_off_sensor_ = &sensor;
     CanGateway gateway;
-    gateway.ports_.push_back(&port);
+    gateway.ports_ = {&first, &port};
     gateway.setup();
     CHECK(gateway.failed);
     CHECK(gateway.failure_reason != nullptr);
     CHECK(port.route_out_ == nullptr);
+    CHECK_EQ(port.health(), PortHealth::NOT_RUNNING);
+    CHECK_EQ(first.health(), PortHealth::NOT_RUNNING);
+    if (step == 3)
+      CHECK(first.node_ != nullptr);
     CHECK(sensor.samples.empty());
   }
   fail_step = 0;
@@ -261,7 +292,9 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
   fail_step = 0;
   submissions = 0;
   GatewayPort port;
-  CHECK(port.start_(nullptr, nullptr, 2));
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
   port.tx_queue_depth_ = 3;
   TxSlot forwarded;
   CHECK(port.outstanding_.push(&forwarded));  // already mounted by the driver
@@ -271,5 +304,48 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
   CHECK_EQ(port.outstanding_.size(), 3);
   CHECK_EQ(port.inject_pool_.in_use(), 2);
   CHECK_EQ(submissions, 2);
+}
+}  // namespace gateway_port_test
+
+namespace gateway_port_test {
+TEST(gateway_health_follows_setup_and_bus_off) {
+  fail_step = 0;
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  CHECK_EQ(port.health(), PortHealth::NOT_RUNNING);
+  gateway.setup();
+  CHECK_EQ(port.health(), PortHealth::UP);
+  CHECK(port.operational());
+  port.state_.store(TWAI_ERROR_BUS_OFF);
+  CHECK_EQ(port.health(), PortHealth::BUS_OFF);
+  CHECK(!port.operational());
+  port.state_.store(TWAI_ERROR_ACTIVE);
+  CHECK_EQ(port.health(), PortHealth::UP);
+  gateway.enabled_.store(false);
+  CHECK(port.operational());
+  port.listen_only_ = true;
+  CHECK(port.operational());
+}
+TEST(gateway_inject_refused_before_running) {
+  for (int step : {0, 3}) {
+    fail_step = step;
+    enable_calls = 0;
+    fail_enable_at = 2;
+    submissions = 0;
+    GatewayPort first, second;
+    second.index_ = 1;
+    first.loop_task_ = xTaskGetCurrentTaskHandle();
+    CHECK(!first.inject(0x100, false, false, nullptr, 0));
+    CHECK_EQ(submissions, 0u);
+    CHECK_EQ(first.outstanding_.size(), 0u);
+    CanGateway gateway;
+    gateway.ports_ = {&first, &second};
+    gateway.setup();
+    CHECK_EQ(first.inject(0x100, false, false, nullptr, 0), step == 0);
+    CHECK_EQ(submissions, step == 0 ? 1u : 0u);
+    CHECK_EQ(first.outstanding_.size(), step == 0 ? 1u : 0u);
+  }
+  fail_step = 0;
 }
 }  // namespace gateway_port_test

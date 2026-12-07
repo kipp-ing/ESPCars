@@ -769,3 +769,270 @@ TEST(isotp_runtime_reports_sent_only_after_final_frame) {
   }
   transport_now = 0;
 }
+
+namespace {
+using can_gateway::PortHealth;
+size_t health_logs(const char *text) {
+  return std::count_if(transport_logs.begin(), transport_logs.end(), [text](const std::string &line) {
+    CHECK(line.find("degraded") == std::string::npos);
+    return line.find(text) != std::string::npos;
+  });
+}
+struct ErrorConsumer : isotp::IsoTpConsumer {
+  unsigned errors{0};
+  void on_message(const isotp::MessageView &) override {}
+  void on_error(isotp::IsoTpError error) override {
+    CHECK_EQ(error, isotp::IsoTpError::PORT_DOWN);
+    errors++;
+  }
+};
+}  // namespace
+TEST(isotp_port_down_aborts_tx_once_and_refuses_send) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  ErrorConsumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](isotp::IsoTpError e) {
+    CHECK_EQ(e, isotp::IsoTpError::PORT_DOWN);
+    errors++;
+  });
+  const uint8_t data[9]{};
+  CHECK(tp.send(data, 9));
+  tp.loop();
+  CHECK(tp.is_busy());
+  const size_t sent = port.sent.size();
+  port.health_value = PortHealth::BUS_OFF;
+  CHECK(!tp.send(data, 9));
+  CHECK(tp.is_busy());
+  for (int i = 0; i < 20; i++) {
+    tp.loop();
+    CHECK(!tp.send(data, 9));
+  }
+  CHECK(!tp.is_busy());
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(port.sent.size(), sent);
+}
+TEST(isotp_port_down_drops_pending_fc_no_replay_after_recovery) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  port.accept = false;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  tp.on_frame({0x708, ff, 8, false, false});
+  port.health_value = PortHealth::BUS_OFF;
+  tp.loop();
+  const unsigned calls = port.inject_calls;
+  // Even an incoming FF while down cannot call the gateway's inject choke point.
+  tp.on_frame({0x708, ff, 8, false, false});
+  tp.loop();
+  CHECK_EQ(port.inject_calls, calls);
+  port.accept = true;
+  port.health_value = PortHealth::UP;
+  tp.loop();
+  CHECK(port.sent.empty());
+}
+TEST(isotp_port_down_aborts_rx_reassembly_with_port_down) {
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](isotp::IsoTpError e) {
+    CHECK_EQ(e, isotp::IsoTpError::PORT_DOWN);
+    errors++;
+  });
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  tp.on_frame({0x708, ff, 8, false, false});
+  CHECK(tp.receiving());
+  port.health_value = PortHealth::NOT_RUNNING;
+  tp.loop();
+  tp.loop();
+  CHECK(!tp.receiving());
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+}
+TEST(isotp_resumes_after_recovery) {
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t data[]{42};
+  port.health_value = PortHealth::NOT_RUNNING;
+  tp.loop();
+  CHECK(!tp.send(data, 1));
+  port.health_value = PortHealth::UP;
+  tp.loop();
+  CHECK(port.sent.empty());
+  CHECK(tp.send(data, 1));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK_EQ(port.sent[0].data[1], 42);
+}
+TEST(isotp_cause_once_per_transition) {
+  transport_logs.clear();
+  transport_log_levels.clear();
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_log_name("mini_tp");
+  tp.setup();
+  const uint8_t data[]{42};
+  for (int cycle = 0; cycle < 2; cycle++) {
+    port.health_value = PortHealth::BUS_OFF;
+    for (int i = 0; i < 20; i++) {
+      tp.loop();
+      CHECK(!tp.send(data, 1));
+    }
+    CHECK_EQ(health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
+    port.health_value = PortHealth::UP;
+    tp.loop();
+    tp.loop();
+    CHECK_EQ(health_logs("recovered"), cycle + 1u);
+    CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
+  }
+}
+TEST(isotp_healthy_no_health_lines) {
+  transport_logs.clear();
+  can_gateway::GatewayPort port;
+  isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t data[]{42};
+  for (int i = 0; i < 20; i++) {
+    CHECK(tp.send(data, 1));
+    tp.loop();
+  }
+  CHECK_EQ(port.sent.size(), 20u);
+  CHECK_EQ(health_logs("CAN port"), 0u);
+  CHECK_EQ(health_logs("recovered"), 0u);
+}
+class CcpHealthHub : public ccp::CcpHub {
+ public:
+  using CcpHub::CcpHub;
+  uint8_t counter() const { return this->ctr_; }
+};
+TEST(ccp_port_down_refuses_before_counter_and_reports_fc) {
+  can_gateway::GatewayPort port;
+  CcpHealthHub hub(&port);
+  unsigned errors = 0;
+  hub.add_on_error_callback([&](uint8_t, uint8_t code) {
+    CHECK_EQ(code, ccp::CCP_PORT_DOWN);
+    errors++;
+  });
+  port.health_value = PortHealth::BUS_OFF;
+  CHECK(!hub.connect());
+  CHECK_EQ(hub.counter(), 0);
+  CHECK_EQ(port.inject_calls, 0u);
+  CHECK(!hub.read_memory(0, 0x1000, 1, {}));
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(hub.counter(), 0);
+}
+TEST(ccp_port_down_fails_in_flight_once) {
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  unsigned errors = 0;
+  hub.add_on_error_callback([&](uint8_t, uint8_t code) {
+    CHECK_EQ(code, ccp::CCP_PORT_DOWN);
+    errors++;
+  });
+  CHECK(hub.connect());
+  port.health_value = PortHealth::NOT_RUNNING;
+  for (int i = 0; i < 20; i++)
+    hub.loop();
+  CHECK_EQ(errors, 1u);
+  CHECK(hub.warning);
+  CHECK_EQ(port.sent.size(), 1u);
+}
+TEST(ccp_port_down_aborts_daq_collect_no_teardown_after_recovery) {
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  hub.set_allow_write(true);
+  hub.register_receive_id(0x702);
+  unsigned done = 0;
+  CHECK(hub.daq_read(daq_request(), [&](const ccp::DaqReadResult &r) {
+    done++;
+    CHECK(!r.ok);
+    CHECK(r.failed_step != nullptr);
+    if (r.failed_step)
+      CHECK_EQ(std::string(r.failed_step), std::string("port_down"));
+  }));
+  for (int i = 0; i < 5; i++)
+    reply(hub, port);
+  const size_t sent = port.sent.size();
+  port.health_value = PortHealth::BUS_OFF;
+  for (int i = 0; i < 20; i++)
+    hub.loop();
+  CHECK_EQ(done, 1u);
+  CHECK_EQ(port.sent.size(), sent);
+  CHECK(hub.warning);
+  port.health_value = PortHealth::UP;
+  hub.loop();
+  hub.loop();
+  CHECK_EQ(port.sent.size(), sent);
+}
+TEST(ccp_resumes_after_recovery) {
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  port.health_value = PortHealth::BUS_OFF;
+  hub.loop();
+  CHECK(!hub.connect());
+  port.health_value = PortHealth::UP;
+  hub.loop();
+  CHECK(port.sent.empty());
+  CHECK(hub.connect());
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK_EQ(port.sent[0].data[1], 0);
+}
+TEST(ccp_cause_once_per_transition) {
+  transport_logs.clear();
+  transport_log_levels.clear();
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  for (int cycle = 0; cycle < 2; cycle++) {
+    port.health_value = PortHealth::BUS_OFF;
+    for (int i = 0; i < 20; i++) {
+      hub.loop();
+      CHECK(!hub.connect());
+    }
+    CHECK_EQ(health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
+    port.health_value = PortHealth::UP;
+    hub.loop();
+    hub.loop();
+    CHECK_EQ(health_logs("recovered"), cycle + 1u);
+    CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
+  }
+}
+TEST(ccp_healthy_no_health_lines) {
+  transport_logs.clear();
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  for (int i = 0; i < 20; i++) {
+    CHECK(hub.connect());
+    reply(hub, port);
+    hub.loop();
+  }
+  CHECK_EQ(port.sent.size(), 20u);
+  CHECK_EQ(health_logs("CAN port"), 0u);
+  CHECK_EQ(health_logs("recovered"), 0u);
+}
+
+TEST(ccp_port_down_refusal_code_survives_completion_callback) {
+  can_gateway::GatewayPort port;
+  ccp::CcpHub hub(&port);
+  port.health_value = can_gateway::PortHealth::BUS_OFF;
+  unsigned errors = 0;
+  hub.add_on_error_callback([&](uint8_t, uint8_t code) {
+    CHECK_EQ(code, ccp::CCP_PORT_DOWN);
+    errors++;
+  });
+  hub.set_allow_write(true);
+  CHECK(!hub.write_memory(0, 0x1000, {1}, [&](bool ok) {
+    CHECK(!ok);
+    port.health_value = can_gateway::PortHealth::UP;
+  }));
+  CHECK_EQ(errors, 1u);
+}

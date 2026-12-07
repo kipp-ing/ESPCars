@@ -19,6 +19,21 @@ void CcpHub::register_receive_id(uint32_t id) {
 }
 
 void CcpHub::loop() {
+  const auto health = this->port_->health();
+  const auto edge = this->health_watch_.update(health);
+  if (edge == can_gateway::HealthWatch::WENT_DOWN) {
+    ESP_LOGW(TAG, "CCP CRO 0x%03X: CAN port %s", static_cast<unsigned>(this->command_id_),
+             can_gateway::port_health_str(health));
+    this->status_set_warning();
+    if (this->in_flight_)
+      this->finish_(false, CCP_PORT_DOWN, nullptr, 0);
+    if (this->daq_collecting_)
+      this->complete_daq_read_("port_down");
+  } else if (edge == can_gateway::HealthWatch::CAME_UP) {
+    ESP_LOGI(TAG, "CCP CRO 0x%03X: CAN port recovered", static_cast<unsigned>(this->command_id_));
+  }
+  if (health != can_gateway::PortHealth::UP)
+    return;
   const uint32_t now = App.get_loop_component_start_time();
   if (this->in_flight_ && static_cast<int32_t>(now - this->deadline_) >= 0) {
     ESP_LOGW(TAG, "CCP 0x%03X response timeout for command 0x%02X", static_cast<unsigned>(this->response_id_),
@@ -52,6 +67,10 @@ bool CcpHub::write_allowed_(uint8_t command) const {
 }
 
 bool CcpHub::send_(Cro cro, CommandCallback callback) {
+  if (!this->port_->operational()) {
+    ESP_LOGD(TAG, "CCP command 0x%02X refused: CAN port down; no transmission", cro.data[0]);
+    return false;
+  }
   if (!this->enabled_) {
     ESP_LOGW(TAG, "CCP command 0x%02X refused: component disabled", cro.data[0]);
     return false;
@@ -312,9 +331,10 @@ bool CcpHub::send_sequence_(Cro cro, CommandCallback callback) {
     return true;
   // Rejected submissions have no timeout. Release ownership before notifying callers,
   // which may immediately start another operation from their callback.
+  const uint8_t code = this->port_->operational() ? CCP_SEND_REFUSED : CCP_PORT_DOWN;
   this->status_set_warning();
   this->fail_sequence_();
-  this->error_callback_.call(cro.data[0], CCP_SEND_REFUSED);
+  this->error_callback_.call(cro.data[0], code);
   return false;
 }
 
