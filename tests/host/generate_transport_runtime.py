@@ -32,6 +32,15 @@ def generate() -> None:
             for text in (header, source)
         )
     output.write_text("\n".join(parts))
+    # Exercise callback context through the production gateway observe drain.
+    source = (root / "components/can_gateway/can_gateway.cpp").read_text()
+    marker = "void GatewayPort::drain_observations_() {"
+    if source.count(marker) != 1:
+        raise ValueError("Expected one production observation drain")
+    method = source.split(marker, 1)[1].split("\n}", 1)[0]
+    (output.parent / "transport_observe_drain.inc").write_text(
+        marker + method + "\n}\n"
+    )
 
 
 if __name__ == "__main__":
