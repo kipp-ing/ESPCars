@@ -274,7 +274,7 @@ TEST(actions_ps_m3_04_wrong_json_type_is_400_wrong_type) {
     CHECK(o.verdict == Verdict::REFUSE);
     CHECK_EQ(o.http, 400);
     CHECK(o.code == ActionCode::WRONG_TYPE || o.code == ActionCode::INVALID_BODY);
-    CHECK_EQ(o.code, std::strcmp(b, "{\"value\":[true]}") == 0 ? ActionCode::INVALID_BODY : ActionCode::WRONG_TYPE);
+    CHECK_EQ(o.code, ActionCode::WRONG_TYPE);  // well-formed JSON, value of the wrong type
   }
   auto n = json(def("n", Control::NUMBER), number_sample(1, 0, 10, 1), "{\"value\":\"5\"}");
   CHECK(n.verdict == Verdict::REFUSE && n.http == 400 && n.code == ActionCode::WRONG_TYPE);

@@ -151,6 +151,8 @@ def test_entity_calls_are_not_made_from_the_request_handler() -> None:
                 ".press(",
                 "->press(",
                 "make_call(",
+                "perform_action_(",
+                "run_actions_(",
             ):
                 assert verb not in body, f"{verb} inside {fn}"
 
