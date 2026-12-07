@@ -200,12 +200,18 @@ TEST(uds_proto_echo_len_by_service) {
   CHECK_EQ(echo_len(0x21, 2), 1);  // ReadDataByLocalIdentifier echoes its local id
   CHECK_EQ(echo_len(0x19, 3), 1);  // ReadDTCInformation echoes the sub-function
   CHECK_EQ(echo_len(0x10, 2), 0);  // no echo rule: the SID check alone guards these
-  for (uint8_t sid : {0x03, 0x07, 0x17})
-    CHECK_EQ(echo_len(sid, 3), 0);
   // The echo can never claim bytes the request does not have.
   CHECK_EQ(echo_len(0x22, 2), 1);
   CHECK_EQ(echo_len(0x22, 1), 0);
   CHECK_EQ(echo_len(0x1A, 1), 0);
+}
+
+TEST(uds_proto_echo_len_zero_for_other_safe_sids_as_is) {
+  // D1: as-is; a fix must invert this assertion, do not delete
+  // UDS-RX-2: the SAFE_READ SIDs 0x03, 0x07 and 0x17 have no echo rule, so only the SID guards
+  // their responses; the design's rule would echo req_len - 1 bytes.
+  for (uint8_t sid : {0x03, 0x07, 0x17})
+    CHECK_EQ(echo_len(sid, 3), 0);
 }
 
 TEST(uds_proto_local_identifier_echo_guards_0x21) {

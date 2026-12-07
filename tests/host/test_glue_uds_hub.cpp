@@ -17,6 +17,15 @@ std::vector<uint8_t> hub_blob(uint16_t flags = GROUP_FLAG_SAFE_READ, size_t requ
   return b.build();
 }
 
+// One error with exactly this reason; never reads errors[0] when the count is wrong.
+void check_error(const std::vector<UdsError> &errors, const char *reason, uint8_t nrc = 0) {
+  CHECK_EQ(errors.size(), 1u);
+  if (errors.size() == 1) {
+    CHECK_EQ(std::string(errors[0].what), std::string(reason));
+    CHECK_EQ(errors[0].nrc, nrc);
+  }
+}
+
 class Hub : public UdsHub {
  public:
   using UdsHub::UdsHub;
@@ -50,6 +59,24 @@ struct Rig {
     hub.loop();
   }
 };
+
+const std::vector<uint8_t> POLL_REQUEST{0x22, 0, 0};  // the polled group "mini"
+
+// After a failed on-demand or raw request, the next request on the wire is the scheduled poll,
+// and however long the hub then runs, the failed request's bytes never go out a second time.
+void check_no_resend(Rig &r, const std::vector<uint8_t> &failed) {
+  CHECK(!r.tp.sent.empty() && r.tp.sent.back() == POLL_REQUEST);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  for (uint32_t t = uds_test_now + 1, end = uds_test_now + 5000; t < end; t += 50) {
+    r.tick(t);
+    r.tp.complete_send();
+    r.hub.on_message({answer, sizeof(answer)});
+  }
+  CHECK_EQ(std::count(r.tp.sent.begin(), r.tp.sent.end(), failed), 1);
+  CHECK_EQ(r.hub.queued(), 0u);
+}
 }  // namespace
 
 TEST(uds_hub_unsafe_poll_refused_even_with_active_services) {
@@ -60,8 +87,7 @@ TEST(uds_hub_unsafe_poll_refused_even_with_active_services) {
   r.tick(2000);
   CHECK_EQ(r.tp.attempts, 0u);
   CHECK_EQ(r.hub.groups_suspended(), 1u);
-  CHECK_EQ(r.errors.size(), 1u);
-  CHECK(std::string(r.errors[0].what).find("not SAFE_READ") != std::string::npos);
+  check_error(r.errors, "group is not SAFE_READ; request refused, no transmission");
   CHECK(r.hub.warning);
   CHECK(!uds_test_logs.empty());
   CHECK(uds_test_logs.back().find("no transmission") != std::string::npos);
@@ -77,9 +103,7 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
   r.hub.set_allow_active_services(true);
   r.hub.setup();
   CHECK(!r.hub.request_read("mini"));
-  CHECK_EQ(r.errors.size(), 1u);  // D6: catalog refusal is synchronous.
   CHECK(!r.hub.request_execute("mini"));
-  CHECK_EQ(r.errors.size(), 2u);
   const uint8_t raw[] = {0x22, 0x01, 0x01};
   CHECK(!r.hub.send_raw(raw, sizeof(raw)));
   r.tick(1000);
@@ -93,6 +117,32 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
   CHECK(std::isnan(r.sensor.state));
   r.hub.send_group_(0);
   CHECK_EQ(r.tp.attempts, 0u);
+}
+
+TEST(uds_hub_catalog_refusal_synchronous_as_is) {
+  // D6: as-is; a fix must invert this assertion, do not delete
+  // UDS-TX-11: a catalog-not-ready refusal and a raw request over isotp's capacity raise on_error
+  // inside the action itself, before it returns, not from the next loop pass.
+  Rig r;
+  r.hub.set_ecu_name("missing");
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(!r.hub.request_read("mini"));
+  CHECK_EQ(r.errors.size(), 1u);
+  CHECK(!r.hub.request_execute("mini"));
+  CHECK_EQ(r.errors.size(), 2u);
+  const uint8_t raw[] = {0x22, 0x01, 0x01};
+  CHECK(!r.hub.send_raw(raw, sizeof(raw)));
+  CHECK_EQ(r.errors.size(), 3u);
+
+  Rig big;
+  big.tp.capacity = 8;
+  big.hub.set_allow_active_services(true);
+  big.hub.setup();
+  const uint8_t oversized[9] = {0x31};
+  CHECK(!big.hub.send_raw(oversized, sizeof(oversized)));
+  check_error(big.errors, "raw request exceeds isotp max_message_size; request refused, no transmission");
+  CHECK_EQ(big.tp.attempts, 0u);
 }
 
 TEST(uds_hub_error_reason_survives_delayed_automation) {
@@ -118,10 +168,7 @@ TEST(uds_hub_oversized_raw_fails_once_and_polling_progresses) {
   r.hub.send_raw(raw, sizeof(raw));
   r.tick(1000);
   r.tick(1001);
-  CHECK_EQ(r.errors.size(), 1u);
-  CHECK_EQ(std::string(r.errors[0].what),
-           std::string("raw request exceeds isotp max_message_size; request refused, no transmission"));
-  CHECK_EQ(r.errors[0].nrc, 0);
+  check_error(r.errors, "raw request exceeds isotp max_message_size; request refused, no transmission");
   CHECK_EQ(r.tp.sent.size(), 1u);
   CHECK_EQ(r.tp.attempts, 1u);
 }
@@ -134,10 +181,7 @@ TEST(uds_hub_oversized_group_is_suspended_once) {
   r.tick(2000);
   CHECK_EQ(r.tp.attempts, 0u);
   CHECK_EQ(r.hub.groups_suspended(), 1u);
-  CHECK_EQ(r.errors.size(), 1u);
-  CHECK_EQ(std::string(r.errors[0].what),
-           std::string("request exceeds isotp max_message_size; request refused, no transmission"));
-  CHECK_EQ(r.errors[0].nrc, 0);
+  check_error(r.errors, "request exceeds isotp max_message_size; request refused, no transmission");
   CHECK(r.hub.request_read("other"));
   r.tick(2001);
   CHECK_EQ(r.tp.sent.size(), 1u);
@@ -151,10 +195,7 @@ TEST(uds_hub_oversized_ondemand_does_not_starve_next_group) {
   CHECK(r.hub.request_read("other"));
   r.tick(1);
   r.tick(2);
-  CHECK_EQ(r.errors.size(), 1u);
-  CHECK_EQ(std::string(r.errors[0].what),
-           std::string("request exceeds isotp max_message_size; request refused, no transmission"));
-  CHECK_EQ(r.errors[0].nrc, 0);
+  check_error(r.errors, "request exceeds isotp max_message_size; request refused, no transmission");
   CHECK_EQ(r.tp.sent.size(), 1u);
   CHECK_EQ(r.tp.attempts, 1u);
 }
@@ -210,10 +251,7 @@ TEST(uds_hub_queued_raw_capacity_rechecked_at_send) {
   r.tp.capacity = 8;
   r.tick(1);
   r.tick(1000);
-  CHECK_EQ(r.errors.size(), 1u);
-  CHECK_EQ(std::string(r.errors[0].what),
-           std::string("request exceeds isotp max_message_size; request refused, no transmission"));
-  CHECK_EQ(r.errors[0].nrc, 0);
+  check_error(r.errors, "request exceeds isotp max_message_size; request refused, no transmission");
   CHECK_EQ(r.tp.sent.size(), 1u);
   CHECK_EQ(r.tp.attempts, 1u);
 }
@@ -242,13 +280,17 @@ TEST(uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw) {
     Rig r;
     r.hub.set_allow_active_services(true);
     r.hub.setup();
+    // The on-demand read names a group other than the polled one, so a re-sent copy is
+    // distinguishable from the poll that may follow it.
     if (kind == 1)
-      CHECK(r.hub.request_read("mini"));
+      CHECK(r.hub.request_read("other"));
     if (kind == 2) {
       const uint8_t raw[16] = {0x22, 0, 0};
       CHECK(r.hub.send_raw(raw, sizeof(raw)));
     }
     r.tick(0);  // Accepted by ISO-TP, but not yet fully transmitted.
+    CHECK_EQ(r.tp.sent.size(), 1u);
+    const std::vector<uint8_t> first = r.tp.sent.empty() ? std::vector<uint8_t>{} : r.tp.sent[0];
     r.tp.busy = true;
     r.tick(500);
     CHECK_EQ(r.hub.timeouts(), 0u);
@@ -263,6 +305,8 @@ TEST(uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw) {
     CHECK_EQ(r.errors.size(), 1u);
     // No on-demand/raw retransmission; only the ordinary poller may take over.
     CHECK_EQ(r.hub.requests_sent(), kind == 0 ? 1u : 2u);
+    if (kind != 0)
+      check_no_resend(r, first);
     if (kind == 0) {
       r.tick(2649);
       CHECK_EQ(r.hub.requests_sent(), 1u);
@@ -276,6 +320,32 @@ TEST(uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw) {
       r.tick(6800);  // Existing 4x interval backoff, no additional retry.
       CHECK_EQ(r.hub.requests_sent(), 3u);
     }
+  }
+}
+
+TEST(uds_hub_failed_ondemand_and_raw_are_not_resent) {
+  // UDS-TX-8 after a transport error (fail_in_flight_) rather than a P2 expiry.
+  for (unsigned kind : {1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    if (kind == 1) {
+      CHECK(r.hub.request_read("other"));
+    } else {
+      const uint8_t raw[16] = {0x22, 0, 0};
+      CHECK(r.hub.send_raw(raw, sizeof(raw)));
+    }
+    r.tick(0);
+    CHECK_EQ(r.tp.sent.size(), 1u);
+    const std::vector<uint8_t> first = r.tp.sent.empty() ? std::vector<uint8_t>{} : r.tp.sent[0];
+    r.tp.complete_send();
+    uds_test_now = 100;
+    r.hub.on_error(isotp::IsoTpError::TIMEOUT);
+    check_error(r.errors, "transport error");
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    r.tick(100);
+    CHECK_EQ(r.hub.requests_sent(), 2u);
+    check_no_resend(r, first);
   }
 }
 
@@ -359,6 +429,115 @@ TEST(uds_hub_pending_before_sent_hook_keeps_extended_deadline) {
   CHECK_EQ(r.hub.timeouts(), 0u);
   r.tick(2000);
   CHECK_EQ(r.hub.timeouts(), 1u);
+}
+
+TEST(uds_hub_foreign_answer_does_not_extend_deadline) {
+  // UDS-RX-3: a NOT_OURS answer leaves P2 running from on_sent, for the scheduler's deadline
+  // (poll) and the hub's own one (on-demand, raw) alike.
+  for (unsigned kind : {0u, 1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    if (kind == 1)
+      CHECK(r.hub.request_read("other"));
+    if (kind == 2)
+      CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+    r.tick(0);
+    r.tp.complete_send();  // P2 runs from 0
+    uds_test_now = 100;
+    const uint8_t foreign[] = {0x62, 0xFF, 0xFF, 42};
+    r.hub.on_message({foreign, sizeof(foreign)});
+    CHECK_EQ(r.hub.foreign_responses(), 1u);
+    r.tick(149);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    r.tick(150);
+    CHECK_EQ(r.hub.timeouts(), 1u);
+  }
+}
+
+TEST(uds_hub_ondemand_pending_extends_to_p2_star) {
+  // UDS-RX-5 for the hub's own deadline: a 0x78 to an on-demand or raw request re-arms P2*.
+  for (unsigned kind : {1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    if (kind == 1)
+      CHECK(r.hub.request_read("other"));
+    else
+      CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+    r.tick(0);
+    r.tp.complete_send();
+    uds_test_now = 100;
+    const uint8_t pending[] = {0x7F, 0x22, 0x78};
+    r.hub.on_message({pending, sizeof(pending)});
+    r.tick(2099);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    r.tick(2100);
+    CHECK_EQ(r.hub.timeouts(), 1u);
+    check_error(r.errors, "response timeout (on demand)");
+  }
+}
+
+TEST(uds_hub_busy_ondemand_retries_byte_identical) {
+  // UDS-TX-7 for a queued uds.read: BUSY keeps it at the head of the queue, unjudged.
+  Rig r;
+  r.hub.setup();
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = true;
+  r.tick(1);
+  CHECK(r.tp.sent.empty());
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK_EQ(r.hub.queued(), 1u);
+  CHECK_EQ(r.hub.requests_sent(), 0u);
+  CHECK(r.errors.empty());
+  r.tp.busy = false;
+  r.tick(2);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(!r.tp.sent.empty() && r.tp.sent[0] == std::vector<uint8_t>({0x22, 0x01, 0x02}));
+  CHECK_EQ(r.hub.requests_sent(), 1u);
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK(r.errors.empty());
+  CHECK(!r.hub.warning);
+}
+
+TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
+  // UDS-HLT-6: a raw request over isotp's capacity sets the warning at the action; the
+  // WARN-only refusals at the action leave it clear.
+  {
+    Rig r;
+    r.tp.capacity = 8;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    const uint8_t oversized[9] = {0x31};
+    CHECK(!r.hub.send_raw(oversized, sizeof(oversized)));
+    CHECK(r.hub.warning);
+  }
+  {
+    Rig r(0);  // "mini" is not SAFE_READ
+    r.hub.setup();
+    CHECK(!r.hub.request_read("mini"));
+    CHECK(!r.hub.request_read("unknown"));
+    CHECK(!r.hub.request_execute("other"));  // allow_active_services: false
+    const uint8_t raw[] = {0x22, 0, 0};
+    CHECK(!r.hub.send_raw(raw, sizeof(raw)));
+    for (unsigned i = 0; i < UDS_ONDEMAND_QUEUE; i++)
+      CHECK(r.hub.request_read("other"));
+    CHECK(!r.hub.request_read("other"));  // queue full
+    CHECK(!r.hub.warning);
+    CHECK(r.errors.empty());
+  }
+  {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    const uint8_t raw[] = {0x22, 0, 0};
+    CHECK(!r.hub.send_raw(raw, 0));
+    CHECK(!r.hub.send_raw(raw, UDS_MAX_REQUEST + 1));
+    CHECK(r.hub.send_raw(raw, sizeof(raw)));
+    CHECK(!r.hub.send_raw(raw, sizeof(raw)));  // raw slot busy
+    CHECK(!r.hub.warning);
+    CHECK(r.errors.empty());
+  }
 }
 
 TEST(uds_hub_transport_failure_while_sending_does_not_wait_for_p2) {
@@ -449,8 +628,17 @@ TEST(uds_hub_port_down_refuses_actions_and_drops_queue_no_replay) {
   for (int i = 0; i < 20; i++)
     r.tick(2 + i);
   r.tp.health = PortHealth::UP;
+  r.hub.set_enabled(true);
   r.tick(25);
-  CHECK(r.tp.sent.empty());
+  // Only the scheduled poll leaves; nothing dropped while down is replayed.
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(!r.tp.sent.empty() && r.tp.sent[0] == POLL_REQUEST);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  r.tick(26);
+  r.tick(500);
+  CHECK_EQ(r.tp.sent.size(), 1u);
   CHECK_EQ(r.hub.queued(), 0u);
 }
 TEST(uds_hub_port_down_in_flight_reports_once_without_backoff) {
@@ -670,8 +858,17 @@ TEST(uds_hub_switch_off_pauses_and_drops_queue_no_replay) {
   for (int i = 0; i < 20; i++)
     r.tick(2 + i);
   r.tp.tx_enabled = true;
+  r.hub.set_enabled(true);
   r.tick(25);
-  CHECK(r.tp.sent.empty());
+  // Only the scheduled poll leaves; nothing dropped while down is replayed.
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(!r.tp.sent.empty() && r.tp.sent[0] == POLL_REQUEST);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  r.tick(26);
+  r.tick(500);
+  CHECK_EQ(r.tp.sent.size(), 1u);
   CHECK_EQ(r.hub.queued(), 0u);
 }
 TEST(uds_hub_switch_off_cause_once_per_transition) {
@@ -794,7 +991,7 @@ TEST(uds_hub_switch_off_single_frame_with_nothing_in_flight_is_ignored) {
   CHECK_EQ(r.tp.sent.size(), 1u);
 }
 
-// S4 acceptance cases: the checked-in fictional mini catalog, the production hub, and the
+// Acceptance cases of docs/uds-spec.md: the checked-in fictional mini catalog, the production hub, and the
 // existing ESPHome/isotp boundary. No locally copied scheduler, decoder or knob defaults.
 namespace {
 constexpr const char *VOLTAGE = "DT_Mini_Voltage";
@@ -854,13 +1051,6 @@ std::vector<uint32_t> counters(const UdsHub &h) {
   return {h.requests_sent(),     h.responses_accepted(), h.timeouts(),          h.negative_responses(),
           h.decode_unmatched(),  h.groups_suspended(),   h.foreign_responses(), h.short_responses(),
           h.partial_responses(), h.fields_uncovered(),   h.last_nrc()};
-}
-void check_error(const std::vector<UdsError> &errors, const char *reason, uint8_t nrc = 0) {
-  CHECK_EQ(errors.size(), 1u);
-  if (errors.size() == 1) {
-    CHECK_EQ(std::string(errors[0].what), std::string(reason));
-    CHECK_EQ(errors[0].nrc, nrc);
-  }
 }
 }  // namespace
 
@@ -1219,8 +1409,8 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
   r.answer({0x62, 0xD0, 0, 0xFF});  // INVALID row with text "SNA".
   r.tick(7);
   CHECK_EQ(state.state, std::string("SNA"));
-  // UDS-RX-15 also says this INVALID-row text counts decode_unmatched; the code does not (reported,
-  // not pinned here), so the counter is only checked relative to this point.
+  // What this INVALID-row text does to decode_unmatched is pinned by
+  // uds_hub_invalid_row_text_not_unmatched_as_is (D13); here the counter is checked relative to it.
   const uint32_t unmatched = r.hub.decode_unmatched();
   CHECK(r.hub.request_read("DT_Mini_Contactor_State"));
   r.tick(8);
@@ -1234,6 +1424,23 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
   CHECK(std::isnan(r.value.state));
   CHECK_EQ(r.hub.decode_unmatched(), unmatched + 1);
   CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_invalid_row_text_not_unmatched_as_is) {
+  // D13: as-is; a fix must invert this assertion, do not delete
+  // UDS-RX-15: an INVALID scale row with text publishes the text and does not count
+  // decode_unmatched, although the comment in decode_text_ says it does.
+  MiniRig r;
+  text_sensor::TextSensor state;
+  r.hub.add_text_binding("DT_Mini_Contactor_State", "PRES_Mini_State", 0, 0, &state);
+  r.hub.setup();
+  CHECK(r.hub.request_read("DT_Mini_Contactor_State"));
+  r.tick(0);
+  r.answer({0x62, 0xD0, 0, 0xFF});  // INVALID row with text "SNA".
+  r.tick(1);
+  CHECK_EQ(state.state, std::string("SNA"));
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(r.hub.decode_unmatched(), 0u);
 }
 
 TEST(uds_hub_publish_budget_and_value_event) {

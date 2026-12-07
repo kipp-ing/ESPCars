@@ -12,7 +12,7 @@ import pytest
 import esphome.config_validation as cv
 from esphome.const import PlatformFramework
 
-from .common import REPO_ROOT, load_catalog_module
+from .common import REPO_ROOT, _load, load_catalog_module
 from .glue import (
     MINI_PATH,
     bind,
@@ -29,8 +29,10 @@ from .glue import (
 
 
 def test_send_has_one_production_call_site():
+    # Headers too: an isotp_->send in an inline function would bypass send_request_ as surely.
+    uds = REPO_ROOT / "components/uds"
     sources = "\n".join(
-        path.read_text() for path in (REPO_ROOT / "components/uds").glob("*.cpp")
+        path.read_text() for path in sorted(uds.glob("*.cpp")) + sorted(uds.glob("*.h"))
     )
     sources = re.sub(r"/\*.*?\*/|//[^\n]*", "", sources, flags=re.DOTALL)
     assert len(re.findall(r"\bisotp_\s*->\s*send\s*\(", sources)) == 1
@@ -40,6 +42,8 @@ def test_send_has_one_production_call_site():
 
 
 SESSION_SECURITY = re.compile(r"\b(?:GROUP_FLAG_NEEDS_\w+|\w*security_level\w*)")
+# A bit test on any `...flags` value, and its right-hand operand.
+FLAG_TEST = re.compile(r"\w*flags\s*(?:&(?!=)|>>)\s*(\w+)")
 
 
 def test_session_security_flags_unused_as_is():
@@ -61,6 +65,14 @@ def test_session_security_flags_unused_as_is():
             ], uses
         else:
             assert uses == [], (path.name, uses)
+        # SESSION_SECURITY matches symbol names only, so a bit test by a literal mask
+        # (`flags & 0x6`) would slip past it. Every flag test must therefore name a *_FLAG_*
+        # constant; the one literal is group_security_level's own `>> 8` in uds_catalog.h. A
+        # read through a differently named variable or helper is beyond what a regex can see.
+        for operand in FLAG_TEST.findall(source):
+            if path.name == "uds_catalog.h" and operand == "8":
+                continue
+            assert re.fullmatch(r"[A-Z]+_FLAG_[A-Z_]+", operand), (path.name, operand)
 
 
 def test_reader_refuses_sid_request_disagreement():
@@ -198,26 +210,41 @@ def test_unsupported_platform_refused(set_core_config, platform, reason):
 
 
 @pytest.fixture(scope="module")
-def generated_uds():
-    targets = [
+def generated_uds(tmp_path_factory):
+    """Generate both compile fixtures under a private root, never the repo's .esphome/build.
+
+    The repo's build directories are the ones a real compile of these fixtures uses; generating
+    into them from pytest would race such a compile. The private root links the repo's
+    `components/` and `tests/` and is otherwise empty, so no git checkout is needed either.
+    """
+    builder = _load(
+        "uds_test_build_components", REPO_ROOT / "script/test_build_components.py"
+    )
+    root = tmp_path_factory.mktemp("uds_codegen")
+    for name in ("components", "tests"):
+        (root / name).symlink_to(REPO_ROOT / name, target_is_directory=True)
+    for target in (
         "tests/components/uds/test.esp32-c6-idf.yaml",
         "tests/components/uds/test-partition.esp32-c6-idf.yaml",
-    ]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "script/test_build_components.py",
-            "compile",
-            *targets,
-            "--only-generate",
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return REPO_ROOT / ".esphome/build"
+    ):
+        wrapper = builder.compose(target, root=root)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "esphome",
+                "compile",
+                str(wrapper),
+                "--only-generate",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert builder.build_path(target, root=root).is_relative_to(root)
+    return root / ".esphome/build"
 
 
 def test_codegen_uses_canonical_names(generated_uds):
