@@ -147,7 +147,7 @@ TEST(ccp_s3_all_write_opcodes_refused_before_inject) {
 TEST(ccp_s3_service_write_gate_as_is) {
   Fixture f;
   f.hub.set_allow_write(false);
-  for (uint8_t opcode : {0x21, 0x20, 0x13, 0x12, 0x05, 0x06, 0x08}) {
+  for (uint8_t opcode : {0x21, 0x20, 0x13, 0x12, 0x05, 0x06, 0x08, 0x14}) {
     CHECK(!ccp::is_write_command(opcode));
     ccp::CcpRawAction<> action;
     action.set_parent(&f.hub);
@@ -315,7 +315,7 @@ TEST(ccp_s3_write_seven_bytes_wire_and_callback) {
   CHECK_EQ(f.port.sent.size(), 3u);
 }
 
-// Mutation: skip any DAQ precondition or reorder busy/layout/write checks.
+// Mutation: skip any DAQ precondition; paired write/busy precedence is tested below.
 TEST(ccp_s3_daq_refusal_reasons_and_warning) {
   const char *reasons[]{"no fields configured", "field size must", "no daq_anchor",     "allow_write is false",
                         "already in flight",    "layout uses 8",   "was not registered"};
@@ -493,7 +493,7 @@ TEST(ccp_s3_connected_shortcut_and_disconnect_as_is) {
   CHECK(!f.hub.is_connected());
 }
 
-// Mutation: gate START_STOP_ALL as a write, or swap the action's mode values.
+// Mutation: gate START_STOP_ALL as a write, or invert start_ in CcpDaqAction::play().
 TEST(ccp_s3_daq_start_stop_actions_without_write_permission) {
   Fixture f;
   f.hub.set_allow_write(false);
@@ -790,4 +790,248 @@ TEST(ccp_s3_health_recovery_preserves_next_unused_counter) {
     CHECK(f.hub.get_ccp_version());
     CHECK_EQ(f.port.sent.back().data[1], 1);
   }
+}
+
+// D8: as-is; a fix must invert this assertion, do not delete
+// Mutation: set a warning or emit an error on any daq_read refusal (except the undeclared-ID warning).
+TEST(ccp_s3_daq_refusals_do_not_report_sequence_errors_as_is) {
+  const char *reasons[]{"collect_timeout must", "collect_timeout must", "was not registered",
+                        "no fields configured", "field size must",      "no daq_anchor",
+                        "allow_write is false", "already in flight",    "already in flight",
+                        "layout uses 8",        "component disabled",   "CAN port cannot transmit",
+                        "CAN port bus-off"};
+  for (unsigned kind = 0; kind < 13; ++kind) {
+    Fixture f;
+    auto req = f.request();
+    unsigned errors = 0, done = 0;
+    f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+      CHECK_EQ(kind, 12u);
+      CHECK_EQ(cmd, ccp::GET_DAQ_SIZE);
+      CHECK_EQ(rc, 0xFC);
+      ++errors;
+    });
+    if (kind == 0)
+      req.collect_timeout = 0;
+    if (kind == 1)
+      req.collect_timeout = 0x80000000U;
+    if (kind == 2)
+      req.dto_id = 0x704;
+    if (kind == 3)
+      req.fields.clear();
+    if (kind == 4)
+      req.fields[0].size = 0;
+    if (kind == 5)
+      req.require_anchor = true;
+    if (kind == 6)
+      f.hub.set_allow_write(false);
+    if (kind == 7)
+      CHECK(f.hub.connect());
+    if (kind == 8)
+      f.setup_daq(f.request(), {});
+    if (kind == 9)
+      req.fields = {{4, 0, 0x1000}, {4, 0, 0x2000}};
+    if (kind == 10)
+      f.hub.set_enabled(false);
+    if (kind == 11)
+      f.port.accept = false;
+    if (kind == 12)
+      f.port.health_value = can_gateway::PortHealth::BUS_OFF;
+    const auto sent = f.port.sent.size();
+    CHECK(!f.hub.warning);
+    CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
+    CHECK_EQ(errors, 0u);
+    CHECK_EQ(done, 0u);
+    CHECK_EQ(f.port.sent.size(), sent);
+    CHECK_EQ_MSG(f.hub.warning, kind == 2, reasons[kind]);
+    reason(reasons[kind], kind == 12 ? 'D' : 'W');
+    // Port-down refusal alone queues an error for loop(); the refusal itself sets no warning.
+    if (kind == 12) {
+      f.hub.loop();
+      CHECK_EQ(errors, 1u);
+      CHECK_EQ(done, 0u);
+    }
+  }
+}
+
+// D8: as-is; a fix must invert this assertion, do not delete
+// Mutation: set the warning or emit on_error at read_memory's busy early return.
+TEST(ccp_s3_busy_read_memory_refusal_is_silent_as_is) {
+  for (bool between_steps : {false, true}) {
+    Fixture f;
+    unsigned errors = 0, done = 0, refused = 0, first = 0;
+    f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
+    const auto refuse = [&]() {
+      const auto injects = f.port.inject_calls;
+      CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++done; }));
+      ++refused;
+      CHECK_EQ(errors, 0u);
+      CHECK_EQ(done, 0u);
+      CHECK(!f.hub.warning);
+      CHECK(transport_logs.empty());
+      CHECK_EQ(f.port.inject_calls, injects);
+    };
+    if (between_steps) {
+      f.hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
+        if (cmd == ccp::SET_MTA) {
+          CHECK(!f.hub.in_flight());  // The read_remaining_ gate alone refuses this caller.
+          refuse();
+        }
+      });
+      CHECK(f.hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t>) { ++first; }));
+      f.crm();
+      CHECK_EQ(f.port.inject_calls, 2u);  // Only the original read's continuation was sent.
+      f.crm();
+      CHECK_EQ(first, 1u);
+      CHECK_EQ(done, 0u);
+    } else {
+      CHECK(f.hub.connect());
+      refuse();
+      CHECK_EQ(f.port.inject_calls, 1u);
+    }
+    CHECK_EQ(refused, 1u);
+  }
+}
+
+// D8: as-is; a fix must invert this assertion, do not delete
+// Mutation: set the warning or emit on_error at write_memory's busy/write-gate early return.
+TEST(ccp_s3_busy_and_write_gate_memory_refusals_are_silent_as_is) {
+  for (bool busy : {false, true}) {
+    Fixture f;
+    unsigned errors = 0, done = 0;
+    f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
+    if (busy)
+      CHECK(f.hub.connect());
+    else
+      f.hub.set_allow_write(false);
+    CHECK(!f.hub.write_memory(0, 0x1000, {1}, [&](bool) { ++done; }));
+    CHECK_EQ(errors, 0u);
+    CHECK_EQ(done, 0u);
+    CHECK(!f.hub.warning);
+    CHECK_EQ(f.port.inject_calls, busy ? 1u : 0u);
+    if (busy)
+      CHECK(transport_logs.empty());
+    else
+      reason("allow_write is false");
+  }
+}
+
+// Mutation: move send_'s busy check before its write gate.
+TEST(ccp_s3_send_write_gate_precedes_busy_reason) {
+  Fixture f;
+  CHECK(f.hub.connect());
+  f.hub.set_allow_write(false);
+  const uint8_t write[]{ccp::SET_S_STATUS};
+  CHECK(!f.hub.raw(write, sizeof(write)));
+  reason("allow_write is false");
+  CHECK_EQ(transport_logs.size(), 1u);
+  CHECK_EQ(f.hub.counter(), 1);
+  CHECK_EQ(f.port.inject_calls, 1u);
+  CHECK(f.hub.in_flight());
+}
+
+// Mutation: move daq_read's busy check before its write gate.
+TEST(ccp_s3_daq_write_gate_precedes_busy_reason) {
+  for (bool collecting : {false, true}) {
+    Fixture f;
+    if (collecting)
+      f.setup_daq(f.request(), {});
+    else
+      CHECK(f.hub.connect());
+    f.hub.set_allow_write(false);
+    const auto injects = f.port.inject_calls;
+    CHECK(!f.hub.daq_read(f.request(), {}));
+    reason("allow_write is false");
+    CHECK_EQ(transport_logs.size(), 1u);
+    CHECK_EQ(f.port.inject_calls, injects);
+  }
+}
+
+// D3: as-is; a fix must invert this assertion, do not delete
+// Mutation: run the internal step callback before on_response, or preserve the reentrant read's state.
+TEST(ccp_s3_read_during_write_upload_zero_as_is) {
+  Fixture f;
+  unsigned reads = 0, writes = 0, errors = 0;
+  f.hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
+    if (cmd == ccp::SET_MTA && f.port.sent.size() == 1)
+      CHECK(f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++reads; }));
+  });
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+    CHECK_EQ(cmd, ccp::DNLOAD_6);
+    CHECK_EQ(rc, 0xFD);
+    ++errors;
+  });
+  CHECK(f.hub.write_memory(0, 0x1000, {1, 2, 3, 4, 5, 6}, [&](bool ok) {
+    CHECK(!ok);
+    ++writes;
+  }));
+  f.crm();
+  CHECK_EQ(f.port.sent.size(), 2u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_MTA);
+  CHECK_EQ(writes, 1u);
+  CHECK_EQ(errors, 1u);
+  f.crm();
+  CHECK_EQ(f.port.sent.size(), 3u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::UPLOAD);
+  CHECK_EQ(f.port.sent.back().data[2], 0);
+  f.crm();
+  CHECK_EQ(reads, 0u);
+  CHECK_EQ(writes, 1u);
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(f.port.sent.size(), 3u);
+}
+
+// D3: as-is; a fix must invert this assertion, do not delete
+// Mutation: refuse overlapping writes while the first write still owns its callback.
+TEST(ccp_s3_reentrant_write_loses_first_callback_as_is) {
+  Fixture f;
+  unsigned first = 0, second = 0, errors = 0;
+  f.hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
+    if (cmd == ccp::SET_MTA && f.port.sent.size() == 1)
+      CHECK(f.hub.write_memory(0, 0x2000, {7}, [&](bool ok) {
+        CHECK(!ok);
+        ++second;
+      }));
+  });
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+    CHECK_EQ(cmd, ccp::DNLOAD);
+    CHECK_EQ(rc, 0xFD);
+    ++errors;
+  });
+  CHECK(f.hub.write_memory(0, 0x1000, {1}, [&](bool) { ++first; }));
+  f.crm();
+  CHECK_EQ(first, 0u);
+  CHECK_EQ(second, 1u);
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(f.port.sent.size(), 2u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_MTA);
+  f.crm();
+  f.hub.loop();
+  CHECK_EQ(first, 0u);
+  CHECK_EQ(second, 1u);
+  CHECK_EQ(f.port.sent.size(), 2u);
+}
+
+// D2: as-is; a fix must invert this assertion, do not delete
+// Mutation: reserve the CRO slot throughout DAQ collection or retry teardown after a busy refusal.
+TEST(ccp_s3_busy_collection_teardown_is_not_replayed_as_is) {
+  Fixture f;
+  unsigned done = 0;
+  f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "teardown START_STOP_ALL");
+    ++done;
+  });
+  CHECK(f.hub.connect());
+  f.sample({0, 42});
+  CHECK_EQ(done, 1u);
+  CHECK_EQ(f.port.sent.size(), 6u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::CONNECT);
+  reason("cleanup failed at teardown START_STOP_ALL; ECU streaming may still be active");
+  reason("cleanup failed at teardown SET_S_STATUS; ECU streaming may still be active");
+  f.crm();
+  for (unsigned i = 0; i < 20; ++i) {
+    transport_now += 100;
+    f.hub.loop();
+  }
+  CHECK_EQ(f.port.inject_calls, 6u);
+  CHECK_EQ(done, 1u);
 }
