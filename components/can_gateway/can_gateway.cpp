@@ -180,7 +180,7 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gatew
   config.io_cfg.quanta_clk_out = GPIO_NUM_NC;
   config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
   config.bit_timing.bitrate = this->bit_rate_;
-  config.fail_retry_cnt = -1;  // standard CAN behavior: hardware retransmits
+  config.fail_retry_cnt = -1;  // -1 = retry until ACKed; IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n)
   config.tx_queue_depth = this->tx_queue_depth_;
   config.intr_priority = interrupt_priority;
   config.flags.enable_listen_only = this->listen_only_;
@@ -272,19 +272,12 @@ bool GatewayPort::read_error_counters(uint16_t &tec, uint16_t &rec) const {
 
 bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
   const char *fail_reason = nullptr;
-  if (xTaskGetCurrentTaskHandle() != this->loop_task_) {
-    fail_reason = "inject requires ESPHome main-loop task";
-  } else if (this->running_.load(std::memory_order_relaxed) == 0) {
-    fail_reason = "port not running";
-  } else if (this->node_ == nullptr || this->listen_only_) {
-    fail_reason = "port cannot transmit";
-  } else if (this->is_bus_off()) {
-    // Cheap early-out for a port that is already known bus-off: skip the whole
-    // slot setup rather than acquire, fill and release again. NOT the binding
-    // check — a state-change ISR can flip the port to bus-off between here and
-    // the hand-off (~100-200 cycles of pool acquire, header init and memcpy).
-    // The check that decides is the one inside the critical section below.
-    fail_reason = "bus off";
+  InjectRefusal refusal = inject_gate(
+      xTaskGetCurrentTaskHandle() == this->loop_task_, this->node_ != nullptr && !this->listen_only_,
+      this->running_.load(std::memory_order_relaxed) != 0,
+      this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed), this->is_bus_off());
+  if (refusal != InjectRefusal::NONE) {
+    fail_reason = inject_refusal_str(refusal);
   } else {
     uint8_t slot_index = this->inject_pool_.acquire();
     if (slot_index == SLOT_NONE) {
@@ -304,8 +297,9 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // TX contract: the driver rejects the frame unless buffer_len agrees
       // with header.dlc (esp_twai_onchip.c _node_queue_tx).
       slot.frame.buffer_len = rtr ? 0 : len;
-      // Critical section: the bus-off check, the occupancy gate, the transmit
-      // and the tracker push are all one atomic step against the TWAI ISRs.
+      // Critical section: the bus-off check, the switch re-read, the occupancy
+      // gate, the transmit and the tracker push are all one atomic step against
+      // the TWAI ISRs.
       // Interrupt masking on the single-core C6 is sufficient; the ISRs
       // themselves never lock. Both driver calls are non-blocking (timeout 0).
       //
@@ -324,6 +318,10 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // (~20 frames on a 500 kbit/s bus), silently losing traffic on both
       // ports. Cost of the re-read: one relaxed atomic load.
       //
+      // Switch: re-read here too, so a set_enabled(false) that completed on
+      // either core before this point is honored at the hand-off, not only at
+      // the early gate above. One more relaxed atomic load.
+      //
       // Occupancy: when the driver's TX queue is full, the task-context branch
       // of _node_queue_tx reports through ESP_RETURN_ON_FALSE -> ESP_LOGE, and
       // that path does take a lock -- newlib's lock_acquire_generic sees
@@ -337,8 +335,9 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       // tracked at submission, so it needs no extra tracker/pool capacity.
       portENTER_CRITICAL(&this->mux_);
       bool bus_off = this->is_bus_off();
+      bool tx_enabled = this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed);
       bool accepted = false;
-      if (!bus_off && this->outstanding_.size() < this->tx_queue_depth_) {
+      if (!bus_off && tx_enabled && this->outstanding_.size() < this->tx_queue_depth_) {
         accepted = twai_node_transmit(this->node_, &slot.frame, 0) == ESP_OK;
         if (accepted)
           this->outstanding_.push(&slot);
@@ -346,19 +345,27 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       portEXIT_CRITICAL(&this->mux_);
       if (!accepted) {
         this->inject_pool_.release(slot_index);
-        fail_reason = bus_off ? "bus off" : "tx queue full";
+        refusal = !tx_enabled ? InjectRefusal::TX_OFF : (bus_off ? InjectRefusal::BUS_OFF : InjectRefusal::NONE);
+        fail_reason = refusal != InjectRefusal::NONE ? inject_refusal_str(refusal) : "tx queue full";
       } else {
         count(this->counters_.injected);
         return true;
       }
     }
   }
-  // A failed hand-off logs a throttled warning and counts nothing.
+  // A refused hand-off logs at most once per second and counts nothing. The
+  // switch-off DEBUG line has its own stamp, so cyclic refusals while the
+  // switch is off cannot mask a WARN-class refusal on the same port.
+  const bool tx_off = refusal == InjectRefusal::TX_OFF;
+  std::atomic<uint32_t> &stamp = tx_off ? this->last_inject_off_ms_ : this->last_inject_warn_ms_;
   uint32_t now = millis();
-  uint32_t last_warn = this->last_inject_warn_ms_.load(std::memory_order_relaxed);
-  if (now - last_warn >= 1000 &&
-      this->last_inject_warn_ms_.compare_exchange_strong(last_warn, now, std::memory_order_relaxed)) {
-    ESP_LOGW(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);
+  uint32_t last = stamp.load(std::memory_order_relaxed);
+  if (now - last >= 1000 && stamp.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+    if (tx_off) {
+      ESP_LOGD(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);
+    } else {
+      ESP_LOGW(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);
+    }
   }
   return false;
 }
@@ -999,9 +1006,10 @@ void CanGateway::set_last_frame_text_sensor(GatewayPort *port, text_sensor::Text
 void CanGateway::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "CAN gateway:\n"
-                "  Enabled: %s\n"
+                "  Transmit: %s\n"
                 "  Interrupt priority: %u",
-                YESNO(this->is_enabled()), this->interrupt_priority_);
+                this->is_enabled() ? LOG_STR_LITERAL("enabled") : LOG_STR_LITERAL("DISABLED (switch)"),
+                this->interrupt_priority_);
   for (auto *port : this->ports_) {
     ESP_LOGCONFIG(TAG,
                   "  Port %u (TWAI%u):\n"
@@ -1236,6 +1244,19 @@ void CanGatewayDecodeTextSensor::on_frame(const FrameView &view) {
 }
 #endif  // USE_TEXT_SENSOR
 #endif  // USE_CAN_GATEWAY_OBSERVE
+
+#ifdef USE_SWITCH
+void CanGatewaySwitch::write_state(bool state) {
+  this->parent_->set_enabled(state);
+  if (state) {
+    ESP_LOGI(TAG, "Transmit switched on");
+  } else {
+    ESP_LOGI(TAG, "Transmit switched off: no new CAN frame on any port; up to tx_queue_depth frames already queued per "
+                  "port may still go out");
+  }
+  this->publish_state(state);
+}
+#endif
 
 }  // namespace esphome::can_gateway
 

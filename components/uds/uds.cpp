@@ -599,15 +599,18 @@ void UdsHub::abort_port_down_() {
     this->sched_.cancel_in_flight();
   this->finish_in_flight_();
   this->status_set_warning();
-  ESP_LOGD(TAG, "%s: CAN port down; in-flight request aborted", this->log_name_);
+  const auto health = this->isotp_->port_health();
+  ESP_LOGD(TAG, "%s: CAN port %s; in-flight request aborted", this->log_name_,
+           health == can_gateway::PortHealth::UP ? LOG_STR_LITERAL("down") : can_gateway::port_health_str(health));
   this->error_callback_.call(UdsError{"CAN port down", 0});
 }
 
 bool UdsHub::check_port_() {
-  if (this->isotp_->port_health() == can_gateway::PortHealth::UP)
+  const auto health = this->isotp_->port_health();
+  if (health == can_gateway::PortHealth::UP)
     return true;
-  static const char *const REASON = "CAN port down; request refused, no transmission";
-  ESP_LOGD(TAG, "%s: %s", this->log_name_, REASON);
+  ESP_LOGD(TAG, "%s: CAN port %s; request refused, no transmission", this->log_name_,
+           can_gateway::port_health_str(health));
   this->pending_refusals_++;
   return false;
 }

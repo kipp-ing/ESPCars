@@ -153,7 +153,9 @@ can_gateway:
 Runs when the controller enters bus-off. No callback arguments are provided.
 
 Dependents pause requests while a port is bus-off or the gateway failed to start, and report the cause once per
-transition. Turning the gateway switch off does not count as a down port.
+transition. With the switch off, isotp/uds/ccp dependents on a port that is not `listen_only` pause as for a
+down port, with their own cause, `"transmit switched off"`; isotp still delivers single-frame messages.
+The sd_logger receive tap keeps recording.
 
 ```yaml
 can_gateway:
@@ -338,8 +340,10 @@ then:
 ## Forwarding And Periodic Transmission
 
 Warning: routes and enabled cyclic senders transmit on the CAN bus, beginning at boot.
-Configure transmit-capable ports only after passive observation. A gateway switch controls forwarding only;
-it does not gate send actions, cyclic senders or CAN acknowledgments. Cyclic intervals have a main-loop floor
+Configure transmit-capable ports only after passive observation. The gateway transmit switch gates all new CAN
+frame admissions, including forwarding, send actions, cyclic senders and isotp/uds/ccp. Controller ACK/error frames
+continue, and up to `tx_queue_depth` frames per port already admitted can still transmit, retry or replay after
+bus-off recovery. Cyclic intervals have a main-loop floor
 of roughly 16 ms, so a requested short interval is not a timing guarantee.
 
 The periodic `statistics.log_interval` log includes `untracked_completions`,
@@ -355,6 +359,6 @@ These are monotonic diagnostics; occupancy during traffic is only a snapshot.
 - [Gateway Sensors](/components/can_gateway/sensor/)
 - [Gateway Binary Sensors](/components/can_gateway/binary_sensor/)
 - [Gateway Text Sensors](/components/can_gateway/text_sensor/)
-- [Forwarding Switch](/components/can_gateway/switch/)
+- [Transmit Switch](/components/can_gateway/switch/)
 - [SD Logger](/components/sd_logger/)
 - <APIRef text="can_gateway.h" path="can_gateway/can_gateway.h" />

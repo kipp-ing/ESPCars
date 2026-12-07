@@ -1,0 +1,27 @@
+# bench only, never a vehicle
+# Shares Yellow's node name/build dir; hil_flash.py compiles and uploads with run.
+packages:
+  ring: !include ring-yellow.yaml
+
+switch:
+  - platform: can_gateway
+    id: tx_switch
+    name: "CAN transmit"
+    restore_mode: ALWAYS_ON
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          static bool switched_off = false;
+          static bool switched_on = false;
+          if (!switched_off && millis() > 60000) {
+            id(tx_switch).turn_off();
+            switched_off = true;
+            ESP_LOGI("txoff", "Transmit switched off at uptime > 60 s");
+          }
+          if (!switched_on && millis() > 150000) {
+            id(tx_switch).turn_on();
+            switched_on = true;
+            ESP_LOGI("txoff", "Transmit switched on at uptime > 150 s");
+          }

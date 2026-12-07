@@ -1,5 +1,5 @@
 """Single-bus / v0.6 topology tests: cfg-v17 (port count), cfg-v18 (routes
-require two ports), cfg-v21 (enable switch needs a route), cfg-v24 (bus_load on
+require two ports), cfg-v21 (transmit switch needs a TX-capable port), cfg-v24 (bus_load on
 a route-less port).
 """
 
@@ -87,17 +87,16 @@ def test_v23_max_frames_per_loop_over_depth_rejected(set_core_config) -> None:
 # ---------------------------------------------------------------- cfg-v21
 
 
-def test_v21_switch_on_single_bus_rejected(
+def test_v21_switch_on_single_bus_tx_capable_accepted(
     set_core_config, set_component_config
 ) -> None:
     setup_c6(set_core_config)
     config = validate(gateway(ports=[dict(PORT_A)], routes=[]))
-    with pytest.raises(cv.Invalid, match="no routes to gate"):
-        _final_validate(
-            config,
-            set_component_config,
-            switch=[{"platform": "can_gateway", "name": "enable"}],
-        )
+    _final_validate(
+        config,
+        set_component_config,
+        switch=[{"platform": "can_gateway", "name": "enable"}],
+    )
 
 
 def test_v21_switch_on_bridge_accepted(set_core_config, set_component_config) -> None:
@@ -170,3 +169,30 @@ def test_v24_bus_load_on_pure_destination_rejected(
                 }
             ],
         )
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_v21_switch_on_all_listen_only_rejected(
+    set_core_config, set_component_config, count
+) -> None:
+    setup_c6(set_core_config)
+    ports = [port(p, listen_only=True) for p in (PORT_A, PORT_B)[:count]]
+    config = validate(gateway(ports=ports, routes=[]))
+    with pytest.raises(
+        cv.Invalid, match="listen-only gateway transmits nothing to gate"
+    ):
+        _final_validate(
+            config,
+            set_component_config,
+            switch=[{"platform": "can_gateway", "name": "CAN transmit"}],
+        )
+
+
+def test_v21_switch_on_mixed_ports_without_routes_accepted(
+    set_core_config, set_component_config
+) -> None:
+    setup_c6(set_core_config)
+    config = validate(
+        gateway(ports=[port(PORT_A, listen_only=True), dict(PORT_B)], routes=[])
+    )
+    _final_validate(config, set_component_config, switch=[{"platform": "can_gateway"}])

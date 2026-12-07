@@ -44,6 +44,7 @@ for name, signature in (
 )
 
 for name, marker in (
+    ("switch_write", "void CanGatewaySwitch::write_state("),
     ("port_start", "bool GatewayPort::start_("),
     ("offload", "void GatewayPort::try_hw_filter_offload_("),
     ("inject", "bool GatewayPort::inject("),
@@ -96,7 +97,7 @@ for name in ("build_observation_", "drain_observations_"):
     + extract(HEADER, "inline void can_gateway_consumer_trampoline(", r"^}")
 )
 
-# Compile the production health accessors alongside setup/inject in the port harness.
+# Compile production health/TX accessors alongside setup/inject in the port harness.
 (BUILD / "gateway_health.inc").write_text(
     extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))")
 )

@@ -29,7 +29,7 @@
 namespace esphome::can_gateway {
 
 /// Controller health, independent of forwarding policy. Read in loop context.
-enum class PortHealth : uint8_t { UP, BUS_OFF, NOT_RUNNING };
+enum class PortHealth : uint8_t { UP, BUS_OFF, NOT_RUNNING, TX_OFF };
 
 constexpr PortHealth port_health(bool running, bool bus_off) {
   return !running ? PortHealth::NOT_RUNNING : (bus_off ? PortHealth::BUS_OFF : PortHealth::UP);
@@ -43,6 +43,51 @@ inline const char *port_health_str(PortHealth health) {
       return "bus-off";
     case PortHealth::NOT_RUNNING:
       return "not running (can_gateway setup failed)";
+    case PortHealth::TX_OFF:
+      return "transmit switched off";
+  }
+  return "unknown";
+}
+
+/// Loop-only TX availability; controller failures outrank the transmit switch.
+constexpr PortHealth tx_state(PortHealth health, bool tx_enabled) {
+  return health != PortHealth::UP ? health : (tx_enabled ? PortHealth::UP : PortHealth::TX_OFF);
+}
+
+/// A listen-only port never transmits, so the switch has nothing to gate there: its TX state is its health.
+constexpr PortHealth port_tx_state(PortHealth health, bool listen_only, bool tx_enabled) {
+  return listen_only ? health : tx_state(health, tx_enabled);
+}
+
+enum class InjectRefusal : uint8_t { NONE, WRONG_TASK, CANNOT_TRANSMIT, NOT_RUNNING, TX_OFF, BUS_OFF };
+
+constexpr InjectRefusal inject_gate(bool on_loop_task, bool can_transmit, bool running, bool tx_enabled, bool bus_off) {
+  // Preserve A4's refusal precedence, including NOT_RUNNING before CANNOT_TRANSMIT.
+  if (!on_loop_task)
+    return InjectRefusal::WRONG_TASK;
+  if (!running)
+    return InjectRefusal::NOT_RUNNING;
+  if (!can_transmit)
+    return InjectRefusal::CANNOT_TRANSMIT;
+  if (!tx_enabled)
+    return InjectRefusal::TX_OFF;
+  return bus_off ? InjectRefusal::BUS_OFF : InjectRefusal::NONE;
+}
+
+constexpr const char *inject_refusal_str(InjectRefusal refusal) {
+  switch (refusal) {
+    case InjectRefusal::NONE:
+      return "none";
+    case InjectRefusal::WRONG_TASK:
+      return "inject requires ESPHome main-loop task";
+    case InjectRefusal::CANNOT_TRANSMIT:
+      return "port cannot transmit";
+    case InjectRefusal::NOT_RUNNING:
+      return "port not running";
+    case InjectRefusal::TX_OFF:
+      return "transmit switched off";
+    case InjectRefusal::BUS_OFF:
+      return "bus off";
   }
   return "unknown";
 }

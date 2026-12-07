@@ -272,11 +272,19 @@ class GatewayPort {
   bool is_bus_off() const {
     return this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF);
   }
-  /// Loop-only: controller health excludes the forwarding switch and listen-only policy.
+  /// Loop-only: controller health excludes the transmit switch and listen-only policy.
   PortHealth health() const {
     return port_health(this->running_.load(std::memory_order_relaxed) != 0, this->is_bus_off());
   }
   bool operational() const { return this->health() == PortHealth::UP; }
+  /// Loop-only: TX availability includes the gateway transmit switch. A listen-only port
+  /// never transmits, so the switch does not pause its passive consumers: it reports health().
+  PortHealth tx_state() const {
+    return port_tx_state(this->health(), this->listen_only_,
+                         this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed));
+  }
+  /// Loop-only: tx_state() == UP. inject() still refuses a listen-only port (CANNOT_TRANSMIT).
+  bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
   uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
   uint32_t bit_rate() const { return this->bit_rate_; }
@@ -495,6 +503,7 @@ class GatewayPort {
   SlotPool<CAN_GATEWAY_INJECT_SLOTS> inject_pool_{};
   TxSlot inject_slots_[CAN_GATEWAY_INJECT_SLOTS]{};
   std::atomic<uint32_t> last_inject_warn_ms_{0};
+  std::atomic<uint32_t> last_inject_off_ms_{0};  // TX_OFF DEBUG throttle, separate from WARN
   /// Previous TEC/REC read, for deriving bus_err from their upward movement in
   /// loop_() (loop context only; see the bus_err comment there).
   static constexpr uint32_t ERR_POLL_INTERVAL_MS = 500;
@@ -729,10 +738,10 @@ class CanGateway : public Component {
   void set_id_timings_enabled(bool enabled) { this->id_timings_ = enabled; }
 #endif
 
-  /// Gates forwarding only; reception, diagnostics, recovery and inject keep
-  /// working. A disabled gateway still takes every frame off the wire and runs
-  /// its taps, so bus load, per-ID timing, last_frame and the decode entities
-  /// stay live — only the hand-off to the destination port stops.
+  /// Gates every new CAN TX admission on every port, including forwarding and inject.
+  /// Controller ACK/error frames continue; up to tx_queue_depth frames per port admitted
+  /// before switch-off may still transmit, retry or replay after bus-off recovery.
+  /// Reception, taps, decode and recovery keep working.
   void set_enabled(bool enabled) { this->enabled_.store(enabled, std::memory_order_relaxed); }
   bool is_enabled() const { return this->enabled_.load(std::memory_order_relaxed); }
 
@@ -765,7 +774,7 @@ class CanGateway : public Component {
 // ---------------------------------------------------------------------------
 
 #ifdef USE_SWITCH
-/// Gateway enable switch. Boot state follows restore_mode
+/// Gateway transmit switch. Boot state follows restore_mode
 /// (default RESTORE_DEFAULT_ON); without a switch the gateway boots enabled.
 class CanGatewaySwitch : public switch_::Switch, public Component, public Parented<CanGateway> {
  public:
@@ -782,10 +791,7 @@ class CanGatewaySwitch : public switch_::Switch, public Component, public Parent
   float get_setup_priority() const override { return setup_priority::HARDWARE + 1.0f; }
 
  protected:
-  void write_state(bool state) override {
-    this->parent_->set_enabled(state);
-    this->publish_state(state);
-  }
+  void write_state(bool state) override;
 };
 #endif
 

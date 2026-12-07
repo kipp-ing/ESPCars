@@ -1,4 +1,4 @@
-"""Gateway enable switch for can_gateway."""
+"""Gateway transmit switch for can_gateway."""
 
 from __future__ import annotations
 

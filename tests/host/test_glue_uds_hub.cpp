@@ -383,6 +383,15 @@ size_t uds_health_logs(const char *text) {
     return line.find(text) != std::string::npos;
   });
 }
+// Per-refusal DEBUG lines name the cause too, so the once-per-transition assertion counts WARN.
+size_t uds_level_logs(char level, const char *text) {
+  size_t n = 0;
+  for (size_t i = 0; i < uds_test_logs.size() && i < uds_test_log_levels.size(); i++) {
+    if (uds_test_log_levels[i] == level && uds_test_logs[i].find(text) != std::string::npos)
+      n++;
+  }
+  return n;
+}
 }  // namespace
 TEST(uds_hub_port_down_suppresses_polls_and_resumes) {
   Rig r;
@@ -504,7 +513,7 @@ TEST(uds_hub_cause_once_per_transition) {
       CHECK(!r.hub.request_execute("mini"));
       CHECK(!r.hub.send_raw(raw, 3));
     }
-    CHECK_EQ(uds_health_logs("bus-off"), cycle + 1u);
+    CHECK_EQ(uds_level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(std::count(uds_test_log_levels.begin(), uds_test_log_levels.end(), 'W'), cycle + 1u);
     r.hub.set_enabled(false);
     r.tp.health = PortHealth::UP;
@@ -615,4 +624,152 @@ TEST(uds_hub_port_down_reentrant_refusal_is_deferred_and_recovers) {
     r.tick(22);
     CHECK_EQ(r.tp.attempts, attempts + 1);
   }
+}
+
+TEST(uds_hub_switch_off_pauses_and_drops_queue_no_replay) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  r.hub.set_enabled(false);
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.request_read("mini"));
+  CHECK(r.hub.request_execute("other"));
+  CHECK(r.hub.send_raw(raw, 3));
+  r.tp.tx_enabled = false;
+  r.tick(1);
+  CHECK_EQ(r.errors.size(), 3u);
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK(!r.hub.request_read("mini"));
+  CHECK(!r.hub.request_execute("other"));
+  CHECK(!r.hub.send_raw(raw, 3));
+  CHECK_EQ(r.errors.size(), 3u);
+  r.tick(2);
+  CHECK_EQ(r.errors.size(), 6u);
+  for (size_t i = 3; i < r.errors.size(); i++)
+    CHECK_EQ(std::string(r.errors[i].what), std::string("CAN port down; request refused, no transmission"));
+  for (int i = 0; i < 20; i++)
+    r.tick(2 + i);
+  r.tp.tx_enabled = true;
+  r.tick(25);
+  CHECK(r.tp.sent.empty());
+  CHECK_EQ(r.hub.queued(), 0u);
+}
+TEST(uds_hub_switch_off_cause_once_per_transition) {
+  Rig r;
+  r.hub.setup();
+  r.hub.set_allow_active_services(true);
+  uds_test_logs.clear();
+  uds_test_log_levels.clear();
+  const uint8_t raw[]{0x22, 1, 1};
+  for (int cycle = 0; cycle < 2; cycle++) {
+    r.tp.tx_enabled = false;
+    for (int i = 0; i < 20; i++) {
+      r.tick(i);
+      CHECK(!r.hub.request_read("mini"));
+      CHECK(!r.hub.request_execute("mini"));
+      CHECK(!r.hub.send_raw(raw, 3));
+    }
+    CHECK_EQ(uds_level_logs('W', "transmit switched off"), cycle + 1u);
+    // Three refused actions per tick: each DEBUG line names the switch, the payload stays stable.
+    CHECK_EQ(uds_level_logs('D', "CAN port transmit switched off; request refused"), 60u * (cycle + 1u));
+    CHECK_EQ(std::count(uds_test_log_levels.begin(), uds_test_log_levels.end(), 'W'), cycle + 1u);
+    r.hub.set_enabled(false);
+    r.tp.tx_enabled = true;
+    r.tick(20);
+    r.tick(21);
+    CHECK_EQ(uds_health_logs("recovered"), cycle + 1u);
+  }
+  CHECK_EQ(r.errors.size(), 120u);
+}
+TEST(uds_hub_switch_off_in_flight_abort_names_cause) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);  // a polled request goes in flight
+  uds_test_logs.clear();
+  uds_test_log_levels.clear();
+  r.tp.tx_enabled = false;
+  r.tick(1);
+  CHECK_EQ(uds_level_logs('D', "CAN port transmit switched off; in-flight request aborted"), 1u);
+  CHECK_EQ(uds_level_logs('D', "CAN port down; in-flight request aborted"), 0u);
+}
+TEST(uds_hub_switch_off_suppresses_polls_and_resumes) {
+  Rig r;
+  r.hub.setup();
+  r.tp.tx_enabled = false;
+  for (int i = 0; i < 20; i++)
+    r.tick(1000 + i);
+  CHECK_EQ(r.tp.attempts, 0u);
+  CHECK(r.hub.warning);
+  r.tp.tx_enabled = true;
+  r.tick(1020);
+  CHECK_EQ(r.tp.attempts, 1u);
+}
+
+TEST(uds_hub_switch_off_reentrant_refusal_is_deferred_and_recovers) {
+  for (unsigned kind : {0u, 1u, 2u, 3u}) {  // read, execute, raw, in-flight abort
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    const uint8_t raw[]{0x22, 1, 1};
+    const auto send = [&]() {
+      if (kind == 1)
+        return r.hub.request_execute("mini");
+      if (kind == 2)
+        return r.hub.send_raw(raw, sizeof(raw));
+      return r.hub.request_read("mini");
+    };
+    if (kind == 3)
+      r.tick(0);
+    unsigned errors = 0, depth = 0, max_depth = 0;
+    r.hub.add_on_error_callback([&](UdsError e) {
+      CHECK(std::string(e.what).find("CAN port down") == 0);
+      ++errors;
+      max_depth = std::max(max_depth, ++depth);
+      if (depth < 4)
+        CHECK_EQ(send(), r.tp.port_health() == PortHealth::UP);
+      --depth;
+    });
+    r.tp.tx_enabled = false;
+    if (kind != 3) {
+      CHECK(!send());
+      CHECK_EQ(errors, 0u);
+    }
+    const unsigned attempts = r.tp.attempts;
+    for (unsigned i = 1; i <= 20; ++i) {
+      r.tick(i);
+      CHECK_EQ(errors, i);
+      CHECK_EQ(max_depth, 1u);
+      CHECK_EQ(r.tp.attempts, attempts);
+      CHECK_EQ(r.hub.queued(), 0u);
+    }
+    r.tp.tx_enabled = true;
+    r.tick(21);
+    CHECK_EQ(errors, 21u);
+    CHECK_EQ(max_depth, 1u);
+    CHECK_EQ(r.tp.attempts, attempts + 1);
+    r.tick(22);
+    CHECK_EQ(r.tp.attempts, attempts + 1);
+  }
+}
+
+TEST(uds_hub_switch_off_single_frame_with_nothing_in_flight_is_ignored) {
+  // isotp keeps delivering Single Frames while transmit is switched off; uds must not act on them.
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tp.complete_send();
+  r.tp.tx_enabled = false;
+  r.tick(1);  // Switch-off edge aborts the in-flight poll.
+  CHECK_EQ(r.errors.size(), 1u);
+  const unsigned publishes = r.sensor.publishes;
+  const uint32_t foreign = r.hub.foreign_responses();
+  const uint8_t late[]{0x62, 0, 0, 42};
+  r.hub.on_message({late, 4});
+  CHECK_EQ(r.hub.foreign_responses(), foreign + 1);
+  for (int i = 0; i < 5; i++)
+    r.tick(2 + i);
+  CHECK_EQ(r.sensor.publishes, publishes);
+  CHECK_EQ(r.errors.size(), 1u);
+  CHECK_EQ(r.tp.sent.size(), 1u);
 }

@@ -99,7 +99,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   bool send(const uint8_t *data, size_t size);
   uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
-  can_gateway::PortHealth port_health() const { return this->port_->health(); }
+  can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
   bool is_busy() const { return this->tx_.is_busy(); }
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
