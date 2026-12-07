@@ -223,7 +223,7 @@ Sizes: S is less than half a day of agent work, M is about a day, L is several d
 | S1 | [#114](https://github.com/kipp-ing/ESPCars/issues/114), done: [#168](https://github.com/kipp-ing/ESPCars/pull/168) | can_gateway spec (TX/ISR first), requirement IDs, traceability table | M |
 | S2 | [#115](https://github.com/kipp-ing/ESPCars/issues/115), done: [#172](https://github.com/kipp-ing/ESPCars/pull/172) | linbus spec, including `no_responses` and the LIN fault budget | S–M |
 | S3 | [#116](https://github.com/kipp-ing/ESPCars/issues/116), done: [#179](https://github.com/kipp-ing/ESPCars/pull/179) | isotp + ccp specs | M |
-| S4 | [#117](https://github.com/kipp-ing/ESPCars/issues/117) | Traceability for sd_logger (V4 and V9 have no tests citing them), uds, portal | S |
+| S4 | [#117](https://github.com/kipp-ing/ESPCars/issues/117), done: [#186](https://github.com/kipp-ing/ESPCars/pull/186) | Traceability for sd_logger (V4 and V9 have no tests citing them), uds, portal | S |
 
 ### Phase 3: measurement as a routine (ESPCars side only)
 
