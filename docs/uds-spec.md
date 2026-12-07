@@ -87,7 +87,9 @@ UNSENDABLE unless the flashed catalog's group carries the SAFE_READ flag bit, wh
 "group is not SAFE_READ; request refused, no transmission" and zero send attempts, also with
 `allow_active_services: true`.
 *Source:* `uds/uds.cpp:421-428`, `:807-812`.
-*Rationale:* the runtime re-check holds when a newer flashed catalog differs from the one validated (D10).
+*Rationale:* the runtime check reads the flashed flag bit, not the SID: it refuses a group that a
+newer flashed catalog no longer marks SAFE_READ, but it accepts a non-read SID whose bit is set,
+which the config-time check never saw if the flashed blob differs from the validated one (D10, TX safety).
 
 **UDS-TX-3** `uds.execute` and `uds.raw` shall be refused at the action (WARN, false, no queueing)
 and again at send (UNSENDABLE, `on_error`) unless the hub was compiled with
@@ -111,9 +113,10 @@ no send attempt.
 *Source:* `uds/uds_proto.h:34-42`; `uds/uds_catalog.h:346-356`; `uds/uds.cpp:449-456`.
 
 **UDS-TX-6** A request longer than isotp's `max_message_size` shall be refused without
-transmission: a raw request at the action (`on_error`, false), and any request again at send; an
-UNSENDABLE poll shall suspend its group and publish it unavailable, an UNSENDABLE queued request
-shall be dropped; each refusal shall raise one `on_error` and polling of other groups shall continue.
+transmission: a raw request at the action (`on_error` raised inside the action, false; as-is, see
+D6), and any request again at send; an UNSENDABLE poll shall suspend its group and publish it
+unavailable, an UNSENDABLE queued request shall be dropped; each refusal shall raise one `on_error`
+and polling of other groups shall continue.
 *Acceptance:* a 9-byte group on an 8-byte transport is suspended once with one error and zero
 attempts; the next group still sends.
 *Source:* `uds/uds.cpp:432-433`, `:847-851`, `:349-356`, `:373-376`, `:394-400`.
@@ -122,7 +125,8 @@ attempts; the next group still sends.
 request shall be re-offered on a later loop pass, with no `on_error`, no counter, no backoff and no
 failure count; a polled slot shall be released by `cancel_in_flight`.
 *Acceptance:* with isotp busy for one pass, the poll is sent on the next pass, `requests_sent` is 1,
-no error, no suspension; a busy raw request is later sent byte-identical.
+no error, no suspension; a busy queued `uds.read` stays queued and a busy raw request stays pending,
+and each is later sent byte-identical.
 *Source:* `uds/uds.cpp:349-352`, `:370-372`, `:387-393`, `:439`; `uds/uds_sched.h:183`.
 
 **UDS-TX-8** Once isotp accepted a request, the hub shall not send it again: a timed-out or failed
@@ -180,7 +184,8 @@ shorter than `1 + echo_len` → TOO_SHORT; echo bytes differ → NOT_OURS; short
 **UDS-RX-3** NOT_OURS shall increment `foreign_responses` and TOO_SHORT `short_responses`; neither
 shall complete the request, clear the warning or touch the deadline.
 *Acceptance:* a foreign answer while waiting leaves the warning set, and the later real answer
-still completes the request.
+still completes the request; a foreign answer 100 ms after `on_sent` leaves the timeout at 150 ms,
+for a poll and for an on-demand or raw request.
 *Source:* `uds/uds.cpp:501-510`.
 
 **UDS-RX-4** NRCs shall be classed `0x78` PENDING, `0x21`/`0x22` BUSY, `0x31` UNSUPPORTED,
@@ -192,8 +197,8 @@ and set `last_nrc`.
 **UDS-RX-5** NRC 0x78 shall re-arm the deadline to now + P2* and keep waiting, at most 5 times in a
 row per request; the 6th consecutive 0x78 shall fail the request with "too many 'response pending'
 answers".
-*Acceptance:* after a 0x78 at t, no timeout before t + 2000 ms and one at t + 2000 ms; six 0x78 in a
-row produce one `on_error` with NRC 0x78.
+*Acceptance:* after a 0x78 at t, no timeout before t + 2000 ms and one at t + 2000 ms, for a poll and
+for an on-demand or raw request; six 0x78 in a row produce one `on_error` with NRC 0x78.
 *Source:* `uds/uds.cpp:542-555`; `uds/uds.h:76`.
 *Rationale:* without the bound an ECU answering only 0x78 holds the single slot and stops all polling.
 
@@ -259,10 +264,12 @@ it decodes again), and log one WARN by name once per run, without flapping.
 *Acceptance:* two PARTIAL answers that both miss a field publish it unavailable once, count once and log once.
 *Source:* `uds/uds.cpp:632-672`; `uds/uds_decode.h:36-42`.
 
-**UDS-RX-15** A text binding shall publish the ASCII/HEXDUMP text, or the matched scale row's text
-(including an INVALID row's text); with no text it shall publish `""` and count `decode_unmatched`;
-a numeric binding that is not available shall count `decode_unmatched`.
-*Acceptance:* an INVALID row with text publishes that text and still increments `decode_unmatched`.
+**UDS-RX-15** A text binding shall publish the ASCII/HEXDUMP text, or the matched scale row's text;
+with no text it shall publish `""` and count `decode_unmatched`; a numeric binding that is not
+available shall count `decode_unmatched`; an INVALID row with text shall publish that text and not
+count `decode_unmatched` (as-is, see D13).
+*Acceptance:* no matching row publishes `""` and counts one; an INVALID row with text publishes that
+text and leaves `decode_unmatched` unchanged.
 *Source:* `uds/uds.cpp:646-654`, `:674-692`.
 
 **UDS-RX-16** `on_message` shall publish no entity state; `loop()` shall publish at most 8 dirty
@@ -301,9 +308,9 @@ interval ≥ 2^31 ms shall be refused at `add`.
 *Acceptance:* after failures, one success restores the plain interval.
 *Source:* `uds/uds_sched.h:202-214`.
 
-**UDS-SCHED-6** A failure shall set the next poll at now + backoff, where backoff starts at
-2 × interval (1 ms floor for a 0 interval), doubles on each further failure, and becomes 60 s
-once it would exceed 30 s (as-is, see D5).
+**UDS-SCHED-6** A failure shall set the next poll at now + backoff, where backoff doubles the
+previous backoff (seeded with the interval, 1 ms floor for a 0 interval) while that previous value
+is ≤ 30 s, and is 60 s once it exceeds 30 s (as-is, see D5).
 *Acceptance:* with a 1 s interval the retries are at +2, +4, +8, +16, +32, +60, +60 s.
 *Source:* `uds/uds_sched.h:221-241`; `SCHED_BACKOFF_CAP_MS` `:52`.
 
@@ -422,7 +429,8 @@ switched off, and INFO "CAN port recovered"; a healthy port shall log no health 
 raw slot, abort the in-flight request without a scheduler verdict, then raise one `on_error`
 "CAN port down" (nrc 0) per aborted and per dropped request, set the warning and publish the polled
 bindings unavailable while keeping `never` bindings' values; an isotp `PORT_DOWN` error shall abort
-the same way, at most once.
+the in-flight request the same way, at most once; the queue drop and the unavailable publish happen
+on the loop's down edge.
 *Acceptance:* an in-flight poll plus two queued requests give 3 errors and an empty queue as seen
 from inside the callbacks; the poll entry's failure count and due time are unchanged.
 *Source:* `uds/uds.cpp:280-295`, `:595-606`, `:619-621`, `:728-736`.
@@ -444,11 +452,19 @@ and the abort log shall name "transmit switched off".
 *Acceptance:* the switch-off variants of the port-down tests pass with the switch cause in the log.
 *Source:* `uds/uds.cpp:281`, `:602-604`, `:612-613`; `can_gateway/gateway_core.h:53-60`.
 
-**UDS-HLT-6** The component warning shall be set by every failure and refusal and cleared only by an
-accepted (or partial) response.
+**UDS-HLT-6** The component warning shall be set by every request failure, by the port's down edge,
+by every send-time refusal (`send_request_`, `send_group_`, `check_ready_`) and by a raw request
+over isotp's `max_message_size` at the action, and cleared only by an accepted (or partial)
+response; the WARN-only refusals at the action (queue full, unknown or non-SAFE_READ `uds.read`,
+`allow_active_services` false, unknown-group `uds.execute`, raw outside 1..32 bytes, raw slot
+busy) and the deferred port-down refusals do not set it.
 *Acceptance:* timeout, transport error, `7F 22 21` and `7F 22 31` each set the warning once; a
-foreign answer or 0x78 leaves it set; a positive answer clears it.
-*Source:* `uds/uds.cpp:282`, `:410`, `:435`, `:527`, `:601`, `:746`, `:756`.
+foreign answer or 0x78 leaves it set; a positive answer clears it; an oversized raw request sets it
+at the action; a non-SAFE_READ or unknown `uds.read`, a refused `uds.execute`, an unknown-group
+`uds.execute` with `allow_active_services` true, a raw of 0 or 33 bytes, a busy raw slot and a
+full queue leave it clear.
+*Source:* `uds/uds.cpp:282`, `:410`, `:435`, `:445`, `:453`, `:527`, `:601`, `:746`, `:756`, `:848`;
+WARN-only: `:784-786`, `:804-811`, `:821-823`, `:826-829`, `:838-845`, `:852-854`; deferred: `:299-300`.
 
 ## 8. Counters, sensors and logs (UDS-STAT)
 
@@ -569,7 +585,7 @@ two sizes is rejected.
 **UDS-U14** *(new ID, uncited in code)* A polled binding (`update_interval` ≠ `never`) shall bind a
 SAFE_READ group.
 *Acceptance:* a polled binding to a 0x31 group is rejected; the same binding with `never` is valid.
-*Source:* `uds/__init__.py:522-529`, `:585`, `:808`.
+*Source:* `uds/__init__.py:522-529`, `:583`, `:777`.
 
 **UDS-U15** *(new ID, uncited in code)* On a port with `listen_only: true`, a hub shall have no
 polled binding and no `uds.read`/`uds.execute`/`uds.raw` action; an idle hub and `never` bindings stay valid.
@@ -626,47 +642,49 @@ run the freestanding headers on blobs from `tests/host/uds_blob_builder.h`;
 whose isotp stub models `port_health()` through the real `tx_state()`, the switch, a busy and a
 capacity refusal, `complete_send()` and `receiving()`. pytest lives in `tests/uds/`. Host tests run
 with ASan/UBSan by default (`tests/host/Makefile:32`). Status: **covered** (the tests assert the
-acceptance criterion), **partial** (they assert part; the GAP line names the rest),
-**GAP (host|compile|bench)**. The compile fixtures `tests/components/uds/test.esp32-c6-idf.yaml`
+acceptance criterion; for a requirement marked `(as-is, see D<n>)`, covered means an `_as_is` test
+pins the as-is behavior its acceptance states. That is an as-is reproduction, not acceptance of the
+behavior, and a fix to D<n> inverts it), **partial** (they assert part;
+the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures `tests/components/uds/test.esp32-c6-idf.yaml`
 (embedded mini catalog) and `test-partition.esp32-c6-idf.yaml` (two hubs on one mapped partition,
 `uds.read`) prove that code generates and compiles; they assert no behavior.
 
 | ID | Test(s) | Status |
 |---|---|---|
-| UDS-TX-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_port_down_suppresses_polls_and_resumes`, `uds_hub_switch_off_suppresses_polls_and_resumes` | partial. **GAP (host)**: a structure test that `isotp_->send` has one call site, and that `set_enabled(false)` alone yields zero attempts. |
+| UDS-TX-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_port_down_suppresses_polls_and_resumes`, `uds_hub_switch_off_suppresses_polls_and_resumes`, `uds_hub_disable_does_not_cancel_in_flight` (disabled: no attempt for 10 s), `uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw` (in flight: no attempt until the slot is free); `tests/uds/test_acceptance.py::test_send_has_one_production_call_site` (`.cpp` and `.h`) | covered |
 | UDS-TX-2 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unsafe_poll_refused_even_with_active_services`, `uds_hub_explicit_execute_preserves_active_permission` | covered |
-| UDS-TX-3 | — | **GAP (host)**: with `allow_active_services` false, `request_execute`/`send_raw` return false and `tp.attempts` stays 0. |
-| UDS-TX-4 | `tests/host/test_glue_uds_hub.cpp: uds_hub_duplicate_group_names_resolve_within_selected_ecu` (lookup scoping) | partial. **GAP (host)**: `send_group_` of an index outside the ECU range makes no attempt. |
-| UDS-TX-5 | `tests/host/test_uds_proto.cpp: uds_proto_build_request_from_group`; `tests/host/test_uds_catalog.cpp: uds_catalog_request_bytes_refuse_a_lying_group`; `tests/host/test_uds_fixture.cpp: uds_fixture_request_bytes_are_the_request`, `uds_fixture_build_request_assembles_every_group` | covered |
-| UDS-TX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_oversized_raw_fails_once_and_polling_progresses`, `uds_hub_oversized_group_is_suspended_once`, `uds_hub_oversized_ondemand_does_not_starve_next_group`, `uds_hub_queued_raw_capacity_rechecked_at_send` | covered |
-| UDS-TX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_busy_transport_retries_safe_poll_without_error`, `uds_hub_busy_raw_retries_and_sends_at_capacity`; `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure` | covered |
-| UDS-TX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_transport_failure_while_sending_does_not_wait_for_p2` | covered |
-| UDS-TX-9 | — | **GAP (host)**: a fifth `request_read` and a second `send_raw` return false and are never sent. |
-| UDS-TX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay` (actions accepted while disabled) | partial. **GAP (host)**: disabled → zero attempts over many passes; an action accepted while disabled is sent after re-enable (as-is reproduction of D4). |
-| UDS-TX-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_failed_setup_publishes_all_bindings_before_mark_failed` | covered |
-| UDS-TX-12 | — | **GAP (host)**: a structure test that `uds.cpp`/`uds.h` never read `GROUP_FLAG_NEEDS_*` and build no request but catalog bytes and raw payloads. |
-| UDS-RX-1 | — | **GAP (host)**: `on_message` with the slot idle increments `foreign_responses` and nothing else. |
-| UDS-RX-2 | `tests/host/test_uds_proto.cpp: uds_proto_accepts_a_good_response`, `uds_proto_rejects_wrong_sid`, `uds_proto_rejects_stale_identifier_echo`, `uds_proto_short_but_valid_response_is_partial`, `uds_proto_rejects_a_response_too_short_to_verify`, `uds_proto_rejects_empty_and_null_inputs`, `uds_proto_negative_for_another_sid_is_not_ours`, `uds_proto_malformed_negative_is_too_short`, `uds_proto_echo_len_by_service`, `uds_proto_local_identifier_echo_guards_0x21` | covered |
-| UDS-RX-3 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (foreign answer neither clears nor completes) | partial. **GAP (host)**: `foreign_responses`/`short_responses` counts. |
-| UDS-RX-4 | `tests/host/test_uds_proto.cpp: uds_proto_classifies_every_nrc_row` | partial. **GAP (host)**: `negative_responses` and `last_nrc` after a NEGATIVE through the hub. |
-| UDS-RX-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_pending_before_sent_hook_keeps_extended_deadline`, `uds_hub_communication_failure_sets_warning` (0x78 keeps waiting); `tests/host/test_uds_sched.cpp: uds_sched_extend_deadline_on_response_pending` | partial. **GAP (host)**: the 6th consecutive 0x78 fails the request with NRC 0x78. |
-| UDS-RX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x31: warning, one error); `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently` | partial. **GAP (host)**: a polled 0x31/0x33 is never sent again and counts `groups_suspended`; an on-demand 0x31 suspends nothing. |
-| UDS-RX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x21: warning, one error — as-is reproduction of D2) | partial. **GAP (host)**: the 0x21 failure moves the poll to 2× interval and counts toward the threshold. |
-| UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published) | partial. **GAP (host)**: `responses_accepted`/`partial_responses` counts; a raw response decodes nothing. |
+| UDS-TX-3 | `tests/host/test_glue_uds_hub.cpp: uds_hub_active_default_refuses_execute_and_raw`, `uds_hub_active_refused_again_at_send` | covered |
+| UDS-TX-4 | `tests/host/test_glue_uds_hub.cpp: uds_hub_duplicate_group_names_resolve_within_selected_ecu` (lookup scoping), `uds_hub_group_outside_selected_ecu_refused` | covered |
+| UDS-TX-5 | `tests/host/test_uds_proto.cpp: uds_proto_build_request_from_group` (the buffer cap: a request wider than the buffer builds nothing; the lying sid; out of the pool); `tests/host/test_uds_catalog.cpp: uds_catalog_request_bytes_refuse_a_lying_group`; `tests/host/test_uds_fixture.cpp: uds_fixture_request_bytes_are_the_request`, `uds_fixture_build_request_assembles_every_group`; `tests/host/test_glue_uds_hub.cpp: uds_hub_invalid_group_request_is_refused_before_transport` (end to end; its 33-byte `req_len` is refused by the pool bounds before the cap) | covered |
+| UDS-TX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_oversized_raw_fails_once_and_polling_progresses` (oversized raw: the exact reason, only the poll on the wire), `uds_hub_oversized_group_is_suspended_once`, `uds_hub_oversized_ondemand_does_not_starve_next_group`, `uds_hub_queued_raw_capacity_rechecked_at_send`, `uds_hub_catalog_refusal_synchronous_as_is` (the error raised inside the action; as-is reproduction of D6, not acceptance) | covered |
+| UDS-TX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_busy_transport_retries_safe_poll_without_error`, `uds_hub_busy_raw_retries_and_sends_at_capacity`, `uds_hub_busy_ondemand_retries_byte_identical`; `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure` | covered |
+| UDS-TX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw` (after a timeout the next request is the poll, and the on-demand or raw bytes never go out again), `uds_hub_failed_ondemand_and_raw_are_not_resent` (the same after a transport error), `uds_hub_transport_failure_while_sending_does_not_wait_for_p2` | covered |
+| UDS-TX-9 | `tests/host/test_glue_uds_hub.cpp: uds_hub_queue_limits_and_priority` | covered |
+| UDS-TX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay` (actions accepted while disabled), `uds_hub_disable_does_not_cancel_in_flight`, `uds_hub_disabled_holds_actions_as_is` (as-is reproduction of D4, not acceptance) | covered |
+| UDS-TX-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action` (three refusals, the exact reason, zero send attempts, failed, NaN), `uds_hub_failed_setup_publishes_all_bindings_before_mark_failed`, `uds_hub_catalog_refusal_synchronous_as_is` (each error raised inside its action; as-is reproduction of D6, not acceptance) | covered |
+| UDS-TX-12 | `tests/uds/test_acceptance.py::test_session_security_flags_unused_as_is`; `tests/host/test_glue_uds_hub.cpp: uds_hub_guarded_execute_has_no_session_as_is` (both as-is reproduction of D3, not acceptance) | covered |
+| UDS-RX-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_idle_and_unrelated_frames_only_count_their_event` | covered |
+| UDS-RX-2 | `tests/host/test_uds_proto.cpp: uds_proto_accepts_a_good_response`, `uds_proto_rejects_wrong_sid`, `uds_proto_rejects_stale_identifier_echo`, `uds_proto_short_but_valid_response_is_partial`, `uds_proto_rejects_a_response_too_short_to_verify`, `uds_proto_rejects_empty_and_null_inputs`, `uds_proto_negative_for_another_sid_is_not_ours`, `uds_proto_malformed_negative_is_too_short`, `uds_proto_echo_len_by_service`, `uds_proto_local_identifier_echo_guards_0x21`, `uds_proto_echo_len_zero_for_other_safe_sids_as_is` (as-is reproduction of D1, not acceptance) | covered |
+| UDS-RX-3 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (foreign answer neither clears nor completes), `uds_hub_idle_and_unrelated_frames_only_count_their_event`, `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_foreign_answer_does_not_extend_deadline` (deadline untouched for poll, on-demand and raw) | covered |
+| UDS-RX-4 | `tests/host/test_uds_proto.cpp: uds_proto_classifies_every_nrc_row`; `tests/host/test_glue_uds_hub.cpp: uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_pending_sixth_answer_fails`, `uds_hub_busy_nrc_is_failure_as_is` | covered |
+| UDS-RX-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_pending_before_sent_hook_keeps_extended_deadline` (poll), `uds_hub_ondemand_pending_extends_to_p2_star` (on-demand, raw), `uds_hub_communication_failure_sets_warning` (0x78 keeps waiting), `uds_hub_pending_sixth_answer_fails`; `tests/host/test_uds_sched.cpp: uds_sched_extend_deadline_on_response_pending` | covered |
+| UDS-RX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x31: warning, one error), `uds_hub_denied_suspends_only_polled_group_as_is` (0x31, and 0x33/0x35 as-is reproduction of D3, not acceptance); `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently` | covered |
+| UDS-RX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x21: warning, one error), `uds_hub_busy_nrc_is_failure_as_is` (2× interval, threshold) — both as-is reproduction of D2, not acceptance | covered |
+| UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published), `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_raw_success_does_not_decode_bindings` | covered |
 | UDS-RX-9 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_p2_start_and_receive_extension_survive_clock_wrap`; `tests/host/test_uds_sched.cpp: uds_sched_silent_ecu_fails_on_its_own_deadline`, `uds_sched_arm_deadline_rebases_from_end_of_transmission`, `uds_sched_deadline_survives_the_counter_wrap` | covered |
-| UDS-RX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_communication_failure_sets_warning` | partial. **GAP (host)**: `on_error(PORT_DOWN)` direct, and an isotp error with nothing in flight changes nothing. |
+| UDS-RX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_communication_failure_sets_warning`, `uds_hub_transport_errors_idle_and_direct_port_down` | covered |
 | UDS-RX-11 | `tests/host/test_uds_decode.cpp: uds_extract_unsigned_vectors`, `uds_extract_signed_vectors`, `uds_extract_64_bit`, `uds_extract_every_width_1_through_64`, `uds_extract_repeat_array_with_stride`, `uds_extract_skips_fields_the_response_does_not_cover`, `uds_extract_rejects_degenerate_geometry`; `tests/host/test_uds_fixture.cpp: uds_fixture_64_bit_spec_vectors`; `tests/uds/test_golden_mini.py::test_mini_64_bit_spec_vectors` | covered |
 | UDS-RX-12 | `tests/host/test_uds_decode.cpp: uds_extract_ascii`, `uds_extract_hexdump_requires_byte_alignment`, `uds_format_hexdump_uppercase_pairs` | covered |
 | UDS-RX-13 | `tests/host/test_uds_decode.cpp: uds_scale_linear`, `uds_scale_sentinel_is_not_available`, `uds_scale_enum_text`, `uds_scale_first_match_wins`, `uds_scale_no_row_matches_is_not_available`, `uds_scale_invalid_without_text_is_still_not_available`, `uds_scale_count_zero_is_raw_passthrough`, `uds_scale_negative_bounds`, `uds_decode_numeric_end_to_end`; `tests/host/test_uds_fixture.cpp: uds_fixture_unsigned_64_never_matches_negative_scale`, `uds_fixture_names_resolve_and_decode` | covered |
-| UDS-RX-14 | `tests/host/test_uds_decode.cpp: uds_decode_field_covered_scalar`, `uds_decode_field_covered_array_element_by_element`, `uds_decode_field_covered_rejects_impossible_requests`, `uds_decode_field_covered_matches_field_bytes_for_ascii` | partial. **GAP (host)**: through the hub, two PARTIAL answers count `fields_uncovered` once and log once. |
-| UDS-RX-15 | — | **GAP (host)**: a text binding publishes an INVALID row's text and counts `decode_unmatched`; an ASCII field publishes its text. |
-| UDS-RX-16 | `tests/host/test_glue_uds_hub.cpp: uds_hub_failed_setup_publishes_all_bindings_before_mark_failed` (9 bindings over two slices) | partial. **GAP (host)**: a response marking 20 bindings dirty publishes 8/8/4 and nothing inside `on_message`; `on_value` fires per publish. |
-| UDS-SCHED-1 | `tests/uds/test_runtime_limits.py::test_many_bindings_share_one_poll_slot` (config dedup) | partial. **GAP (host)**: the hub builds one entry per group with the minimum interval and skips `never`. |
+| UDS-RX-14 | `tests/host/test_uds_decode.cpp: uds_decode_field_covered_scalar`, `uds_decode_field_covered_array_element_by_element`, `uds_decode_field_covered_rejects_impossible_requests`, `uds_decode_field_covered_matches_field_bytes_for_ascii`; `tests/host/test_glue_uds_hub.cpp: uds_hub_partial_counts_once_until_covered_again` | covered |
+| UDS-RX-15 | `tests/host/test_glue_uds_hub.cpp: uds_hub_text_ascii_hex_and_unmatched`, `uds_hub_invalid_row_text_not_unmatched_as_is` (as-is reproduction of D13, not acceptance) | covered |
+| UDS-RX-16 | `tests/host/test_glue_uds_hub.cpp: uds_hub_failed_setup_publishes_all_bindings_before_mark_failed` (9 bindings over two slices), `uds_hub_publish_budget_and_value_event` | covered |
+| UDS-SCHED-1 | `tests/uds/test_runtime_limits.py::test_many_bindings_share_one_poll_slot` (config dedup); `tests/host/test_glue_uds_hub.cpp: uds_hub_poll_table_deduplicates_minimum_and_skips_never` | covered |
 | UDS-SCHED-2 | `tests/host/test_uds_sched.cpp: uds_sched_add_capacity_and_horizon`, `uds_sched_backoff_resets_on_success`; `tests/host/test_glue_uds_hub.cpp: uds_hub_healthy_no_health_lines` (20 polls in 20 intervals) | covered |
-| UDS-SCHED-3 | `tests/host/test_uds_sched.cpp: uds_sched_most_overdue_wins`, `uds_sched_one_in_flight` | partial. **GAP (host)**: raw before on-demand before poll at the hub. |
+| UDS-SCHED-3 | `tests/host/test_uds_sched.cpp: uds_sched_most_overdue_wins`, `uds_sched_one_in_flight`; `tests/host/test_glue_uds_hub.cpp: uds_hub_queue_limits_and_priority` | covered |
 | UDS-SCHED-4 | `tests/host/test_uds_sched.cpp: uds_sched_add_capacity_and_horizon`, `uds_sched_due_ordering_across_the_counter_wrap`, `uds_sched_deadline_survives_the_counter_wrap` | covered |
 | UDS-SCHED-5 | `tests/host/test_uds_sched.cpp: uds_sched_backoff_resets_on_success` | covered |
-| UDS-SCHED-6 | `tests/host/test_uds_sched.cpp: uds_sched_exact_backoff_schedule`, `uds_sched_zero_interval_backoff_still_escapes`; `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw` | partial. **GAP (host)**: an interval above 30 s retries at 60 s (as-is reproduction of D5). |
+| UDS-SCHED-6 | `tests/host/test_uds_sched.cpp: uds_sched_exact_backoff_schedule`, `uds_sched_zero_interval_backoff_still_escapes`; `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_large_interval_retries_at_sixty_seconds_as_is` (as-is reproduction of D5, not acceptance) | covered |
 | UDS-SCHED-7 | `tests/host/test_uds_sched.cpp: uds_sched_failure_threshold_publishes_unavailable_once`, `uds_sched_deadline_expiry_reaches_the_unavailable_threshold` | covered |
 | UDS-SCHED-8 | `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently`, `uds_sched_success_and_suspend_abandon_the_deadline` | covered |
 | UDS-SCHED-9 | `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure`, `uds_sched_cancel_with_nothing_in_flight_is_harmless`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_in_flight_reports_once_without_backoff` | covered |
@@ -680,31 +698,31 @@ acceptance criterion), **partial** (they assert part; the GAP line names the res
 | UDS-CAT-7 | `tests/host/test_uds_catalog.cpp: uds_catalog_ignores_reserved_fields_and_unknown_flags`; `tests/uds/test_validation.py::test_reserved_header_fields_are_ignored`, `::test_unknown_index_kind_is_ignored` | covered |
 | UDS-CAT-8 | `tests/host/test_uds_catalog.cpp: uds_catalog_find_resolves_each_kind`, `uds_catalog_find_collision_resolves_to_miss`, `uds_catalog_find_walks_equal_hashes_to_the_right_record`, `uds_catalog_find_same_name_different_kinds`, `uds_catalog_find_resolves_a_merged_group_alias`, `uds_catalog_find_rejects_an_out_of_range_target`, `uds_catalog_find_on_empty_index`, `uds_catalog_index_entry_is_twelve_bytes_at_the_documented_offsets`; `tests/host/test_glue_uds_hub.cpp: uds_hub_duplicate_group_names_resolve_within_selected_ecu`; `tests/host/test_uds_fixture.cpp: uds_fixture_group_is_addressable_by_name` | covered |
 | UDS-CAT-9 | `tests/host/test_uds_catalog.cpp: uds_catalog_string_refs_degrade_to_empty`, `uds_catalog_find_entry_with_an_empty_name_ref_misses` | covered |
-| UDS-CAT-10 | `tests/host/test_uds_proto.cpp: uds_proto_build_request_from_group` (lying sid) | partial. **GAP (host)**: pytest that `read_catalog` refuses a group whose `sid` ≠ request byte 0. |
-| UDS-CAT-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_failed_setup_publishes_all_bindings_before_mark_failed` | partial. **GAP (host)**: a corrupt embedded blob (not only a missing ECU) through `UdsHub::setup`. |
-| UDS-CAT-12 | — | **GAP (host)**: a hub with a mismatching `set_expected_crc` still polls and logs one WARN; a vanished field leaves its entity NaN. |
+| UDS-CAT-10 | `tests/host/test_uds_proto.cpp: uds_proto_build_request_from_group` (lying sid); `tests/uds/test_acceptance.py::test_reader_refuses_sid_request_disagreement` | covered |
+| UDS-CAT-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_failed_setup_publishes_all_bindings_before_mark_failed`, `uds_hub_corrupt_catalog_inert_and_dump_reason` | covered |
+| UDS-CAT-12 | `tests/host/test_glue_uds_hub.cpp: uds_hub_crc_mismatch_uses_catalog_and_missing_name_is_nan` | covered |
 | UDS-CAT-13 | `tests/uds/test_limits.py::test_duplicate_field_names_in_a_group_refused`, `::test_same_name_in_two_groups_is_fine`; `tests/uds/test_golden_mini.py::test_a_group_that_cannot_be_made_unique_fails`, `::test_every_group_has_unique_field_names` | covered |
 | UDS-CAT-14 | `tests/uds/test_limits.py::test_numeric_bit_size_over_64`, `::test_bit_size_zero`, `::test_bit_end_over_u16`, `::test_ascii_over_248_bits`, `::test_ascii_not_byte_multiple`, `::test_ascii_unaligned_bit_pos`, `::test_hexdump_beyond_248_bits`, `::test_req_len_zero_and_over_255`, `::test_scale_rows_per_field_over_u8`, `::test_scale_bound_outside_i32`, `::test_repeat_count_over_u8`, `::test_stride_on_a_scalar_refused`, `::test_overlapping_array_elements_refused`, `::test_array_end_beyond_u16`, `::test_fields_out_of_bit_order_refused`, `::test_field_count_over_u16`, `::test_security_level_over_nibble` | covered |
-| UDS-HLT-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_cause_once_per_transition`, `uds_hub_healthy_no_health_lines` | covered |
+| UDS-HLT-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_cause_once_per_transition`, `uds_hub_healthy_no_health_lines`, `uds_hub_not_running_health_names_cause_once` | covered |
 | UDS-HLT-2 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_port_down_in_flight_reports_once_without_backoff`, `uds_hub_port_down_publishes_polled_unavailable_once`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group`, `uds_hub_port_down_clears_queue_before_in_flight_callback` | covered |
 | UDS-HLT-3 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_suppresses_polls_and_resumes`, `uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_port_down_reentrant_refusal_is_deferred_and_recovers` | covered |
 | UDS-HLT-4 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_in_flight_reports_once_without_backoff`, `uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_port_down_suppresses_polls_and_resumes` | covered |
 | UDS-HLT-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_switch_off_pauses_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`, `uds_hub_switch_off_in_flight_abort_names_cause`, `uds_hub_switch_off_suppresses_polls_and_resumes`, `uds_hub_switch_off_reentrant_refusal_is_deferred_and_recovers`, `uds_hub_switch_off_single_frame_with_nothing_in_flight_is_ignored` | covered. **GAP (bench)**: switch-off and bus-off against a real ECU on the rig. |
-| UDS-HLT-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_unsafe_poll_refused_even_with_active_services`, `uds_hub_transport_failure_while_sending_does_not_wait_for_p2` | covered |
+| UDS-HLT-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_unsafe_poll_refused_even_with_active_services`, `uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals` | covered |
 | UDS-STAT-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_busy_transport_retries_safe_poll_without_error`, `uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_unsafe_poll_refused_even_with_active_services`, `uds_hub_oversized_group_is_suspended_once` | covered |
-| UDS-STAT-2 | — | **GAP (host)**: each of the eight counters moves by one on its event. |
-| UDS-STAT-3 | `tests/uds/test_bindings.py::test_diagnostics_shape_accepted`, `::test_every_counter_is_settable_at_once` (schema only) | partial. **GAP (host)**: `UdsDiagnostics::update` publishes only on change. |
+| UDS-STAT-2 | `tests/host/test_glue_uds_hub.cpp: uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_idle_and_unrelated_frames_only_count_their_event` | covered |
+| UDS-STAT-3 | `tests/uds/test_bindings.py::test_diagnostics_shape_accepted`, `::test_every_counter_is_settable_at_once` (schema); `tests/host/test_glue_uds_hub.cpp: uds_diagnostics_publish_only_changed_counters` | covered |
 | UDS-STAT-4 | `tests/host/test_glue_uds_hub.cpp: uds_hub_error_reason_survives_delayed_automation` | covered |
-| UDS-STAT-5 | — | **GAP (host)**: an `on_value` callback receives field, catalog unit, value and validity. |
-| UDS-STAT-6 | — | **GAP (host)**: log lines start with the `set_log_name` id. |
-| UDS-STAT-7 | — | **GAP (host)**: `dump_config` lines for an open and an unavailable catalog. |
+| UDS-STAT-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_publish_budget_and_value_event` | covered |
+| UDS-STAT-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_logs_name_each_hub_and_dump_found_state` | covered |
+| UDS-STAT-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_logs_name_each_hub_and_dump_found_state`, `uds_hub_corrupt_catalog_inert_and_dump_reason`, `uds_hub_crc_mismatch_uses_catalog_and_missing_name_is_nan` | covered |
 | UDS-U1 | `tests/uds/test_schema.py::test_embedded_source_accepted`, `::test_partition_source_accepted`, `::test_no_source_rejected`, `::test_both_sources_rejected`, `::test_size_without_partition_rejected` | covered |
 | UDS-U2 | `tests/uds/test_schema.py::test_missing_file_rejected`, `::test_corrupt_catalog_rejected`, `::test_truncated_catalog_rejected`, `::test_crc_is_read_from_the_file` | covered |
-| UDS-U3 | `tests/uds/test_schema.py::test_partition_size_forms`, `::test_unaligned_partition_size_rejected`, `::test_partition_exactly_big_enough_accepted`, `::test_partition_names_accepted`, `::test_partition_names_rejected` | partial. **GAP (host)**: a blob larger than `size:` is rejected (needs a > 4 KB fictional blob, `tests/uds/test_schema.py:130`); the 64 KB embed warning. |
-| UDS-U4 | `tests/uds/test_gates.py::test_single_ecu_catalog_needs_no_ecu_key`, `::test_named_ecu_accepted`, `::test_unknown_ecu_lists_what_the_catalog_holds` | partial. **GAP (host)**: a multi-ECU catalog (`mini-multi.dcat`) without `ecu:` is rejected. |
+| UDS-U3 | `tests/uds/test_schema.py::test_partition_size_forms`, `::test_unaligned_partition_size_rejected`, `::test_partition_exactly_big_enough_accepted`, `::test_partition_names_accepted`, `::test_partition_names_rejected`; `tests/uds/test_acceptance.py::test_partition_smaller_than_mini_blob_rejected`, `::test_large_mini_embed_warning` | covered |
+| UDS-U4 | `tests/uds/test_gates.py::test_single_ecu_catalog_needs_no_ecu_key`, `::test_named_ecu_accepted`, `::test_unknown_ecu_lists_what_the_catalog_holds`; `tests/uds/test_acceptance.py::test_multi_mini_requires_ecu` | covered |
 | UDS-U5 | `tests/uds/test_bindings.py::test_field_resolves_to_its_group`, `::test_unknown_field_lists_close_matches`, `::test_unknown_field_within_a_named_group` | covered |
-| UDS-U6 | — | **GAP (host)**: a field present in two groups of a fictional catalog, bound without `service:`, is rejected naming both groups (the `mini` names are unique per ECU). |
-| UDS-U7 | `tests/uds/test_bindings.py::test_service_reference_forms`, `::test_unknown_service_lists_close_matches`, `::test_unknown_did_rejected`, `::test_the_same_string_under_service_resolves_as_a_group` | partial. **GAP (host)**: `service: 0xFFFF` is refused. |
+| UDS-U6 | `tests/uds/test_acceptance.py::test_ambiguous_mini_field_names_both_groups` | covered |
+| UDS-U7 | `tests/uds/test_bindings.py::test_service_reference_forms`, `::test_unknown_service_lists_close_matches`, `::test_unknown_did_rejected`, `::test_the_same_string_under_service_resolves_as_a_group`; `tests/uds/test_acceptance.py::test_reserved_did_refused` | covered |
 | UDS-U8 | `tests/uds/test_bindings.py::test_array_element_accepted`, `::test_element_defaults_to_zero`, `::test_element_out_of_range_names_both_numbers`, `::test_element_on_a_scalar_rejected` | covered |
 | UDS-U9 | `tests/uds/test_bindings.py::test_non_numeric_fields_rejected_on_sensor`, `::test_non_numeric_fields_accepted_on_text_sensor`, `::test_numeric_fields_rejected_on_text_sensor`, `::test_enum_field_on_text_sensor_needs_no_map` | covered |
 | UDS-U10 | `tests/uds/test_gates.py::test_read_of_a_safe_group_accepted`, `::test_read_of_an_unsafe_group_rejected`, `::test_read_of_an_unsafe_group_rejected_even_with_the_flag` | covered |
@@ -716,11 +734,11 @@ acceptance criterion), **partial** (they assert part; the GAP line names the res
 | UDS-U16 | `tests/uds/test_schema.py::test_defaults`, `::test_allow_active_services_is_explicit`, `::test_max_consecutive_failures_range` | covered |
 | UDS-U17 | `tests/uds/test_runtime_limits.py::test_update_interval_rejects_scheduler_horizon`, `::test_update_interval_accepts_scheduler_boundaries`, `::test_polled_group_capacity`, `::test_binding_capacity`, `::test_many_bindings_share_one_poll_slot` | covered |
 | UDS-U18 | `tests/uds/test_bindings.py::test_text_wider_than_the_slot_rejected` | covered |
-| UDS-U19 | `tests/uds/test_tx_gates.py::test_static_raw_request_capacity` (capacity side) | partial. **GAP (host)**: a 33-byte group request and a 33-byte static raw list are rejected by the 32-byte limit itself. |
+| UDS-U19 | `tests/uds/test_tx_gates.py::test_static_raw_request_capacity` (capacity side); `tests/uds/test_acceptance.py::test_group_request_thirty_three_bytes_refused`, `::test_static_raw_thirty_three_bytes_refused` | covered |
 | UDS-U20 | `tests/uds/test_bindings.py::test_sensor_defaults_to_sixty_seconds`, `::test_text_sensor_defaults_to_never`, `::test_never_becomes_interval_zero`, `::test_sensor_platform_needs_field_or_a_counter`, `::test_diagnostics_shape_accepted`, `::test_catalog_supplies_the_unit`, `::test_yaml_unit_wins`, `::test_unitless_field_gets_no_unit`, `::test_diagnostics_entry_is_not_field_validated` | covered |
-| UDS-U21 | — | **GAP (host)**: a non-ESP32 or Arduino config is rejected. |
-| UDS-U22 | `tests/uds/test_bindings.py::test_service_reference_forms` (`resolved_group` is the canonical name) | partial. **GAP (compile)**: generated `main.cpp` carries names in `add_*_binding`/`set_group`. |
-| UDS-U23 | `tests/components/uds/test-partition.esp32-c6-idf.yaml` (two hubs, one partition, compiles) | partial. **GAP (compile)**: assert one `diag` entry in the generated partitions.csv. |
+| UDS-U21 | `tests/uds/test_acceptance.py::test_unsupported_platform_refused` | covered |
+| UDS-U22 | `tests/uds/test_bindings.py::test_service_reference_forms` (`resolved_group` is the canonical name); `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names` (generated `main.cpp` of the compile fixture) | covered |
+| UDS-U23 | `tests/components/uds/test-partition.esp32-c6-idf.yaml` (two hubs, one partition, compiles); `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names` (sizing before bindings), `::test_shared_partition_emitted_once` | covered |
 
 ## 11. Divergences and open questions
 
@@ -751,13 +769,15 @@ Related open issues, referenced and not re-filed: [#162](https://github.com/kipp
   new ones while disabled (`:795-859` never read `enabled_`), and sends them after re-enable. An
   active service issued while disabled transmits later. [ARCHITECTURE.md](ARCHITECTURE.md) rows
   (h)–(j) list `enabled_` as a gate of all three, which matches the code. Affects UDS-TX-10.
-- **D5 (TX).** The failure backoff is capped at 60 s (`uds/uds_sched.h:52`, `:232-235`), so a group
-  polled every more than 30 s is retried after 60 s on its first failure, sooner than its healthy
-  interval: a failing ECU is asked more often. [DESIGN-uds.md:233](DESIGN-uds.md) calls this "backoff".
+- **D5 (TX).** The failure backoff is capped at 60 s (`uds/uds_sched.h:52`, `:232-233`), so a group
+  polled every more than 30 s is retried after 60 s on its first failure. For an interval above 60 s
+  that is sooner than its healthy interval: a failing ECU is asked more often. For an interval
+  between 30 s and 60 s it is later. [DESIGN-uds.md:233](DESIGN-uds.md) calls this "backoff".
   Affects UDS-SCHED-6.
 - **D6.** [ARCHITECTURE.md](ARCHITECTURE.md) rows (h)–(j) say actions are "refused (reported from
   the next loop pass)"; that holds for port-down refusals only. A catalog-not-ready refusal fires
-  `on_error` synchronously inside the action (`uds/uds.cpp:407-412`), see #162. Affects UDS-TX-11.
+  `on_error` synchronously inside the action (`uds/uds.cpp:407-412`), and so does a `uds.raw` over
+  isotp's `max_message_size` (`:847-850`); both are the #162 class. Affects UDS-TX-11, UDS-TX-6.
 - **D7.** `uds/uds.h:11-19` and [DESIGN-uds.md §4.1](DESIGN-uds.md) say `on_message` only parses and
   buffers. NRC handling inside `on_message` fires the user's `on_error` from within can_gateway's
   drain (`uds/uds.cpp:511-515` → `:540-593` → `:755-769`), and so does an isotp RX error
@@ -771,12 +791,22 @@ Related open issues, referenced and not re-filed: [#162](https://github.com/kipp
   `on_sent` (`uds/uds.cpp:319`, `:331`, `:470-480`), as [DESIGN-uds.md:228-230](DESIGN-uds.md)
   specifies; while isotp sends, only isotp's timers bound the slot (isotp-spec D12/D13, #178).
   Affects UDS-RX-9.
-- **D10.** SAFE_READ has two sources. Config time derives it from the SID
-  (`uds/catalog.py:58`, `:293-296`; the stored bit is not read back); the device reads the stored
-  flag bit (`uds/uds.cpp:426`, `:809`). Neither reader checks that they agree. Polling and
-  `uds.read` need both, so the stricter one wins. Affects UDS-TX-2, UDS-U10, UDS-U14.
+- **D10 (TX safety).** SAFE_READ has two sources. Config time derives it from the SID
+  (`uds/catalog.py:58`, `:293-296`); `read_catalog` reads the group flags (`:1040-1066`) but never
+  reads back bit 0, and the host tool uses the derived value as well (`script/uds_catalog.py:685`,
+  `:903`). The device reads only the stored flag bit (`uds/uds.cpp:426`, `:809`), with no SID
+  cross-check in `uds/uds_catalog.h` or `uds/uds_proto.h`. Polling and `uds.read` need both, but
+  the stricter one wins only while the flashed blob is the one validated at config. A different-CRC
+  blob with SAFE_READ set on a non-read SID is polled and accepted by `uds.read`; UDS-CAT-12 runs
+  such a blob with one WARN. It takes a valid-CRC blob with a wrong bit (a compiler bug or a
+  hand-edit). A device-side check that the stored bit agrees with the SAFE_READ SIDs: decision
+  pending; no issue filed yet. Affects UDS-TX-2, UDS-U10, UDS-U14.
 - **D11.** [uds-catalog-format.md:99-100](uds-catalog-format.md) says an unusable catalog "publishes
   nothing"; the hub publishes every binding as NaN or `""` (`uds/uds.cpp:88-92`), as the user guide
   says. Affects UDS-CAT-11.
 - **D12.** [ARCHITECTURE.md:54](ARCHITECTURE.md) gives `uds.h` 482 and `uds.cpp` 913 lines; they are
   487 and 972. No requirement is affected.
+- **D13.** The comment in `decode_text_` (`uds/uds.cpp:685-687`) says a matched INVALID row's text
+  publishes "while the decode still counts as unmatched for the diagnostics counter"; the next line
+  (`:688`) sets `b.valid = d.text != nullptr`, so the binding is valid and `:690-691` count nothing.
+  `decode_unmatched` therefore misses every INVALID row that carries a text. Affects UDS-RX-15.
