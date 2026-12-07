@@ -4,14 +4,18 @@
 #include <atomic>
 #include <cstring>
 #include <thread>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 #define USE_BINARY_SENSOR
 #define USE_CAN_GATEWAY_ISR_HOOK
+#define USE_CAN_GATEWAY_SNAPSHOT
+#define IRAM_ATTR
 #define CAN_GATEWAY_INJECT_SLOTS 4
 #define ESP_LOGD(...) debug(__VA_ARGS__)
 #define ESP_LOGE(...) ((void) 0)
-#define ESP_LOGI(...) ((void) 0)
+#define ESP_LOGI(...) info(__VA_ARGS__)
 #define ESP_LOGW(...) warn(__VA_ARGS__)
 #define LOG_STR(reason) reason
 #define portENTER_CRITICAL(mux) enter_critical(mux)
@@ -22,8 +26,11 @@ using namespace esphome::can_gateway;
 static unsigned warnings = 0, debug_logs = 0;
 static std::atomic<bool> *switch_off_on_enter = nullptr;
 static unsigned critical_entries = 0;
+static std::atomic<uint8_t> *bus_off_on_enter = nullptr;
 static void enter_critical(int *) {
   ++critical_entries;
+  if (bus_off_on_enter)
+    bus_off_on_enter->store(1, std::memory_order_relaxed);
   if (switch_off_on_enter) {
     // Real other-core writer completes before admission's critical-section re-read.
     std::thread writer([] { switch_off_on_enter->store(false, std::memory_order_relaxed); });
@@ -32,7 +39,19 @@ static void enter_critical(int *) {
 }
 template<typename... Ts> void debug(const char *, const char *, Ts...) { ++debug_logs; }
 static constexpr const char *TAG = "gateway-test";
-template<typename... Ts> void warn(const char *, const char *, Ts...) { ++warnings; }
+static std::vector<std::string> warning_text, info_text;
+template<typename... Ts> void capture(std::vector<std::string> &target, const char *format, Ts... args) {
+  char text[256];
+  std::snprintf(text, sizeof(text), format, args...);
+  target.emplace_back(text);
+}
+template<typename... Ts> void warn(const char *, const char *format, Ts... args) {
+  ++warnings;
+  capture(warning_text, format, args...);
+}
+template<typename... Ts> void info(const char *, const char *format, Ts... args) {
+  capture(info_text, format, args...);
+}
 static uint32_t millis() { return 2000; }
 using TaskHandle_t = std::thread::id;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return std::this_thread::get_id(); }
@@ -80,9 +99,14 @@ static unsigned enable_calls = 0;
 static unsigned fail_enable_at = 1;
 static unsigned submissions = 0, disabled = 0, filter_calls = 0;
 static twai_mask_filter_config_t installed_filter;
-static int twai_new_node_onchip(twai_onchip_node_config_t *, twai_node_handle_t *out) {
+static twai_onchip_node_config_t node_config;
+static twai_frame_t submitted_header;
+static uint8_t submitted_payload[8]{};
+static unsigned recovery_calls = 0;
+static int twai_new_node_onchip(twai_onchip_node_config_t *config, twai_node_handle_t *out) {
   if (fail_step == 1)
     return -1;
+  node_config = *config;
   *out = &node;
   return ESP_OK;
 }
@@ -94,8 +118,14 @@ static int twai_node_disable(Node *) {
   disabled++;
   return ESP_OK;
 }
-static int twai_node_recover(Node *) { return ESP_OK; }
-static int twai_node_transmit(Node *, twai_frame_t *, int) {
+static int twai_node_recover(Node *) {
+  ++recovery_calls;
+  return ESP_OK;
+}
+static int twai_node_transmit(Node *, twai_frame_t *frame, int timeout) {
+  CHECK_EQ(timeout, 0);
+  submitted_header = *frame;
+  std::memcpy(submitted_payload, frame->buffer, frame->buffer_len);
   submissions++;
   return ESP_OK;
 }
@@ -111,7 +141,11 @@ struct BinarySensor {
 };
 }  // namespace binary_sensor
 struct Callback {
-  void call() {}
+  unsigned calls = 0;
+  void call() { ++calls; }
+};
+struct twai_state_change_event_data_t {
+  uint8_t new_sta;
 };
 struct GatewayPort;
 struct GatewayRoute {
@@ -132,6 +166,8 @@ struct GatewayPort {
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
   void loop_(uint32_t);
+  void handle_state_change_isr(const twai_state_change_event_data_t *);
+  SnapshotRing<4> *snapshot_ring_ = nullptr;
   std::atomic<uint8_t> running_{0};
 #include "gateway_health.inc"
   bool is_bus_off() const { return this->state_.load() == TWAI_ERROR_BUS_OFF; }
@@ -186,6 +222,7 @@ struct CanGateway {
 #include "gateway_offload.inc"
 #include "gateway_inject.inc"
 #include "gateway_port_loop.inc"
+#include "gateway_state_change.inc"
 #include "gateway_setup.inc"
 
 TEST(gateway_inject_rejects_other_task_before_touching_tracker) {
@@ -278,6 +315,7 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
   for (int step : {1, 2, 3}) {
     fail_step = step;
     enable_calls = 0;
+    disabled = 0;
     fail_enable_at = 2;
     GatewayPort port, first;
     first.index_ = 0;
@@ -286,14 +324,20 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
     port.bus_off_sensor_ = &sensor;
     CanGateway gateway;
     gateway.ports_ = {&first, &port};
+    GatewayRoute route;
+    route.from_ = &first;
+    gateway.routes_ = {&route};
     gateway.setup();
     CHECK(gateway.failed);
     CHECK(gateway.failure_reason != nullptr);
     CHECK(port.route_out_ == nullptr);
+    CHECK(first.route_out_ == nullptr);
     CHECK_EQ(port.health(), PortHealth::NOT_RUNNING);
     CHECK_EQ(first.health(), PortHealth::NOT_RUNNING);
-    if (step == 3)
+    if (step == 3) {
       CHECK(first.node_ != nullptr);
+      CHECK_EQ(disabled, 1u);
+    }
     CHECK(sensor.samples.empty());
   }
   fail_step = 0;
@@ -359,6 +403,35 @@ TEST(gateway_inject_refused_before_running) {
     CHECK_EQ(submissions, step == 0 ? 1u : 0u);
     CHECK_EQ(first.outstanding_.size(), step == 0 ? 1u : 0u);
   }
+  fail_step = 0;
+}
+
+TEST(gateway_inject_before_start_reports_wrong_task_after_start_not_running) {
+  fail_step = 3;
+  enable_calls = 0;
+  fail_enable_at = 2;
+  submissions = 0;
+  GatewayPort first, second;
+  second.index_ = 1;
+  warning_text.clear();
+  CHECK(!first.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find(inject_refusal_str(InjectRefusal::WRONG_TASK)) != std::string::npos);
+  CHECK_EQ(submissions, 0u);
+  CanGateway gateway;
+  gateway.ports_ = {&first, &second};
+  gateway.setup();
+  CHECK(gateway.failed);
+  // start_ ran, so the task gate now passes; failed setup keeps running_ false.
+  first.last_inject_warn_ms_.store(0);
+  warning_text.clear();
+  CHECK(!first.inject(0x100, false, false, nullptr, 0));
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find("port not running") != std::string::npos);
+  CHECK_EQ(submissions, 0u);
+  CHECK_EQ(first.outstanding_.size(), 0u);
   fail_step = 0;
 }
 }  // namespace gateway_port_test
@@ -526,5 +599,167 @@ TEST(gateway_inject_switch_off_debug_does_not_mask_cannot_transmit) {
   port.listen_only_ = true;  // CANNOT_TRANSMIT outranks the switch.
   CHECK(!port.inject(0x100, false, false, nullptr, 0));
   CHECK_EQ(warnings, 1u);
+}
+}  // namespace gateway_port_test
+
+namespace gateway_port_test {
+TEST(gateway_inject_header_masks_clamps_and_zeroes_rtr_payload) {
+  for (bool extended : {false, true}) {
+    for (bool rtr : {false, true}) {
+      fail_step = 0;
+      submissions = 0;
+      GatewayPort port;
+      CanGateway gateway;
+      gateway.ports_ = {&port};
+      gateway.setup();
+      uint8_t data[9]{1, 2, 3, 4, 5, 6, 7, 8, 9};
+      CHECK(port.inject(0xFFFFFFFF, extended, rtr, data, 9));
+      CHECK_EQ(submissions, 1u);
+      CHECK_EQ(submitted_header.header.id, extended ? MAX_EXTENDED_ID : MAX_STANDARD_ID);
+      CHECK_EQ(submitted_header.header.ide, extended);
+      CHECK_EQ(submitted_header.header.rtr, rtr);
+      CHECK_EQ(submitted_header.header.dlc, rtr ? 0u : 8u);
+      CHECK_EQ(submitted_header.buffer_len, rtr ? 0u : 8u);
+      if (!rtr)
+        CHECK_BYTES(submitted_payload, data, 8);
+      CHECK_EQ(port.counters_.injected.load(), 1u);
+    }
+  }
+}
+
+TEST(gateway_inject_bus_off_rechecked_inside_critical_section) {
+  fail_step = 0;
+  submissions = 0;
+  warning_text.clear();
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  bus_off_on_enter = &port.state_;
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  bus_off_on_enter = nullptr;
+  CHECK_EQ(submissions, 0u);
+  CHECK_EQ(port.inject_pool_.in_use(), 0u);
+  CHECK_EQ(port.outstanding_.size(), 0u);
+  CHECK_EQ(port.counters_.injected.load(), 0u);
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find("bus off") != std::string::npos);
+}
+
+TEST(gateway_start_config_preserves_retry_and_controller_modes) {
+  fail_step = 0;
+  for (int mode = 0; mode < 3; ++mode) {
+    GatewayPort port;
+    std::atomic<bool> enabled{true};
+    port.listen_only_ = mode == 1;
+    port.self_test_ = mode == 2;
+    CHECK(port.start_(nullptr, &enabled, 2));
+    CHECK_EQ(node_config.fail_retry_cnt, -1);
+    CHECK_EQ(node_config.flags.enable_listen_only, mode == 1);
+    CHECK_EQ(node_config.flags.enable_self_test, mode == 2);
+    CHECK_EQ(node_config.intr_priority, 2);
+  }
+}
+
+TEST(gateway_offload_each_runtime_disqualifier_blocks_filter) {
+  for (int reason = 0; reason < 8; ++reason) {
+    GatewayPort port;
+    GatewayRoute route;
+    SnapshotRing<4> snapshots;
+    route.table_.default_drop = true;
+    route.rules_.push_back({0x100, MAX_STANDARD_ID, 0});
+    if (reason == 0)
+      port.snapshot_ring_ = &snapshots;
+    if (reason == 1)
+      route.observed_ = true;
+    if (reason == 2)
+      route.table_.default_drop = false;
+    if (reason == 3)
+      route.rules_.clear();
+    if (reason == 4)
+      route.rules_.push_back({0x200, MAX_STANDARD_ID, 0});
+    if (reason == 5)
+      route.rules_[0].flags = RULE_FLAG_DROP;
+    if (reason == 6)
+      route.rules_[0].flags = RULE_FLAG_CHECK_RTR;
+    filter_calls = 0;
+    port.try_hw_filter_offload_(reason == 7 ? nullptr : &route);
+    CHECK_EQ(filter_calls, 0u);
+    CHECK(!port.hw_filter_engaged_);
+  }
+}
+
+TEST(gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop) {
+  fail_step = 0;
+  warning_text.clear();
+  info_text.clear();
+  GatewayPort port;
+  port.index_ = 7;
+  binary_sensor::BinarySensor sensor;
+  port.bus_off_sensor_ = &sensor;
+  std::atomic<bool> enabled{false};  // Recovery is independent of the TX switch.
+  CHECK(port.start_(nullptr, &enabled, 2));
+  twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
+  port.handle_state_change_isr(&event);
+  CHECK_EQ(port.state_.load(), TWAI_ERROR_BUS_OFF);
+  CHECK_EQ(port.bus_off_callback_.calls, 0u);
+  CHECK_EQ(sensor.samples.size(), 1u);
+  CHECK(warning_text.empty());
+  CHECK(!port.backoff_.pending());
+  port.loop_(1);
+  port.loop_(2);
+  CHECK_EQ(port.bus_off_callback_.calls, 1u);
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK_EQ(warning_text[0], std::string("Port 7: bus-off, starting recovery"));
+  CHECK_EQ(sensor.samples.size(), 2u);
+  CHECK(port.backoff_.pending());
+  event.new_sta = TWAI_ERROR_ACTIVE;
+  port.handle_state_change_isr(&event);
+  CHECK_EQ(port.recovered_callback_.calls, 0u);
+  CHECK_EQ(port.counters_.recoveries.load(), 0u);
+  CHECK_EQ(sensor.samples.size(), 2u);
+  CHECK(info_text.empty());
+  port.loop_(3);
+  port.loop_(4);
+  CHECK_EQ(port.recovered_callback_.calls, 1u);
+  CHECK_EQ(port.counters_.recoveries.load(), 1u);
+  CHECK_EQ(info_text.size(), 1u);
+  if (!info_text.empty())
+    CHECK_EQ(info_text[0], std::string("Port 7: recovered"));
+  CHECK(sensor.samples == (std::vector<bool>{false, true, false}));
+  CHECK(!port.backoff_.pending());
+}
+
+TEST(gateway_loop_attempts_recovery_only_when_bus_off_and_due) {
+  GatewayPort port;
+  recovery_calls = 0;
+  port.state_.store(TWAI_ERROR_BUS_OFF);
+  port.loop_(0);
+  for (uint32_t due : {100, 300, 700, 1500, 3100, 6300, 9500}) {
+    unsigned before = recovery_calls;
+    port.loop_(due - 1);
+    CHECK_EQ(recovery_calls, before);
+    port.loop_(due);
+    CHECK_EQ(recovery_calls, before + 1);
+    port.loop_(due);
+    CHECK_EQ(recovery_calls, before + 1);
+  }
+  port.state_.store(TWAI_ERROR_ACTIVE);
+  port.loop_(9501);
+  port.loop_(19500);
+  CHECK_EQ(port.backoff_.current_delay_ms(), 3200u);
+  port.loop_(19501);
+  CHECK_EQ(port.backoff_.current_delay_ms(), 100u);
+  CHECK_EQ(recovery_calls, 7u);
+  port.state_.store(TWAI_ERROR_BUS_OFF);
+  port.loop_(20000);
+  port.state_.store(2);  // ERROR_WARNING remains UP, but must not attempt recovery.
+  port.loop_(20100);
+  CHECK_EQ(recovery_calls, 7u);
+  port.state_.store(3);  // ERROR_PASSIVE too.
+  port.loop_(20200);
+  CHECK_EQ(recovery_calls, 7u);
 }
 }  // namespace gateway_port_test

@@ -32,6 +32,21 @@ namespace observe_only {
 #undef RX_TEST_NAME
 #include "gateway_subscribe_test.inc"
 namespace subscribe_test {
+TEST(gateway_observed_forwarding_start_marks_route_and_disables_offload) {
+  GatewayPort port;
+  GatewayRoute route;
+  route.table_.default_drop = true;
+  route.rules_.push_back({0x123, MAX_STANDARD_ID, 0});
+  port.subscribe(0x123, false, [](void *, const FrameView &) {}, nullptr);
+  filter_calls = 0;
+  CHECK(port.start_(&route, nullptr, 2));
+  CHECK(port.observe_ring_ != nullptr);
+  CHECK(port.subscribed_set_ != nullptr);
+  CHECK(route.observed_);
+  CHECK(!port.hw_filter_engaged_);
+  CHECK_EQ(filter_calls, 0u);
+}
+
 TEST(gateway_subscribe_after_start_is_refused) {
   errors.clear();
   GatewayPort port;

@@ -23,8 +23,15 @@ def extract(text: str, start: str, end: str) -> str:
 for filename, marker in (
     ("gateway_switch.inc", "class CanGatewaySwitch :"),
     ("gateway_frame_data.inc", "struct CanGatewayFrameData {"),
+    ("gateway_cyclic.inc", "class CyclicSend {"),
+    ("gateway_inject_action.inc", "template<typename... Ts>\nclass InjectAction :"),
+    ("gateway_data_payload.inc", "template<typename... Ts> class DataPayload {"),
 ):
     (BUILD / filename).write_text(extract(HEADER, marker, r"^};"))
+
+(BUILD / "gateway_mark_observed.inc").write_text(
+    extract(HEADER, "  void mark_observed() {", r"\}")
+)
 
 for name, signature in (
     ("owns_slot_", "bool owns_slot_(const TxSlot *slot) const {"),
@@ -51,6 +58,11 @@ for name, marker in (
     ("port_loop", "void GatewayPort::loop_("),
     ("setup", "void CanGateway::setup()"),
     ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
+    ("rx", "void IRAM_ATTR GatewayPort::handle_rx_isr()"),
+    ("observe_frame", "void IRAM_ATTR GatewayPort::observe_frame_("),
+    ("receive_staging", "void IRAM_ATTR GatewayPort::receive_into_staging_("),
+    ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
+    ("state_change", "void IRAM_ATTR GatewayPort::handle_state_change_isr("),
     ("reclaim", "void IRAM_ATTR GatewayPort::reclaim_orphan_("),
     ("decode_sensor", "void CanGatewayDecodeSensor::on_frame("),
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),
@@ -100,4 +112,26 @@ for name in ("build_observation_", "drain_observations_"):
 # Compile production health/TX accessors alongside setup/inject in the port harness.
 (BUILD / "gateway_health.inc").write_text(
     extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))")
+)
+
+# S1 diagnostics fixture compiles the complete repository-owned entity/port
+# declarations so setters, counter accessors and observation flags stay real.
+(BUILD / "gateway_diagnostics_declarations.inc").write_text(
+    extract(
+        HEADER, "struct TxSlot {", r"(?=^template<typename\.\.\. Ts> class DataPayload)"
+    )
+)
+
+for name, marker in (
+    ("subscribe_qualified", "void GatewayPort::subscribe("),
+    ("subscribe_all_qualified", "void GatewayPort::subscribe_all("),
+    ("route_constructor", "GatewayRoute::GatewayRoute("),
+    ("sensor_update", "void CanGatewaySensorHub::update()"),
+    ("log_statistics", "void GatewayPort::log_statistics_("),
+    ("log_id_step", "void GatewayPort::log_id_timings_step_()"),
+    ("gateway_loop", "void CanGateway::loop()"),
+):
+    (BUILD / f"gateway_{name}.inc").write_text(extract(SOURCE, marker, r"^}"))
+(BUILD / "gateway_setup_priority.inc").write_text(
+    extract(HEADER, "  static constexpr float SETUP_PRIORITY =", r";")
 )
