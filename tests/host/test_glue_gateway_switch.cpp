@@ -9,7 +9,13 @@
 namespace gateway_switch_test {
 static constexpr const char *TAG = "can_gateway";
 static std::vector<std::string> switch_logs;
-static void info(const char *, const char *text) { switch_logs.emplace_back(text); }
+// Publications seen when each INFO line was logged: A5-R7 logs before publish_state.
+static unsigned publishes = 0;
+static std::vector<unsigned> publishes_at_log;
+static void info(const char *, const char *text) {
+  switch_logs.emplace_back(text);
+  publishes_at_log.push_back(publishes);
+}
 template<typename T> using optional = std::optional<T>;
 namespace switch_ {
 // Mirrors ESPHome 2026.11.0 esphome/components/switch/switch.h and switch.cpp:
@@ -57,6 +63,7 @@ class Switch {
   void turn_on() { this->write_state(!this->inverted_); }
   void turn_off() { this->write_state(this->inverted_); }
   void publish_state(bool physical) {
+    publishes++;
     this->state = physical != this->inverted_;
     this->has_state = true;
     if ((this->restore_mode_ & RESTORE_MODE_PERSISTENT_MASK) && this->saved != nullptr)
@@ -153,6 +160,8 @@ TEST(gateway_switch_restore_modes_follow_stock_semantics) {
 namespace gateway_switch_test {
 TEST(gateway_switch_logs_once_per_write) {
   switch_logs.clear();
+  publishes_at_log.clear();
+  publishes = 0;
   CanGateway parent;
   CanGatewaySwitch entity;
   entity.parent_ = &parent;
@@ -171,5 +180,7 @@ TEST(gateway_switch_logs_once_per_write) {
   entity.turn_on();
   CHECK_EQ(switch_logs.size(), 3u);
   CHECK_EQ(parent.writes, 3u);
+  CHECK_EQ(publishes, 3u);
+  CHECK(publishes_at_log == (std::vector<unsigned>{0, 1, 2}));
 }
 }  // namespace gateway_switch_test

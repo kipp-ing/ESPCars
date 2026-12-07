@@ -48,9 +48,8 @@ switch:
 
 ## Configuration variables
 
-- **can_gateway_id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway whose transmissions are controlled;
-inferred
-  when unambiguous.
+- **can_gateway_id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway whose transmissions are
+  controlled; inferred when unambiguous.
 - **restore_mode** (*Optional*, enum): Standard switch restoration policy. The schema default is
   `RESTORE_DEFAULT_ON`; use `ALWAYS_OFF` while commissioning transmission.
   Restoration applies `inverted` exactly like subsequent switch commands, before the controllers start.
