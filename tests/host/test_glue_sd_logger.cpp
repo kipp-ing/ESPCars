@@ -1755,7 +1755,19 @@ TEST(sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is
     SdLogger log;
     log.monitor_task_ = reinterpret_cast<void *>(2);
     adc_samples = {1000, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, 1000};
-    log.monitor_loop_();
+    // A monitor that did not trip polls on: stop it after the last sample, so that a fix lets
+    // this test fail by name instead of running out of samples.
+    delay_hook = [&] {
+      if (sleeps.size() == adc_samples.size())
+        throw StopMonitor{};
+    };
+    bool stopped = false;
+    try {
+      log.monitor_loop_();
+    } catch (const StopMonitor &) {
+      stopped = true;
+    }
+    CHECK(!stopped);
     CHECK_EQ(adc_position, 5u);
     CHECK(log.dying_);
     CHECK_EQ(notifications.load(), 1);

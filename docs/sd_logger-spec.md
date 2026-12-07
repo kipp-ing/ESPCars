@@ -1842,7 +1842,8 @@ after boot, for the run; tracked in [#86](https://github.com/kipp-ing/ESPCars/is
 **D11** (a sag mid-drain loses the records since the last cadence sync as well as the ring; issue
 pending) and **D14** (a monitor whose ADC read keeps failing leaves the emergency close silently
 off; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)). The others lose no logged
-data: they are wording, validation or numbering gaps, and D13's stray `.LOG` is reclaimed by retention.
+data: they are wording, validation or numbering gaps, and D13's stray `.LOG` is reclaimed by
+retention when retention is enabled (it stays on the card otherwise).
 
 - **D1 (V4).** §8 V4 (`docs/sd_logger-spec.md:1053-1054`) requires `threshold` and `divider` to be
   consistent with the ADC full scale; no validator exists (`sd_logger/__init__.py:731-745`). A
@@ -1910,7 +1911,8 @@ data: they are wording, validation or numbering gaps, and D13's stray `.LOG` is 
   file (`:3468-3474`). The writer's re-apply covers a SEALED entry of the current mount generation,
   which no path produces: every `scan_next_seq_()` follows a `mount_card_()` (`:568`, `:1464`,
   `:2480`) that bumps the generation (`:1149`), and the unmount resets the queue (`:932`). No data
-  is lost: retention's ENOENT branch reclaims the `.LOG`. Pinned by
+  is lost: with retention enabled, its ENOENT branch reclaims the `.LOG`; without it the `.LOG`
+  stays on the card (`:3385-3388`). Pinned by
   `sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is`. Affects SDL-COL-4.
 - **D14 (monitor read failures).** The code comment on `VCC_TRIP_SAMPLES` (`sd_logger.cpp:94-96`)
   speaks of consecutive under-threshold samples;
