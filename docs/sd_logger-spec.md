@@ -1835,12 +1835,12 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 
 ### 14.6 Divergences and open questions
 
-Nothing here is decided. None of them is TX-safety-relevant: sd_logger transmits on no bus.
+Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86); D2–D10, D12 and D13 are doc (or missing-validator) fixes in [#194](https://github.com/kipp-ing/ESPCars/issues/194). None of them is TX-safety-relevant: sd_logger transmits on no bus.
 
 **Data loss.** Three items can lose logged data: **D1** (a mis-set threshold stops logging ~10 ms
 after boot, for the run; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)),
-**D11** (a sag mid-drain loses the records since the last cadence sync as well as the ring; issue
-pending) and **D14** (a monitor whose ADC read keeps failing leaves the emergency close silently
+**D11** (a sag mid-drain loses the records since the last cadence sync as well as the ring; tracked in
+[#193](https://github.com/kipp-ing/ESPCars/issues/193)) and **D14** (a monitor whose ADC read keeps failing leaves the emergency close silently
 off; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)). The others lose no logged
 data: they are wording, validation or numbering gaps, and D13's stray `.LOG` is reclaimed by
 retention when retention is enabled (it stays on the card otherwise).
@@ -1898,7 +1898,8 @@ retention when retention is enabled (it stays on the card otherwise).
   also runs before `close_file_()`'s fsync (`sd_logger.cpp:4118-4123`, then `:2229`), so a sag
   mid-drain loses everything committed since the last cadence sync (default 2 s,
   `sd_logger/__init__.py:762`) as well as the ring. **Data loss**; a software ordering question,
-  independent of the hold-up hardware of #86. Affects SDL-W-19.
+  independent of the hold-up hardware of #86; tracked in
+  [#193](https://github.com/kipp-ing/ESPCars/issues/193). Affects SDL-W-19.
 - **D12 (V19 reasoning).** The V19 text (`docs/sd_logger-spec.md:1090-1093`) and its rejection
   message (`sd_logger/__init__.py:850-855`) say a card wedged mid-write needs its power dropped and
   does not come back from a remount alone; §7 Layers C and D (`docs/sd_logger-spec.md:984-990`, `:1028-1030`)

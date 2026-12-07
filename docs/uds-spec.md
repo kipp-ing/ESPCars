@@ -742,7 +742,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 
 ## 11. Divergences and open questions
 
-Related open issues, referenced and not re-filed: [#162](https://github.com/kipp-ing/ESPCars/issues/162)
+Decided 2026-12-07: D10 is fixed in [#190](https://github.com/kipp-ing/ESPCars/issues/190); D3 and D4 (refuse session/security groups without a session; drop and refuse actions while disabled) in [#191](https://github.com/kipp-ing/ESPCars/issues/191); D1, D2, D5–D9 and D11–D13 are doc fixes in [#192](https://github.com/kipp-ing/ESPCars/issues/192) (D5 keeps the 60 s cap). Related open issues, referenced and not re-filed: [#162](https://github.com/kipp-ing/ESPCars/issues/162)
 (catalog-not-ready refusal calls `on_error` synchronously; its line cites predate this spec: now
 `uds/uds.cpp:407-412`, called from `:798`, `:819`, `:836`), [#124](https://github.com/kipp-ing/ESPCars/issues/124)
 (no user automations inside another component's drain), [#142](https://github.com/kipp-ing/ESPCars/issues/142)
@@ -799,8 +799,8 @@ Related open issues, referenced and not re-filed: [#162](https://github.com/kipp
   the stricter one wins only while the flashed blob is the one validated at config. A different-CRC
   blob with SAFE_READ set on a non-read SID is polled and accepted by `uds.read`; UDS-CAT-12 runs
   such a blob with one WARN. It takes a valid-CRC blob with a wrong bit (a compiler bug or a
-  hand-edit). A device-side check that the stored bit agrees with the SAFE_READ SIDs: decision
-  pending; no issue filed yet. Affects UDS-TX-2, UDS-U10, UDS-U14.
+  hand-edit). A device-side check that the stored bit agrees with the SAFE_READ SIDs: decided 2026-12-07,
+  tracked in [#190](https://github.com/kipp-ing/ESPCars/issues/190). Affects UDS-TX-2, UDS-U10, UDS-U14.
 - **D11.** [uds-catalog-format.md:99-100](uds-catalog-format.md) says an unusable catalog "publishes
   nothing"; the hub publishes every binding as NaN or `""` (`uds/uds.cpp:88-92`), as the user guide
   says. Affects UDS-CAT-11.

@@ -1321,7 +1321,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 
 ### 12.9 Divergences and open questions
 
-D1–D4 are the decided items of §10. Related open issues, referenced and not re-filed:
+D1–D4 are the decided items of §10. Decided 2026-12-07 for this section: D14 is fixed in [#187](https://github.com/kipp-ing/ESPCars/issues/187); D10 (require `auth:` for actions) and D13 (refuse a valued button body) in [#188](https://github.com/kipp-ing/ESPCars/issues/188); D5–D9 are doc fixes in [#189](https://github.com/kipp-ing/ESPCars/issues/189). Related open issues, referenced and not re-filed:
 [#83](https://github.com/kipp-ing/ESPCars/issues/83) (board run v1.5),
 [#137](https://github.com/kipp-ing/ESPCars/issues/137) (open ESPHome-review rows),
 [#143](https://github.com/kipp-ing/ESPCars/issues/143) (merged review fixes awaiting bench),
@@ -1359,8 +1359,8 @@ is a `std::vector`, `portal/portal.h:153`).
   is only a codegen warning (`portal/__init__.py:1352-1357`), by decision §10 D2. No config rule stops
   an action from binding the gateway switch or a button whose automation transmits; the ESPHome page
   warns in prose (`docs/esphome.io/components/portal.mdx:163-167`). The default (no `actions:`) has
-  no write path, so no default is widened. Whether a TX-reaching binding should require `auth:` is
-  for Jan. Affects PTL-ACT-1, PTL-ACT-6.
+  no write path, so no default is widened. Decided 2026-12-07: actions will require `auth:`,
+  tracked in [#188](https://github.com/kipp-ing/ESPCars/issues/188). Affects PTL-ACT-1, PTL-ACT-6.
 - **D11 (test text) — resolved.** PS-M1-04 says "only `switch_off` by default (v1.5)"; the test
   that claimed "the portal ships no providers" is now
   `tests/portal/test_registry.py::test_unknown_provider_is_rejected_naming_it`, and
@@ -1375,7 +1375,8 @@ is a `std::vector`, `portal/portal.h:153`).
   (`portal/portal_core.h:2199-2204`, `:2228-2233`): `{"value":false}`, `{"x":1}` and form
   `value=off` all answer 202 and press once. A client that sends "off" to a button whose automation
   transmits gets a transmission. The body is not a TX gate (the origin policy and `auth:` are), and
-  the §12.2 table's "any or no body" agrees with the code. Affects PTL-ACT-9.
+  the §12.2 table's "any or no body" agrees with the code. Decided 2026-12-07: refuse a valued button
+  body, tracked in [#188](https://github.com/kipp-ing/ESPCars/issues/188). Affects PTL-ACT-9.
 - **D14 (TX safety).** With `auth:` the only gate on an action POST is `request->authenticate(...)`
   (`portal/portal.cpp:597`), and the portal adds no check of its own. In esphome 2026.11.0,
   `web_server_idf/web_server_idf.cpp` `check_digest_auth` is stateless ("the nonce we issued is not
@@ -1384,4 +1385,4 @@ is a `std::vector`, `portal/portal.h:153`).
   states that it "does not defend against replay". So one `Authorization` header captured over
   plain HTTP authorizes any action route with any value, indefinitely. A portal-side mitigation
   that stays external-component-safe would compare the echoed `uri` with `req->uri` and track
-  issued nonces and `nc`. Decision pending; no issue filed yet. Affects PTL-ACT-6.
+  issued nonces and `nc`. Decided 2026-12-07: fix it, tracked in [#187](https://github.com/kipp-ing/ESPCars/issues/187). Affects PTL-ACT-6.
