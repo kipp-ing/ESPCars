@@ -268,7 +268,7 @@ so the honest default is "read once, on demand."
 | `uds.read: {id, service}` | no | queue a read of a `SAFE_READ` group once, regardless of the flag |
 | `uds.execute: {id, service}` | **yes** | run a non-read service (session, routine, IO control, …) — rejected at config time without the flag |
 | `uds.raw: {id, data}` | **yes** | send exact request bytes — `data` is a list of hex bytes or a `!lambda` returning `std::vector<uint8_t>` |
-| `uds.set_enabled: {id, enabled}` | no | pause/resume this hub's scheduler entirely |
+| `uds.set_enabled: {id, enabled}` | no | disable/enable new requests; disable drops queued actions and refuses new ones |
 
 ## 6. Safety model
 
@@ -277,8 +277,9 @@ transmits by definition, so the bound is on *what* can be transmitted, not on
 refusing to transmit at all):
 
 - The scheduler polls **`SAFE_READ` groups only** — the catalog flags which
-  service identifiers cannot change ECU state, and `uds.read` is held to the
-  same gate no matter what `allow_active_services` says. A polled binding to
+  service identifiers cannot change ECU state. At load, the device rejects a catalog
+  whose stored SAFE_READ bit is set on a non-read SID, with a warning naming the group.
+  `uds.read` is held to the same gate no matter what `allow_active_services` says. A polled binding to
   another group fails configuration validation. The send gate checks the
   flashed catalog again; an unsafe poll is logged, reported through `on_error`,
   and suspended without transmission.
@@ -287,16 +288,20 @@ refusing to transmit at all):
   sets `allow_active_services: true`. Both the flag and the action are
   explicit; the config-time validator rejects an `execute`/`raw` on a hub
   without the flag.
+- Groups marked as needing a session or security access are refused with `on_error`,
+  including `uds.read` and `uds.execute` with active services allowed: no session/security
+  step exists. Disabling drops queued read/execute/raw actions and refuses new ones;
+  an in-flight request may finish. Re-enable resumes polling without replay.
 - Declaring a sensor with an `update_interval` *is* the opt-in for polling —
   nothing is read without one being declared somewhere.
 
 If the catalog or selected ECU cannot be resolved at setup, the hub fails closed:
-entities become unavailable, the component is marked failed, and every on-demand
-action is refused without transmission. While the CAN port is up, the refusal fires
-`on_error` at once, inside the action. While it is not up (down, or the can_gateway
-transmit switch off), the port check refuses first and defers its `on_error` to
-the hub's `loop()`, which ESPHome never runs for a failed component, so that
-refusal is never reported: the action only returns false and logs at DEBUG.
+entities become unavailable and the hub sets an error status. It keeps looping to report
+refusals, while every action returns false without transmission. With the CAN port up,
+`on_error` reports "catalog or ECU unavailable; request refused, no transmission" on the
+next loop pass. With the port down or its transmit switch off, the port check refuses first
+and reports its own error on the next pass. An `on_error` action that retries is deferred
+again to a later pass, so it cannot recurse through the not-ready refusal.
 Requests must fit both the component's 32-byte request buffer and ISO-TP's
 `max_message_size`. Known catalog and static raw requests are checked during
 configuration; runtime capacity refusals report one error and drop the request

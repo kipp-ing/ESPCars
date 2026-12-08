@@ -83,8 +83,9 @@ switch turns off; `"CAN port down; request refused, no transmission"` reports ea
 asynchronously from the next loop pass. The log line names the actual cause, such as `transmit switched off`.
 Polling pauses and polled entities become unavailable. Polling resumes by itself after recovery;
 dropped and refused actions are never replayed.
-A hub whose catalog or ECU failed at setup is not looped, so it never reports that refusal; with the port up it
-reports `"catalog or ECU unavailable; request refused, no transmission"` inside the action itself.
+A hub whose catalog or ECU is unavailable sets an error status and keeps looping to report refusals.
+With the port up it reports `"catalog or ECU unavailable; request refused, no transmission"` on the next
+loop pass; a retry from `on_error` waits for another pass, keeping callback depth bounded.
 
 ```yaml
 uds:
@@ -104,7 +105,8 @@ uds:
 ### `uds.read` Action
 
 Warning: even a read-only UDS request transmits on the CAN bus.
-Only catalog groups marked `SAFE_READ` are accepted. Commission a transmit-capable transport first.
+Only catalog groups marked `SAFE_READ` are accepted. At load the device rejects a catalog whose stored bit
+is set on a non-read SID, logging the group. Commission a transmit-capable transport first.
 The service below belongs to the fictional mini fixture.
 
 ```yaml
@@ -122,6 +124,8 @@ then:
 ### `uds.execute` Action
 
 Warning: this action transmits a service that may change ECU state on the CAN bus.
+Groups requiring a session or security access are refused with `on_error` on the next loop pass;
+no session/security step exists.
 Requires `allow_active_services: true`; select an intentionally authorized service from your catalog.
 
 ```yaml
@@ -156,7 +160,7 @@ then:
 ### `uds.set_enabled` Action
 
 Warning: resuming a hub with polled bindings transmits requests on the CAN bus.
-Disabling pauses its scheduler; this action does not change the active-service permission.
+Disabling drops queued actions and stops new requests; this action does not change the active-service permission.
 
 ```yaml
 then:
@@ -168,7 +172,9 @@ then:
 **Configuration variables:**
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): Hub identifier.
-- **enabled** (**Required**, templatable boolean): Pause or resume scheduling.
+- **enabled** (**Required**, templatable boolean): Disable or enable new requests. Disabling drops queued
+  read/execute/raw actions and refuses new ones; an in-flight request may finish. Re-enabling resumes polling
+  without replaying dropped actions.
 
 ## See Also
 

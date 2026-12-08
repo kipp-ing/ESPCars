@@ -90,11 +90,11 @@ void UdsHub::setup() {
     ESP_LOGE(TAG, "%s: catalog unavailable: %s — this hub will not transmit and its entities stay unavailable",
              this->log_name_, this->catalog_error_ != nullptr ? this->catalog_error_ : LOG_STR_LITERAL("unknown"));
     this->mark_all_unavailable_();
-    // A failed component will not be looped by ESPHome. Flush every unavailable binding now,
-    // including hubs with more than one publication slice.
+    // Publish every unavailable binding now, including hubs with more than one slice.
+    // Keep loop() active to deliver deferred action refusals without recursive automations.
     for (uint32_t i = 0; i < this->binding_count_; i += UDS_PUBLISH_PER_LOOP)
       this->publish_dirty_();
-    this->mark_failed(LOG_STR("catalog or ECU unavailable; transmission disabled"));
+    this->status_set_error(LOG_STR("catalog or ECU unavailable; transmission disabled"));
     return;
   }
 
@@ -161,6 +161,16 @@ bool UdsHub::open_catalog_() {
     // lands here on the magic check, which is exactly right: nothing has been flashed yet.
     this->catalog_error_ = "not a valid .dcat blob (bad magic, version, bounds or CRC)";
     return false;
+  }
+  // Validate every group before resolving an ECU: a valid CRC does not make stored flags honest.
+  for (uint32_t i = 0; i < this->catalog_.group_count(); i++) {
+    GroupView g;
+    if (this->catalog_.group(i, &g) && (g.flags & GROUP_FLAG_SAFE_READ) != 0 && !is_safe_read_sid(g.sid)) {
+      ESP_LOGW(TAG, "%s: group '%s': SAFE_READ set on non-read SID 0x%02X; catalog refused", this->log_name_, g.name,
+               g.sid);
+      this->catalog_error_ = "SAFE_READ set on a non-read SID";
+      return false;
+    }
   }
   return true;
 }
@@ -278,7 +288,11 @@ void UdsHub::log_report_() {
 void UdsHub::loop() {
   // Snapshot before edge callbacks too: actions refused there wait for the next pass.
   const uint32_t refusals = this->pending_refusals_;
+  const uint32_t not_ready_refusals = this->pending_not_ready_refusals_;
+  const uint32_t session_refusals = this->pending_session_refusals_;
   this->pending_refusals_ = 0;
+  this->pending_not_ready_refusals_ = 0;
+  this->pending_session_refusals_ = 0;
   const auto health = this->isotp_->port_health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -302,6 +316,10 @@ void UdsHub::loop() {
   }
   for (uint32_t i = 0; i < refusals; i++)
     this->error_callback_.call(UdsError{"CAN port down; request refused, no transmission", 0});
+  for (uint32_t i = 0; i < not_ready_refusals; i++)
+    this->report_error_("catalog or ECU unavailable; request refused, no transmission", 0);
+  for (uint32_t i = 0; i < session_refusals; i++)
+    this->report_error_("group requires session or security access; request refused, no transmission", 0);
   if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
@@ -370,12 +388,19 @@ void UdsHub::issue_next_(uint32_t now) {
   }
 
   if (this->ondemand_count_ != 0) {
-    const uint16_t gi = this->ondemand_[this->ondemand_head_];
-    const SendResult result = this->send_group_(gi, this->ondemand_active_[this->ondemand_head_]);
-    if (result == SendResult::SEND_RESULT_BUSY)
-      return;  // the identical request is re-offered next iteration
-    this->ondemand_head_ = static_cast<uint8_t>((this->ondemand_head_ + 1) % UDS_ONDEMAND_QUEUE);
+    const uint8_t head = this->ondemand_head_;
+    const uint16_t gi = this->ondemand_[head];
+    const bool allow_active = this->ondemand_active_[head];
+    // Release ownership before a refusal callback can disable the hub and clear its queue.
+    this->ondemand_head_ = static_cast<uint8_t>((head + 1) % UDS_ONDEMAND_QUEUE);
     this->ondemand_count_--;
+    const SendResult result = this->send_group_(gi, allow_active);
+    if (result == SendResult::SEND_RESULT_BUSY) {
+      // BUSY has no callback: put the identical request back at the head.
+      this->ondemand_head_ = head;
+      this->ondemand_count_++;
+      return;
+    }
     if (result == SendResult::SEND_RESULT_UNSENDABLE)
       return;  // dropped: retrying would log once per loop and never succeed
     this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
@@ -409,10 +434,27 @@ void UdsHub::issue_next_(uint32_t now) {
 }
 
 bool UdsHub::check_ready_() {
+  if (!this->enabled_) {
+    ESP_LOGW(TAG, "%s: hub disabled; request refused, no transmission", this->log_name_);
+    return false;
+  }
   if (this->catalog_ready())
     return true;
   this->status_set_warning();
-  this->report_error_("catalog or ECU unavailable; request refused, no transmission", 0);
+  this->pending_not_ready_refusals_++;
+  return false;
+}
+
+bool UdsHub::check_group_access_(uint16_t group_index) {
+  GroupView g;
+  if (!this->catalog_.group(group_index, &g))
+    return false;
+  if ((g.flags & GROUP_FLAG_NEEDS_SESSION) == 0 && (g.flags & GROUP_FLAG_NEEDS_SECURITY) == 0)
+    return true;
+  ESP_LOGW(TAG, "%s: group '%s' requires session or security access; request refused, no transmission", this->log_name_,
+           g.name);
+  this->status_set_warning();
+  this->pending_session_refusals_++;
   return false;
 }
 
@@ -427,6 +469,8 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
     if (group_index < this->ecu_.group_first || group_index >= this->ecu_.group_first + this->ecu_.group_count ||
         !this->catalog_.group(group_index, &g)) {
       reason = "group outside resolved ECU; request refused, no transmission";
+    } else if (!this->check_group_access_(group_index)) {
+      return SendResult::SEND_RESULT_UNSENDABLE;
     } else if (!allow_active && (g.flags & GROUP_FLAG_SAFE_READ) == 0) {
       reason = "group is not SAFE_READ; request refused, no transmission";
     }
@@ -808,6 +852,8 @@ bool UdsHub::request_read(const char *group_name) {
     ESP_LOGW(TAG, "%s: uds.read: group '%s' is not in this catalog", this->log_name_, group_name);
     return false;
   }
+  if (!this->check_group_access_(gi))
+    return false;
   // The design's floor: uds.read accepts SAFE_READ groups only, whatever allow_active_services
   // says. The flag covers only service identifiers that cannot change ECU state.
   if ((g.flags & GROUP_FLAG_SAFE_READ) == 0) {
@@ -831,6 +877,8 @@ bool UdsHub::request_execute(const char *group_name) {
     ESP_LOGW(TAG, "%s: uds.execute: group '%s' is not in this catalog", this->log_name_, group_name);
     return false;
   }
+  if (!this->check_group_access_(gi))
+    return false;
   return this->enqueue_(gi, true);
 }
 
@@ -866,6 +914,11 @@ void UdsHub::set_enabled(bool enabled) {
   if (this->enabled_ == enabled)
     return;
   this->enabled_ = enabled;
+  if (!enabled) {
+    this->ondemand_count_ = 0;
+    this->ondemand_head_ = 0;
+    this->raw_pending_len_ = 0;
+  }
   ESP_LOGI(TAG, "%s: polling %s", this->log_name_, enabled ? LOG_STR_LITERAL("enabled") : LOG_STR_LITERAL("disabled"));
 }
 

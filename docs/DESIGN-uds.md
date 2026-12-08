@@ -181,7 +181,8 @@ counts, how many groups are polled and at what intervals, and — one line per
 entity that failed to resolve — the name that is missing. A catalog that failed
 validation says so in one ERROR line with the reason; the component then
 publishes every bound entity once as unavailable (`NaN` for a sensor, `""` for a
-text sensor), marks itself failed and never transmits.
+text sensor), sets an error status and never transmits. It keeps looping to deliver not-ready
+action refusals on the next pass, with callback re-entry deferred again.
 
 ## 4. Requests, responses, and what counts as an error
 
@@ -227,7 +228,7 @@ correct reaction differs:
 | `0x78` | request correctly received, response pending | extend the deadline to the catalog's `p2_ext_ms`, keep waiting, bounded retries |
 | `0x21`, `0x22` | busy / conditions not correct | a failure, the same as "other": the request fails, a poll counts toward backoff and `max_consecutive_failures`, the warning is set and `on_error` "negative response" fires with the NRC |
 | `0x31` | request out of range | **permanent**: mark the group unsupported, stop polling it, log once |
-| `0x33`, `0x35` | security access denied | mark unsupported unless a session/security step is configured |
+| `0x33` / `0x35` | securityAccessDenied / invalidKey | mark unsupported; no session/security step exists, and groups requiring one are refused before transmission |
 | other | | fail the request: count, back off, warning, `on_error` |
 
 `0x31` deserves its own row: polling a DID this ECU does not implement forever
@@ -311,8 +312,9 @@ never widen into transmission. Diagnostics transmits by definition, so the rule
 is honoured by *bounding what can be transmitted* rather than by refusing to
 transmit:
 
-- The scheduler polls **`SAFE_READ` groups only** — the catalog flags them, and
-  the flag covers only service identifiers that cannot change ECU state.
+- The scheduler polls **`SAFE_READ` groups only**. At load the device rejects a catalog
+  whose stored bit is set on a SID outside `0x22 0x1A 0x21 0x19 0x03 0x07 0x17`,
+  logging the group; this also applies to a newer flashed catalog.
 - `uds.read` accepts `SAFE_READ` groups only, whatever `allow_active_services`
   says.
 - Sessions, routines, IO control, writes, security access and reset are
@@ -320,6 +322,10 @@ transmit:
   `allow_active_services: true`. Both the action and the flag are explicit; the
   config-time validator rejects an `execute` of an unsafe group without the flag,
   naming it.
+- Groups marked `NEEDS_SESSION` or `NEEDS_SECURITY` are refused with `on_error`, even
+  for `uds.execute` with active services allowed; no session/security step exists.
+- Disabling drops queued actions and refuses new ones; an in-flight request may finish.
+  Re-enabling resumes polling without replaying dropped actions.
 - Declaring a sensor with an `update_interval` *is* the opt-in for reading. No
   polling happens without one.
 
