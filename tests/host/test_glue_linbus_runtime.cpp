@@ -912,7 +912,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   CHECK_EQ(got.data_length, 8);
   CHECK_EQ(got.data[7], 8);
   CHECK_EQ(h.state_, READ_STATE_BREAK);
-  // as-is, D5
+  // linbus-spec §5 counter table, data_bytes_received: the checksum byte counts too
   CHECK_EQ(h.get_statistics().data_bytes_received_total, 9);
   header(h, 0x13);
   h.receive_decode(1, 0);
@@ -1112,7 +1112,7 @@ TEST(linbus_all_error_classes_fire_once_per_pass_for_every_trigger) {
     linbus_test::fail_write = false;
   }
   bus.loop();
-  // as-is, D4
+  // LIN-FLT-9
   const std::vector<std::string> expected = {"checksum", "framing", "pid", "collision", "send", "no_response"};
   CHECK(first == expected);
   CHECK(second == expected);
