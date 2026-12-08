@@ -36,6 +36,7 @@ class Component {
   virtual void dump_config() {}
   virtual float get_setup_priority() const { return setup_priority::DATA; }
   void mark_failed(const char *) { failed = true; }
+  void status_set_error(const char *) { error = true; }
   void status_set_warning() {
     if (!warning)
       warning_sets++;
@@ -49,6 +50,7 @@ class Component {
   unsigned warning_sets{0};
   unsigned warning_clears{0};
   bool is_failed() const { return failed; }
+  bool error{false};
   bool failed{false};
   bool warning{false};
 };
