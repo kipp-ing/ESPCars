@@ -4,7 +4,7 @@
 // A fuzz target is one translation unit that defines only
 //   extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 // and is linked twice: with fuzz_driver.cpp (`make fuzz-smoke`, any compiler, ASan+UBSan,
-// blocking) and with libFuzzer (`make fuzz`, clang only, CI report-only). This header is
+// blocking) and with libFuzzer (`make fuzz`, clang only, CI blocking). This header is
 // not harness.h on purpose: a target has no cases, and an invariant break must abort() so
 // that both drivers see a crash and keep the input that caused it.
 //
