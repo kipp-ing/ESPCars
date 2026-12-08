@@ -52,7 +52,6 @@ class LinSerial;
  * 4. For responder: Set response data with set_response_data()
  * 5. Call lin_process() regularly in your main loop for the loop-context housekeeping
  *    (self-test evaluation, statistics windows) — the data path does not depend on it
- *
  */
 
 class LINCommunication {

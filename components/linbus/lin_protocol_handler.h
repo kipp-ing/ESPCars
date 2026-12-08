@@ -66,14 +66,14 @@ struct LinStatistics {
   uint32_t commander_send_failures;
   uint32_t pid_errors;
   uint32_t checksum_errors;
-  uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode (see UPGRADES.md C2)
-  uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors", UPGRADES.md C3)
+  uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode
+  uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors")
   uint32_t collisions;         // TX readback mismatch — competing publisher on a shared ID (N5)
   uint32_t no_responses;       // commander header whose slot closed with nothing decodable (0-1 bytes)
   uint32_t frames_coalesced;   // on_frame drops when frames arrive faster than the loop drains (H3)
   uint32_t uart_breaks;        // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
 
-  // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors, UPGRADES.md H4)
+  // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors)
   uint32_t commander_requests_total;
   uint32_t id_requests_answered_total;
   uint32_t data_bytes_received_total;
@@ -164,7 +164,7 @@ class LinProtocolHandler {
   // from the control loop; folds into the frames_coalesced windowed + lifetime counters.
   void note_coalesced(uint32_t n);
 
-  // UART-event hooks (called from the UART event task, see UPGRADES.md C3)
+  // UART-event hooks (called from the UART event task)
   void on_uart_break();   // hardware BREAK: finalize any pending frame, resync to the sync byte
   void on_frame_error();  // UART framing/parity error: reset the decoder and count it
 

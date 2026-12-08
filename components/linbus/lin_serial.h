@@ -17,7 +17,7 @@ class LinSerial {
 
   // Configure + install the UART driver. Returns the driver error instead of aborting,
   // so a bad config (e.g. UART already owned by the logger) can mark_failed() rather than
-  // bootloop. Must be called once before use. See UPGRADES.md H5.
+  // bootloop. Must be called once before use.
   esp_err_t init();
 
   bool available();
@@ -31,7 +31,7 @@ class LinSerial {
   // use_hw_break=true nutzt UART HW-Break (empfohlen)
   bool send_header(uint8_t id, bool use_hw_break = true, uint8_t break_bits = 13);
 
-  // Send LIN break signal. Returns false on TX error/timeout (bounded wait). See UPGRADES.md M3.
+  // Send LIN break signal. Returns false on TX error/timeout (bounded wait).
   bool send_break();
 
   // Event queue accessor (driver-owned ISR pushes events here)

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "esphome/core/component.h"
-#include "esphome/core/gpio.h"
+#include "esphome/core/gpio_pin.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/optional.h"
 #include "esphome/core/automation.h"

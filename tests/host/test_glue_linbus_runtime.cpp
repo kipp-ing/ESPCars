@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/gpio.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #define private public

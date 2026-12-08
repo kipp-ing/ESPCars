@@ -111,7 +111,7 @@ def _validate_mode(value: Any) -> str:
     return _MODE_ENUM(value)
 
 
-# LIN 2.1 caps the bus at 20 kbit/s; 0 would divide-by-zero in the driver (UPGRADES.md H6).
+# LIN 2.1 caps the bus at 20 kbit/s; 0 would divide-by-zero in the driver.
 UARTPort = cg.global_ns.enum("uart_port_t")
 UART_PORTS = ["UART_NUM_0", "UART_NUM_1", "UART_NUM_2"]
 # Source: ESP-IDF v5.5.6 components/soc/<variant>/include/soc/soc_caps.h,
@@ -143,7 +143,7 @@ def _validate_uart_port(value: str) -> str:
 
 def _validate_interval(value: Any) -> TimePeriodMilliseconds:
     # 0 ms is the "free slot" sentinel in the C++ scheduler, so an entry with interval: 0ms
-    # would silently never be scheduled. Reject it here. See UPGRADES.md H6.
+    # would silently never be scheduled. Reject it here.
     period = cv.positive_time_period_milliseconds(value)
     if period.total_milliseconds < 1:
         raise cv.Invalid("interval must be at least 1ms")

@@ -45,7 +45,7 @@ the transport stack being bound to the concrete TWAI class, and cross-component 
 | sd_logger → can_gateway | `sd_logger.h:25-28` guarded by `USE_SD_LOGGER_CAN_TAP`; `tap_translate.h:27-33` | soft import `sd_logger/__init__.py:60-75`; `DEPENDENCIES=["esp32"]` only (`:56`); V7 `:333-343`; V12 `:1059-1113` |
 | sd_logger → logger | `sd_logger.cpp:24`, `:672` `global_logger->add_log_callback` | V15/V17 `__init__.py:918-954` |
 | portal → entities | `portal.h:1-37`; provider registry `portal/__init__.py:230-260` | `AUTO_LOAD` `:56` — no ESPCars component dependency at all |
-| linbus → (none) | `lin_communication.h:8-15` IDF only | mirrors ESPHome's UART allocator `linbus/__init__.py:376-388` |
+| linbus → (none) | `lin_communication.h:8-15` IDF only | mirrors ESPHome's UART allocator `linbus/__init__.py:384-396` |
 
 No cycles. Dependencies point downward. `portal` is the cleanest boundary in the repo (generic
 over entity types, extension via `register_absent_provider`). `sd_logger`'s optional dependency
@@ -68,20 +68,20 @@ on `can_gateway` is handled carefully (soft import + define guard).
 | Context | Prio | Who | Evidence |
 |---|---|---|---|
 | TWAI RX / TX-done / state / error ISRs | ISR | can_gateway data plane: forward, taps, observe push, log-tap push, optional ISR hook | `can_gateway.h:322-325`, `run_rx_taps_` `:372-432` |
-| `lin_uart_evt` | 18 | LIN state machine + commander schedule tick | `lin_communication.cpp:99-100`, `:207` |
+| `lin_uart_evt` | 18 | LIN state machine + commander schedule tick | `lin_communication.cpp:99-100`, `:206` |
 | `sdlog_vcc` | 17 | ADC sampling, emergency close request | `sd_logger.cpp:649` |
 | `sdlog_tap` | 7 | drains can_gateway log-tap rings into the record ring | `sd_logger.cpp:621` |
 | `sdlog_wr` | 6 | all card/file work, rotation, retention, recovery | `sd_logger.cpp:598` |
 | httpd (collection) | 5 | reads the card for collection | `collection_server.cpp:315` |
 | httpd (web_server_base) | IDF default | portal request validation + enqueue | `portal.h:41-44` |
-| ESPHome main loop | 1 | everything else: CAN bus-off recovery + cyclic sends + observation drain → isotp → uds/ccp, LIN trigger dispatch, all entity publishing, sd_logger log listener | `can_gateway.cpp:921-944`, `linbus.cpp:86-233`, `sd_logger.cpp:2594` |
+| ESPHome main loop | 1 | everything else: CAN bus-off recovery + cyclic sends + observation drain → isotp → uds/ccp, LIN trigger dispatch, all entity publishing, sd_logger log listener | `can_gateway.cpp:921-944`, `linbus.cpp:86-225`, `sd_logger.cpp:2594` |
 
 Crossing mechanisms in use:
 - `ObserveRing` lock-free SPSC (ISR → loop / ISR → `sdlog_tap`) — `gateway_core.h:759`.
 - `SnapshotRing` seqlock (ISR → loop) — `gateway_core.h:475`.
 - Interrupt-masking `portMUX` critical sections (loop ↔ TWAI ISRs for the tracker) — `can_gateway.h` field `mux_`; the inject path `can_gateway.cpp:277-330`.
 - `sd_logger` record ring: hand-rolled, `taskENTER_CRITICAL` around head/tail (`sd_logger.cpp:2546-2591`); text ring: another hand-rolled one with `volatile` indices + critical section (`sd_logger.h:672-674`, `sd_logger.cpp:2594-2646`); a FreeRTOS queue for confirms and a mutex for the index (`sd_logger.h:793,826`); `writer_mux_`, `utc_mux_`, `status_mux_` (`sd_logger.h:707,771,878`). 38 `std::atomic` in `sd_logger.h` alone.
-- linbus: a mutex shared between task and loop, atomic fault deltas merged under it (`lin_protocol_handler.h:173,237-247`); frames delivered as a **last-value table** polled per loop (`linbus.cpp:197-232`), not a queue.
+- linbus: a mutex shared between task and loop, atomic fault deltas merged under it (`lin_protocol_handler.h:173,237-247`); frames delivered as a **last-value table** polled per loop (`linbus.cpp:189-224`), not a queue.
 - portal: mutex, httpd validates and enqueues, `loop()` executes (`portal.h:41-44`).
 
 ### 1.4 Hardware resource ownership
@@ -89,7 +89,7 @@ Crossing mechanisms in use:
 | Resource | Owner | Claimed how | Conflict check |
 |---|---|---|---|
 | TWAI0/1 | `CanGateway` (one instance, max 2 ports, `can_gateway.h:726`) | `twai_new_node_onchip` `can_gateway.cpp:195` | `CONFLICTS_WITH=["esp32_can"]` `__init__.py:62` |
-| UARTn | each `linbus` | `uart_driver_install` `lin_serial.cpp:50` | re-implements ESPHome 2026.11's UART port allocator in Python (`linbus/__init__.py:376-388`) |
+| UARTn | each `linbus` | `uart_driver_install` `lin_serial.cpp:50` | re-implements ESPHome 2026.11's UART port allocator in Python (`linbus/__init__.py:384-396`) |
 | SPI2_HOST | `sd_logger` | `spi_bus_initialize(SDSPI_DEFAULT_HOST)` `sd_logger.cpp:983-998`, again at `:1281`, `:2363` | **none** against an ESPHome `spi:` block |
 | ADC_UNIT_1 | `sd_logger` VCC monitor | `adc_oneshot_new_unit` `sd_logger.cpp:628-632`; channel = GPIO number cast (`:631`, valid on C6 only) | **none** against an ESPHome `adc:` sensor; failure is a runtime warning only |
 | HTTP | portal on `web_server_base`; sd_logger runs its **own** `httpd_start` | `collection_server.cpp:319` | port-only check (V25); control-socket workaround `:250-276` |
@@ -105,7 +105,7 @@ Crossing mechanisms in use:
 | isotp (incl. **automatic flow-control on a received First Frame**) and `isotp.send` | isotp busy check only; inject's runtime checks | `isotp.h` `send`, `pending_fc_` retry `isotp.cpp:56-69` |
 | uds | `allow_active_services` (default false) for execute/raw; read = SAFE_READ only; `set_enabled` | `uds.cpp:400-404,752-795`; `uds/__init__.py:24-25` |
 | ccp | `enabled_`, `allow_write` (default false), one CRO in flight | `ccp.cpp:55-68` |
-| LIN | mode (`commander` is the **default**), schedule, responses | `linbus/__init__.py:271` |
+| LIN | mode (`commander` is the **default**), schedule, responses | `linbus/__init__.py:279` |
 
 Not modeled: the gateway switch "gates forwarding only" — inject, cyclic, isotp, uds and ccp
 all transmit with the gateway disabled (`can_gateway.h:707`). There is no config-time check that
@@ -154,9 +154,9 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
   difference is undocumented as a project rule.
 - **Statistics publishing, four ways**: can_gateway `CanGatewaySensorHub : PollingComponent`
   (`can_gateway.h:769`); isotp/uds `*Diagnostics : PollingComponent` with publish-on-change;
-  linbus hard-coded 10 s block in `loop()` with windowed counters (`linbus.cpp:127-180`);
+  linbus hard-coded 10 s block in `loop()` with windowed counters (`linbus.cpp:127-172`);
   sd_logger `stats_log_interval` log line in `loop()` (`sd_logger.cpp:4160-4262`).
-- **Error triggers, five signatures**: `LinErrorTrigger(std::string)` (`linbus.h:34`),
+- **Error triggers, five signatures**: `LinErrorTrigger(std::string)` (`linbus.h:37`),
   `IsoTpError` enum, uds error struct with static string (`uds.h:95`), ccp `(command, code)`,
   can_gateway `on_bus_off/on_recovered` without argument.
 - **"Enabled" flags**: atomic on can_gateway, plain bool on uds/ccp, none on isotp/linbus.
@@ -185,7 +185,7 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
   LIN's own choice (`lin_communication.cpp:96-99`). One component changing its number silently
   breaks another's reasoning.
 - **Data-plane timing split**: LIN commander cadence runs off-loop in its task
-  (`lin_communication.cpp:207-226`), CAN `cyclic_sends` run in the main loop
+  (`lin_communication.cpp:206-225`), CAN `cyclic_sends` run in the main loop
   (`can_gateway.cpp:925-928`) — the root of open Issue #2 (floored at the ~16 ms loop period).
 - **Core comments assume single core** ("On the single-core C6 that holds…",
   `gateway_core.h:352-354`) while the glue argues per pinned core (`can_gateway.h:226-232`).
@@ -206,7 +206,7 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
   (`tests/components/can_gateway/fixtures/isr_hook_compile/`); a consumer must emit another
   component's define itself.
 - **Python mirrors ESPHome internals**: linbus re-implements the core UART port allocator
-  "(ESPHome 2026.11)" (`linbus/__init__.py:376-388`); breaks silently on an ESPHome change.
+  "(ESPHome 2026.11)" (`linbus/__init__.py:384-396`); breaks silently on an ESPHome change.
 - **Test seams in product code**: `DebugWriterFreezeSwitch` (`sd_logger/switch.py:22-63`,
   `sd_logger.cpp:1880-1892`).
 

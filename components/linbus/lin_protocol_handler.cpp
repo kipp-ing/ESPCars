@@ -116,7 +116,7 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   // on_frame checksum, spec C2/B6); otherwise infer it from the response this node publishes
   // for the ID; otherwise default enhanced. If the preferred mode fails we retry the other
   // mode instead of dropping the frame, so a listener/sniffer still receives classic (LIN 1.x)
-  // traffic it never transmits — counted as checksum_fallback. See UPGRADES.md C2.
+  // traffic it never transmits — counted as checksum_fallback.
   bool enhanced_checksum = true;
   int8_t declared_mode = this->rx_checksum_mode_[id & 0x3F];
   if (declared_mode >= 0) {
@@ -208,7 +208,7 @@ uint8_t LinProtocolHandler::commander_send() {
     return 0;
   if (!this->lock_data_(0))
     return 0;
-  // Unsigned millis with wrap-safe subtraction: no int32 overflow at ~24.8 days. See UPGRADES.md C4.
+  // Unsigned millis with wrap-safe subtraction: no int32 overflow at ~24.8 days.
   uint32_t current_time_ms = (uint32_t) (esp_timer_get_time() / 1000);
   for (size_t k = 0; k < LIN_MAX_ID_RQ_COUNT; k++) {
     // Rotating scan start: resume after the last-sent slot so an always-due short interval
@@ -240,7 +240,7 @@ uint8_t LinProtocolHandler::commander_send() {
         this->statistics_.commander_requests_sent++;
         this->statistics_.commander_requests_total++;
       } else {
-        // Update statistics - real commander send failure (TX error/timeout), see UPGRADES.md M2
+        // Update statistics - real commander send failure (TX error/timeout)
         this->statistics_.commander_send_failures++;
         this->statistics_.commander_send_failures_total++;
       }
@@ -415,7 +415,7 @@ void LinProtocolHandler::on_uart_break() {
     this->echo_pop_();
   // A hardware BREAK deterministically ends the previous frame slot and starts a new
   // header. Finalize any complete pending frame, then wait for the sync byte. This is the
-  // authoritative resync and removes the "ghost header" collision risk. See UPGRADES.md C3.
+  // authoritative resync and removes the "ghost header" collision risk.
   if (this->state_ == READ_STATE_DATA) {
     if (this->current_data_count_ >= 2) {
       this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);

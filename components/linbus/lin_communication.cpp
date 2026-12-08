@@ -32,7 +32,7 @@ LINCommunication::LINCommunication(uart_port_t uart_num, int tx_pin, int rx_pin)
 
 LINCommunication::~LINCommunication() {
   // Stop the UART event task BEFORE deleting the objects it dereferences, to avoid a
-  // use-after-free on the serial/handler pointers. See UPGRADES.md H8.
+  // use-after-free on the serial/handler pointers.
   if (this->uart_event_task_handle_ != nullptr) {
     vTaskDelete(this->uart_event_task_handle_);
     this->uart_event_task_handle_ = nullptr;
@@ -66,12 +66,12 @@ esp_err_t LINCommunication::init(LinMode mode, int baud_rate, bool start_task) {
   this->baud_rate_ = baud_rate;
 
   // Compute the inter-byte timeout BEFORE the event task can run, so the task never
-  // latches a 0 -> forced-1-tick queue timeout that chops frames. See UPGRADES.md C1.
+  // latches a 0 -> forced-1-tick queue timeout that chops frames.
   // Approx 3 byte times (10 bits/byte). 3 * 10 * 1e6 / baud
   this->inter_byte_timeout_us_ = (uint32_t) ((3ULL * 10ULL * 1000000ULL) / (uint32_t) this->baud_rate_);
 
   // Initialize LinSerial. A driver-install failure returns an error to mark_failed()
-  // instead of aborting into a bootloop. See UPGRADES.md H5.
+  // instead of aborting into a bootloop.
   this->lin_serial_ = new LinSerial(this->uart_num_, this->tx_pin_, this->rx_pin_, this->baud_rate_);
   esp_err_t serr = this->lin_serial_->init();
   if (serr != ESP_OK) {
@@ -96,7 +96,7 @@ esp_err_t LINCommunication::start() {
 
   // LIN at <=20 kbit/s needs low latency, not maximum priority. Running above esp_timer /
   // Wi-Fi / BT (configMAX_PRIORITIES - 1) can starve the system. Use a high-but-bounded
-  // priority instead. See UPGRADES.md H9.
+  // priority instead.
   UBaseType_t task_prio = (configMAX_PRIORITIES > LIN_UART_EVT_PRIORITY + 1) ? LIN_UART_EVT_PRIORITY
                                                                              : (UBaseType_t) (configMAX_PRIORITIES - 2);
   BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", 4096, this, task_prio,
@@ -131,7 +131,7 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
 
   // Convert desired microsecond inter-byte timeout to FreeRTOS ticks. An N-tick
   // xQueueReceive guarantees only N-1 *full* tick periods (it can expire at the very next
-  // tick interrupt), so floor at 2 ticks. See UPGRADES.md C1.
+  // tick interrupt), so floor at 2 ticks.
   TickType_t wait_ticks = pdMS_TO_TICKS((self->inter_byte_timeout_us_ + 999) / 1000);  // round up to ms
   if (wait_ticks < 2)
     wait_ticks = 2;
@@ -187,7 +187,7 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
         case UART_FRAME_ERR:
         case UART_PARITY_ERR:
           // Corrupt byte on the wire: drop the in-flight frame and count it, rather than
-          // parsing garbage into header states (ghost-header risk). See UPGRADES.md C3.
+          // parsing garbage into header states (ghost-header risk).
           // Drain first for the same stream-alignment reason as UART_BREAK (HW-6b).
           drain_rx();
           self->lin_protocol_handler_->on_frame_error();

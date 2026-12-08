@@ -85,7 +85,7 @@ bool LinSerial::send_break() {
 
 bool LinSerial::available() {
   size_t bytes = 0;
-  ESP_ERROR_CHECK(uart_get_buffered_data_len(this->uart_num_, &bytes));
+  ESP_ERROR_CHECK(uart_get_buffered_data_len(uart_num_, &bytes));
   return bytes > 0;
 }
 

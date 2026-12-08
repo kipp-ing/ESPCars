@@ -132,7 +132,7 @@ void LinBusComponent::loop() {
 
     // Publish sensor values. The counter sensors are STATE_CLASS_TOTAL_INCREASING, so they
     // must be fed the monotonic lifetime totals, not the per-window counters that reset
-    // every 10 s (which would look like meter resets to Home Assistant). See UPGRADES.md H4.
+    // every 10 s (which would look like meter resets to Home Assistant).
     if (this->commander_requests_sensor_)
       this->commander_requests_sensor_->publish_state(stats.commander_requests_total);
     if (this->id_requests_answered_sensor_)
@@ -207,7 +207,7 @@ void LinBusComponent::loop() {
 
       // Fire on any change, not just an increase: after LRU eviction + rediscovery the
       // discovered-table update_count restarts at 1, which is < a stale high-water mark and
-      // would otherwise silence the trigger forever. See UPGRADES.md H2.
+      // would otherwise silence the trigger forever.
       if (frame_data.update_count != last_count) {
         // Frames that arrived between loop iterations were coalesced into this one update —
         // count them so the loss is visible, not silent (H3/N6). Only when the count advanced
