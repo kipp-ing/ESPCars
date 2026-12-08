@@ -53,6 +53,10 @@ script:
       - ccp.write_memory: {id: bms_ccp, ext: 0, address: 0x10203040, data: [1]}
       - ccp.select_cal_page: {id: bms_ccp}
       - ccp.read_memory: {id: bms_ccp, ext: 0, address: 0x10203040, length: 12}
+      # Templated size and length compile through the uint32_t lambda path (D8).
+      - ccp.upload: {id: bms_ccp, size: !lambda "return 5;"}
+      - ccp.short_upload: {id: bms_ccp, size: !lambda "return 2;", ext: 0, address: 0x10203040}
+      - ccp.read_memory: {id: bms_ccp, ext: 0, address: 0x10203040, length: !lambda "return 12;"}
       - ccp.daq_read:
           id: bms_ccp
           fields:

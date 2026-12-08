@@ -47,8 +47,13 @@ least one byte. Static payloads are validated during configuration; runtime payl
 (including lambdas) are checked at their full length before conversion or
 transmission. Templated `size` and `length` values are range-checked before they
 are narrowed, so a lambda returning 261 for `ccp.upload` is refused rather than
-sent as `UPLOAD 5`. An out-of-range size or length, or an oversized service
-payload, logs the reason and sets the component warning; nothing is sent.
+sent as `UPLOAD 5`. The `unlock`, `diag_service` and `action_service` methods
+count a payload's full length, so a 262-byte vector is refused rather than sent
+as 6 bytes. Nothing is sent on any of these refusals, and each logs its reason.
+An out-of-range size or length, an empty runtime `write_memory` payload, or a
+service or `unlock` payload over 6 bytes also sets the component warning. A
+refused `ccp.download` or `ccp.raw` payload only logs; it leaves the warning
+unchanged.
 
 `connect_and()` reports success without sending only while the hub is connected. A
 port that goes down, or a command (including `CONNECT`) that times out, ends the

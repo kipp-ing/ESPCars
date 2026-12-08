@@ -34,8 +34,10 @@
 //   - on_frame: an extended, RTR or unregistered-ID frame triggers no callback and no TX; a DAQ
 //     callback carries pid == in[0] and exactly in[1..dlc); a response callback carries rc ==
 //     in[1] and exactly in[3..dlc); frames_seen rises by at most one per frame, only on the DTO
-//     ID and with the first PID from GET_DAQ_SIZE; a completed DaqReadResult has anchor_ok <=
-//     frames_seen <= samples, and on ok one value per requested field with the field's size.
+//     ID and with the first PID from GET_DAQ_SIZE, which the harness takes itself from CRM byte 4
+//     of the positive reply to the GET_DAQ_SIZE it saw sent, never from the hub; a completed
+//     DaqReadResult has anchor_ok <= frames_seen <= samples, and on ok one value per requested
+//     field with the field's size.
 
 #include "fuzz_common.h"
 
@@ -66,13 +68,13 @@ constexpr uint32_t IDS[4] = {0x701, 0x702, 0x703, 0x704};
 struct ProbeHub : ccp::CcpHub {
   using CcpHub::CcpHub;
   uint16_t frames_seen() const { return this->daq_read_result_.frames_seen; }
-  uint8_t first_pid() const { return this->daq_first_pid_; }
 };
 
 struct Observed {
   unsigned daq{0}, responses{0}, errors{0}, completions{0};
   const uint8_t *frame{nullptr};
   uint8_t frame_len{0};
+  int first_pid{-1};  // The harness's own D4 oracle; -1 until a GET_DAQ_SIZE reply names one.
   ccp::DaqReadRequest req;
 };
 
@@ -122,6 +124,10 @@ void feed(ProbeHub &hub, can_gateway::GatewayPort &port, Observed &obs, uint32_t
   const Observed before = obs;
   const size_t sent_before = port.sent.size();
   const uint16_t seen_before = hub.frames_seen();
+  // A positive CRM for the GET_DAQ_SIZE just sent carries the list's first PID in CRM byte 4.
+  if (id == 0x701 && !extended && !rtr && dlc >= 5 && in[0] == ccp::CCP_RESPONSE_MARKER && in[1] == 0 &&
+      !port.sent.empty() && port.sent.back().data[0] == ccp::GET_DAQ_SIZE && in[2] == port.sent.back().data[1])
+    obs.first_pid = in[4];
   obs.frame = in.get();
   obs.frame_len = dlc;
   hub.on_frame({id, in.get(), dlc, extended, rtr});
@@ -135,7 +141,7 @@ void feed(ProbeHub &hub, can_gateway::GatewayPort &port, Observed &obs, uint32_t
   if (hub.frames_seen() != seen_before && obs.completions == before.completions) {
     FUZZ_HIT(ccp_daq_collected);
     FUZZ_CHECK(hub.frames_seen() == seen_before + 1);
-    FUZZ_CHECK(id == obs.req.dto_id && dlc >= 1 && in[0] == hub.first_pid());
+    FUZZ_CHECK(id == obs.req.dto_id && dlc >= 1 && in[0] == obs.first_pid);
   }
 }
 

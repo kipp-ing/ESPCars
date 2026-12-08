@@ -139,6 +139,27 @@ def test_duplicate_receive_registrations_emitted_once(
     assert generated.count("register_receive_id(") == 2
 
 
+# D10 (fixed in #182): the dedup is per hub, so two hubs that share a response ID (on
+# two ports) each still register it once.
+# Mutation: key _register_receive_id's set globally instead of by hub ID.
+def test_two_hubs_sharing_a_receive_id_each_register_it(set_core_config) -> None:
+    from esphome.components.ccp import to_code
+
+    setup_c6(set_core_config)
+    first = validate(hub(daq_ids=[0x702]))
+    second = validate(hub(id="other_ccp", can_gateway_id="body_bus", daq_ids=[0x702]))
+    for config, port in ((first, "diag_bus"), (second, "body_bus")):
+        CORE.register_variable(config["can_gateway_id"], cg.MockObj(port, "->"))
+        CORE.component_ids.add(str(config["id"]))
+        CORE.add_job(to_code, config)
+    CORE.flush_tasks()
+    generated = "\n".join(str(statement) for statement in CORE.main_statements)
+    for hub_id in ("bms_ccp", "other_ccp"):
+        assert generated.count(f"{hub_id}->register_receive_id(0x701);") == 1
+        assert generated.count(f"{hub_id}->register_receive_id(0x702);") == 1
+    assert generated.count("register_receive_id(") == 4
+
+
 # D8 (fixed in #182): a templated size/length keeps its full value until the runtime
 # range check, so a lambda returning 261 is refused instead of narrowing to 5.
 # Mutation: generate the size or length lambda as uint8_t/uint16_t again.

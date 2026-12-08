@@ -232,10 +232,13 @@ TEST(ccp_s3_invalid_runtime_arguments_send_nothing) {
 }
 
 // D8 (fixed in #182): each early argument refusal logs its reason and sets the warning, fires
-// no on_error, and narrows a size or length only after the range check (261 is not UPLOAD 5).
-// Mutation: drop a refusal's log or status_set_warning, or narrow size/length before the check.
+// no on_error, and narrows a size or length only after the range check (261 is not UPLOAD 5, and
+// a 262-byte service payload is not a 6-byte one).
+// Mutation: drop a refusal's log or status_set_warning, or narrow size/length before the check
+// (a uint8_t service length or a uint8_t action size).
 TEST(ccp_s3_argument_refusals_warn_with_reason) {
   const uint8_t data[7]{1, 2, 3, 4, 5, 6, 7};
+  const std::vector<uint8_t> big(262, 0x11);  // A lambda's vec.size(): 262 & 0xFF == 6.
   const std::vector<std::pair<const char *, std::function<bool(ccp::CcpHub &)>>> cases{
       {"upload refused: size 0 outside 1-5", [](ccp::CcpHub &h) { return h.upload(0); }},
       {"upload refused: size 6 outside 1-5", [](ccp::CcpHub &h) { return h.upload(6); }},
@@ -249,6 +252,11 @@ TEST(ccp_s3_argument_refusals_warn_with_reason) {
       {"unlock refused: key length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.unlock(data, 7); }},
       {"diag_service refused: data length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.diag_service(data, 7); }},
       {"action_service refused: data length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.action_service(data, 7); }},
+      {"unlock refused: key length 262 outside 0-6", [&](ccp::CcpHub &h) { return h.unlock(big.data(), big.size()); }},
+      {"diag_service refused: data length 262 outside 0-6",
+       [&](ccp::CcpHub &h) { return h.diag_service(big.data(), big.size()); }},
+      {"action_service refused: data length 262 outside 0-6",
+       [&](ccp::CcpHub &h) { return h.action_service(big.data(), big.size()); }},
       {"dnload6 refused: no data", [](ccp::CcpHub &h) { return h.dnload6(nullptr); }},
       {"program6 refused: no data", [](ccp::CcpHub &h) { return h.program6(nullptr); }},
       {"upload refused: size 261 outside 1-5",
@@ -256,6 +264,16 @@ TEST(ccp_s3_argument_refusals_warn_with_reason) {
          ccp::CcpUploadAction<> action;  // A templated size keeps 261 up to the check.
          action.set_parent(&h);
          action.set_size(261);
+         action.play();
+         return false;
+       }},
+      {"short_up refused: size 261 outside 1-5",
+       [](ccp::CcpHub &h) {
+         ccp::CcpShortUploadAction<> action;
+         action.set_parent(&h);
+         action.set_size(261);
+         action.set_ext(0);
+         action.set_address(0x1000);
          action.play();
          return false;
        }},

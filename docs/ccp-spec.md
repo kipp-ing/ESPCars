@@ -147,19 +147,22 @@ expired CRO is never resent. A DAQ setup or teardown timeout then proceeds per C
 **CCP-TX-9** Request arguments shall be checked at their full runtime value, before any narrowing
 and before any frame is sent: `dnload` 1–5 bytes and `raw` 1–8 bytes; `upload` and `short_up` size
 1–5 and `read_memory` length 1–65535, a templated value included; `write_memory` data non-empty;
-`unlock`, `diag_service`, `action_service` ≤ 6 bytes; `dnload6` and `program6` data non-null.
+`unlock`, `diag_service`, `action_service` ≤ 6 bytes, the length taken as `size_t`; `dnload6`
+and `program6` data non-null.
 A refusal of `upload`, `short_up`, `read_memory`, `write_memory`, `unlock`, `diag_service`,
 `action_service`, `dnload6` or `program6` shall log the request and reason at WARNING and set the
 warning (CCP-STAT-3); a refused `dnload` or `raw` logs its reason at WARNING. None fires `on_error`.
 *Acceptance:* `ccp.download` with 0, 6, 9 or 257 bytes and `ccp.raw` with 0, 9 or 257 bytes, static
 or templated, send nothing; 1 and 5, respectively 1 and 8, are sent with the bytes unchanged.
 `upload` and `short_up` with size 0 or 261, a `ccp.upload` action whose size is 261, `read_memory`
-length 0 or 65537 (direct or through the action), an empty `write_memory`, a 7-byte `unlock`,
-`diag_service` or `action_service`, and a null `dnload6` or `program6` each send nothing, log one
-WARNING naming the request and set the warning; the next positive CRM clears it.
-*Source (after #182):* `ccp/ccp.cpp:83-94`, `:205-236`, `:263-290`, `:310-315`, `:357-362`; actions
-`ccp/ccp.h:199-211`, `:233-239` (`uint32_t` size and length), `:219-222`, `:297-300`; codegen
-`ccp/__init__.py:428-429`, `:453`, `:529` (`uint32_t` lambdas).
+length 0 or 65537 (direct or through the action), a `ccp.short_upload` action whose size is 261,
+an empty `write_memory`, a 7-byte or 262-byte `unlock`, `diag_service` or `action_service`, and a
+null `dnload6` or `program6` each send nothing, log one WARNING naming the request and set the
+warning; the next positive CRM clears it.
+*Source (after #182):* `ccp/ccp.cpp:83-94`, `:205-236`, `:263-290`, `:310-315`, `:357-362`;
+`ccp/ccp.h:63`, `:84-85` (`size_t` service lengths); actions `ccp/ccp.h:199-211`, `:233-239`
+(`uint32_t` size and length); codegen `ccp/__init__.py:428-429`, `:453`, `:529` (`uint32_t`
+lambdas). Download and raw actions at `ba1f628`: `ccp/ccp.h:213-216`, `:290-293`.
 
 **CCP-TX-10** `read_memory(ext, address, len, cb)` shall send `SET_MTA(MTA 0, ext, address)` and
 then `UPLOAD` in chunks of at most 5 bytes, each after the previous CRM; it shall call `cb` once
@@ -246,7 +249,8 @@ distinct ID and hub; the runtime shall subscribe each ID once per hub, and a tem
 shall not be registered.
 *Acceptance:* a hub whose `daq_ids` repeat an ID and the response ID, plus a static action on a
 listed ID, generates one `register_receive_id` per distinct ID, whichever codegen job runs first;
-a hub registering the same ID twice subscribes it once at runtime.
+two hubs that share an ID each register it once; a hub registering the same ID twice subscribes it
+once at runtime.
 *Source:* `ccp/ccp.cpp:14-19`; *after #182* `ccp/__init__.py:178-184`, `:196-198`, `:598-600`.
 
 **CCP-RX-2** `on_frame` shall ignore extended and RTR frames and frames whose ID is neither the
@@ -355,8 +359,10 @@ carries the next unused counter.
 **CCP-HLT-6** A memory-sequence send refused inside `send_sequence_` for a reason other than port
 down (disabled, write gate, busy, inject refusal) shall set the warning, release the sequence
 (`write_memory` callback `false`, read callback dropped) and fire `on_error(cmd, 0xFD)` synchronously.
-Refusals before the first step (CCP-TX-9, CCP-TX-11) and `daq_read` refusals (CCP-TX-12, which
-uses `send_` directly) set the warning and fire no `on_error`.
+Refusals before the first step (CCP-TX-9, CCP-TX-11) fire no `on_error` and set the warning, except
+a refused `dnload` or `raw`, which only logs (CCP-STAT-3). `daq_read` refusals (CCP-TX-12, which
+uses `send_` directly) set the warning and fire no synchronous `on_error`; a port-down refusal
+there still queues its deferred `on_error(GET_DAQ_SIZE, 0xFC)` for the next loop pass (CCP-HLT-2).
 *Acceptance:* a `read_memory` refused inside `send_sequence_` fires `on_error` once before it
 returns; a refused continuation fires once and nothing on the next pass; the hub accepts a new request from inside
 that callback.
@@ -452,11 +458,14 @@ same sequence a refused, silent send.
 *Source:* `ccp/ccp.cpp:123-149`.
 
 **CCP-STAT-3** The component warning shall be set on a negative CRM, a timeout, a port-down edge,
-a refused memory-sequence send that reaches `send_sequence_`, every early request refusal of
-CCP-TX-9 and CCP-TX-11, every `daq_read` refusal (CCP-TX-12), a `GET_DAQ_SIZE` reply without a
-first PID, and a failed DAQ teardown (again when the read completes), and cleared by the next
-positive CRM. A direct command refused inside `send_` (disabled, write gate, busy, inject) and a
-refused `dnload` or `raw` log their reason and leave the warning unchanged.
+a refused memory-sequence send that reaches `send_sequence_`, an early refusal of `upload`,
+`short_up`, `read_memory`, `unlock`, `diag_service`, `action_service`, `dnload6` or `program6`
+(CCP-TX-9) or of `write_memory` (CCP-TX-11), every `daq_read` refusal (CCP-TX-12), a
+`GET_DAQ_SIZE` reply without a first PID, and a failed DAQ teardown (again when the read
+completes), and cleared by the next positive CRM. These refusals log their reason and leave the
+warning unchanged: a refused `dnload` or `raw` (CCP-TX-9), and a direct command refused inside
+`send_` (disabled, write gate, busy, inject; a port-down refusal logs at DEBUG and queues its
+deferred `0xFC`, CCP-HLT-2).
 *Acceptance:* a negative reply sets the warning before `on_error` runs; the next positive reply
 clears it; an early refusal sets it and the next positive reply clears it.
 *Source:* `ccp/ccp.cpp:36`, `:129`, `:144`, `:367`, `:580`, `:589-590`; *after #182*
@@ -502,7 +511,7 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-TX-15 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_connect_busy_preserves_first_callback`, `ccp_b2_connect_refusal_recovers_and_callback_can_reenter`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_connected_cleared_by_port_down_and_timeouts` | covered |
 | CCP-TX-16 | `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_start_stop_actions_without_write_permission`; `tests/ccp/test_codegen.py::test_start_stop_daq_generated_modes` | covered |
 | CCP-TX-17 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_initial_refusal_releases_state`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_disable_during_daq_does_not_abort_as_is`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_sequence_refusal_reports_reason_synchronously`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusals_warn_without_sequence_errors` | covered; as-is reproduction of D2, not acceptance |
-| CCP-RX-1 | `tests/ccp/test_codegen.py::test_response_subscription_emitted_before_setup`, `test_static_daq_action_subscribes_dto_id_before_setup`, `test_dynamic_daq_uses_only_predeclared_receive_ids`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_pre_setup_registration_receives_response_and_daq_once`; `tests/ccp/test_codegen.py::test_duplicate_receive_registrations_emitted_once` | covered |
+| CCP-RX-1 | `tests/ccp/test_codegen.py::test_response_subscription_emitted_before_setup`, `test_static_daq_action_subscribes_dto_id_before_setup`, `test_dynamic_daq_uses_only_predeclared_receive_ids`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_pre_setup_registration_receives_response_and_daq_once`; `tests/ccp/test_codegen.py::test_duplicate_receive_registrations_emitted_once`, `test_two_hubs_sharing_a_receive_id_each_register_it` | covered |
 | CCP-RX-2 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (unregistered `0x704`); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_receive_filters_preserve_inflight_and_triggers` | covered |
 | CCP-RX-3 | `tests/host/test_ccp_proto.cpp: ccp_proto_decodes_response_matches_counter_and_routes_daq`; `tests/host/test_ccp_proto.cpp: ccp_s3_empty_dto_invalid_and_event_pid_as_is` | covered; as-is reproduction of D5, not acceptance |
 | CCP-RX-4 | `tests/host/test_ccp_proto.cpp: ccp_proto_decodes_response_matches_counter_and_routes_daq`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_negative_response_callback_observes_warning_once` (foreign counter ignored, rc `0x32`); `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (CRM on DAQ ID ignored); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_receive_filters_preserve_inflight_and_triggers` | covered |

@@ -202,7 +202,7 @@ bool CcpHub::get_seed(uint8_t resource) {
   c.data[2] = resource;
   return this->send_(c);
 }
-bool CcpHub::unlock(const uint8_t *key, uint8_t len) {
+bool CcpHub::unlock(const uint8_t *key, size_t len) {
   if (len > 6)
     return this->refuse_range_("unlock", "key length", len, 0, 6);
   Cro c = command(UNLOCK, 0);
@@ -267,7 +267,7 @@ bool CcpHub::program6(const uint8_t *data) {
   std::memcpy(c.data + 2, data, 6);
   return this->send_(c);
 }
-bool CcpHub::diag_service(const uint8_t *data, uint8_t len) {
+bool CcpHub::diag_service(const uint8_t *data, size_t len) {
   if (len > 6)
     return this->refuse_range_("diag_service", "data length", len, 0, 6);
   Cro c = command(DIAG_SERVICE, 0);
@@ -275,7 +275,7 @@ bool CcpHub::diag_service(const uint8_t *data, uint8_t len) {
     std::memcpy(c.data + 2, data, len);
   return this->send_(c);
 }
-bool CcpHub::action_service(const uint8_t *data, uint8_t len) {
+bool CcpHub::action_service(const uint8_t *data, size_t len) {
   if (len > 6)
     return this->refuse_range_("action_service", "data length", len, 0, 6);
   Cro c = command(ACTION_SERVICE, 0);
@@ -494,7 +494,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
                                             this->continue_daq_write_(0);
                                           });
                    })) {
-    this->status_set_warning();  // Disabled, write gate, busy, inject or port down: send_ logged why.
+    this->status_set_warning();  // Disabled, inject failure or port down (queued 0xFC): send_ logged why.
     this->daq_read_active_ = false;
     this->daq_read_done_ = {};
     this->daq_read_req_ = DaqReadRequest{};

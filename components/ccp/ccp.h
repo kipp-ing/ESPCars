@@ -60,7 +60,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool get_ccp_version(uint8_t desired_main = 2, uint8_t desired_release = 1);
   bool exchange_id();
   bool get_seed(uint8_t resource);
-  bool unlock(const uint8_t *key, uint8_t len);
+  bool unlock(const uint8_t *key, size_t len);
   bool set_mta(uint8_t mta, uint8_t ext, uint32_t address);
   bool dnload(const uint8_t *data, size_t len);
   bool dnload6(const uint8_t *data);
@@ -81,8 +81,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool clear_memory();
   bool program();
   bool program6(const uint8_t *data);
-  bool diag_service(const uint8_t *data, uint8_t len);
-  bool action_service(const uint8_t *data, uint8_t len);
+  bool diag_service(const uint8_t *data, size_t len);
+  bool action_service(const uint8_t *data, size_t len);
   bool raw(const uint8_t *cro, size_t len);
   bool read_memory(uint8_t ext, uint32_t address, uint32_t len, std::function<void(std::vector<uint8_t>)> callback);
   bool write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
