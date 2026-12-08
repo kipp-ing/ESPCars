@@ -65,9 +65,9 @@ ExchangeResult exchange(uint16_t size, uint8_t block_size, uint8_t st_min_raw, u
   // Generous bound: 430 bytes at STmin 20 ms is ~1.3 s of simulated time.
   for (uint32_t step = 0; step < 200000; step++) {
     Frame f;
-    const TxAction ta = tx.poll(tx_cfg, now, &f);
+    const TxAction ta = tx.poll(tx_cfg, now, now * 1000u, &f);
     if (ta == TxAction::TX_ACTION_SEND_FRAME) {
-      tx.confirm_sent(tx_cfg, now);  // the host wire never refuses a frame
+      tx.confirm_sent(tx_cfg, now, now * 1000u);  // the host wire never refuses a frame
       r.frames++;
       Frame fc;
       const RxAction ra = rx.on_frame(rx_cfg, f.data, f.dlc, now, &fc);
@@ -228,9 +228,9 @@ TEST(tx_abort_then_begin_works) {
   CHECK(tx.abort(IsoTpError::PORT_DOWN));
   CHECK(tx.begin(data, 1, 1));
   CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 1);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &out), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 1, 1000);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &out), TxAction::TX_ACTION_COMPLETE);
 }
 
 TEST(tx_abort_with_error_preserves_done) {
@@ -240,12 +240,12 @@ TEST(tx_abort_with_error_preserves_done) {
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 0);
+  CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 0, 0);
   CHECK(!tx.abort(IsoTpError::PORT_DOWN));
   CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &frame), TxAction::TX_ACTION_COMPLETE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &frame), TxAction::TX_ACTION_COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 2, 2000, &frame), TxAction::TX_ACTION_NOTHING);
 }
 TEST(tx_abort_with_error_preserves_failed_cause) {
   uint8_t buffer[32]{}, data[9]{};
@@ -254,14 +254,14 @@ TEST(tx_abort_with_error_preserves_failed_cause) {
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 0);
+  CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 0, 0);
   PciInfo overflow{};
   overflow.status = FlowStatus::FLOW_STATUS_BUFFER_OVERFLOW;
   tx.on_flow_control(overflow, 1);
   CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
   CHECK(!tx.abort(IsoTpError::PORT_DOWN));
   CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_FAILED);
-  CHECK_EQ(tx.poll(cfg, 3, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK_EQ(tx.poll(cfg, 2, 2000, &frame), TxAction::TX_ACTION_FAILED);
+  CHECK_EQ(tx.poll(cfg, 3, 3000, &frame), TxAction::TX_ACTION_NOTHING);
 }

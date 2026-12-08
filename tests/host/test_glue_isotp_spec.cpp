@@ -253,36 +253,122 @@ TEST(isotp_spec_fc_outside_wait_changes_nothing) {
   CHECK_EQ(tp.messages_sent(), 1u);
 }
 
-TEST(isotp_spec_stmin_ticks_and_eight_frame_cap_as_is) {
-  // D3: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
+  // ITP-TX-6 (#183, D3): STmin runs in microseconds from CF n's end, held from its accept plus its
+  // worst-case wire time, not on loop-start ticks.
   for (unsigned raw = 0; raw <= 255; ++raw) {
-    const unsigned expected = raw <= 127 ? raw : (raw >= 0xF1 && raw <= 0xF9 ? 1 : 127);
-    CHECK_EQ(st_min_to_ms(static_cast<uint8_t>(raw)), expected);
+    const unsigned expected = raw <= 127 ? raw * 1000 : (raw >= 0xF1 && raw <= 0xF9 ? (raw - 0xF0) * 100 : 127000);
+    CHECK_EQ(st_min_to_us(static_cast<uint8_t>(raw)), expected);
   }
-  for (uint8_t raw : {0, 0xF5, 0x80}) {
+  // Worst case with stuffing: 132 bits standard, 157 extended, for 8 data bytes.
+  CHECK_EQ(frame_wire_us(false, 8, 125000), 1056u);
+  CHECK_EQ(frame_wire_us(true, 8, 125000), 1256u);
+  CHECK_EQ(frame_wire_us(false, 8, 500000), 264u);
+  CHECK_EQ(frame_wire_us(false, 8, 1000000), 132u);
+  CHECK_EQ(frame_wire_us(false, 0, 125000), 416u);  // 34 + 8 stuff + 10 = 52 bits
+  CHECK_EQ(frame_wire_us(false, 8, 0), 0u);
+  CHECK_EQ(frame_wire_us(false, 8, 33333), 3961u);  // 3960.04 us rounds up, never down
+  // One loop pass whose snapshot reads start_ms while the clock reads now_ms + now_us.
+  auto pass_at = [](IsoTpProtocol &tp, uint32_t start_ms, uint32_t now_ms, uint32_t now_us) {
+    transport_snapshot = true;
+    transport_loop_start = start_ms;
+    transport_now = now_ms;
+    transport_now_us = now_us;
+    tp.loop();
+  };
+  auto pass_at_us = [&](IsoTpProtocol &tp, uint32_t us) { pass_at(tp, us / 1000, us / 1000, us % 1000); };
+  // (raw, port rate, CF 1 accepted at ms + us, loop start of that pass). The tick clock let CF 2 go on
+  // the pass whose start read STmin ticks (at least 1) after CF 1's: 1 us after CF 1 at 0xF5 (500 us),
+  // 999 us early at 0x14 and 0x80, and 15 ms early when CF 1's pass started 15 ms before isotp ran.
+  // Timing from the accept alone let CF 2 go before CF 1 had even left the wire at 0xF5 / 125 kbit/s.
+  struct Case {
+    uint8_t raw;
+    uint32_t bit_rate, cf1_ms, cf1_us, cf1_start_ms;
+    bool extended;  // a 29-bit CF is 25 bit times longer on the wire
+  };
+  for (const Case &c : {Case{0xF5, 125000, 0, 999, 0, false}, Case{0xF5, 500000, 0, 999, 0, false},
+                        Case{0x14, 125000, 0, 999, 0, false}, Case{0x14, 500000, 0, 999, 0, false},
+                        Case{0x80, 125000, 0, 999, 0, false}, Case{0x14, 125000, 15, 0, 0, false},
+                        Case{0xF5, 125000, 0, 999, 0, true}}) {
     transport_now = 0;
+    transport_now_us = 0;
     can_gateway::GatewayPort port;
-    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    port.bit_rate_value = c.bit_rate;
+    IsoTpProtocol tp(&port, 0x700, 0x708, c.extended);
     tp.setup();
     uint8_t data[100]{};
     CHECK(tp.send(data, sizeof(data)));
-    tp.loop();
-    receive(tp, {0x30, 0, raw});
-    tp.loop();
-    CHECK_EQ(port.sent.size(), raw == 0 ? 9u : 2u);
-    if (raw != 0) {
-      transport_now = raw == 0xF5 ? 0 : 126;
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 2u);
-      ++transport_now;
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 3u);
-    } else {
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 15u);
-      CHECK_EQ(tp.messages_sent(), 1u);
-    }
+    pass_at(tp, 0, 0, 0);
+    CHECK_EQ(port.sent.size(), 1u);
+    receive(tp, {0x30, 0, c.raw});
+    pass_at(tp, c.cf1_start_ms, c.cf1_ms, c.cf1_us);
+    CHECK_EQ(port.sent.size(), 2u);  // the first CF after CTS is unpaced, the second waits
+    const uint32_t st = st_min_to_us(c.raw);
+    const uint32_t accepted = c.cf1_ms * 1000 + c.cf1_us;
+    const uint32_t tick = c.cf1_start_ms + (st + 999) / 1000;
+    // CF 1's latest end if it went straight to the wire, plus STmin.
+    const uint32_t due = accepted + frame_wire_us(c.extended, 8, c.bit_rate) + st;
+    pass_at(tp, tick, tick, 0);  // the old tick clock sent CF 2 here
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, accepted + st);  // STmin from the accept: CF 1 may still be on the wire
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, due - 1);
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, due);
+    CHECK_EQ(port.sent.size(), 3u);
   }
+  transport_snapshot = false;
+  transport_now_us = 0;
+  // STmin 0: no wire hold (the controller's FIFO keeps CFs in order); the eight-frame cap per loop
+  // pass is what bounds a CF burst.
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  port.bit_rate_value = 125000;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  uint8_t data[100]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 9u);
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 15u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+}
+
+TEST(isotp_spec_first_cf_after_each_cts_is_unpaced) {
+  // ITP-TX-6: the first CF after every CTS leaves at once, also when the FC arrives in the very
+  // pass that sent the last CF of the previous block, and in a second transfer on the same instance.
+  transport_now = 0;
+  transport_now_us = 0;
+  can_gateway::GatewayPort port;
+  port.bit_rate_value = 125000;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  uint8_t data[27]{};  // FF 6 + CF 7 + CF 7 | CF 7: two blocks at BS 2
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  receive(tp, {0x30, 2, 0x14});  // BS 2, STmin 20 ms
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);  // CF 1 unpaced, CF 2 held
+  transport_now = 30;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 3u);  // CF 2 ends block 1
+  receive(tp, {0x30, 2, 0x14});    // the block-end FC, same clock as CF 2's accept
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 4u);  // CF 3 leaves in that pass
+  CHECK_EQ(tp.messages_sent(), 1u);
+  // Transfer 2, still at the clock of transfer 1's last CF.
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 5u);
+  receive(tp, {0x30, 2, 0x14});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 6u);  // its first CF is unpaced too
+  if (port.sent.size() == 6u)
+    CHECK_EQ(port.sent[5].data[0], 0x21);
 }
 
 TEST(isotp_spec_refused_cf_retries_identically_and_stall_deadline) {
@@ -503,20 +589,47 @@ TEST(isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer) {
   CHECK_EQ(tp.messages_received(), 1u);
 }
 
-TEST(isotp_spec_rtr_ff_sends_fc_as_is) {
-  // D5: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_rtr_frames_are_ignored) {
+  // ITP-RX-9 (#183, D5): a remote frame on rx_id carries no payload, whatever its DLC, so no PCI
+  // type acts on it.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
   tp.setup();
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6}, true);
-  CHECK(tp.receiving());
+  CHECK(!tp.receiving());
+  CHECK(port.sent.empty());
+  receive(tp, {0x03, 0x62, 1, 2}, true);
+  CHECK_EQ(consumer.messages, 0u);
+  // An RTR CTS does not release a waiting sender.
+  const uint8_t data[20]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
   CHECK_EQ(port.sent.size(), 1u);
-  const uint8_t fc[]{0x30, 8, 0};
-  if (!port.sent.empty()) {
-    CHECK_BYTES(port.sent[0].data, fc, 3);
-    CHECK(!port.sent[0].rtr);
-  }
+  receive(tp, {0x30, 0, 0}, true);
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  // An RTR CF does not feed a reassembly that a data FF started.
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  CHECK(tp.receiving());
+  CHECK_EQ(port.sent.size(), 2u);
+  receive(tp, {0x21, 7, 8, 9}, true);
+  CHECK(tp.receiving());
+  CHECK_EQ(consumer.messages, 0u);
+  // The same frames as data frames still work, and nothing was counted or reported.
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 4u);
+  CHECK_EQ(consumer.sent, 1u);
+  receive(tp, {0x21, 7, 8, 9});
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(consumer.size, 9u);
+  CHECK_EQ(tp.frames_ignored(), 0u);
+  CHECK_EQ(tp.messages_received(), 1u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
 }
 
 TEST(isotp_spec_dispatch_filters_id_and_ide) {
@@ -901,8 +1014,8 @@ TEST(isotp_spec_eighth_frame_completion_deferred_as_is) {
   CHECK_EQ(port.sent.size(), 9u);
 }
 
-TEST(isotp_spec_zero_n_bs_fails_in_ff_pass_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_zero_n_bs_below_config_floor_fails_in_ff_pass) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
@@ -922,8 +1035,8 @@ TEST(isotp_spec_zero_n_bs_fails_in_ff_pass_as_is) {
   CHECK_EQ(consumer.errors, 1u);
 }
 
-TEST(isotp_spec_zero_stall_only_fails_after_refusal_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_zero_stall_below_config_floor_fails_after_refusal) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   for (bool refuse : {false, true}) {
     transport_now = 0;
     can_gateway::GatewayPort port;
@@ -960,8 +1073,8 @@ TEST(isotp_spec_zero_stall_only_fails_after_refusal_as_is) {
   }
 }
 
-TEST(isotp_spec_zero_n_cr_requires_all_cfs_before_loop_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_zero_n_cr_below_config_floor_needs_all_cfs_before_loop) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);

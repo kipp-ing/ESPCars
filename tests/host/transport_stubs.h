@@ -45,6 +45,10 @@ inline uint32_t transport_now = 0;
 inline bool transport_snapshot = false;
 inline uint32_t transport_loop_start = 0;
 inline uint32_t millis() { return transport_now; }
+// The sub-millisecond part of the clock: micros() follows millis(), wrapping at 2^32 like the target.
+// Reset it to 0 after a test that moves it.
+inline uint32_t transport_now_us = 0;
+inline uint32_t micros() { return transport_now * 1000u + transport_now_us; }
 struct Application {
   uint32_t get_loop_component_start_time() const { return transport_snapshot ? transport_loop_start : transport_now; }
 };
@@ -145,6 +149,9 @@ class GatewayPort {
     return state;
   }
   bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
+  // 0 leaves isotp's CF wire-time term out (frame_wire_us); a test that pins it sets a real rate.
+  uint32_t bit_rate_value{0};
+  uint32_t bit_rate() const { return this->bit_rate_value; }
   std::function<void()> after_operational_check;
   bool operational() const {
     const bool up = this->health() == PortHealth::UP;
