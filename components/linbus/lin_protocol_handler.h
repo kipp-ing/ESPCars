@@ -157,6 +157,8 @@ class LinProtocolHandler {
     this->response_lengths_[id].store(length, std::memory_order_relaxed);
   }
   uint8_t get_response_length(uint8_t id) const { return this->response_lengths_[id].load(std::memory_order_relaxed); }
+  // Commander only, under the TX table mutex; 0 restores the configured framing hints.
+  void set_self_test_length(uint8_t id, uint8_t length) { this->self_test_lengths_[id] = length; }
 
   void on_inter_byte_timeout();
 
@@ -187,6 +189,9 @@ class LinProtocolHandler {
   // Explicit hints are immutable after task start. Only response-derived lengths
   // change at runtime, published atomically and latched once per header.
   std::atomic<uint8_t> response_lengths_[64]{};
+  // Self-test overrides explicit hints without mutating them. Only commander reads/writes
+  // nonzero overrides, always under the TX table mutex (on_id, install and restore).
+  uint8_t self_test_lengths_[64]{};
   uint8_t rx_expected_len_[64] = {0};  // 0 = unknown; else payload length -> finalize at len+1
   int8_t rx_checksum_mode_[64];        // -1 unknown, 0 classic, 1 enhanced (init in ctor)
   // Expected total DATA-phase byte count (payload + checksum) for an ID, or -1 if unknown.

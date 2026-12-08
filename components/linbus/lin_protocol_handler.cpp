@@ -328,7 +328,9 @@ void LinProtocolHandler::set_rx_checksum_mode(uint8_t id, bool enhanced) {
 }
 
 int LinProtocolHandler::expected_frame_bytes_(uint8_t id) const {
-  uint8_t len = this->rx_expected_len_[id & 0x3F];
+  uint8_t len = this->self_test_lengths_[id & 0x3F];
+  if (len == 0)
+    len = this->rx_expected_len_[id & 0x3F];
   if (len == 0)
     len = this->get_response_length(id & 0x3F);
   if (len == 0)

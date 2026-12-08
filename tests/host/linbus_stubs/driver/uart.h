@@ -13,6 +13,7 @@ struct uart_event_t {
 };
 namespace linbus_test {
 inline bool installed = false, fail_write = false, fail_wait = false, busy_tx = false;
+inline unsigned fail_init_at = 0;
 inline int param_calls = 0, pin_calls = 0, deletes = 0;
 inline int rx_buffer = 0, tx_buffer = -1, queue_size = 0, threshold = 0, rx_timeout = 0, baud = 0;
 inline unsigned write_count = 0, flush_count = 0, fail_write_at = UINT32_MAX;
@@ -48,14 +49,14 @@ inline bool uart_is_driver_installed(uart_port_t) { return linbus_test::installe
 inline int uart_param_config(uart_port_t, const uart_config_t *config) {
   linbus_test::baud = config->baud_rate;
   ++linbus_test::param_calls;
-  return ESP_OK;
+  return linbus_test::fail_init_at == 1 ? ESP_FAIL : ESP_OK;
 }
 inline int uart_set_pin(uart_port_t, int, int, int, int) {
   ++linbus_test::pin_calls;
-  return ESP_OK;
+  return linbus_test::fail_init_at == 2 ? ESP_FAIL : ESP_OK;
 }
 inline int uart_driver_install(uart_port_t, int rx, int tx, int size, QueueHandle_t *q, int) {
-  if (linbus_test::installed)
+  if (linbus_test::installed || linbus_test::fail_init_at == 3)
     return ESP_FAIL;
   linbus_test::rx_buffer = rx;
   linbus_test::tx_buffer = tx;

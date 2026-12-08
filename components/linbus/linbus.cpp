@@ -19,16 +19,24 @@ static int get_pin_no(GPIOPin *pin) {
 void LinBusComponent::setup() {
   ESP_LOGCONFIG(TAG, "Setting up LIN Bus...");
 
+  // Keep the transceiver disabled while GPIO setup and UART ownership can fail. Write the disabled level
+  // before setup() turns the pad into an output, so an inverted CS never drives its enabled level, not even
+  // for the microseconds before the first write. ESP-IDF's gpio_config() leaves the output register alone,
+  // so the pre-setup write is what the pad drives once it becomes an output; write again after setup() for
+  // pins that ignore writes until then. Mirrors ESPHome's GPIOSwitch::setup(), including the held-pad skip.
+  if (this->cs_pin_ != nullptr) {
+    if (!this->cs_pin_->is_held())
+      this->cs_pin_->digital_write(false);
+    this->cs_pin_->setup();
+    this->cs_pin_->digital_write(false);
+  }
+
   // Configure pins
   if (this->tx_pin_ != nullptr) {
     this->tx_pin_->setup();
   }
   if (this->rx_pin_ != nullptr) {
     this->rx_pin_->setup();
-  }
-  if (this->cs_pin_ != nullptr) {
-    this->cs_pin_->setup();
-    this->cs_pin_->digital_write(true);  // Enable transceiver
   }
 
   // Create LINCommunication instance
@@ -57,6 +65,8 @@ void LinBusComponent::setup() {
   for (const auto &resp : this->pending_responses_) {
     this->lin_comm_->set_response_data(resp.id, const_cast<uint8_t *>(resp.data.data()), resp.data.size(),
                                        resp.enhanced);
+    if (resp.id <= 0x3F)
+      this->configured_response_ids_ |= uint64_t{1} << resp.id;
     // Keep the initial checksum preference (including self-test fallback
     // accounting) as before. Only the length is derived from mutable payloads.
     this->lin_comm_->configure_rx_hint(resp.id, 0, resp.enhanced ? 1 : 0);
@@ -74,7 +84,13 @@ void LinBusComponent::setup() {
     this->lin_comm_->enable_self_test(true);
   }
 
+  // The UART owns TX now. Enable the transceiver before the worker starts, so its first header never goes
+  // into a disabled transceiver; if the worker cannot start, disable it again.
+  if (this->cs_pin_ != nullptr)
+    this->cs_pin_->digital_write(true);
   if (this->lin_comm_->start() != ESP_OK) {
+    if (this->cs_pin_ != nullptr)
+      this->cs_pin_->digital_write(false);
     delete this->lin_comm_;
     this->lin_comm_ = nullptr;
     this->mark_failed(LOG_STR("LIN UART task creation failed"));
@@ -275,6 +291,12 @@ void LinBusComponent::run_self_test(bool enable) {
 void LinBusComponent::update_response(uint8_t lin_id, const std::vector<uint8_t> &data) {
   if (this->lin_comm_ == nullptr) {
     ESP_LOGW(TAG, "Cannot update response: LIN communication not initialized");
+    return;
+  }
+
+  if (lin_id > 0x3F || (this->configured_response_ids_ & (uint64_t{1} << lin_id)) == 0) {
+    ESP_LOGE(TAG, "Cannot update response for ID 0x%02X: not configured under responses", lin_id);
+    this->status_set_warning(LOG_STR("LIN response update refused"));
     return;
   }
 
