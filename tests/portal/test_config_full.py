@@ -1,7 +1,7 @@
 """Rules that need the assembled config (FINAL_VALIDATE_SCHEMA and cross-component checks).
 
 PS-M1-03 (owns), PS-M1-06 (submodule derivation), PS-M2-02 (web_server exclusion),
-PS-M1-10 (web_asset missing), PS-M2-04 (auth optional), PS-M0 loader sanity.
+PS-M1-10 (web_asset missing), PS-M2-04 (auth required with actions), PS-M0 loader sanity.
 Every case writes a full YAML into tmp_path and runs ESPHome's own config loader, the same
 code path as ``esphome config``.
 """
@@ -164,10 +164,11 @@ def test_existing_web_asset_is_accepted_relative_to_the_yaml(tmp_path: Path) -> 
 # --- actions need auth (4.7), PS-M2-04 / PS-M3-01 -------------------------------------
 
 
-def test_actions_without_auth_are_accepted(tmp_path: Path) -> None:
-    """PS-M2-04 (v1.1): auth: is optional, also with actions; no validation error."""
+def test_actions_without_auth_are_rejected(tmp_path: Path) -> None:
+    """#188 D10: old configurations get a clear migration error."""
     tree = [tree_node(segment="dev", actions=[action_entry("switch")])]
-    assert errors_of(tmp_path, portal_yaml(portal(tree=tree))) == []
+    errors = errors_of(tmp_path, portal_yaml(portal(tree=tree)))
+    assert errors and "auth" in str(errors) and "password" in str(errors)
 
 
 def test_actions_with_auth_are_accepted(tmp_path: Path) -> None:

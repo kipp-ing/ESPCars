@@ -805,11 +805,12 @@ def test_submodule_size_must_be_positive() -> None:
 # --- auth (4.8) and actions (4.7) ---------------------------------------------------
 
 
-def test_auth_is_optional_also_with_actions() -> None:
-    """PS-M2-04 (v1.1, owner decision): auth: is optional; no error for actions without it."""
+def test_auth_is_required_with_actions() -> None:
+    """#188 D10: viewing needs no auth; every declared action does."""
     validate(portal())
     tree = _tree(tree_node(actions=[action_entry("switch")]))
-    validate(portal(tree=tree))
+    with pytest.raises(cv.Invalid, match="add.*auth.*username.*password"):
+        validate(portal(tree=tree))
     validate(portal(tree=tree, auth=AUTH))
 
 

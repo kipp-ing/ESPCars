@@ -126,12 +126,12 @@ def test_no_auth_means_no_auth_defines(tmp_path: Path) -> None:
     assert not _define(d, "USE_WEBSERVER_AUTH_DIGEST")
 
 
-def test_actions_without_auth_generate_with_one_warning(tmp_path: Path) -> None:
-    """PS-M2-04 (v1.1): valid, with a config-time warning that access control is the network."""
+def test_actions_without_auth_fail_with_migration_error(tmp_path: Path) -> None:
+    """#188 D10: validation stops generation and explains how to add credentials."""
     tree = [tree_node(segment="dev", actions=[action_entry("switch")])]
     gen = generate(tmp_path, portal_yaml(portal(tree=tree)))
-    assert gen.returncode == 0, gen.output
-    assert gen.output.count("reachable without a login") == 1, gen.output
+    assert gen.returncode != 0, gen.output
+    assert "auth" in gen.output and "password" in gen.output
 
 
 def test_actions_with_auth_generate_without_that_warning(tmp_path: Path) -> None:

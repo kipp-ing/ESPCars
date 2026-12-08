@@ -507,6 +507,8 @@ class SdLogger {
   std::atomic<uint32_t> write_lost_{0};
   std::atomic<uint32_t> dropped_records_{0}, card_dropped_{0}, text_dropped_{0};
   uint32_t marked_text_dropped_ = 0;
+  uint32_t ring_shutdown_lost_ = 0, text_shutdown_lost_ = 0;
+  uint32_t marked_ring_shutdown_lost_ = 0, marked_text_shutdown_lost_ = 0;
   uint32_t mounted_card_sectors_ = 0, mounted_volume_first_lba_ = 0, mounted_volume_sectors_ = 0;
   LastWriteFailure last_write_failure_{};
   WriteFailureSnapshot write_failure_pub_{};
@@ -1074,8 +1076,8 @@ TEST(sdl_w2_writer_sync_cadence) {
       log.dying_ = true;
   };
   log.writer_loop_();
-  // Five cadence syncs and the one closing sync, each through the real sync/close bodies.
-  CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 6);
+  // Five cadence syncs, then the shutdown's initial protection sync and final close sync.
+  CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 7);
   CHECK_EQ(log.records_written_.load(), 501u);
   CHECK_EQ(log.last_sync_ms_, 10000u);
   CHECK(log.writer_stopped_);
@@ -1182,7 +1184,10 @@ TEST(sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing) {
   log.head_ = 1;
   wait_hook = [&] { log.dying_ = true; };
   log.writer_loop_();
-  CHECK_EQ(log.tail_.load(), 0u);
+  // It reaches the shutdown still queued (not routed through card_dropped_), where the close
+  // discards it counted as a ring_shutdown loss.
+  CHECK_EQ(log.ring_shutdown_lost_, 1u);
+  CHECK_EQ(log.tail_.load(), 1u);
   CHECK_EQ(log.records_written_.load(), 0u);
   CHECK_EQ(log.card_dropped_.load(), 10u);
 }
@@ -1373,8 +1378,11 @@ TEST(sdl_w19_emergency_orders_gate_drain_unmount_power) {
     log.emergency_close_();
     CHECK(!log.mounted_);
     CHECK_EQ(log.can_taps_[0].shutdown_lost.load(), 2u);
-    CHECK_EQ(log.tail_.load(), file ? 1u : 0u);
-    CHECK_EQ(log.text_tail_, file ? 1u : 0u);
+    // Drained into the file, or (no file) discarded counted: either way nothing stays queued.
+    CHECK_EQ(log.tail_.load(), 1u);
+    CHECK_EQ(log.text_tail_, 1u);
+    CHECK_EQ(log.ring_shutdown_lost_, file ? 0u : 1u);
+    CHECK_EQ(log.text_shutdown_lost_, file ? 0u : 1u);
     CHECK_EQ(log.records_written_.load(), file ? 1u : 0u);
     CHECK_EQ(log.reopens, 0);
     CHECK((gpio_levels == std::vector<std::pair<int, int>>({{2, 0}})));
@@ -1571,22 +1579,156 @@ TEST(sdl_w20_dying_refuses_latched_idle_probe) {
   CHECK(!SdSpiState::idle_bit_override);
 }
 
-TEST(sdl_w19_emergency_drains_the_whole_ring_without_a_time_bound_as_is) {
-  // D11: as-is; a fix must invert this assertion, do not delete
+TEST(sdl_w19_emergency_syncs_before_a_bounded_ring_drain) {
+  // Inverted D11 reproduction: one slow write must leave a tail, after an initial fsync.
+  for (bool text_only : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    uint32_t pushed = 0;
+    if (text_only) {
+      log.text_head_ = 3;
+      pushed = 3;
+    } else {
+      while (log.push_record(LogRecord{}))
+        pushed++;
+      log.text_head_ = 3;
+    }
+    CHECK(pushed >= 3u);
+    // Force the first drained record to write a sector batch.
+    log.block_.commit(log.block_.room() - 1);
+    log.file_bytes_ = log.block_.pending();
+    log.dying_ = true;
+    unsigned syncs = 0;
+    sync_hook = [&] {
+      if (syncs++ == 0) {
+        CHECK_EQ(log.tail_.load(), 0u);
+        CHECK_EQ(log.text_tail_, 0u);
+        CHECK(write_lengths.empty());
+        CHECK(!log.mounted_);
+        CHECK(!log.serving_open_);
+        CHECK(!log.recovery_.enabled());
+      } else {
+        CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+      }
+    };
+    // An in-flight VFS operation can overrun the budget; no next record may start.
+    write_hook = [&] { timer_us += 1000000; };
+    log.emergency_close_();
+    CHECK_EQ(syncs, 2u);
+    CHECK_EQ(log.records_written_.load(), text_only ? 0u : 1u);
+    // The undrained tail is discarded *counted*, and the file says so before its `#close`.
+    CHECK_EQ(log.tail_.load(), log.head_.load());
+    CHECK_EQ(log.text_tail_, log.text_head_);
+    CHECK_EQ(log.ring_shutdown_lost_, text_only ? 0u : pushed - 1);
+    CHECK_EQ(log.text_shutdown_lost_, text_only ? 2u : 3u);
+    const size_t close_at = written_bytes.find(",emergency\n");
+    CHECK(close_at != std::string::npos);
+    const size_t ring_at = written_bytes.find(",ring_shutdown,2,2\n");
+    const size_t text_at = written_bytes.find(text_only ? ",text_shutdown,2,2\n" : ",text_shutdown,3,3\n");
+    if (text_only) {
+      CHECK_EQ(ring_at, std::string::npos);
+    } else {
+      CHECK(ring_at != std::string::npos);
+      CHECK(ring_at < close_at);
+    }
+    CHECK(text_at != std::string::npos);
+    CHECK(text_at < close_at);
+    CHECK_EQ(sd_glue_test_health::count_logs(text_only ? "discarded 0 queued records, 2 queued log lines"
+                                                       : "discarded 2 queued records, 3 queued log lines"),
+             1u);
+    CHECK_EQ(events.front(), std::string("fsync"));
+  }
+  reset_fakes();
+}
+
+TEST(sdl_w19_clean_close_drains_the_whole_ring_without_the_budget) {
+  // The 50 ms budget spends hold-up energy on a sag; an orderly shutdown (OTA, restart) has a
+  // healthy rail and must not shed queued data however slow the card is.
   reset_fakes();
   SdLogger log;
   uint32_t pushed = 0;
   while (log.push_record(LogRecord{}))
     pushed++;
   CHECK(pushed >= 3u);
-  log.fd_ = 10;
-  log.dying_ = true;
-  // Every card write costs a full second of hold-up time; the drain still empties the ring.
+  log.text_head_ = 3;
+  log.block_.commit(log.block_.room() - 1);
+  log.file_bytes_ = log.block_.pending();
+  log.on_shutdown();
   write_hook = [&] { timer_us += 1000000; };
   log.emergency_close_();
   CHECK_EQ(log.records_written_.load(), pushed);
   CHECK_EQ(log.tail_.load(), log.head_.load());
-  CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+  CHECK_EQ(log.text_tail_, 3u);
+  CHECK_EQ(log.ring_shutdown_lost_, 0u);
+  CHECK_EQ(log.text_shutdown_lost_, 0u);
+  CHECK(timer_us.load() >= 50000u);
+  CHECK_EQ(written_bytes.find("_shutdown,"), std::string::npos);
+  CHECK(written_bytes.find(",clean\n") != std::string::npos);
+  CHECK_EQ(sd_glue_test_health::count_logs("discarded"), 0u);
+  reset_fakes();
+}
+
+TEST(sdl_w19_custom_close_reason_is_budgeted_like_a_sag) {
+  // Only "clean" drains fully; a caller's own reason may be spending hold-up energy too.
+  reset_fakes();
+  SdLogger log;
+  uint32_t pushed = 0;
+  while (log.push_record(LogRecord{}))
+    pushed++;
+  CHECK(pushed >= 3u);
+  log.block_.commit(log.block_.room() - 1);
+  log.file_bytes_ = log.block_.pending();
+  log.request_emergency_close("low_battery");
+  write_hook = [&] { timer_us += 1000000; };
+  log.emergency_close_();
+  CHECK_EQ(log.records_written_.load(), 1u);
+  CHECK_EQ(log.ring_shutdown_lost_, pushed - 1);
+  CHECK(written_bytes.find(",ring_shutdown,") != std::string::npos);
+  CHECK(written_bytes.find(",low_battery\n") != std::string::npos);
+  reset_fakes();
+}
+
+TEST(sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget) {
+  // The 50 ms budget includes the first fsync and is shared by both rings.
+  for (uint64_t sync_us : {49999u, 50000u}) {
+    reset_fakes();
+    SdLogger log;
+    CHECK(log.push_record(LogRecord{}));
+    log.text_head_ = 1;
+    log.dying_ = true;
+    sync_hook = [&] { timer_us = sync_us; };
+    log.emergency_close_();
+    const bool spent = sync_us >= 50000;
+    CHECK_EQ(log.records_written_.load(), spent ? 0u : 1u);
+    CHECK_EQ(log.ring_shutdown_lost_, spent ? 1u : 0u);
+    CHECK_EQ(log.text_shutdown_lost_, spent ? 1u : 0u);
+    CHECK_EQ(written_bytes.find(",ring_shutdown,1,1\n") != std::string::npos, spent);
+    CHECK_EQ(written_bytes.find(",text_shutdown,1,1\n") != std::string::npos, spent);
+    CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+  }
+  reset_fakes();
+}
+
+TEST(sdl_w19_emergency_initial_sync_failure_skips_the_drain) {
+  reset_fakes();
+  SdLogger log;
+  CHECK(log.push_record(LogRecord{}));
+  log.text_head_ = 1;
+  log.dying_ = true;
+  fsync_result = -1;
+  log.emergency_close_();
+  // No file is left to carry a `#drop`, so the discarded tail is counted and logged instead.
+  CHECK_EQ(log.tail_.load(), 1u);
+  CHECK_EQ(log.text_tail_, 1u);
+  CHECK_EQ(log.records_written_.load(), 0u);
+  CHECK_EQ(log.ring_shutdown_lost_, 1u);
+  CHECK_EQ(log.text_shutdown_lost_, 1u);
+  CHECK(write_lengths.empty());
+  CHECK_EQ(sd_glue_test_health::count_logs("fsync failed"), 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("discarded 1 queued records, 1 queued log lines (no file to mark)"), 1u);
+  CHECK(!log.recovery_.enabled());
+  CHECK_EQ(log.fd_, -1);
+  CHECK_EQ(unmounted, 1);
   reset_fakes();
 }
 

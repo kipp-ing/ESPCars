@@ -241,13 +241,18 @@ def test_writer_and_emergency_tap_losses_use_the_existing_drop_schema(
         + [
             "#drop,@65132,write,2,2",
             "#drop,@65194,tap_shutdown:seg1,3,3",
-            "#close,@F3ED0,clean",
+            "#drop,@65194,ring_shutdown,4,4",
+            "#drop,@65194,text_shutdown,1,1",
+            "#close,@F3ED0,emergency",
         ],
     )
     assert [(d.what, d.delta, d.total) for d in report.drops] == [
         ("write", 2, 2),
         ("tap_shutdown:seg1", 3, 3),
+        ("ring_shutdown", 4, 4),
+        ("text_shutdown", 1, 1),
     ]
+    assert report.dropped_total == 10
 
 
 def test_a_healthy_run_carries_no_markers(tmp_path: Path) -> None:

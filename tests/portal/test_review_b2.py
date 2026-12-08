@@ -8,6 +8,7 @@ import pytest
 import esphome.config_validation as cv
 
 from .common import (
+    AUTH,
     action_entry,
     config_of,
     errors_of,
@@ -122,7 +123,7 @@ def test_role_byte_boundary():
 
 @pytest.mark.parametrize("option", ["x" * 64, "é" * 32, "run\0suffix"])
 def test_select_option_capacity_rejected(tmp_path: Path, option):
-    cfg = portal(tree=[tree_node(actions=[action_entry("select")])])
+    cfg = portal(tree=[tree_node(actions=[action_entry("select")])], auth=AUTH)
     import yaml
 
     text = portal_yaml(cfg).replace(
@@ -136,7 +137,7 @@ def test_select_option_capacity_rejected(tmp_path: Path, option):
 
 
 def test_select_option_capacity_accepted(tmp_path: Path):
-    cfg = portal(tree=[tree_node(actions=[action_entry("select")])])
+    cfg = portal(tree=[tree_node(actions=[action_entry("select")])], auth=AUTH)
     text = portal_yaml(cfg).replace(
         "options: [one, two]", "options: ['" + "é" * 31 + "x']"
     )

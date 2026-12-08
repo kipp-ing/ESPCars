@@ -752,6 +752,12 @@ class SdLogger final : public Component {
   uint32_t marked_card_dropped_{0};
   uint32_t marked_write_lost_{0};
   uint32_t marked_tap_shutdown_lost_{0};
+  // Record- and text-ring entries a close discarded still queued (emergency budget spent, or the
+  // file gone). Writer-task only; surfaced as `#drop,…,ring_shutdown` / `text_shutdown`.
+  uint32_t ring_shutdown_lost_{0};
+  uint32_t text_shutdown_lost_{0};
+  uint32_t marked_ring_shutdown_lost_{0};
+  uint32_t marked_text_shutdown_lost_{0};
 
   // VCC monitor / emergency
   int8_t vcc_adc_gpio_{-1};
