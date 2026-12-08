@@ -91,11 +91,11 @@ bool index_holds(const Catalog &cat, const Mapping &m, const char *name, NameKin
 
 uint32_t kind_count(const Catalog &cat, NameKind kind) {
   switch (kind) {
-    case NameKind::ECU:
+    case NameKind::NAME_KIND_ECU:
       return cat.ecu_count();
-    case NameKind::GROUP:
+    case NameKind::NAME_KIND_GROUP:
       return cat.group_count();
-    case NameKind::FIELD:
+    case NameKind::NAME_KIND_FIELD:
       return cat.field_count();
   }
   return 0;
@@ -146,7 +146,7 @@ uint64_t full_walk(const Catalog &cat, const Mapping &m, const uint8_t *resp, si
     d.num(e.response_id);
     d.num(e.group_first);
     d.num(e.group_count);
-    check_lookup(cat, m, e.name, NameKind::ECU, &d);
+    check_lookup(cat, m, e.name, NameKind::NAME_KIND_ECU, &d);
   }
   EcuView e_end;
   FUZZ_CHECK(!cat.ecu(cat.ecu_count(), &e_end));
@@ -176,7 +176,7 @@ uint64_t full_walk(const Catalog &cat, const Mapping &m, const uint8_t *resp, si
       if (resp_len > 0)
         d.num(classify_response(out, n, resp, resp_len, g.resp_min_len).verdict);
     }
-    check_lookup(cat, m, g.name, NameKind::GROUP, &d);
+    check_lookup(cat, m, g.name, NameKind::NAME_KIND_GROUP, &d);
   }
   GroupView g_end;
   FUZZ_CHECK(!cat.group(cat.group_count(), &g_end));
@@ -199,7 +199,7 @@ uint64_t full_walk(const Catalog &cat, const Mapping &m, const uint8_t *resp, si
       check_string(m, v.text, &d);
     if (v.text != nullptr || (v.valid && f.scale_count != 0))
       FUZZ_HIT(catalog_scale_row_used);
-    check_lookup(cat, m, f.name, NameKind::FIELD, &d);
+    check_lookup(cat, m, f.name, NameKind::NAME_KIND_FIELD, &d);
   }
   FieldView f_end;
   FUZZ_CHECK(!cat.field(cat.field_count(), &f_end));
@@ -215,9 +215,9 @@ uint64_t full_walk(const Catalog &cat, const Mapping &m, const uint8_t *resp, si
   ScaleView s_end;
   FUZZ_CHECK(!cat.scale(cat.scale_count(), &s_end));
 
-  check_lookup(cat, m, query, NameKind::ECU, &d);
-  check_lookup(cat, m, query, NameKind::GROUP, &d);
-  check_lookup(cat, m, query, NameKind::FIELD, &d);
+  check_lookup(cat, m, query, NameKind::NAME_KIND_ECU, &d);
+  check_lookup(cat, m, query, NameKind::NAME_KIND_GROUP, &d);
+  check_lookup(cat, m, query, NameKind::NAME_KIND_FIELD, &d);
   return d.h;
 }
 

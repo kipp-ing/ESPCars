@@ -344,7 +344,7 @@ Bytes make_mini_blob() {
   b.add_scale({0, 0, 1.0f, 0.0f, "OPEN", SCALE_FLAG_TEXT});
   b.add_scale({1, 1, 1.0f, 0.0f, "CLOSED", SCALE_FLAG_TEXT});
   b.add_scale({7, 7, 0.0f, 0.0f, "not available", SCALE_FLAG_TEXT | SCALE_FLAG_INVALID});
-  b.add_name("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::GROUP, 0);
+  b.add_name("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::NAME_KIND_GROUP, 0);
   return b.build();
 }
 

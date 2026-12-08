@@ -58,14 +58,14 @@ size_t spec_echo_len(uint8_t sid, size_t req_len) {
 
 NrcClass spec_nrc_class(uint8_t nrc) {
   if (nrc == 0x78)
-    return NrcClass::PENDING;
+    return NrcClass::NRC_CLASS_PENDING;
   if (nrc == 0x21 || nrc == 0x22)
-    return NrcClass::BUSY;
+    return NrcClass::NRC_CLASS_BUSY;
   if (nrc == 0x31)
-    return NrcClass::UNSUPPORTED;
+    return NrcClass::NRC_CLASS_UNSUPPORTED;
   if (nrc == 0x33 || nrc == 0x35)
-    return NrcClass::DENIED;
-  return NrcClass::OTHER;
+    return NrcClass::NRC_CLASS_DENIED;
+  return NrcClass::NRC_CLASS_OTHER;
 }
 
 // UDS-RX-2, in the spec's order.
@@ -73,18 +73,18 @@ RespVerdict spec_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp
   const uint8_t sid = req[0];
   if (resp[0] == 0x7F) {
     if (resp_len < 3)
-      return RespVerdict::TOO_SHORT;
-    return resp[1] == sid ? RespVerdict::NEGATIVE : RespVerdict::NOT_OURS;
+      return RespVerdict::RESP_VERDICT_TOO_SHORT;
+    return resp[1] == sid ? RespVerdict::RESP_VERDICT_NEGATIVE : RespVerdict::RESP_VERDICT_NOT_OURS;
   }
   if (resp[0] != static_cast<uint8_t>(sid + 0x40))
-    return RespVerdict::NOT_OURS;
+    return RespVerdict::RESP_VERDICT_NOT_OURS;
   const size_t n = spec_echo_len(sid, req_len);
   if (resp_len < 1 + n)
-    return RespVerdict::TOO_SHORT;
+    return RespVerdict::RESP_VERDICT_TOO_SHORT;
   for (size_t i = 1; i <= n; i++)
     if (resp[i] != req[i])
-      return RespVerdict::NOT_OURS;
-  return resp_len < min_len ? RespVerdict::PARTIAL : RespVerdict::ACCEPT;
+      return RespVerdict::RESP_VERDICT_NOT_OURS;
+  return resp_len < min_len ? RespVerdict::RESP_VERDICT_PARTIAL : RespVerdict::RESP_VERDICT_ACCEPT;
 }
 
 void check_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size_t resp_len, uint16_t min_len) {
@@ -96,19 +96,19 @@ void check_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size
   // The converse directions, spelled out: a well-formed answer is never rejected.
   if (resp[0] != 0x7F && resp[0] == static_cast<uint8_t>(sid + 0x40) && resp_len >= 1 + n &&
       (n == 0 || std::memcmp(resp + 1, req + 1, n) == 0))
-    FUZZ_CHECK(r.verdict == RespVerdict::ACCEPT || r.verdict == RespVerdict::PARTIAL);
+    FUZZ_CHECK(r.verdict == RespVerdict::RESP_VERDICT_ACCEPT || r.verdict == RespVerdict::RESP_VERDICT_PARTIAL);
   if (resp_len >= 3 && resp[0] == 0x7F && resp[1] == sid)
-    FUZZ_CHECK(r.verdict == RespVerdict::NEGATIVE);
+    FUZZ_CHECK(r.verdict == RespVerdict::RESP_VERDICT_NEGATIVE);
   switch (r.verdict) {
-    case RespVerdict::ACCEPT:
-    case RespVerdict::PARTIAL: {
+    case RespVerdict::RESP_VERDICT_ACCEPT:
+    case RespVerdict::RESP_VERDICT_PARTIAL: {
       FUZZ_CHECK(resp_len >= 1);
       FUZZ_CHECK(resp[0] == static_cast<uint8_t>(sid + UDS_POSITIVE_OFFSET));
       FUZZ_CHECK(resp[0] != UDS_NEGATIVE_SID);
       FUZZ_CHECK(resp_len >= 1 + n);
       FUZZ_CHECK(n == 0 || std::memcmp(resp + 1, req + 1, n) == 0);
-      FUZZ_CHECK(r.nrc == 0 && r.nrc_class == NrcClass::NONE);
-      if (r.verdict == RespVerdict::ACCEPT) {
+      FUZZ_CHECK(r.nrc == 0 && r.nrc_class == NrcClass::NRC_CLASS_NONE);
+      if (r.verdict == RespVerdict::RESP_VERDICT_ACCEPT) {
         FUZZ_CHECK(resp_len >= min_len);
         FUZZ_HIT(uds_accept);
       } else {
@@ -117,16 +117,16 @@ void check_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size
       }
       break;
     }
-    case RespVerdict::NEGATIVE:
+    case RespVerdict::RESP_VERDICT_NEGATIVE:
       FUZZ_CHECK(resp_len >= 3);
       FUZZ_CHECK(resp[0] == UDS_NEGATIVE_SID && resp[1] == sid);
       FUZZ_CHECK(r.nrc == resp[2] && r.nrc_class == spec_nrc_class(resp[2]));
-      FUZZ_CHECK(r.nrc_class != NrcClass::NONE);
+      FUZZ_CHECK(r.nrc_class != NrcClass::NRC_CLASS_NONE);
       FUZZ_HIT(uds_negative);
       break;
-    case RespVerdict::NOT_OURS:
-    case RespVerdict::TOO_SHORT:
-      FUZZ_CHECK(r.nrc == 0 && r.nrc_class == NrcClass::NONE);
+    case RespVerdict::RESP_VERDICT_NOT_OURS:
+    case RespVerdict::RESP_VERDICT_TOO_SHORT:
+      FUZZ_CHECK(r.nrc == 0 && r.nrc_class == NrcClass::NRC_CLASS_NONE);
       break;
     default:
       FUZZ_CHECK(!"unknown verdict");
@@ -219,7 +219,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (resp_len > 0)
     check_verdict(req.get(), req_len, resp.get(), resp_len, min_len);
   else
-    FUZZ_CHECK(classify_response(req.get(), req_len, resp.get(), 0, min_len).verdict == RespVerdict::NOT_OURS);
+    FUZZ_CHECK(classify_response(req.get(), req_len, resp.get(), 0, min_len).verdict ==
+               RespVerdict::RESP_VERDICT_NOT_OURS);
   check_field(resp.get(), resp_len, f, element, out_cap);
   // Elements other than the chosen one walk the stride arithmetic at its extremes.
   if (f.repeat_count != 0)
