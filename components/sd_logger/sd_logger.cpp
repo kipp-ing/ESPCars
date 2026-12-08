@@ -2939,6 +2939,21 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
     this->marked_text_dropped_ = text_dropped;
   }
 
+  // What a close discarded still queued (emergency_close_()); writer-only counters, so they only
+  // ever move right before the `#close` they explain.
+  if (this->ring_shutdown_lost_ != this->marked_ring_shutdown_lost_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
+    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "ring_shutdown", nullptr,
+                                   this->ring_shutdown_lost_ - this->marked_ring_shutdown_lost_,
+                                   this->ring_shutdown_lost_));
+    this->marked_ring_shutdown_lost_ = this->ring_shutdown_lost_;
+  }
+  if (this->text_shutdown_lost_ != this->marked_text_shutdown_lost_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
+    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "text_shutdown", nullptr,
+                                   this->text_shutdown_lost_ - this->marked_text_shutdown_lost_,
+                                   this->text_shutdown_lost_));
+    this->marked_text_shutdown_lost_ = this->text_shutdown_lost_;
+  }
+
 #ifdef USE_SD_LOGGER_CAN_TAP
   for (uint8_t i = 0; i < this->can_tap_count_; i++) {
     const uint32_t tap_dropped = this->can_taps_[i].port->log_tap_dropped();
@@ -4071,8 +4086,9 @@ bool SdLogger::teardown() { return this->writer_stopped_.load(std::memory_order_
 void SdLogger::emergency_close_() {
   // Best-effort clean close on a sagging supply — or an orderly one on
   // shutdown, which takes the same path with a different `#close` reason.
-  // Every step is bounded by the VFS timeouts; the hold-up cap (spec §7 H6)
-  // must cover this window.
+  // Sync existing file bytes before spending hold-up on queued records. An emergency drain has a
+  // shared time budget, checked between entries; in-flight VFS calls and the final close can
+  // outlast it. The hold-up cap (spec §7 H6) must cover those card operations too.
   const char *reason = this->close_reason_;
   ESP_LOGW(TAG, "closing log (%s): %" PRIu32 " records, %" PRIu32 " dropped", reason,
            this->records_written_.load(std::memory_order_relaxed), this->dropped_records_.load());
@@ -4108,22 +4124,59 @@ void SdLogger::emergency_close_() {
   this->recovery_.disable();
   this->publish_runtime_status_();
 
-  // Drain every tail into the file — but only if there is one. Reaching here with no file is
+  // Drain the rings into the file — but only if there is one. Reaching here with no file is
   // normal now (a shutdown during a recovery window), and draining then would push the whole ring
   // through the card-drop counter for nothing. write_record_() will not rotate while dying_ is
   // set, so this cannot end up opening a file it has no time to close.
+  //
+  // Every reason except the orderly "clean" of on_shutdown() (OTA, restart) is time-bounded: a sag
+  // ("emergency") or a caller's own reason via request_emergency_close() may be spending hold-up
+  // energy. Only "clean" has a healthy rail and drains fully, as before.
+  static constexpr uint64_t DRAIN_BUDGET_US = 50000;
+  const bool budgeted = std::strcmp(reason, "clean") != 0;
   const uint64_t now64 = static_cast<uint64_t>(esp_timer_get_time());
+  const auto may_pop = [&]() {
+    return !budgeted || static_cast<uint64_t>(esp_timer_get_time()) - now64 < DRAIN_BUDGET_US;
+  };
+  // Do not flush the RAM block first: protect bytes already written since the cadence sync before
+  // risking another card write. A slow sync spends the drain budget, leaving the close next.
+  if (this->file_ok_() && fsync(this->fd_) != 0) {
+    ESP_LOGE(TAG, "fsync failed (errno %d)", errno);
+    this->enter_failed_("fsync");
+  }
   if (this->file_ok_()) {
     // The record ring drains below; the tap rings do not. Their consumer (tap_drain_loop_) stopped
     // feeding the ring when mounted_ went false above, so what reaches the file is everything the
     // drain task got there in time — the few ms of tail still sitting in the tap rings is spent
     // hold-up budget nobody has, and the RX ISR keeps counting it into tap_dropped.
     LogRecord rec;
-    while (this->file_ok_() && this->pop_record_(rec))
+    while (this->file_ok_() && may_pop() && this->pop_record_(rec))
       this->write_record_(rec, this->record_sample_us_);
     TextRecord text;
-    while (this->file_ok_() && this->pop_text_(text))
+    while (this->file_ok_() && may_pop() && this->pop_text_(text))
       this->write_text_(text, this->text_sample_us_);
+  }
+  // Whatever is still queued now will never reach a file: the budget ran out, the file failed
+  // mid-drain or at the initial sync, or there was no file. Discard it *counted*, so the file does
+  // not end in an orderly-looking `#close` over an uncounted tail (the same rule as tap_shutdown).
+  taskENTER_CRITICAL(&this->ring_mux_);
+  const uint32_t ring_left = (this->head_ - this->tail_) & this->ring_mask_;
+  this->tail_ = this->head_.load(std::memory_order_relaxed);
+  taskEXIT_CRITICAL(&this->ring_mux_);
+  uint32_t text_left = 0;
+  if (this->text_ring_ != nullptr) {
+    taskENTER_CRITICAL(&this->text_mux_);
+    text_left = static_cast<uint32_t>((this->text_head_ - this->text_tail_) & this->text_mask_);
+    this->text_tail_ = this->text_head_;
+    taskEXIT_CRITICAL(&this->text_mux_);
+  }
+  this->ring_shutdown_lost_ += ring_left;
+  this->text_shutdown_lost_ += text_left;
+  if (ring_left != 0 || text_left != 0) {
+    ESP_LOGW(TAG, "closing log (%s): discarded %" PRIu32 " queued records, %" PRIu32 " queued log lines%s", reason,
+             ring_left, text_left, this->file_ok_() ? LOG_STR_LITERAL("") : LOG_STR_LITERAL(" (no file to mark)"));
+  }
+  if (this->file_ok_()) {
     // Markers before the close line: a run that ended while shedding should say
     // so in the file it ended in, not in the next one.
     this->write_drop_markers_(now64);
