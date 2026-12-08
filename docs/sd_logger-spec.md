@@ -356,7 +356,9 @@ not change.
   **Pre-allocating the file contiguously** (`f_expand`) would remove mid-stream
   FAT cluster allocation, a known spike source — but it is a FatFs API not
   exposed through the VFS layer the component writes through, so the mitigation
-  in place is `allocation_unit_size = 16 KB` at mount. The soak run found
+  in place is requesting `allocation_unit_size = 16 KB` at mount, which takes
+  effect only when sd_logger formats the card (a card formatted elsewhere keeps
+  its own cluster size). The soak run found
   rotation and allocation are *not* stall sources at production load, so this
   stays a documented non-fix rather than a reason to bypass the VFS.
 - **D7 — fsync cadence:** **do not** enable `CONFIG_FATFS_IMMEDIATE_FSYNC` — it
@@ -901,8 +903,10 @@ continues (or, worst case,
 `format_if_mount_failed` recovers). This makes a clean close a *bonus*, not a
 correctness requirement. **Ship Layer A even if the PCB has no hold-up cap.**
 The file is **not** pre-allocated: `f_expand` is not reachable through the VFS
-layer the component writes through, so the card is mounted with a 16 KB
-allocation unit instead and the file grows cluster by cluster (§5 D6).
+layer the component writes through, so the mount requests a 16 KB allocation
+unit instead, which applies only when sd_logger formats the card (a card
+formatted elsewhere keeps its own cluster size), and the file grows cluster by
+cluster (§5 D6).
 
 ### Layer B — the emergency close (best-effort, needs hold-up energy H6)
 Detect the supply sagging **early**, then do the minimum to close cleanly
@@ -1040,8 +1044,8 @@ slow*). `write_file_header_()` resets **no** loss baseline — not `card`, and n
 it reports happened while there was, by definition, no file to report it in, so
 carrying it across makes the first marker pass in the recovered file state the
 cost of the gap. The other baselines survive for the same reason: any loss since
-the last writable file is stated by the next one. On an ordinary rotation none
-of them has moved, so no marker is written.
+the last writable file is stated by the next one. On an ordinary rotation
+usually none of them has moved, so no marker is written.
 
 ---
 
@@ -1104,10 +1108,11 @@ New with card recovery (§7 Layer C):
 - **V19** `recovery.power_cycle: true` requires `card_power_pin:` — without a
   high-side switch there is nothing to cycle. It **defaults** from whether the
   pin is present, because cycling the card is the reason the switch is on the
-  board. A power cycle is not what revives a card wedged mid-write: the in-band
-  reset does that without touching power (§7 Layer C, 12/12 on hardware), and
-  Layer D handles the latched idle bit in software. On a board with the switch,
-  every retry attempt also drops card power briefly before it remounts.
+  board. A card wedged mid-write does not come back from a remount alone, but
+  it needs no power cycle: the in-band reset revives it without touching power
+  (§7 Layer C, 12/12 on hardware), and Layer D handles the latched idle bit in
+  software. With `recovery.power_cycle` on, every retry attempt also drops card
+  power briefly before it remounts.
 - **V20** `recovery.initial_delay` and `recovery.max_delay` in [100 ms, 300 s],
   and `max_delay >= initial_delay` — the ladder doubles from the first to the
   second, so a lower maximum would step backwards. Below 100 ms a retry lands
@@ -1129,8 +1134,9 @@ New with chunk collection ([sdlog-collection-design.md](sdlog-collection-design.
 - **V22** a `collection:` block with `enabled` and `serve` both true requires a
   `wifi:` block (final validate); Ethernet does not satisfy it.
 - **V23** `max_file_seconds` is optional with no default; when present it is a
-  whole number of seconds in [1, 3600]. Sub-second precision is rejected with a
-  precision message, not a range one.
+  whole number of seconds in [1, 3600]. Sub-second precision inside that range
+  is rejected with a precision message, not a range one; a value outside it
+  (`500ms`) gets the range message.
 - **V24** `collection.retention_percent` is an integer strictly between 1 and 99,
   default 80.
 - **V25** with collection enabled and serving, `collection.port` (default 8080)
@@ -1140,15 +1146,17 @@ New with chunk collection ([sdlog-collection-design.md](sdlog-collection-design.
   and in [1 MiB, 0xFFFFFFFF × 512].
 
 Rules the code enforces without a number in its comments (§14.2 numbers them
-SDL-V30–V32):
+SDL-V30–V34; V33, the schema-shape rules, and V34, the action's `source` label,
+are listed only there):
 
-- **V30** no `spi:` bus other than sd_logger's may use hardware SPI, because
-  sd_logger owns SPI2 (final validate); `interface: software` stays valid.
+- **V30** no `spi:` bus may use hardware SPI, because sd_logger drives SPI2
+  itself (final validate); `interface: software` stays valid.
 - **V31** with `vcc_monitor` configured, no `sensor:` of platform `adc` may be
   present, because sd_logger claims `ADC_UNIT_1` (final validate).
 - **V32** *warn* unless `esp32.framework.sdkconfig_options` sets
-  `CONFIG_WL_SECTOR_SIZE` to 512 explicitly: with 4096 or nothing, `FF_MAX_SS`
-  can give every FAT file a 4 KiB cache.
+  `CONFIG_WL_SECTOR_SIZE: 512` or `CONFIG_WL_SECTOR_SIZE_512: y` explicitly and
+  not 4096 as well: with 4096, both or nothing, `FF_MAX_SS` can give every FAT
+  file a 4 KiB cache.
 
 **Honest status:** V4 and V10 are listed above and **not implemented**
 (`components/sd_logger/__init__.py` names V10 as deferred). V9 is enforced:
@@ -1371,7 +1379,7 @@ hold-up capacitor's start voltage in `E = ½·C·(V0² − Vmin²)`. V4 and V10 
 and stay unassigned (D1; §8 lists V10 as deferred); a §8 rule the code does not implement is not
 invented here. V22–V26 and V29 are numbered by the code and listed in §8. Validators that no number
 cites are numbered from SDL-V30 on, each *(new ID, uncited in code)*; §8 lists SDL-V30–V32 as
-V30–V32. All rules run at `esphome config`
+V30–V32 and names SDL-V33 and SDL-V34, which are kept only here. All rules run at `esphome config`
 time (`CONFIG_SCHEMA` or `FINAL_VALIDATE_SCHEMA`) except SDL-V34, which resolves at codegen; a
 rejected config produces no firmware. Warnings (V16, V17, V21, V32) do not reject and are asserted
 by capturing the log.
@@ -1464,7 +1472,8 @@ a tapped port's is rejected; 256 entries are rejected, 255 accepted; tag 0 is ac
 *Source:* `sd_logger/__init__.py:141-144`, `:509-531`.
 
 **SDL-V19** — `recovery.power_cycle` shall default to whether `card_power_pin` is set, and
-`power_cycle: true` without `card_power_pin` shall be rejected.
+`power_cycle: true` without `card_power_pin` shall be rejected; the rejection message still says a
+wedged card needs its power dropped (as-is, see D12).
 *Acceptance:* the default is true with a pin and false without; `true` without a pin is rejected;
 `false` with or without a pin is accepted.
 *Source:* `sd_logger/__init__.py:842-856`.
@@ -1526,8 +1535,8 @@ defaults 2 s / 10 s.
 MBR limit are accepted.
 *Source:* `sd_logger/__init__.py:196-223`.
 
-**SDL-V30** *(new ID, uncited in code)* — No `spi:` bus other than sd_logger's shall use hardware
-SPI (`interface_index`), because sd_logger owns SPI2 (final validate).
+**SDL-V30** *(new ID, uncited in code)* — No `spi:` bus shall use hardware SPI
+(`interface_index`), because sd_logger drives SPI2 itself (final validate).
 *Acceptance:* a hardware `spi:` bus is rejected with "interface: software"; a software bus is accepted.
 *Source:* `sd_logger/__init__.py:1086-1097`.
 
@@ -1537,8 +1546,10 @@ SPI (`interface_index`), because sd_logger owns SPI2 (final validate).
 *Source:* `sd_logger/__init__.py:1098-1111`.
 
 **SDL-V32** *(new ID, uncited in code)* — A warning shall be logged unless
-`esp32.framework.sdkconfig_options` sets `CONFIG_WL_SECTOR_SIZE` to 512 explicitly and not 4096.
-*Acceptance:* absent or 4096 warns about `FF_MAX_SS`; an explicit 512 is quiet.
+`esp32.framework.sdkconfig_options` sets `CONFIG_WL_SECTOR_SIZE` to 512 explicitly
+(`CONFIG_WL_SECTOR_SIZE: 512` or `CONFIG_WL_SECTOR_SIZE_512: y`) and not 4096 as well; both set
+still warns.
+*Acceptance:* absent or 4096 warns about `FF_MAX_SS`; an explicit 512, in either spelling, is quiet.
 *Source:* `sd_logger/__init__.py:1026-1057`.
 
 **SDL-V33** *(new ID, uncited in code)* — `max_file_size` shall be in [64 KiB, 1 GiB] (default 16 MB,
@@ -1578,8 +1589,8 @@ a user's `sdkconfig_options` that enables it is accepted without an error or a w
 *Source:* `:88-90`, `:3868-3887`, `:4000-4007`; `sd_logger/__init__.py` sets no
 `CONFIG_FATFS_IMMEDIATE_FSYNC` option.
 
-**SDL-W-3** — The card shall be mounted with `allocation_unit_size` 16 KB; files are not
-pre-allocated.
+**SDL-W-3** — The mount shall request `allocation_unit_size` 16 KB, which applies only when
+sd_logger formats the card; files are not pre-allocated.
 *Acceptance:* the mount configuration carries 16384; no `f_expand` or pre-allocation call exists.
 *Source:* `:1036-1039`.
 
@@ -1880,34 +1891,41 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 
 ### 14.6 Divergences and open questions
 
-Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86). D2–D10, D12 and D13 were closed by fixing the docs to match the code in [#194](https://github.com/kipp-ing/ESPCars/issues/194) and are removed here; their numbers are not reused. None of them is TX-safety-relevant: sd_logger transmits on no bus.
+Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86). D2–D10 and D13 were closed by fixing the docs to match the code in [#194](https://github.com/kipp-ing/ESPCars/issues/194) and are removed here; their numbers are not reused. D12 is only partly closed there: §8 V19 and the validator's docstring and comment are fixed, and its rejection message is left for a follow-up (below). None of them is TX-safety-relevant: sd_logger transmits on no bus.
 
 **Data loss.** Three items can lose logged data: **D1** (a mis-set threshold stops logging ~10 ms
 after boot, for the run; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)),
 **D11** (a sag mid-drain loses the records since the last cadence sync as well as the ring; tracked in
 [#193](https://github.com/kipp-ing/ESPCars/issues/193)) and **D14** (a monitor whose ADC read keeps failing leaves the emergency close silently
 off; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)). These are the only
-open items.
+open data-loss items; the remaining open item, **D12**, is a stale user-facing message.
 
-- **D1 (V4).** §8 V4 (`docs/sd_logger-spec.md:1062-1063`) requires `threshold` and `divider` to be
+- **D1 (V4).** §8 V4 (`docs/sd_logger-spec.md:1066-1067`) requires `threshold` and `divider` to be
   consistent with the ADC full scale; no validator exists (`sd_logger/__init__.py:731-745`). A
   threshold above `divider × adc_full_scale` reads every sample below it, so the monitor trips
   ~10 ms after boot and logging stops for the run (`sd_logger.cpp:4147-4166`). §8's "Honest status"
-  (`docs/sd_logger-spec.md:1153-1154`) lists V4 as not implemented. Pinned by
+  (`docs/sd_logger-spec.md:1161-1162`) lists V4 as not implemented. Pinned by
   `tests/sd_logger/test_schema.py::test_v4_inconsistent_threshold_validates_as_is`. **Data loss**;
   tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86).
-- **D11 (emergency close bound).** §7 Layer B (`docs/sd_logger-spec.md:926-930`) specifies "stop
+- **D11 (emergency close bound).** §7 Layer B (`docs/sd_logger-spec.md:930-934`) specifies "stop
   accepting records → flush the block-aligned remainder → f_sync → f_close → unmount" with **every
   step bounded**; `emergency_close_()` first drains the whole record ring (up to `buffer_depth`,
   ≤ 16384) and text ring into the file with no time bound of its own (`sd_logger.cpp:4113-4124`),
   while its comment says "Every step is bounded by the VFS timeouts" (`:4071-4072`). At the measured
   ~9 300 rec/s writer ceiling (spec header) a full default ring is ~0.2 s and a full 16384 ring
-  ~1.8 s, against the 150–500 ms hold-up budget (`docs/sd_logger-spec.md:934-935`). The drain
+  ~1.8 s, against the 150–500 ms hold-up budget (`docs/sd_logger-spec.md:938-939`). The drain
   also runs before `close_file_()`'s fsync (`sd_logger.cpp:4118-4123`, then `:2229`), so a sag
   mid-drain loses everything committed since the last cadence sync (default 2 s,
   `sd_logger/__init__.py:762`) as well as the ring. **Data loss**; a software ordering question,
   independent of the hold-up hardware of #86; tracked in
   [#193](https://github.com/kipp-ing/ESPCars/issues/193). Affects SDL-W-19.
+- **D12 (V19 rejection message, residual).** The V19 rejection message (`sd_logger/__init__.py:850-855`)
+  says a card wedged mid-write "does not come back from a remount alone — it needs its power
+  dropped". The first half is true; the second is not: §7 Layer C (`docs/sd_logger-spec.md:989-995`)
+  records 12/12 wedges recovered in band without touching power, and §7 Layer D handles the latched
+  idle bit in software. §8 V19, the `_validate_recovery` docstring and its comment were corrected in
+  [#194](https://github.com/kipp-ing/ESPCars/issues/194); the message is a string literal, left for a
+  follow-up. The rule itself is unaffected. Not data loss. Affects SDL-V19.
 - **D14 (monitor read failures).** The code comment on `VCC_TRIP_SAMPLES` (`sd_logger.cpp:94-96`)
   speaks of consecutive under-threshold samples;
   `monitor_loop_()` has no branch for a failed `adc_oneshot_read()` (`sd_logger.cpp:4151`), so failed

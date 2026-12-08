@@ -30,7 +30,7 @@ V25  collection.port must not collide with web_server's (final validate).
 V26  collection.max_chunks is in [16, 2048], defaulting to 256.
 V29  confine_bytes is a whole-sector, small FAT volume size.
 
-SDK  warn when CONFIG_WL_SECTOR_SIZE is absent or explicitly 4096, because then
+V32  warn when CONFIG_WL_SECTOR_SIZE is absent or explicitly 4096, because then
      FF_MAX_SS can make every FAT FIL carry a 4 KiB per-file cache.
 
 V10 is still deferred.

@@ -3387,8 +3387,8 @@ void SdLogger::drain_confirms_() {
   // `xQueueSendToFront()` then returns `errQUEUE_FULL`, the intent is dropped, and the index is left
   // CONFIRMED over a file still named `.LOG` — which retention's ENOENT branch reclaims **only if
   // retention is enabled**. `collection: {enabled: false, serve: true}` is a supported shape in
-  // which `retention_pass_()` returns before it ever looks, and that file is then never listed,
-  // never served and never reclaimed for the rest of the card's life.
+  // which `retention_pass_()` returns before it ever looks, and that file is then neither listed,
+  // served nor reclaimed until the next mount's scan re-indexes it as SEALED, to be listed again.
   //
   // Peeking is safe because this task is the queue's only consumer: nothing else can take the head
   // between the peek and the receive, and producers only ever append.
