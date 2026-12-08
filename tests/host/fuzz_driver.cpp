@@ -18,12 +18,18 @@
 // --artifact-dir as crash-<hash> before the process dies, and the replay command is printed.
 //
 //   fuzz_<name> [--iterations N] [--seed S] [--max-len N] [--artifact-dir DIR] PATH...
+//   fuzz_<name> --replay-only PATH...
+//
+// --iterations must be a positive decimal number: a typo or a 0 must not silently skip the
+// mutation loop and with it the reach check. Replaying inputs alone (a reproducer) is the
+// explicit --replay-only, which also waives the reach check.
 
 #include "fuzz_common.h"
 
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -100,7 +106,7 @@ void dump_current_input() {
   close(fd);
   put("fuzz_driver: crashing input written to ");
   put(path);
-  put("\nfuzz_driver: replay it with: <this binary> --iterations 0 ");
+  put("\nfuzz_driver: replay it with: <this binary> --replay-only ");
   put(path);
   put("\n");
 }
@@ -230,6 +236,8 @@ void run_one(const uint8_t *data, size_t size) {
   g_current_len = 0;
 }
 
+/// False on an open or read error: a seed cut short by an I/O error must not be replayed as if
+/// it were the whole file.
 bool read_file(const std::string &path, std::vector<uint8_t> *out) {
   FILE *f = std::fopen(path.c_str(), "rb");
   if (f == nullptr)
@@ -239,8 +247,9 @@ bool read_file(const std::string &path, std::vector<uint8_t> *out) {
   size_t n;
   while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
     out->insert(out->end(), buf, buf + n);
+  const bool ok = std::ferror(f) == 0;
   std::fclose(f);
-  return true;
+  return ok;
 }
 
 /// Collect `path` (a file) or the regular, non-hidden files directly inside it (a directory),
@@ -272,26 +281,53 @@ bool collect(const std::string &path, std::vector<std::string> *files) {
 }
 
 int usage(const char *argv0) {
-  std::fprintf(stderr, "usage: %s [--iterations N] [--seed S] [--max-len N] [--artifact-dir DIR] PATH...\n", argv0);
+  std::fprintf(stderr,
+               "usage: %s [--iterations N] [--seed S] [--max-len N] [--artifact-dir DIR] PATH...\n"
+               "       %s --replay-only [--artifact-dir DIR] PATH...\n",
+               argv0, argv0);
   return 2;
+}
+
+/// A whole decimal number, nothing else: strtoull alone maps "abc" to 0 and "1e5" to 1.
+bool parse_number(const char *text, unsigned long long *out) {
+  if (text[0] < '0' || text[0] > '9')
+    return false;
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long long v = std::strtoull(text, &end, 10);
+  if (errno != 0 || *end != '\0')
+    return false;
+  *out = v;
+  return true;
 }
 
 }  // namespace
 
 int main(int argc, char **argv) {
-  unsigned long iterations = 100000;
+  unsigned long long iterations = 100000;
   unsigned long long seed = 1;
-  size_t max_len = 4096;
+  unsigned long long max_len = 4096;
+  bool replay_only = false;
+  bool iterations_given = false;
   std::vector<std::string> paths;
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
     const bool has_value = i + 1 < argc;
     if (arg == "--iterations" && has_value) {
-      iterations = std::strtoul(argv[++i], nullptr, 10);
+      iterations_given = true;
+      if (!parse_number(argv[++i], &iterations) || iterations == 0) {
+        std::fprintf(stderr, "%s: --iterations needs a positive number, got '%s' (use --replay-only to replay)\n",
+                     argv[0], argv[i]);
+        return 2;
+      }
+    } else if (arg == "--replay-only") {
+      replay_only = true;
     } else if (arg == "--seed" && has_value) {
-      seed = std::strtoull(argv[++i], nullptr, 10);
+      if (!parse_number(argv[++i], &seed))
+        return usage(argv[0]);
     } else if (arg == "--max-len" && has_value) {
-      max_len = std::strtoul(argv[++i], nullptr, 10);
+      if (!parse_number(argv[++i], &max_len) || max_len == 0)
+        return usage(argv[0]);
     } else if (arg == "--artifact-dir" && has_value) {
       std::snprintf(g_artifact_dir, sizeof(g_artifact_dir), "%s", argv[++i]);
     } else if (arg.rfind("--", 0) == 0) {
@@ -300,8 +336,10 @@ int main(int argc, char **argv) {
       paths.push_back(arg);
     }
   }
-  if (paths.empty())
+  if (paths.empty() || (replay_only && iterations_given))
     return usage(argv[0]);
+  if (replay_only)
+    iterations = 0;
 
   const char *name = std::strrchr(argv[0], '/');
   name = name != nullptr ? name + 1 : argv[0];
@@ -335,16 +373,16 @@ int main(int argc, char **argv) {
 
   Rng rng{seed};
   std::vector<uint8_t> buf;
-  for (unsigned long it = 0; it < iterations; it++) {
+  for (unsigned long long it = 0; it < iterations; it++) {
     buf = pool[rng.below(pool.size())];
     const size_t rounds = 1 + rng.below(4);
     for (size_t r = 0; r < rounds; r++)
-      mutate_once(buf, pool, rng, max_len);
+      mutate_once(buf, pool, rng, static_cast<size_t>(max_len));
     run_one(buf.data(), buf.size());
   }
 
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  std::printf("%s: %zu corpus inputs replayed, %lu mutated inputs (seed %llu), %.2f s\n", name, files.size(),
+  std::printf("%s: %zu corpus inputs replayed, %llu mutated inputs (seed %llu), %.2f s\n", name, files.size(),
               iterations, seed, secs);
   // Registration prepends, so reverse for declaration order.
   std::vector<const fuzz::Counter *> counters;
@@ -353,8 +391,8 @@ int main(int argc, char **argv) {
   int status = 0;
   for (const fuzz::Counter *c : counters) {
     std::printf("  %-32s %llu\n", c->name, c->hits);
-    // Only a full run proves reach; replaying one reproducer (--iterations 0) need not.
-    if (c->hits == 0 && iterations > 0) {
+    // Only a full run proves reach; replaying a reproducer (--replay-only) need not.
+    if (c->hits == 0 && !replay_only) {
       std::fprintf(stderr, "%s: ERROR: the harness never reached %s; the target is not fuzzing what it claims\n", name,
                    c->name);
       status = 3;

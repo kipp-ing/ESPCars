@@ -13,9 +13,11 @@
 //   rest     the text (NUL-terminated copy): Range header, URI, chunk name and query at once
 //
 // Invariants (abort on violation):
-//   - parse_range: equals an independent parse of ` *bytes=<digits>-<digits>? *` (start <=
+//   - parse_range: equals a reference parse of ` *bytes=<digits>-<digits>? *` (start <=
 //     UINT32_MAX, end clamped to UINT32_MAX); ok => !has_end || end >= start; rejection leaves
-//     all three out-params untouched;
+//     all three out-params untouched. The reference mirrors production's rules line by line
+//     (leading spaces, the clamp), so it is not independent: it catches memory errors and
+//     regressions, not a misreading of the Range format that both share;
 //   - parse_chunk_name ok <=> the text is L + 7 digits + .LOG/.UPL, and then format_chunk_name
 //     reproduces it byte for byte; rejection leaves seq/state untouched; format_chunk_name of any
 //     (seq, state) parses back to seq % 10^7 and the state its extension names (NONE: empty);
@@ -24,7 +26,9 @@
 //     same seq; rejection leaves seq untouched; never writes
 //     past its SD_LOG_NAME_LEN buffer (ASan, exact buffer);
 //   - parse_raw_sector_query / parse_chain_page_query: rejection leaves *out untouched; ok =>
-//     1 <= count <= the page maximum, and the chain name is 12 characters + NUL.
+//     1 <= count <= the page maximum, the query holds the key, and the chain name buffer is
+//     NUL-terminated at its last byte. Its 8.3 shape is not checked: production leaves that to
+//     the caller (sd_diagnostics.h), and the parsed values are not compared with the query.
 
 #include "fuzz_common.h"
 #include "collection_policy.h"
@@ -219,7 +223,10 @@ void check_queries(const char *query) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   fuzz::Reader in(data, size);
   const uint8_t cfg = in.u8();
-  const uint32_t seq = in.u16() | static_cast<uint32_t>(in.u16()) << 16;
+  // Two statements: the evaluation order of two reads in one expression is unspecified, which
+  // would make the byte-to-value mapping compiler-dependent.
+  const uint32_t seq_lo = in.u16();
+  const uint32_t seq = seq_lo | static_cast<uint32_t>(in.u16()) << 16;
   size_t len = 0;
   const uint8_t *rest = in.take(in.remaining(), &len);
   const char *prefix = (cfg & 0x01) ? PREFIX_DONE : PREFIX_CHUNK;

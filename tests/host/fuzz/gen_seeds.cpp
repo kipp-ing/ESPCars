@@ -631,7 +631,8 @@ void sdlog_seeds() {
   write_seed("sdlog", "fmt_close_last", f);
   write_seed("sdlog", "fmt_tail_only", Bytes{0x02, 0x33, 0x00, '1', '2', ',', 'R', 0x00, 0x00});
   // Boot sectors: a FAT32/512 volume, root cluster 1 (one below the bound), 4 KiB sectors, a FAT that wraps the 32-bit
-  // LBA, a missing signature with no error room, a root directory entry count (FAT16).
+  // LBA, a missing signature with no error room, a root directory entry count (FAT16). bpb_lba_wraps is accepted by
+  // production with fat_lba / data_lba wrapped modulo 2^32: current behaviour, accepted as such until #210 decides it.
   write_seed("sdlog", "bpb_fat32", sdlog_bpb(0x00, 64, 2048, 512, 8, 32, 2, 0, 1000, 2, true));
   write_seed("sdlog", "bpb_root_cluster_1", sdlog_bpb(0x00, 96, 0, 512, 64, 1, 1, 0, 1, 1, true));
   write_seed("sdlog", "bpb_4k_sectors", sdlog_bpb(0x00, 40, 8192, 4096, 1, 32, 2, 0, 100, 2, true));

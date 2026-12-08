@@ -14,8 +14,10 @@
 //   rest     the body: a form or JSON body, a route path and a parse_after argument at once
 //
 // Invariants (abort on violation):
-//   - form_value: true => out holds a NUL within cap (strlen(out) < cap) and equals an
-//     independent decode of the first `value=` pair; false => out is empty (cap > 0);
+//   - form_value: true => out holds a NUL within cap (strlen(out) < cap) and equals a reference
+//     decode of the first `value=` pair; false => out is empty (cap > 0). The reference mirrors
+//     production's rules (the `amp - i >= 3` percent rule, first pair wins, cap 0 => false), so it
+//     is not independent: it catches memory errors and regressions, not a shared misreading;
 //   - evaluate_action_*: disabled => 409 DISABLED; busy => BUSY 409; Content-Length > 256 =>
 //     400 BODY_TOO_LARGE (in that order); ACCEPT => 202 QUEUED and the value is within the def
 //     (switch: BOOL; select: one of the options; number: finite and inside [min, max] when set);

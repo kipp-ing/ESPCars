@@ -103,16 +103,20 @@ Every parser of bus, network or card input has a fuzz target (Q3, #129):
   and ASan+UBSan, replays `fuzz/corpus/<name>/`, then runs `FUZZ_ITERATIONS`
   (100 000) fixed-seed mutations. Deterministic and blocking: `script/check.sh`
   and CI's host-tests job run it. It fails on any sanitizer report, any
-  `FUZZ_CHECK`, and any `FUZZ_COUNTER` the run never reached. Run it whenever a
+  `FUZZ_CHECK`, any `FUZZ_COUNTER` the run never reached, and a checked-in
+  corpus that differs from `make fuzz-seeds` output. Run it whenever a
   parser below, a target, or a seed changes.
 - `fuzz` is coverage-guided libFuzzer (`-fsanitize=fuzzer`). Apple clang ships no
   libFuzzer, so it runs on Linux clang with the runtime installed
   (`apt-get install clang libclang-rt-dev`). CI's **Fuzz (report-only)** job runs
   it for 60 s per target and uploads crash artifacts; it stays out of
-  `Required checks` until it has run with zero findings.
+  `Required checks` until it has run with zero findings (#211). Its job summary shows
+  the `make fuzz` outcome and every `FAILED:` run, so a broken build never reads as
+  "no findings".
 - One target by hand, from `tests/host`:
   `./build-fuzz-smoke/fuzz_<name> --iterations N --seed S --artifact-dir D fuzz/corpus/<name>`;
-  `--iterations 0 <file>` replays one reproducer. Create `D` first.
+  `--replay-only <file>` replays one reproducer (`--iterations` must be a positive
+  number; `fuzz-smoke` refuses `FUZZ_ITERATIONS=0`). Create `D` first.
 
 | Target | Entry points |
 |---|---|
@@ -148,7 +152,7 @@ extracted from an anonymous namespace goes into a generated extract that
 "Unclassified generated extract". Seeds: a `<name>_seeds()` section in
 `fuzz/gen_seeds.cpp`, synthetic only, 1-20 files of at most 4 KiB, then
 `make -C tests/host fuzz-seeds` and commit them (it never deletes a renamed
-seed). Add the name to `tests/ci_custom/test_fuzz_wiring.py`. Prove once that the
+seed; `fuzz-smoke` fails on the stale file). Add the name to `tests/ci_custom/test_fuzz_wiring.py`. Prove once that the
 target bites: plant a bug in a scratch copy (`*_DIR=` override, or the generated
 extract) and watch it fail.
 

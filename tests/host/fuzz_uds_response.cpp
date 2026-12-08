@@ -10,11 +10,17 @@
 //   byte         output capacity for ASCII/hexdump, 0..255
 //   rest         the response
 //
-// Invariants (abort on violation), from uds_proto.h / uds_decode.h:
+// Invariants (abort on violation), from docs/uds-spec.md UDS-RX-2 / UDS-RX-4 and uds_decode.h.
+// The verdict oracle is hard-coded from the spec (spec_echo_len, spec_nrc_class below), never
+// production's echo_len() / classify_nrc(), so a regression in either table is a finding:
+//   - the verdict equals the spec's ordered classification (spec_verdict), in both directions;
+//     in particular a well-formed positive response (resp[0] == SID + 0x40, resp_len >= 1 + echo,
+//     echo matching) is ACCEPT or PARTIAL, and `7F <SID> <NRC>` with resp_len >= 3 is NEGATIVE;
 //   - ACCEPT/PARTIAL: resp[0] == SID + 0x40, resp_len >= 1 + echo_len, the identifier echo
 //     matches the request byte for byte, nrc 0 / NONE; ACCEPT => resp_len >= resp_min_len,
 //     PARTIAL => resp_len < resp_min_len (so never PARTIAL for resp_min_len 0);
-//   - NEGATIVE: resp_len >= 3, resp = 7F <SID> <NRC>, nrc/nrc_class match classify_nrc;
+//   - NEGATIVE: resp_len >= 3, resp = 7F <SID> <NRC>, nrc is the NRC byte and nrc_class its
+//     UDS-RX-4 class;
 //   - any other verdict carries no NRC;
 //   - field_covered <=> extract_raw_bits succeeds, for every numeric width (bit_size <= 64);
 //     for a byte-aligned field of any width, field_covered <=> the bytes are in range;
@@ -39,18 +45,67 @@ FUZZ_COUNTER(uds_negative);
 FUZZ_COUNTER(uds_field_extracted);
 FUZZ_COUNTER(uds_bytes_extracted);
 
+// The spec's tables, written out here rather than taken from production (UDS-RX-2: echo 2 for
+// 0x22, 1 for 0x1A/0x21/0x19, 0 otherwise, capped at req_len - 1; UDS-RX-4: the NRC classes).
+size_t spec_echo_len(uint8_t sid, size_t req_len) {
+  size_t n = 0;
+  if (sid == 0x22)
+    n = 2;
+  else if (sid == 0x1A || sid == 0x21 || sid == 0x19)
+    n = 1;
+  return n < req_len - 1 ? n : req_len - 1;  // req_len >= 1 here
+}
+
+NrcClass spec_nrc_class(uint8_t nrc) {
+  if (nrc == 0x78)
+    return NrcClass::PENDING;
+  if (nrc == 0x21 || nrc == 0x22)
+    return NrcClass::BUSY;
+  if (nrc == 0x31)
+    return NrcClass::UNSUPPORTED;
+  if (nrc == 0x33 || nrc == 0x35)
+    return NrcClass::DENIED;
+  return NrcClass::OTHER;
+}
+
+// UDS-RX-2, in the spec's order.
+RespVerdict spec_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size_t resp_len, uint16_t min_len) {
+  const uint8_t sid = req[0];
+  if (resp[0] == 0x7F) {
+    if (resp_len < 3)
+      return RespVerdict::TOO_SHORT;
+    return resp[1] == sid ? RespVerdict::NEGATIVE : RespVerdict::NOT_OURS;
+  }
+  if (resp[0] != static_cast<uint8_t>(sid + 0x40))
+    return RespVerdict::NOT_OURS;
+  const size_t n = spec_echo_len(sid, req_len);
+  if (resp_len < 1 + n)
+    return RespVerdict::TOO_SHORT;
+  for (size_t i = 1; i <= n; i++)
+    if (resp[i] != req[i])
+      return RespVerdict::NOT_OURS;
+  return resp_len < min_len ? RespVerdict::PARTIAL : RespVerdict::ACCEPT;
+}
+
 void check_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size_t resp_len, uint16_t min_len) {
   const ResponseCheck r = classify_response(req, req_len, resp, resp_len, min_len);
   FUZZ_HIT(uds_classified);
   const uint8_t sid = req[0];
+  const size_t n = spec_echo_len(sid, req_len);
+  FUZZ_CHECK(r.verdict == spec_verdict(req, req_len, resp, resp_len, min_len));
+  // The converse directions, spelled out: a well-formed answer is never rejected.
+  if (resp[0] != 0x7F && resp[0] == static_cast<uint8_t>(sid + 0x40) && resp_len >= 1 + n &&
+      (n == 0 || std::memcmp(resp + 1, req + 1, n) == 0))
+    FUZZ_CHECK(r.verdict == RespVerdict::ACCEPT || r.verdict == RespVerdict::PARTIAL);
+  if (resp_len >= 3 && resp[0] == 0x7F && resp[1] == sid)
+    FUZZ_CHECK(r.verdict == RespVerdict::NEGATIVE);
   switch (r.verdict) {
     case RespVerdict::ACCEPT:
     case RespVerdict::PARTIAL: {
-      const uint8_t n = echo_len(sid, req_len > 255 ? 255 : static_cast<uint8_t>(req_len));
       FUZZ_CHECK(resp_len >= 1);
       FUZZ_CHECK(resp[0] == static_cast<uint8_t>(sid + UDS_POSITIVE_OFFSET));
       FUZZ_CHECK(resp[0] != UDS_NEGATIVE_SID);
-      FUZZ_CHECK(resp_len >= static_cast<size_t>(1) + n);
+      FUZZ_CHECK(resp_len >= 1 + n);
       FUZZ_CHECK(n == 0 || std::memcmp(resp + 1, req + 1, n) == 0);
       FUZZ_CHECK(r.nrc == 0 && r.nrc_class == NrcClass::NONE);
       if (r.verdict == RespVerdict::ACCEPT) {
@@ -65,7 +120,7 @@ void check_verdict(const uint8_t *req, size_t req_len, const uint8_t *resp, size
     case RespVerdict::NEGATIVE:
       FUZZ_CHECK(resp_len >= 3);
       FUZZ_CHECK(resp[0] == UDS_NEGATIVE_SID && resp[1] == sid);
-      FUZZ_CHECK(r.nrc == resp[2] && r.nrc_class == classify_nrc(resp[2]));
+      FUZZ_CHECK(r.nrc == resp[2] && r.nrc_class == spec_nrc_class(resp[2]));
       FUZZ_CHECK(r.nrc_class != NrcClass::NONE);
       FUZZ_HIT(uds_negative);
       break;

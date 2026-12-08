@@ -59,16 +59,20 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
   rx_cfg.receive_address = base.target_address;  // what the sender stamps, the receiver accepts
   rx_cfg.target_address = base.receive_address;
 
-  static uint8_t msg[4096], tx_buf[4096], rx_buf[4096];
+  // Every buffer is exactly as large as the capacity under test, so a write (or read) past it is
+  // an ASan report rather than a silent store into the slack of a larger array.
+  auto msg = fuzz::exact_buffer(len);
   for (uint16_t i = 0; i < len; i++)
     msg[i] = static_cast<uint8_t>((seed_len ? seed[(i * 31u) % seed_len] : 0) ^ i);
+  auto tx_buf = fuzz::exact_buffer(base.max_message_size);
+  auto rx_buf = fuzz::exact_buffer(base.max_message_size);
   TxTransfer tx;
-  tx.init(tx_buf, base.max_message_size);
+  tx.init(tx_buf.get(), base.max_message_size);
   RxTransfer rx;
-  rx.init(rx_buf, base.max_message_size);
+  rx.init(rx_buf.get(), base.max_message_size);
 
   uint32_t now = 5000;
-  FUZZ_CHECK(tx.begin(msg, len, now));
+  FUZZ_CHECK(tx.begin(msg.get(), len, now));
   bool refused_last = false;
   bool delivered = false;
   for (uint32_t step = 0; step < 100000 && !delivered; step++) {
@@ -104,7 +108,7 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
       tx.on_flow_control(info, now);
     } else if (ra == RxAction::MESSAGE_COMPLETE) {
       FUZZ_CHECK(rx.size() == len);
-      FUZZ_CHECK(std::memcmp(rx.data(), msg, len) == 0);
+      FUZZ_CHECK(std::memcmp(rx.data(), msg.get(), len) == 0);
       delivered = true;
     }
     FUZZ_CHECK(rx.poll(rx_cfg, now) == RxAction::NOTHING);
@@ -130,9 +134,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   cfg.target_address = in.u8();
   const uint16_t rt_selector = in.u16();
 
-  static uint8_t buffer[4096];
+  // Exactly `capacity` bytes: a reassembly write past capacity must be an ASan report (a planted
+  // consecutive-frame over-copy at isotp_core.h's memcpy is caught only this way).
+  auto buffer = fuzz::exact_buffer(cfg.max_message_size);
   RxTransfer rx;
-  rx.init(buffer, cfg.max_message_size);
+  rx.init(buffer.get(), cfg.max_message_size);
 
   uint32_t now = 1000;
   uint16_t declared = 0;  // length of the first frame currently being reassembled

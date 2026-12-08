@@ -28,18 +28,24 @@
 //     stamp the newest `@` field of a '#' line since the last "#sdlog," header, counted only when
 //     the 48-byte head holds the whole field; read_failed() gives READ_ERR;
 //   - ClockTailScanner equals a line-by-line reference (mid-file skip, lines over
-//     SD_LOG_MAX_LINE dropped whole, header reset, newest clock restated at the newest stamp);
+//     SD_LOG_MAX_LINE dropped whole, header reset, newest clock restated at the newest stamp).
+//     Only the scanning and reset logic is independent: the reference parses each line with the
+//     production parse_clock_line / parse_utc_line / parse_meta_stamp, so it mirrors them;
 //   - parse_clock_line / parse_utc_line: rejection leaves *out untouched; ok => a writer-legal
 //     point that format_clock / format_utc writes back no longer than the input and that parses
-//     back identical; parse_meta_stamp equals an independent parse and leaves *t untouched on
+//     back identical. There is no independent model of these two, only that round trip;
+//     parse_meta_stamp equals a harness parse (ref_meta_stamp) and leaves *t untouched on
 //     rejection;
 //   - formatted file: every formatter line ends in its only '\n'; with a torn tail the scanner
 //     says TORN with the cut at the last newline (CLOSED when the last line is `#close`), the
 //     stamp and the recovered clock are those the lines were written with;
 //   - parse_raw_fat32_bpb ok <=> the BPB checks it documents (signature, 512-byte sectors,
 //     nonzero cluster/reserved/FAT fields, no root entries, root cluster >= 2); ok => the
-//     geometry is the BPB's fields and fat_lba / data_lba are their 32-bit sums, the error buffer
-//     untouched; rejection => geometry untouched, a NUL-terminated non-empty message;
+//     geometry is the BPB's fields and fat_lba / data_lba are their sums modulo 2^32, the error
+//     buffer untouched; rejection => geometry untouched, a NUL-terminated non-empty message.
+//     The modulo is deliberate: production does not refuse a corrupt BPB whose sums overflow 32
+//     bits, and that wrap is accepted here as current behaviour, tracked in #210 (the seed
+//     bpb_lba_wraps hits it). When #210 lands, the invariant becomes "ok => no overflow";
 //     fat_bpb_cluster_bytes ok <=> signature + power-of-two sizes, cluster = sector * count.
 
 #include "fuzz_common.h"
@@ -420,9 +426,15 @@ void run_formatted(fuzz::Reader &r, uint8_t chunk_seed) {
       }
       case 3: {
         size_t got = 0;
-        const uint8_t *msg = r.take(r.u8() % 64, &got);
+        const size_t want = r.u8() % 64;
+        const uint8_t *src = r.take(want, &got);
         const uint8_t level = r.u8() % 6;
-        m = format_text(out, sizeof(out), delta, t, level, "tag", 3, reinterpret_cast<const char *>(msg), got);
+        // Exact copies (CONVENTIONS § Fuzzing): an over-read of msg or tag is an ASan report,
+        // not a read of the next input bytes or the literal's NUL.
+        auto msg = fuzz::exact_copy(src, got);
+        auto tag = fuzz::exact_copy(reinterpret_cast<const uint8_t *>("tag"), 3);
+        m = format_text(out, sizeof(out), delta, t, level, reinterpret_cast<const char *>(tag.get()), 3,
+                        reinterpret_cast<const char *>(msg.get()), got);
         break;
       }
       case 4: {
@@ -535,8 +547,12 @@ void run_bpb(fuzz::Reader &r, uint8_t flags, uint8_t esz_byte) {
                g.root_cluster == root_cluster);
     FUZZ_CHECK(g.sectors_per_cluster != 0 && g.reserved_sectors != 0 && g.fat_count != 0 && g.fat_sectors != 0 &&
                g.root_cluster >= 2);
-    FUZZ_CHECK(g.fat_lba == static_cast<uint32_t>(volume_lba + reserved));
-    FUZZ_CHECK(g.data_lba == static_cast<uint32_t>(g.fat_lba + fats * fat_sectors));
+    // Sums modulo 2^32, computed wide and truncated on purpose: the overflow on a corrupt BPB is
+    // current behaviour, accepted until #210 decides it (see the header).
+    const uint64_t fat_lba = static_cast<uint64_t>(volume_lba) + reserved;
+    const uint64_t data_lba = fat_lba + static_cast<uint64_t>(fats) * fat_sectors;
+    FUZZ_CHECK(g.fat_lba == static_cast<uint32_t>(fat_lba & 0xFFFFFFFFu));
+    FUZZ_CHECK(g.data_lba == static_cast<uint32_t>(data_lba & 0xFFFFFFFFu));
     for (size_t i = 0; i < esz; i++)
       FUZZ_CHECK(error.get()[i] == 0x5A);
   } else {

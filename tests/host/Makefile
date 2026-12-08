@@ -271,12 +271,22 @@ FUZZ_MAIN ?= $(BUILD)/fuzz_driver.o
 FUZZ_ITERATIONS ?= 100000
 FUZZ_SEED ?= 1
 FUZZ_TIME ?= 60
+FUZZ_SEED_GEN := $(BUILD)/fuzz_gen_seeds
 FUZZ_SAN := -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined
 
 fuzz-smoke:
 	@$(MAKE) BUILD=build-fuzz-smoke fuzz-smoke-run
 
-fuzz-smoke-run: $(FUZZ_BINS)
+# FUZZ_ITERATIONS must be a positive integer here: 0 would replay the seeds only and switch off
+# the "counter never reached" check, so a typo would pass having fuzzed nothing. The committed
+# corpus must equal the generator's output (no hand-edited or stale seed, nothing private).
+fuzz-smoke-run: $(FUZZ_BINS) $(FUZZ_SEED_GEN)
+	@case "$(FUZZ_ITERATIONS)" in ''|*[!0-9]*|0|0*) \
+	  echo "fuzz-smoke: FUZZ_ITERATIONS must be a positive integer, got '$(FUZZ_ITERATIONS)'" >&2; exit 2;; esac
+	@rm -rf $(BUILD)/corpus-check && ./$(FUZZ_SEED_GEN) $(BUILD)/corpus-check >/dev/null && \
+	  diff -r fuzz/corpus $(BUILD)/corpus-check >/dev/null || { \
+	  echo "fuzz-smoke: fuzz/corpus differs from 'make fuzz-seeds' output (stale, extra or edited seed):" >&2; \
+	  diff -rq fuzz/corpus $(BUILD)/corpus-check >&2; exit 1; }
 	@failed=0; \
 	for bin in $(FUZZ_BINS); do \
 	  name=$${bin##*/fuzz_}; mkdir -p $(BUILD)/artifacts/$$name; \
@@ -295,7 +305,7 @@ fuzz-run: $(FUZZ_BINS)
 	for bin in $(FUZZ_BINS); do \
 	  name=$${bin##*/fuzz_}; mkdir -p $(BUILD)/corpus/$$name $(BUILD)/artifacts/$$name; \
 	  echo "== $$bin ($(FUZZ_TIME) s) =="; \
-	  ./$$bin -max_total_time=$(FUZZ_TIME) -print_final_stats=1 -artifact_prefix=$(BUILD)/artifacts/$$name/ \
+	  ./$$bin -max_total_time=$(FUZZ_TIME) -timeout=25 -print_final_stats=1 -artifact_prefix=$(BUILD)/artifacts/$$name/ \
 	    $(BUILD)/corpus/$$name fuzz/corpus/$$name || { echo "FAILED: $$bin" >&2; failed=1; }; \
 	done; \
 	exit $$failed
@@ -322,7 +332,6 @@ $(BUILD)/fuzz_sdlog.o: $(BUILD)/sd_logger_runtime.stamp
 
 # Seed corpora are generated from the repo's own encoders and fixtures, then checked in; this
 # rewrites them byte-identically unless the generator changed. No sanitizers: it is a tool.
-FUZZ_SEED_GEN := $(BUILD)/fuzz_gen_seeds
 fuzz-seeds: $(FUZZ_SEED_GEN)
 	@./$(FUZZ_SEED_GEN) fuzz/corpus
 

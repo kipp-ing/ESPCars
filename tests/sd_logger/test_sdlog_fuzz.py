@@ -31,7 +31,6 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 import random
-import time
 import traceback
 
 import pytest
@@ -46,7 +45,9 @@ from .test_sdlog_reader import (
     sdlog,
 )
 
-ITERATIONS = 2500  # per base file; ~0.3 s each on the dev Mac
+# Per base file; ~0.3 s each on the dev Mac. The iteration count is the only bound on the
+# work: no wall-clock assert, which would flake on a shared or traced (coverage) runner.
+ITERATIONS = 2500
 SEED = 0x5D106  # fixed: a failure is replayed by rerunning the test
 
 # The meta lines below are golden lines copied from test_sdlog_reader.py
@@ -223,6 +224,14 @@ def _read_stream(path: Path) -> None:
             assert line.utc_best[0] >= 0
 
 
+def _own_invariant(err: BaseException) -> str | None:
+    """The source line of this file's own assert that raised `err`; None if sdlog.py raised it."""
+    frames = traceback.extract_tb(err.__traceback__)
+    if not frames or Path(frames[-1].filename) != Path(__file__):
+        return None
+    return (frames[-1].line or "").strip()
+
+
 def _check_one(path: Path, data: bytes) -> None:
     path.write_bytes(data)
     try:
@@ -230,6 +239,12 @@ def _check_one(path: Path, data: bytes) -> None:
     except ALLOWED_FROM_STREAM_READER:
         pass
     except Exception as err:  # noqa: BLE001 - classified below
+        invariant = _own_invariant(err) if isinstance(err, AssertionError) else None
+        if invariant is not None:
+            raise AssertionError(
+                f"StreamReader output broke the fuzz invariant `{invariant}` "
+                f"on {data[:300]!r}"
+            ) from err
         key = _known(err)
         if key is None:
             raise AssertionError(
@@ -252,7 +267,6 @@ def _check_one(path: Path, data: bytes) -> None:
 def test_mutated_card_files_fail_only_by_contract(tmp_path: Path, base: str) -> None:
     rng = random.Random(f"{SEED}:{base}")
     path = tmp_path / "L0000007.LOG"
-    start = time.monotonic()
     for _ in range(ITERATIONS):
         data = bytearray(BASES[base])
         for _ in range(rng.randrange(1, 4)):
@@ -261,9 +275,6 @@ def test_mutated_card_files_fail_only_by_contract(tmp_path: Path, base: str) -> 
             else:
                 _mutate_lines(rng, data)
         _check_one(path, bytes(data))
-    # The Q3-8 bound: five bases under 1.8 s each keeps the whole fuzz under 10 s
-    # (about 0.35 s each on the dev Mac). Lower ITERATIONS rather than raise this.
-    assert time.monotonic() - start < 1.8
 
 
 @pytest.mark.parametrize(
