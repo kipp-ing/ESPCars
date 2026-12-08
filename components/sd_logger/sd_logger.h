@@ -4,6 +4,8 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
+#include "esphome/core/optional.h"
 
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
@@ -30,6 +32,7 @@
 #include <atomic>
 #include <new>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -68,8 +71,8 @@ class DebugWriterFreezeSwitch;
 // fixed slots. 192 B is the slot; `buf` holds the tag bytes followed by the
 // message bytes, both already stripped of ANSI and of the rendered log prefix
 // (log_format.h: copy_log_payload).
-static const size_t SD_LOGGER_TEXT_SLOT = 192;
-static const size_t SD_LOGGER_TEXT_BUF = SD_LOGGER_TEXT_SLOT - 8;
+static constexpr size_t SD_LOGGER_TEXT_SLOT = 192;
+static constexpr size_t SD_LOGGER_TEXT_BUF = SD_LOGGER_TEXT_SLOT - 8;
 
 struct TextRecord {
   uint32_t t_us;
@@ -120,7 +123,7 @@ struct TextRecord {
 /// an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the
 /// recursive variant would make the "never hold this across card I/O" rule above unenforceable by
 /// inspection, which is the only way it is enforced at all.
-class IndexLock {
+class IndexLock final {
  public:
   explicit IndexLock(SemaphoreHandle_t mux) : mux_(mux) {
     if (this->mux_ != nullptr)
@@ -137,7 +140,7 @@ class IndexLock {
   SemaphoreHandle_t mux_;
 };
 
-class SdLogger : public Component {
+class SdLogger final : public Component {
  public:
   static constexpr float SETUP_PRIORITY = setup_priority::DATA;
 
@@ -156,28 +159,28 @@ class SdLogger : public Component {
 
   // Config setters (from Python codegen)
   void set_spi_pins(int8_t clk, int8_t mosi, int8_t miso, int8_t cs) {
-    clk_pin_ = clk;
-    mosi_pin_ = mosi;
-    miso_pin_ = miso;
-    cs_pin_ = cs;
+    this->clk_pin_ = clk;
+    this->mosi_pin_ = mosi;
+    this->miso_pin_ = miso;
+    this->cs_pin_ = cs;
   }
-  void set_clock_hz(uint32_t hz) { clock_hz_ = hz; }
-  void set_mount_point(const std::string &mp) { mount_point_ = mp; }
-  void set_buffer_depth(uint32_t depth) { buffer_depth_ = depth; }
-  void set_sync_interval(uint32_t ms) { sync_interval_ms_ = ms; }
+  void set_clock_hz(uint32_t hz) { this->clock_hz_ = hz; }
+  void set_mount_point(const std::string &mp) { this->mount_point_ = mp; }
+  void set_buffer_depth(uint32_t depth) { this->buffer_depth_ = depth; }
+  void set_sync_interval(uint32_t ms) { this->sync_interval_ms_ = ms; }
   void set_max_file_size(uint32_t bytes) {
-    max_file_size_ = bytes;
-    apply_rotation_bounds_();
+    this->max_file_size_ = bytes;
+    this->apply_rotation_bounds_();
   }
   // The second rotation bound, whichever fires first (docs/sdlog-collection-design.md §4). Size
   // alone leaves the newest records trapped in the OPEN file for as long as the bus is quiet, and
   // an OPEN file is never servable. 0 is unbounded and is the default: `max_file_seconds:` has no
   // schema default on purpose, so an already released config keeps rotating on size alone.
   void set_max_file_seconds(uint32_t seconds) {
-    max_file_seconds_ = seconds;
-    apply_rotation_bounds_();
+    this->max_file_seconds_ = seconds;
+    this->apply_rotation_bounds_();
   }
-  void set_format_if_mount_failed(bool v) { format_if_mount_failed_ = v; }
+  void set_format_if_mount_failed(bool v) { this->format_if_mount_failed_ = v; }
 #ifdef USE_SWITCH
   /// Debug-only: request that the writer seal its current chunk and park before
   /// issuing another card command. The switch publishes the writer's acknowledged
@@ -198,39 +201,39 @@ class SdLogger : public Component {
   // `#gap` soak that had to associate would be measuring two unknowns at once. V22 and V25 therefore
   // ask for `wifi:` and guard the port exactly when `serve` is true.
   void set_collection(bool enabled, bool serve, uint16_t port, uint8_t retention_percent) {
-    collection_serve_ = serve;
-    collection_port_ = port;
+    this->collection_serve_ = serve;
+    this->collection_port_ = port;
     if (enabled) {
-      collection_.configure(retention_percent);
+      this->collection_.configure(retention_percent);
     } else {
-      collection_.disable();
+      this->collection_.disable();
     }
   }
-  void set_card_power_pin(int8_t pin) { card_power_pin_ = pin; }
-  void set_stats_log_interval(uint32_t ms) { stats_log_interval_ms_ = ms; }
+  void set_card_power_pin(int8_t pin) { this->card_power_pin_ = pin; }
+  void set_stats_log_interval(uint32_t ms) { this->stats_log_interval_ms_ = ms; }
   void set_vcc_monitor(int8_t adc_gpio, float threshold_v, float divider, uint32_t full_scale_mv) {
-    vcc_adc_gpio_ = adc_gpio;
-    vcc_threshold_v_ = threshold_v;
-    vcc_divider_ = divider;
-    vcc_full_scale_mv_ = full_scale_mv;
+    this->vcc_adc_gpio_ = adc_gpio;
+    this->vcc_threshold_v_ = threshold_v;
+    this->vcc_divider_ = divider;
+    this->vcc_full_scale_mv_ = full_scale_mv;
   }
   // Card recovery (spec §7 Layer C). `power_cycle` needs card_power_pin, which V19 enforces.
   void set_recovery(bool enabled, uint32_t initial_delay_ms, uint32_t max_delay_ms, uint32_t max_attempts,
                     bool power_cycle) {
     if (enabled) {
-      recovery_.configure(initial_delay_ms, max_delay_ms, max_attempts);
+      this->recovery_.configure(initial_delay_ms, max_delay_ms, max_attempts);
     } else {
-      recovery_.disable();
+      this->recovery_.disable();
     }
-    recovery_power_cycle_ = power_cycle;
+    this->recovery_power_cycle_ = power_cycle;
   }
   // The in-band reset (card_reset.h), which is what recovers a card left inside an aborted
   // multi-block write — the state a reset mid-write leaves and the one no power switch on this
   // board can clear, because there is no switch on the card's supply.
   void set_recovery_reset(bool enabled, uint32_t busy_timeout_ms, uint32_t max_busy_timeout_ms) {
-    recovery_.configure_reset(enabled, busy_timeout_ms, max_busy_timeout_ms);
+    this->recovery_.configure_reset(enabled, busy_timeout_ms, max_busy_timeout_ms);
   }
-  void set_origin(const std::string &origin) { origin_ = origin; }
+  void set_origin(const std::string &origin) { this->origin_ = origin; }
   // Explicit destructive action. It rejects every confirmation except ERASE
   // before it touches the card and is never called from setup/recovery.
   void confine_format(const std::string &confirmation);
@@ -262,8 +265,8 @@ class SdLogger : public Component {
   // Enable the ESPHome log capture (source S4). `level` is the numeric
   // ESPHOME_LOG_LEVEL_* ceiling; `depth` is the text ring depth in slots.
   void set_esphome_logs(uint8_t level, uint16_t depth) {
-    log_level_ = level;
-    text_depth_ = depth;
+    this->log_level_ = level;
+    this->text_depth_ = depth;
   }
 
 #ifdef USE_SD_LOGGER_CAN_TAP
@@ -291,7 +294,7 @@ class SdLogger : public Component {
   // Getters (stats / template sensors)
   bool is_mounted() const { return mounted_; }
   bool identification_degraded() const { return degraded_identification_; }
-  bool capacity_degraded() const { return capacity_state_ != CapacityState::HEALTHY; }
+  bool capacity_degraded() const { return capacity_state_ != CapacityState::CAPACITY_STATE_HEALTHY; }
   bool is_degraded() const { return this->identification_degraded() || this->capacity_degraded(); }
   const char *capacity_status() const;
   uint32_t get_records_written() const { return records_written_; }
@@ -435,22 +438,22 @@ class SdLogger : public Component {
   /// 200/404/409/503 belongs next to the wire contract in collection_server.cpp, and the decision
   /// belongs next to the index.
   enum class ConfirmResult : uint8_t {
-    CONFIRMED,    ///< the chunk is (or already was) CONFIRMED and the rename is queued or done -> 200
-    NOT_TRACKED,  ///< no such seq: retention took it, or the index was full when the file appeared
-    IS_OPEN,      ///< the file the writer holds an fd to. Confirming it would make it deletable
-    BUSY,         ///< the writer's intent queue is full; retryable
+    CONFIRM_RESULT_CONFIRMED,    ///< the chunk is (or already was) CONFIRMED and the rename is queued or done -> 200
+    CONFIRM_RESULT_NOT_TRACKED,  ///< no such seq: retention took it, or the index was full when the file appeared
+    CONFIRM_RESULT_IS_OPEN,      ///< the file the writer holds an fd to. Confirming it would make it deletable
+    CONFIRM_RESULT_BUSY,         ///< the writer's intent queue is full; retryable
   };
 
   enum class FsDebugResult : uint8_t {
-    OK,
-    NOT_INDEXED,
-    UNAVAILABLE,
+    FS_DEBUG_RESULT_OK,
+    FS_DEBUG_RESULT_NOT_INDEXED,
+    FS_DEBUG_RESULT_UNAVAILABLE,
   };
 
   enum class RawReadResult : uint8_t {
-    OK,
-    INVALID,
-    UNAVAILABLE,
+    RAW_READ_RESULT_OK,
+    RAW_READ_RESULT_INVALID,
+    RAW_READ_RESULT_UNAVAILABLE,
   };
 
   uint16_t collection_count() const;
@@ -526,7 +529,7 @@ class SdLogger : public Component {
   esp_err_t init_card_with_latched_idle_recovery_(esp_err_t (*attempt)(void *), void (*cleanup_failed_attempt)(void *),
                                                   void *context);
   bool run_capacity_self_test_(uint64_t *volume_bytes_out);
-  bool logging_permitted_() const { return this->capacity_state_ == CapacityState::HEALTHY; }
+  bool logging_permitted_() const { return this->capacity_state_ == CapacityState::CAPACITY_STATE_HEALTHY; }
   // Talk the card out of an aborted transaction before the next mount, over a raw SPI device on the
   // same four pins at 400 kHz. Runs only between an unmount and a mount, when nothing else owns the
   // bus. Returns what the card said; the mount is attempted regardless, because the reset's own
@@ -908,11 +911,11 @@ class SdLogger : public Component {
   // real initialisation since it last had power, so the next power cycle is still owed to it.
   std::atomic<bool> degraded_identification_{false};
   enum class CapacityState : uint8_t {
-    HEALTHY,
-    VOLUME_TOO_BIG,
-    SELF_TEST_FAILED,
+    CAPACITY_STATE_HEALTHY,
+    CAPACITY_STATE_VOLUME_TOO_BIG,
+    CAPACITY_STATE_SELF_TEST_FAILED,
   };
-  std::atomic<CapacityState> capacity_state_{CapacityState::HEALTHY};
+  std::atomic<CapacityState> capacity_state_{CapacityState::CAPACITY_STATE_HEALTHY};
   std::atomic<bool> confine_format_stop_requested_{false};
   std::atomic<bool> confine_format_in_progress_{false};
 
@@ -964,7 +967,7 @@ static_assert(SdLogger::SETUP_PRIORITY < can_gateway::CanGateway::SETUP_PRIORITY
 #ifdef USE_SWITCH
 /// A diagnostic-only control. Its published state is an acknowledgement from
 /// the writer task, not merely the request made by a remote client.
-class DebugWriterFreezeSwitch : public switch_::Switch, public Component, public Parented<SdLogger> {
+class DebugWriterFreezeSwitch final : public switch_::Switch, public Component, public Parented<SdLogger> {
  public:
   void setup() override {
     // Explicitly ignore every persisted switch value: a reboot must always
@@ -981,14 +984,14 @@ class DebugWriterFreezeSwitch : public switch_::Switch, public Component, public
 #endif
 
 // sd_logger.log action (source S1).
-template<typename... Ts> class LogAction : public Action<Ts...> {
+template<typename... Ts> class LogAction final : public Action<Ts...> {
  public:
   explicit LogAction(SdLogger *parent) : parent_(parent) {}
 
   TEMPLATABLE_VALUE(uint32_t, can_id)
-  void set_source(uint8_t source) { source_ = source; }
-  void set_data_static(const std::vector<uint8_t> &data) { data_static_ = data; }
-  void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) { data_func_ = func; }
+  void set_source(uint8_t source) { this->source_ = source; }
+  void set_data_static(const std::vector<uint8_t> &data) { this->data_static_ = data; }
+  void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) { this->data_func_ = func; }
 
   void play(const Ts &...x) override {
     std::vector<uint8_t> data = data_func_.has_value() ? (*data_func_)(x...) : data_static_;
@@ -1008,7 +1011,7 @@ template<typename... Ts> class LogAction : public Action<Ts...> {
 
 /// Explicit destructive operation; it has no boot path and only runs when an
 /// automation invokes `sd_logger.confine_format` with confirmation: ERASE.
-template<typename... Ts> class ConfineFormatAction : public Action<Ts...> {
+template<typename... Ts> class ConfineFormatAction final : public Action<Ts...> {
  public:
   explicit ConfineFormatAction(SdLogger *parent) : parent_(parent) {}
   TEMPLATABLE_VALUE(std::string, confirmation)

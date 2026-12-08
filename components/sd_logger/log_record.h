@@ -16,14 +16,14 @@ struct LogRecord {
 };
 
 // Record flag bits.
-static const uint8_t REC_FLAG_EXTENDED = 1 << 0;
-static const uint8_t REC_FLAG_RTR = 1 << 1;
-static const uint8_t REC_FLAG_TX = 1 << 2;
+static constexpr uint8_t REC_FLAG_EXTENDED = 1 << 0;
+static constexpr uint8_t REC_FLAG_RTR = 1 << 1;
+static constexpr uint8_t REC_FLAG_TX = 1 << 2;
 // "Was on the wire but the gateway did not forward it" — the frame Issue #1 is
 // about, and the one a log must never lose. Deliberately NOT bit 2:
 // can_gateway's TAP_FLAG_SHED is 0x04 and means this, while REC_FLAG_TX is 0x04
 // and means something else entirely. See tap_translate.h.
-static const uint8_t REC_FLAG_SHED = 1 << 3;
-static const uint8_t REC_FLAG_TRUNCATED = 1 << 7;
+static constexpr uint8_t REC_FLAG_SHED = 1 << 3;
+static constexpr uint8_t REC_FLAG_TRUNCATED = 1 << 7;
 
 }  // namespace esphome::sd_logger
