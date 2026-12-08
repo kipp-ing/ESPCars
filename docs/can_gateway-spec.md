@@ -130,7 +130,7 @@ frame the hook's `data` is undefined (the driver copies no bytes into the receiv
 reads `dlc` only.
 *Acceptance:* with a hook set, `try_hw_filter_offload_` programs no filter and the hook sees an
 ID the route's single rule would reject; `__init__.py` never emits the define.
-*Source:* `can_gateway/can_gateway.h:57-63` *(HEAD, #171)*, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
+*Source:* `can_gateway/can_gateway.h:62-68` *(HEAD, #171)*, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
 
 **CG-ISR-11** All TWAI ISRs of both ports shall run on the core of the task that ran
 `CanGateway::setup()` at the one YAML `interrupt_priority`, so they never preempt each other;
