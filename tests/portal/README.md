@@ -26,7 +26,7 @@ PS-M1-12     tests/components/portal/test-minimal (cfg here, cc in CI)
 PS-M2-01     test_asset::test_no_own_httpd_*, test_component_registers_via_web_server_base, test_codegen::test_web_server_base_is_loaded_*
 PS-M2-02     test_config_full::test_portal_with_web_server_is_rejected
 PS-M2-03     test_codegen::test_port_reaches_web_server_base, test_config_full::..._captive_portal_and_ap
-PS-M2-04     test_schema auth tests, test_codegen auth defines / warning, test_config_full actions-without-auth
+PS-M2-04     test_schema auth tests, test_codegen auth defines / rejection, test_config_full actions-without-auth
 PS-M2-05     host test_portal_actions::actions_ps_m2_05_* (inactive + AP-active matcher)
 PS-M2-06..10 bench (M5)
 PS-M2-11     bench (numbers on the team board / PR)

@@ -1,5 +1,6 @@
 #pragma once
 // Hardware boundaries only; generate_portal_runtime.py compiles the complete production binding.
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -40,7 +41,7 @@ inline std::vector<unsigned> portal_test_lock_timeouts;
 inline std::function<void()> portal_test_after_unlock;
 inline std::thread::id portal_test_http_thread;
 inline unsigned portal_test_query_copies = 0;
-inline uint32_t portal_test_now_ms = 100;
+inline uint64_t portal_test_now_ms = 100;
 inline void portal_test_log(const char *fmt, ...) {
   char buf[256];
   va_list args;
@@ -48,6 +49,15 @@ inline void portal_test_log(const char *fmt, ...) {
   std::vsnprintf(buf, sizeof(buf), fmt, args);
   va_end(args);
   portal_test_logs.emplace_back(buf);
+}
+inline std::vector<std::string> portal_test_debug_logs;  // ESP_LOGD, kept apart from W/E
+inline void portal_test_debug_log(const char *fmt, ...) {
+  char buf[256];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  portal_test_debug_logs.emplace_back(buf);
 }
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
 template<typename... Args> inline void portal_test_ignore(const Args &...) {}
@@ -146,7 +156,8 @@ inline void esp_fill_random(void *data, size_t size) {
 struct AsyncWebServerRequest {
   httpd_req_t req;
   std::string form_value, authorization;
-  bool form{false}, authenticated{true};
+  bool form{false}, form_has_value{true}, authenticated{true};
+  size_t content_length{SIZE_MAX};
   unsigned authentication_calls{0};
   std::string username, password;
   operator httpd_req_t *() { return &req; }
@@ -164,9 +175,9 @@ struct AsyncWebServerRequest {
       return authorization;
     return std::nullopt;
   }
-  bool hasArg(const char *) { return form; }
+  bool hasArg(const char *) { return form && form_has_value; }
   std::string arg(const char *) { return form_value; }
-  size_t contentLength() { return form_value.size(); }
+  size_t contentLength() { return content_length == SIZE_MAX ? form_value.size() : content_length; }
 };
 struct AsyncWebHandler {
   virtual ~AsyncWebHandler() = default;
@@ -175,7 +186,8 @@ struct AsyncWebHandler {
   virtual void handleBody(AsyncWebServerRequest *, uint8_t *, size_t, size_t, size_t) {}
 };
 namespace esphome {
-inline uint32_t millis() { return portal_test_now_ms; }
+inline uint32_t millis() { return static_cast<uint32_t>(portal_test_now_ms); }
+inline uint64_t millis_64() { return portal_test_now_ms; }
 namespace setup_priority {
 inline constexpr float WIFI = 250;
 }

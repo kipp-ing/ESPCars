@@ -17,6 +17,7 @@ import pytest
 from esphome import config_validation as cv
 
 from .common import (
+    AUTH,
     action_entry,
     errors_of,
     generate,
@@ -97,7 +98,7 @@ def _tree(**over):
 
 
 def _cfg(**over):
-    return portal(tree=_tree(), **over)
+    return portal(tree=_tree(), auth=AUTH, **over)
 
 
 def _err(cfg) -> str:
@@ -179,7 +180,8 @@ def test_binary_value_accepts_warn_when_and_bad_when(core) -> None:
 def test_confirm_only_hold_and_group_non_empty(core) -> None:
     def cfg(**a):
         return portal(
-            tree=[tree_node(segment="d", actions=[action_entry("button", **a)])]
+            tree=[tree_node(segment="d", actions=[action_entry("button", **a)])],
+            auth=AUTH,
         )
 
     assert (
@@ -195,7 +197,7 @@ def _with_before(entries, control="button"):
     tree[1]["actions"][0] = action_entry(control, key="restart", before=entries)
     if control != "button":
         tree[1]["actions"].append(action_entry("button", key="press"))
-    return portal(tree=tree)
+    return portal(tree=tree, auth=AUTH)
 
 
 @pytest.mark.parametrize(
@@ -232,7 +234,7 @@ def test_before_on_itself_is_rejected(core) -> None:
     tree[1]["actions"][1] = action_entry(
         "select", key="target", before=[{"action": "dev/target", "value": "one"}]
     )
-    assert "the action itself" in _err(portal(tree=tree))
+    assert "the action itself" in _err(portal(tree=tree, auth=AUTH))
 
 
 def test_unknown_ref_error_lists_the_valid_ones(core) -> None:
@@ -243,11 +245,11 @@ def test_unknown_ref_error_lists_the_valid_ones(core) -> None:
 def test_borrow_rejects_unknown_action_and_checks_its_before(core) -> None:
     tree = _tree()
     tree[2]["children"][0]["borrow"] = [{"action": "dev/gone"}]
-    assert "borrow.action" in _err(portal(tree=tree))
+    assert "borrow.action" in _err(portal(tree=tree, auth=AUTH))
     tree[2]["children"][0]["borrow"] = [
         {"action": "dev/restart", "before": [{"action": "dev/restart", "value": 1}]}
     ]
-    assert "is a button" in _err(portal(tree=tree))
+    assert "is a button" in _err(portal(tree=tree, auth=AUTH))
 
 
 def test_on_demand_needs_values(core) -> None:
@@ -356,7 +358,7 @@ def test_before_select_value_must_be_an_option(tmp_path: Path) -> None:
 def test_borrow_before_select_value_must_be_an_option(tmp_path: Path) -> None:
     tree = _tree()
     tree[2]["children"][0]["borrow"][1]["before"][0]["value"] = "zero"
-    errs = "\n".join(errors_of(tmp_path, portal_yaml(portal(tree=tree))))
+    errs = "\n".join(errors_of(tmp_path, portal_yaml(portal(tree=tree, auth=AUTH))))
     assert "not an option" in errs
 
 
@@ -534,7 +536,7 @@ def test_codegen_limits_are_static_const_and_switch_off_carries_the_action_evide
         )
     )
     extra = "  - platform: template\n    id: other_switch\n    optimistic: true\n"
-    text = portal_yaml(portal(tree=tree)).replace(
+    text = portal_yaml(portal(tree=tree, auth=AUTH)).replace(
         "    id: demo_switch\n    optimistic: true\n",
         "    id: demo_switch\n    optimistic: true\n" + extra,
         1,

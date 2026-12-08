@@ -1,7 +1,7 @@
 #include "harness.h"
 #define ESP_LOGE(tag, ...) portal_test_log(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) portal_test_log(__VA_ARGS__)
-#define ESP_LOGD(tag, ...) portal_test_ignore(__VA_ARGS__)
+#define ESP_LOGD(tag, ...) portal_test_debug_log(__VA_ARGS__)
 #define ESP_LOGCONFIG(tag, ...) portal_test_ignore(__VA_ARGS__)
 #include "portal_runtime.h"
 
@@ -15,6 +15,16 @@ class TestPortal : public Portal {
  public:
   using Portal::copy_snapshot_;
   using Portal::sample_;
+  void clear_auth() { this->auth_enabled_ = false; }
+  std::string digest(const char *uri, const char *nc = "00000001") {
+    httpd_req_t challenge;
+    this->send_unauthorized_(&challenge);
+    const auto &header = challenge.headers["WWW-Authenticate"];
+    const auto start = header.find("nonce=\"") + 7;
+    return "Digest username=\"demo\", realm=\"Login Required\", nonce=\"" + header.substr(start, 32) + "\", uri=\"" +
+           uri + "\", qop=auth, nc=" + nc + ", cnonce=\"client\", response=\"00000000000000000000000000000000\"";
+  }
+  void login(AsyncWebServerRequest &request) { request.authorization = this->digest(request.req.uri); }
   using Portal::serve_state_;
   using Portal::serve_frontend_;
   void set_seq(uint32_t seq) { this->seq_ = seq; }
@@ -31,11 +41,13 @@ struct Rig {
     portal_test_after_unlock = nullptr;
     portal_test_http_thread = {};
     portal_test_logs.clear();
+    portal_test_debug_logs.clear();
     portal_test_lock_timeouts.clear();
     portal_test_query_copies = 0;
     portal_test_now_ms = 100;
     captive_portal::portal_test_ap.active = false;
     portal.set_base(&base);
+    portal.set_auth("demo", "demo-pass");
     portal.add_node("car", "car", "Vehicle", core::NO_PARENT, 0, false, nullptr, nullptr, nullptr, nullptr, nullptr,
                     nullptr, nullptr);
     portal.add_node(id, "device", "Device", 0, 0, false, absent ? "switched_off" : nullptr, nullptr, nullptr, nullptr,
@@ -45,9 +57,9 @@ struct Rig {
 }  // namespace
 
 #if defined(PORTAL_TEST_NO_AUTH)
-// Built without USE_WEBSERVER_AUTH: the production `#else` branch of authorized_() is compiled.
-TEST(portal_s4_build_without_auth_support_reaches_actions_as_is) {
-  // D10: as-is; a fix must invert this assertion, do not delete
+// Built without USE_WEBSERVER_AUTH: the production fail-closed fallback is compiled.
+TEST(portal_s4_build_without_auth_support_refuses_actions) {
+  // #188 D10: inverted as-is pin; missing authentication must fail closed.
   Rig r;
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
@@ -61,10 +73,10 @@ TEST(portal_s4_build_without_auth_support_reaches_actions_as_is) {
   request.form_value = body;
   r.portal.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
   r.portal.handleRequest(&request);
-  CHECK_EQ(request.req.status, std::string("202 Accepted"));
+  CHECK_EQ(request.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(request.authentication_calls, 0u);
   r.portal.loop();
-  CHECK_EQ(sw.on_calls, 1u);
+  CHECK_EQ(sw.on_calls, 0u);
 }
 #elif !defined(PORTAL_TEST_NO_CAPTIVE)
 TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
@@ -192,6 +204,7 @@ TEST(portal_b2_decoded_form_nul_cannot_alias_select_option) {
   request.req.uri = "/api/v1/actions/dev/mode";
   request.form = true;
   request.form_value = std::string("run\0suffix", 10);
+  r.portal.login(request);
   r.portal.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("400 Bad Request"));
   CHECK(request.req.response.find("invalid_body") != std::string::npos);
@@ -239,24 +252,39 @@ TEST(portal_b2_form_nul_preserves_busy_result) {
   request.req.uri = "/api/v1/actions/dev/mode";
   request.form = true;
   request.form_value = "run";
+  r.portal.login(request);
   r.portal.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("202 Accepted"));
   request.form_value = std::string("run\0suffix", 10);
+  r.portal.login(request);
   r.portal.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("409 Conflict"));
   CHECK_EQ(r.portal.action_sample().result.state, core::ActionState::ACTION_STATE_RUNNING);
 }
 
 namespace {
-AsyncWebServerRequest post(TestPortal &portal, const char *uri, std::string body, bool authenticated = true) {
+AsyncWebServerRequest post(TestPortal &portal, const char *uri, std::string body, bool authenticated = true,
+                           const std::string *authorization = nullptr) {
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
   request.req.uri = uri;
   request.authenticated = authenticated;
+  if (authorization != nullptr)
+    request.authorization = *authorization;
+  else if (authenticated)
+    portal.login(request);
   request.form_value = body;  // contentLength() at the HTTP boundary
   portal.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
   portal.handleRequest(&request);
   return request;
+}
+bool is_stale(const AsyncWebServerRequest &response) {
+  const auto it = response.req.headers.find("WWW-Authenticate");
+  return it != response.req.headers.end() && it->second.size() > 12 &&
+         it->second.compare(it->second.size() - 12, 12, ", stale=TRUE") == 0;
+}
+bool last_debug_has(const char *text) {
+  return !portal_test_debug_logs.empty() && portal_test_debug_logs.back().find(text) != std::string::npos;
 }
 std::string state(TestPortal &portal) {
   httpd_req_t req;
@@ -457,9 +485,7 @@ TEST(portal_s4_action_route_requires_digest) {
     const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", false);
     CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
     CHECK(response.req.response.empty());
-    CHECK_EQ(response.authentication_calls, 1u);
-    CHECK_EQ(response.username, std::string("demo"));
-    CHECK_EQ(response.password, std::string("demo-pass"));
+    CHECK_EQ(response.authentication_calls, 0u);
     const auto challenge = header(response.req, "WWW-Authenticate");
     const std::string prefix = R"(Digest realm="Login Required", qop="auth", nonce=")";
     CHECK_EQ(challenge.substr(0, prefix.size()), prefix);
@@ -476,6 +502,8 @@ TEST(portal_s4_action_route_requires_digest) {
   const auto allowed = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
   CHECK_EQ(allowed.req.status, std::string("202 Accepted"));
   CHECK_EQ(allowed.authentication_calls, 1u);
+  CHECK_EQ(allowed.username, std::string("demo"));
+  CHECK_EQ(allowed.password, std::string("demo-pass"));
   r.portal.loop();
   CHECK_EQ(sw.on_calls, 1u);
   // GET remains open even when the authentication boundary would refuse it.
@@ -499,76 +527,316 @@ TEST(portal_s4_auth_precedes_unknown_route_as_is) {
     const auto response = post(r.portal, uri, R"({"value":true})", false);
     CHECK_EQ(response.req.status, std::string("401 Unauthorized"));  // not 404
     CHECK(response.req.response.empty());
-    CHECK_EQ(response.authentication_calls, 1u);
+    CHECK_EQ(response.authentication_calls, 0u);
     CHECK_EQ(state(r.portal), before);
   }
 }
 
-TEST(portal_s4_digest_replay_is_not_detected_by_the_portal_as_is) {
-  // D14: as-is; a fix must invert this assertion, do not delete
-  // One captured Authorization header, issued for a switch POST, replayed unchanged. The stub's
-  // authenticate() accepts it, as the stateless upstream check does (nonce not tracked, echoed uri
-  // not compared with the request path, body not hashed); the portal adds no check of its own.
+TEST(portal_s4_digest_replay_is_refused) {
+  // #187 D14: inverted as-is pin, including a changed body and a different action route.
   Rig r;
   switch_::Switch sw;
   button::Button button;
-  r.portal.set_auth("demo", "demo-pass");
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
   r.portal.sample_();
-  const std::string captured =
-      R"(Digest username="demo", realm="Login Required", nonce="00000000000000000000000000000000", )"
-      R"(uri="/api/v1/actions/dev/power", qop=auth, nc=00000001, cnonce="0", )"
-      R"(response="00000000000000000000000000000000", opaque="00000000000000000000000000000000")";
-  struct Replay {
-    const char *uri, *body;
-  };
-  for (const Replay &replay :
-       {Replay{"/api/v1/actions/dev/power", R"({"value":true})"},
-        Replay{"/api/v1/actions/dev/power", R"({"value":false})"}, Replay{"/api/v1/actions/dev/push", "{}"}}) {
-    AsyncWebServerRequest request;
-    request.req.method = HTTP_POST;
-    request.req.uri = replay.uri;
-    request.authorization = captured;
-    std::string body = replay.body;
-    request.form_value = body;
-    r.portal.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
-    r.portal.handleRequest(&request);
-    CHECK_EQ(request.req.status, std::string("202 Accepted"));
-    CHECK_EQ(request.authentication_calls, 1u);
+  const auto captured = r.portal.digest("/api/v1/actions/dev/power");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", true, &captured).req.status,
+           std::string("202 Accepted"));
+  r.portal.loop();
+  const auto before = state(r.portal);
+  for (const char *uri : {"/api/v1/actions/dev/power", "/api/v1/actions/dev/push"}) {
+    const auto response = post(r.portal, uri, R"({"value":false})", true, &captured);
+    CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
+    // Same route: the reused count is refused, the hash is checked only to mark the challenge stale.
+    // Other route: the echoed uri no longer matches, so ESPHome's hash check is never reached.
+    const bool same_route = std::strcmp(uri, "/api/v1/actions/dev/power") == 0;
+    CHECK_EQ(response.authentication_calls, same_route ? 1u : 0u);
+    CHECK_EQ(is_stale(response), same_route);
+    CHECK_EQ(state(r.portal), before);
+    CHECK(!r.portal.pending());
     r.portal.loop();
   }
   CHECK_EQ(sw.on_calls, 1u);
-  CHECK_EQ(sw.off_calls, 1u);
-  CHECK_EQ(button.presses, 1u);
+  CHECK_EQ(sw.off_calls, 0u);
+  CHECK_EQ(button.presses, 0u);
 }
 
-TEST(portal_s4_button_ignores_value_as_is) {
-  // D13: as-is; a fix must invert this assertion, do not delete
+TEST(portal_digest_mismatched_uri_is_refused_before_authentication) {
   Rig r;
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
   r.portal.sample_();
-  unsigned expected = 0;
-  for (const char *body : {R"({"value":false})", R"({"x":1})"}) {
-    const auto response = post(r.portal, "/api/v1/actions/dev/push", body);
-    CHECK_EQ(response.req.status, std::string("202 Accepted"));
-    r.portal.loop();
-    CHECK_EQ(button.presses, ++expected);
-    check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
-                 core::ActionCode::ACTION_CODE_APPLIED);
-  }
-  AsyncWebServerRequest form;
-  form.req.method = HTTP_POST;
-  form.req.uri = "/api/v1/actions/dev/push";
-  form.form = true;
-  form.form_value = "off";
-  r.portal.handleRequest(&form);
-  CHECK_EQ(form.req.status, std::string("202 Accepted"));
+  const auto before = state(r.portal);
+  const auto captured = r.portal.digest("/api/v1/actions/dev/other");
+  const auto response = post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured);
+  CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
+  CHECK_EQ(response.authentication_calls, 0u);
+  CHECK_EQ(state(r.portal), before);
   r.portal.loop();
-  CHECK_EQ(button.presses, ++expected);
+  CHECK_EQ(button.presses, 0u);
+}
+
+TEST(portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it) {
+  Rig r;
+  button::Button button;
+  r.portal.add_action_button("push", "Push", &button);
+  r.portal.setup();
+  r.portal.sample_();
+  auto captured = r.portal.digest("/api/v1/actions/dev/push");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", false, &captured).req.status,
+           std::string("401 Unauthorized"));
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status, std::string("202 Accepted"));
+  r.portal.loop();
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
+           std::string("401 Unauthorized"));
+  captured.replace(captured.find("nc=00000001"), 11, "nc=00000002");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status, std::string("202 Accepted"));
+  r.portal.loop();
+  CHECK_EQ(button.presses, 2u);
+}
+
+TEST(portal_digest_unknown_expired_and_evicted_nonces_are_refused) {
+  for (int scenario = 0; scenario < 4; scenario++) {
+    Rig r;
+    button::Button button;
+    r.portal.add_action_button("push", "Push", &button);
+    r.portal.setup();
+    r.portal.sample_();
+    auto captured = r.portal.digest("/api/v1/actions/dev/push");
+    if (scenario == 0)
+      captured.replace(captured.find("nonce=\"") + 7, 32, 32, 'f');
+    else if (scenario == 1)
+      portal_test_now_ms += 300000;
+    else if (scenario == 2)
+      for (int i = 0; i < 8; i++)
+        r.portal.digest("/api/v1/actions/dev/push");
+    else
+      portal_test_now_ms += uint64_t{1} << 32;  // an old nonce must not revive at millis() rollover
+    const auto before = state(r.portal);
+    CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
+             std::string("401 Unauthorized"));
+    CHECK_EQ(state(r.portal), before);
+    r.portal.loop();
+    CHECK_EQ(button.presses, 0u);
+  }
+}
+
+TEST(portal_digest_malformed_or_ambiguous_replay_fields_are_refused) {
+  for (const char *suffix : {", nc=00000002", ", nonce=\"other\"", ", uri=\"/other\"", ", qop=auth"}) {
+    Rig r;
+    button::Button button;
+    r.portal.add_action_button("push", "Push", &button);
+    r.portal.setup();
+    auto captured = r.portal.digest("/api/v1/actions/dev/push") + suffix;
+    CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
+             std::string("401 Unauthorized"));
+  }
+  for (const char *nc : {"00000000", "1", "0000000g", "100000000"}) {
+    Rig r;
+    button::Button button;
+    r.portal.add_action_button("push", "Push", &button);
+    r.portal.setup();
+    const auto captured = r.portal.digest("/api/v1/actions/dev/push", nc);
+    CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
+             std::string("401 Unauthorized"));
+  }
+}
+
+// #187 review B1: RFC 7616 §3.3. A refused nonce with a valid digest gets stale=TRUE, so the
+// browser retries with the fresh nonce instead of dropping the user's cached credentials.
+TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
+  for (int scenario = 0; scenario < 3; scenario++) {
+    for (const bool valid : {true, false}) {
+      Rig r;
+      button::Button button;
+      r.portal.add_action_button("push", "Push", &button);
+      r.portal.setup();
+      r.portal.sample_();
+      auto captured = r.portal.digest("/api/v1/actions/dev/push");
+      const char *reason = "nonce unknown, expired or evicted";
+      if (scenario == 0) {
+        portal_test_now_ms += 300000;  // expired
+      } else if (scenario == 1) {
+        captured.replace(captured.find("nonce=\"") + 7, 32, 32, 'f');  // unknown, e.g. after reboot
+      } else {
+        CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
+                 std::string("202 Accepted"));
+        r.portal.loop();
+        reason = "nonce count not increasing";
+      }
+      const auto response = post(r.portal, "/api/v1/actions/dev/push", "{}", valid, &captured);
+      CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
+      CHECK_EQ(response.authentication_calls, 1u);
+      CHECK_EQ(is_stale(response), valid);
+      CHECK(last_debug_has(reason));
+      r.portal.loop();
+      CHECK_EQ(button.presses, scenario == 2 ? 1u : 0u);
+      // The stale challenge is an ordinary fresh challenge: answering it is accepted.
+      const auto fresh = header(response.req, "WWW-Authenticate");
+      const auto retry = "Digest username=\"demo\", realm=\"Login Required\", nonce=\"" +
+                         fresh.substr(fresh.find("nonce=\"") + 7, 32) +
+                         "\", uri=\"/api/v1/actions/dev/push\", qop=auth, nc=00000001, cnonce=\"c\", "
+                         "response=\"00000000000000000000000000000000\"";
+      CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &retry).req.status, std::string("202 Accepted"));
+    }
+  }
+}
+
+// #187 review B2: each refusal of a request carrying Authorization names its reason at DEBUG;
+// malformed and uri-mismatched headers never reach the hash check and are never stale.
+TEST(portal_digest_refusals_log_their_reason) {
+  Rig r;
+  button::Button button;
+  r.portal.add_action_button("push", "Push", &button);
+  r.portal.setup();
+  r.portal.sample_();
+  const auto bare = post(r.portal, "/api/v1/actions/dev/push", "{}", false);
+  CHECK_EQ(bare.req.status, std::string("401 Unauthorized"));
+  CHECK(portal_test_debug_logs.empty());  // the header-less first handshake leg stays silent
+  const std::string malformed = "Digest nonce=\"x\"";
+  auto response = post(r.portal, "/api/v1/actions/dev/push", "{}", true, &malformed);
+  CHECK_EQ(response.authentication_calls, 0u);
+  CHECK(!is_stale(response));
+  CHECK(last_debug_has("not a well-formed Digest"));
+  const auto other = r.portal.digest("/api/v1/actions/dev/other");
+  response = post(r.portal, "/api/v1/actions/dev/push", "{}", true, &other);
+  CHECK_EQ(response.authentication_calls, 0u);
+  CHECK(!is_stale(response));
+  CHECK(last_debug_has("uri differs from the request target"));
+  const auto wrong = r.portal.digest("/api/v1/actions/dev/push");
+  response = post(r.portal, "/api/v1/actions/dev/push", "{}", false, &wrong);
+  CHECK_EQ(response.authentication_calls, 1u);
+  CHECK(!is_stale(response));
+  CHECK(last_debug_has("credentials do not match"));
+  CHECK_EQ(portal_test_debug_logs.size(), 3u);  // one line per refusal
+  r.portal.loop();
+  CHECK_EQ(button.presses, 0u);
+}
+
+// #187 review B1: unauthenticated challenges rotate among unused slots; a nonce that already
+// granted an action survives them and is evicted only once all eight slots are in use.
+TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
+  Rig r;
+  button::Button button;
+  r.portal.add_action_button("push", "Push", &button);
+  r.portal.setup();
+  r.portal.sample_();
+  auto in_use = r.portal.digest("/api/v1/actions/dev/push");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &in_use).req.status, std::string("202 Accepted"));
+  r.portal.loop();
+  for (int i = 0; i < 40; i++)
+    CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", false).req.status, std::string("401 Unauthorized"));
+  in_use.replace(in_use.find("nc=00000001"), 11, "nc=00000002");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &in_use).req.status, std::string("202 Accepted"));
+  r.portal.loop();
+
+  // An expired slot is taken before the oldest live unused one.
+  {
+    Rig e;
+    e.portal.add_action_button("push", "Push", &button);
+    e.portal.setup();
+    e.portal.sample_();
+    e.portal.digest("/api/v1/actions/dev/push");  // A, will expire
+    portal_test_now_ms += 200000;
+    const auto oldest_live = e.portal.digest("/api/v1/actions/dev/push");  // B, oldest live unused
+    for (int i = 0; i < 6; i++)
+      e.portal.digest("/api/v1/actions/dev/push");
+    portal_test_now_ms += 100000;                 // A expired, B..H live
+    e.portal.digest("/api/v1/actions/dev/push");  // replaces A
+    CHECK_EQ(post(e.portal, "/api/v1/actions/dev/push", "{}", true, &oldest_live).req.status,
+             std::string("202 Accepted"));
+    e.portal.loop();
+  }
+
+  // All eight in use: the oldest in use is the one replaced, still bounded.
+  {
+    Rig f;
+    f.portal.add_action_button("push", "Push", &button);
+    f.portal.setup();
+    f.portal.sample_();
+    std::vector<std::string> sessions;
+    for (int i = 0; i < 8; i++) {
+      sessions.push_back(f.portal.digest("/api/v1/actions/dev/push"));
+      CHECK_EQ(post(f.portal, "/api/v1/actions/dev/push", "{}", true, &sessions.back()).req.status,
+               std::string("202 Accepted"));
+      f.portal.loop();
+    }
+    f.portal.digest("/api/v1/actions/dev/push");
+    for (size_t i = 0; i < sessions.size(); i++) {
+      sessions[i].replace(sessions[i].find("nc=00000001"), 11, "nc=00000002");
+      CHECK_EQ(post(f.portal, "/api/v1/actions/dev/push", "{}", true, &sessions[i]).req.status,
+               std::string(i == 0 ? "401 Unauthorized" : "202 Accepted"));
+      f.portal.loop();
+    }
+  }
+  CHECK_EQ(button.presses, 2u + 1u + 8u + 7u);
+}
+
+// #187 review B4: the echoed uri binds the query string too, byte for byte, as httpd's req->uri.
+TEST(portal_digest_uri_binds_the_query_string) {
+  Rig r;
+  button::Button button;
+  r.portal.add_action_button("push", "Push", &button);
+  r.portal.setup();
+  r.portal.sample_();
+  const auto path_only = r.portal.digest("/api/v1/actions/dev/push");
+  auto response = post(r.portal, "/api/v1/actions/dev/push?x=1", "{}", true, &path_only);
+  CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
+  CHECK_EQ(response.authentication_calls, 0u);
+  r.portal.loop();
+  CHECK_EQ(button.presses, 0u);
+  const auto with_query = r.portal.digest("/api/v1/actions/dev/push?x=1");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push?x=1", "{}", true, &with_query).req.status,
+           std::string("202 Accepted"));
+  r.portal.loop();
+  CHECK_EQ(button.presses, 1u);
+  // A quoted qop="auth" carries the same bytes to upstream's digest_param() and is accepted.
+  auto quoted = r.portal.digest("/api/v1/actions/dev/push");
+  quoted.replace(quoted.find("qop=auth"), 8, "qop=\"auth\"");
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &quoted).req.status, std::string("202 Accepted"));
+  r.portal.loop();
+  CHECK_EQ(button.presses, 2u);
+}
+
+TEST(portal_s4_button_refuses_nonempty_objects_and_forms) {
+  // #188 D13: inverted as-is pin; an off value or an unrelated key must never press.
+  Rig r;
+  button::Button button;
+  r.portal.add_action_button("push", "Push", &button);
+  r.portal.setup();
+  r.portal.sample_();
+  for (const char *body : {R"({"value":false})", R"({"x":1})", R"({"value":null})", R"({"x":{}})"}) {
+    const auto response = post(r.portal, "/api/v1/actions/dev/push", body);
+    CHECK_EQ(response.req.status, std::string("400 Bad Request"));
+    r.portal.loop();
+    CHECK_EQ(button.presses, 0u);
+    check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_REFUSED,
+                 core::ActionCode::ACTION_CODE_INVALID_BODY);
+  }
+  for (const char *body : {"value=off", "x=1"}) {
+    AsyncWebServerRequest form;
+    form.req.method = HTTP_POST;
+    form.req.uri = "/api/v1/actions/dev/push";
+    form.form = true;
+    form.form_has_value = body[0] == 'v';
+    form.form_value = form.form_has_value ? "off" : "";
+    form.content_length = std::strlen(body);
+    r.portal.login(form);
+    r.portal.handleRequest(&form);
+    CHECK_EQ(form.req.status, std::string("400 Bad Request"));
+    CHECK(form.req.response.find("invalid_body") != std::string::npos);
+    r.portal.loop();
+    CHECK_EQ(button.presses, 0u);
+  }
+  // The documented button bodies still queue exactly one press each.
+  for (const char *body : {"", "{}", "  { } \n"}) {
+    CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", body).req.status, std::string("202 Accepted"));
+    r.portal.loop();
+  }
+  CHECK_EQ(button.presses, 3u);
 }
 
 TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
@@ -594,18 +862,19 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
                core::ActionCode::ACTION_CODE_APPLIED);
 }
 
-TEST(portal_s4_actions_without_auth_are_reachable_as_is) {
-  // D10: as-is; a fix must invert this assertion, do not delete
+TEST(portal_s4_actions_without_auth_are_refused) {
+  // #188 D10: inverted as-is pin; missing authentication must fail closed.
   Rig r;
+  r.portal.clear_auth();
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
   r.portal.sample_();
   const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", false);
-  CHECK_EQ(response.req.status, std::string("202 Accepted"));
+  CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(response.authentication_calls, 0u);
   r.portal.loop();
-  CHECK_EQ(sw.on_calls, 1u);
+  CHECK_EQ(sw.on_calls, 0u);
 }
 
 TEST(portal_s4_unknown_actions_leave_tree_and_sequence_unchanged) {
