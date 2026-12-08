@@ -120,7 +120,7 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
 }
 
 TEST(uds_hub_catalog_refusal_synchronous_as_is) {
-  // D6: kept and documented (#192); the `_as_is` name predates that decision
+  // S4 D6 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-TX-11: a catalog-not-ready refusal and a raw request over isotp's capacity raise on_error
   // inside the action itself, before it returns, not from the next loop pass (#162 tracks the
   // timing). The reasons and the absent transmission are asserted after loop passes by
@@ -1289,7 +1289,7 @@ TEST(uds_hub_denied_suspends_only_polled_group_as_is) {
 }
 
 TEST(uds_hub_busy_nrc_is_failure_as_is) {
-  // D2: kept and documented (#192); the `_as_is` name predates that decision
+  // S4 D2 (#192): kept and documented; the `_as_is` name predates that decision
   for (uint8_t nrc : {0x21, 0x22, 0x10}) {
     MiniRig r(1000);
     r.hub.set_max_consecutive_failures(2);
@@ -1430,7 +1430,7 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
 }
 
 TEST(uds_hub_invalid_row_text_not_unmatched_as_is) {
-  // D13: kept and documented (#192); the `_as_is` name predates that decision
+  // S4 D13 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-RX-15: an INVALID scale row with text publishes the text and does not count
   // decode_unmatched, as the comment in decode_text_ says.
   MiniRig r;
@@ -1501,7 +1501,7 @@ TEST(uds_hub_poll_table_deduplicates_minimum_and_skips_never) {
 }
 
 TEST(uds_hub_large_interval_retries_at_sixty_seconds_as_is) {
-  // D5: kept and documented (#192); the `_as_is` name predates that decision
+  // S4 D5 (#192): kept and documented; the `_as_is` name predates that decision
   for (uint32_t interval : {30001u, 90000u}) {
     MiniRig r(interval);
     r.hub.setup();

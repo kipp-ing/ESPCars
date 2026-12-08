@@ -47,8 +47,8 @@ Everything uds does runs in the ESPHome main loop:
 |---|---|
 | before `App.setup()` (codegen statements) | `reserve_*`, `add_*_binding` — the only allocations (`uds/uds.cpp:19-77`) |
 | setup | catalog open, ECU and binding resolution, poll table (`uds/uds.cpp:83-123`) |
-| loop, inside can_gateway's drain | `on_message` (validate, decode into slots) and isotp RX `on_error`; both can fire the user's `on_error` ([#124](https://github.com/kipp-ing/ESPCars/issues/124)) |
-| loop, isotp `loop()` | `on_sent`; TX `on_error` (incl. `PORT_DOWN`) |
+| loop, inside can_gateway's drain | `on_message` (validate, decode into slots) and the isotp RX errors isotp raises in the drain (`on_error`, acted on only with a request in flight); both can fire the user's `on_error` ([#124](https://github.com/kipp-ing/ESPCars/issues/124)) |
+| loop, isotp `loop()` | `on_sent`; TX `on_error` (incl. `PORT_DOWN`); the N_Cr receive timeout's `on_error` |
 | loop, `UdsHub::loop()` | health edges, deferred refusals, deadlines, issue one request, publish ≤ 8 bindings |
 | loop, an action or a lambda | `request_read`, `request_execute`, `send_raw`, `set_enabled` |
 
@@ -153,11 +153,15 @@ disabled is sent on the first pass after re-enable.
 **UDS-TX-11** A hub whose catalog does not open or whose ECU does not resolve shall never transmit:
 setup shall publish every binding unavailable, log one ERROR and `mark_failed`; each action shall be
 refused with `on_error` "catalog or ECU unavailable; request refused, no transmission", raised
-synchronously inside the action, while the port is `UP`; while it is not, UDS-HLT-3 refuses first,
-and its deferred `on_error` is never raised because ESPHome does not loop a failed component.
+synchronously inside the action.
 *Acceptance:* with an unknown `ecu:`, `uds.read`, `uds.execute` and `uds.raw` return false, three
 errors are raised, zero send attempts, the component is failed and every sensor is NaN.
-*Source:* `uds/uds.cpp:86-99`, `:411-416`, `:802-804`, `:823-824`, `:840-841`.
+*Source:* `uds/uds.cpp:86-99`, `:411-416`, `:612-620`, `:800`, `:802-804`, `:821`, `:823-824`, `:838`,
+`:840-841`.
+*Note:* every action checks the port before the catalog (`uds/uds.cpp:800`, `:821`, `:838`). While
+the port is not `UP`, an action on a failed hub is therefore refused by UDS-HLT-3 instead (false, a
+DEBUG log, a deferred refusal queued at `:612-620`), and that `on_error` is never raised: `mark_failed`
+(`:97`) stops ESPHome from looping the component. No test pins this.
 
 **UDS-TX-12** The hub shall not consult the group flags `NEEDS_SESSION`, `NEEDS_SECURITY` or the
 security level, and shall emit no session, TesterPresent or SecurityAccess request of its own; a
@@ -745,7 +749,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 
 ## 11. Divergences and open questions
 
-Decided 2026-12-07: D10 is fixed in [#190](https://github.com/kipp-ing/ESPCars/issues/190); D3 and D4 (refuse session/security groups without a session; drop and refuse actions while disabled) in [#191](https://github.com/kipp-ing/ESPCars/issues/191); D1, D2, D5–D9 and D11–D13 were doc fixes, closed in [#192](https://github.com/kipp-ing/ESPCars/issues/192) and removed from this list (D5 keeps the 60 s cap). Related open issues, referenced and not re-filed: [#162](https://github.com/kipp-ing/ESPCars/issues/162)
+Decided 2026-12-07: D10 is fixed in [#190](https://github.com/kipp-ing/ESPCars/issues/190); D3 and D4 (refuse session/security groups without a session; drop and refuse actions while disabled) in [#191](https://github.com/kipp-ing/ESPCars/issues/191); D1, D2, D5–D9, D11 and D13 were doc fixes, closed in [#192](https://github.com/kipp-ing/ESPCars/issues/192) and removed from this list (D5 keeps the 60 s cap); D12 was not a divergence: the ARCHITECTURE table states its pin, `7dddd9b`, and is correct there; S4 compared it with a later tree (#192). Related open issues, referenced and not re-filed: [#162](https://github.com/kipp-ing/ESPCars/issues/162)
 (catalog-not-ready refusal calls `on_error` synchronously; its line cites predate this spec: now
 `uds/uds.cpp:411-416`, called from `:802`, `:823`, `:840`), [#124](https://github.com/kipp-ing/ESPCars/issues/124)
 (no user automations inside another component's drain), [#142](https://github.com/kipp-ing/ESPCars/issues/142)
@@ -753,7 +757,7 @@ Decided 2026-12-07: D10 is fixed in [#190](https://github.com/kipp-ing/ESPCars/i
 (isotp stale TX timer; bounds the uds slot while isotp sends), [#183](https://github.com/kipp-ing/ESPCars/issues/183)
 (isotp STmin and timeouts, applied to every uds request).
 
-- **D3 (TX safety).** [DESIGN-uds.md:229](DESIGN-uds.md) and `uds/uds_proto.h:56` say 0x33/0x35 mean
+- **D3 (TX safety).** [DESIGN-uds.md:230](DESIGN-uds.md) and `uds/uds_proto.h:56` say 0x33/0x35 mean
   unsupported "unless a session/security step is configured"; no such step exists. The hub never
   reads `NEEDS_SESSION`, `NEEDS_SECURITY` or the security level (`uds/uds_catalog.h:61-64`), and
   `uds.execute` sends a group that needs them without any session. NRC_CLASS_DENIED always suspends a poll

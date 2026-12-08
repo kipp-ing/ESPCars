@@ -179,8 +179,9 @@ size, or `embedded`), CRC and whether it matched the config-time value, format
 version, ECU qualifier with its request/response identifiers, group and field
 counts, how many groups are polled and at what intervals, and — one line per
 entity that failed to resolve — the name that is missing. A catalog that failed
-validation says so in one line with the reason, and the component then does
-nothing at all.
+validation says so in one ERROR line with the reason; the component then
+publishes every bound entity once as unavailable (`NaN` for a sensor, `""` for a
+text sensor), marks itself failed and never transmits.
 
 ## 4. Requests, responses, and what counts as an error
 
@@ -246,7 +247,7 @@ interval. After `max_consecutive_failures` the group's entities publish `NaN`, s
 Home Assistant shows unavailable rather than a value that stopped being true.
 Failures set the hub's component warning; the next accepted positive response
 (including a partial response) clears it. Foreign/short responses and NRC 0x78
-do not clear it. Retry counts and exponential backoff are unchanged.
+do not clear it.
 
 ### 4.1 Decode in the callback, publish from `loop()`
 

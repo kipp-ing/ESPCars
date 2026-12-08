@@ -20,8 +20,8 @@
 /// forever, and because in-flight is global (one request at a time) that stops polling *every*
 /// group, not just the silent one — one unplugged ECU, and every entity quietly stops updating.
 /// So next() arms a P2 deadline as it hands out a slot, and poll() converts its expiry into the
-/// ordinary failure path. The uds glue calls poll() only after isotp's on_sent() and re-arms there
-/// (arm_deadline()); until then only isotp's own transmit timers bound the slot (#178).
+/// ordinary failure path. The uds glue calls poll() only once the request waits for its answer (on_sent()
+/// re-arms, or an earlier NRC 0x78 extends to P2*); until then isotp's TX timers bound the slot (#178).
 ///
 /// The deadline is one scalar on the scheduler, not a field in PollEntry: one-in-flight means at
 /// most one deadline is ever live, so per-entry storage would spend 4 bytes an entry on something
@@ -132,9 +132,9 @@ class GroupScheduler {
   ///
   /// `p2_ms` is the ECU's response deadline from the catalog. It is armed here, at selection, so a
   /// caller that calls poll() every pass never leaves a slot in flight with no deadline. The uds
-  /// glue does not: it calls poll() only once isotp reports the request sent (on_sent()), and
-  /// re-arms there with arm_deadline(), so this deadline is ignored until then. While isotp is
-  /// still sending, only isotp's own transmit timers bound the slot (#178).
+  /// glue does not: it calls poll() only once the request waits for its answer, which on_sent()
+  /// (re-arming with arm_deadline()) or an earlier NRC 0x78 (extend_deadline()) marks, so this
+  /// deadline is ignored until then; meanwhile only isotp's own transmit timers bound it (#178).
   int16_t next(uint32_t now_ms, uint32_t p2_ms) {
     if (this->in_flight_ != SCHED_NONE)
       return SCHED_NONE;

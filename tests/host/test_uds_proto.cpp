@@ -220,7 +220,7 @@ TEST(uds_proto_echo_len_by_service) {
 }
 
 TEST(uds_proto_echo_len_zero_for_other_safe_sids_as_is) {
-  // D1: kept and documented (#192); the `_as_is` name predates that decision
+  // S4 D1 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-RX-2: the SAFE_READ SIDs 0x03, 0x07 and 0x17 have no echo rule, so only the SID guards
   // their responses (DESIGN-uds.md §4, the echo table).
   for (uint8_t sid : {0x03, 0x07, 0x17})

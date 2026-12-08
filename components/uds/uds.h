@@ -13,10 +13,10 @@
 /// observation drain, so `on_message()` publishes no entity state: a group's response published
 /// from there could push dozens of states through the API/MQTT/logger stack in one drain. It
 /// decodes into per-binding `float` slots and marks them dirty; `loop()` publishes at most
-/// `UDS_PUBLISH_PER_LOOP` of them (a copy of the response would cost ten times the RAM). Errors
-/// are not deferred: an NRC that fails or suspends the request, and an isotp RX error reaching
-/// `on_error()`, fire the user's `on_error` automations from inside that drain (as-is; the rule
-/// that would forbid it is #124).
+/// `UDS_PUBLISH_PER_LOOP` of them (a copy of the response would cost ten times the RAM). The split
+/// covers entity state only: an NRC that fails or suspends the request, and an isotp RX error that
+/// isotp raises inside the drain while a request is in flight, fire the user's `on_error` from inside
+/// it (as-is; #124). An N_Cr timeout comes from isotp's `loop()`; port-down refusals are deferred.
 ///
 /// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
 /// and never again — a diagnostic session runs for weeks and must not fragment the heap.

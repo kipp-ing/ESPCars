@@ -99,8 +99,8 @@ struct ResponseCheck {
 
 /// How many request bytes after the SID a positive response echoes back, per service.
 ///
-/// The design's table (§4): 0x22 echoes its two DID bytes, the local-identifier reads echo their
-/// one-byte identifier and 0x19 echoes its sub-function. For everything else, including the
+/// The design's table (§4): 0x22 echoes its two DID bytes, 0x1A (ECU identification) and 0x21 (local
+/// identifier) echo their one-byte identifier and 0x19 its sub-function. For everything else, including the
 /// SAFE_READ SIDs 0x03/0x07/0x17, the echo length is 0 — the SID check alone then guards those
 /// responses, which is the honest floor: inventing echo rules for services we never poll would
 /// reject real ECUs. Capped at `req_len - 1`, the bytes the request actually has.
@@ -124,9 +124,9 @@ inline uint8_t echo_len(uint8_t sid, uint8_t req_len) {
 }
 
 /// Judge a reassembled response against the request it should answer (design §4, in order):
-///   1. `resp_len >= 1 + echo_len` — enough to *be* a response. This is the only length that
-///      rejects, because below it there is nothing to check the service identifier against;
-///   2. positive SID echo: resp[0] == req[0] + 0x40 (or `7F <our SID>` for a negative);
+///   1. positive SID echo: resp[0] == req[0] + 0x40 (or `7F <our SID>` for a negative), first
+///      because one byte decides it, so a runt carrying another service's SID is RESP_VERDICT_NOT_OURS;
+///   2. `resp_len >= 1 + echo_len` — enough to carry the echo; the only length a positive answer can fail;
 ///   3. byte-for-byte identifier echo — the stale-answer trap: an answer to the *previous*
 ///      request is otherwise indistinguishable from a fresh one.
 ///

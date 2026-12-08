@@ -293,10 +293,10 @@ refusing to transmit at all):
 If the catalog or selected ECU cannot be resolved at setup, the hub fails closed:
 entities become unavailable, the component is marked failed, and every on-demand
 action is refused without transmission. While the CAN port is up, the refusal fires
-`on_error` at once, inside the action. While the port is down, the port check refuses
-first and defers its `on_error` to the hub's `loop()`, which ESPHome never runs for a
-failed component, so that refusal is never reported: the action only returns false
-and logs at DEBUG.
+`on_error` at once, inside the action. While it is not up (down, or the can_gateway
+transmit switch off), the port check refuses first and defers its `on_error` to
+the hub's `loop()`, which ESPHome never runs for a failed component, so that
+refusal is never reported: the action only returns false and logs at DEBUG.
 Requests must fit both the component's 32-byte request buffer and ISO-TP's
 `max_message_size`. Known catalog and static raw requests are checked during
 configuration; runtime capacity refusals report one error and drop the request
