@@ -11,6 +11,7 @@ from __future__ import annotations
 from esphome.components import text_sensor
 import esphome.config_validation as cv
 from esphome.const import CONF_UPDATE_INTERVAL
+from esphome.types import ConfigType
 
 from . import BINDING_SCHEMA, binding_final_validate, polling_interval, register_binding
 
@@ -29,7 +30,7 @@ CONFIG_SCHEMA = (
 )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     binding_final_validate(config, want_text=True)
     return config
 
@@ -37,6 +38,6 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     var = await text_sensor.new_text_sensor(config)
     await register_binding(config, var, adder="add_text_binding")

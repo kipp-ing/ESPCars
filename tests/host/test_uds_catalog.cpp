@@ -45,7 +45,7 @@ std::vector<uint8_t> make_mini_blob() {
   b.add_scale({7, 7, 0.0f, 0.0f, "not available", SCALE_FLAG_TEXT | SCALE_FLAG_INVALID});
   // A merged group's original service qualifier (§7): its own index entry, pointing at group 0
   // whose name_ref is the canonical name.
-  b.add_name("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::GROUP, 0);
+  b.add_name("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::NAME_KIND_GROUP, 0);
   return b.build();
 }
 
@@ -80,9 +80,9 @@ void walk_everything(const Catalog &cat) {
     (void) std::strlen(s.text);
   }
   uint32_t idx;
-  (void) cat.find("DEMO", NameKind::ECU, &idx);
-  (void) cat.find("PRES_Demo_Contactor_State", NameKind::FIELD, &idx);
-  (void) cat.find("no_such_name", NameKind::GROUP, &idx);
+  (void) cat.find("DEMO", NameKind::NAME_KIND_ECU, &idx);
+  (void) cat.find("PRES_Demo_Contactor_State", NameKind::NAME_KIND_FIELD, &idx);
+  (void) cat.find("no_such_name", NameKind::NAME_KIND_GROUP, &idx);
 }
 
 }  // namespace
@@ -171,7 +171,7 @@ TEST(uds_catalog_accessors_bounds_check_indices) {
   Catalog closed;
   CHECK(!closed.ecu(0, &e));
   uint32_t idx;
-  CHECK(!closed.find("DEMO", NameKind::ECU, &idx));
+  CHECK(!closed.find("DEMO", NameKind::NAME_KIND_ECU, &idx));
   CHECK(std::strcmp(closed.string(0), "") == 0);
 }
 
@@ -382,18 +382,18 @@ TEST(uds_catalog_find_resolves_each_kind) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx = 0xAAAA;
-  CHECK(cat.find("DEMO", NameKind::ECU, &idx));
+  CHECK(cat.find("DEMO", NameKind::NAME_KIND_ECU, &idx));
   CHECK_EQ(idx, 0u);
-  CHECK(cat.find("DT_Demo_Contactor", NameKind::GROUP, &idx));
+  CHECK(cat.find("DT_Demo_Contactor", NameKind::NAME_KIND_GROUP, &idx));
   CHECK_EQ(idx, 1u);
-  CHECK(cat.find("PRES_Demo_Voltage_Minimum_2Byte", NameKind::FIELD, &idx));
+  CHECK(cat.find("PRES_Demo_Voltage_Minimum_2Byte", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 2u);
   // Wrong kind is a miss even though the hash is present.
-  CHECK(!cat.find("DEMO", NameKind::GROUP, &idx));
-  CHECK(!cat.find("DT_Demo_Contactor", NameKind::FIELD, &idx));
+  CHECK(!cat.find("DEMO", NameKind::NAME_KIND_GROUP, &idx));
+  CHECK(!cat.find("DT_Demo_Contactor", NameKind::NAME_KIND_FIELD, &idx));
   // Case-sensitive (§7), and unknown names miss.
-  CHECK(!cat.find("demo", NameKind::ECU, &idx));
-  CHECK(!cat.find("PRES_Demo_Voltage", NameKind::FIELD, &idx));
+  CHECK(!cat.find("demo", NameKind::NAME_KIND_ECU, &idx));
+  CHECK(!cat.find("PRES_Demo_Voltage", NameKind::NAME_KIND_FIELD, &idx));
 }
 
 TEST(uds_catalog_find_collision_resolves_to_miss) {
@@ -406,10 +406,10 @@ TEST(uds_catalog_find_collision_resolves_to_miss) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx;
-  CHECK(cat.find("costarring", NameKind::FIELD, &idx));
+  CHECK(cat.find("costarring", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 0u);
   // The hash hits, the strcmp does not: a miss, never the wrong field.
-  CHECK(!cat.find("liquid", NameKind::FIELD, &idx));
+  CHECK(!cat.find("liquid", NameKind::NAME_KIND_FIELD, &idx));
 }
 
 TEST(uds_catalog_find_walks_equal_hashes_to_the_right_record) {
@@ -420,9 +420,9 @@ TEST(uds_catalog_find_walks_equal_hashes_to_the_right_record) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx;
-  CHECK(cat.find("costarring", NameKind::FIELD, &idx));
+  CHECK(cat.find("costarring", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 0u);
-  CHECK(cat.find("liquid", NameKind::FIELD, &idx));
+  CHECK(cat.find("liquid", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 1u);
 }
 
@@ -434,11 +434,11 @@ TEST(uds_catalog_find_same_name_different_kinds) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx;
-  CHECK(cat.find("Shared_Name", NameKind::GROUP, &idx));
+  CHECK(cat.find("Shared_Name", NameKind::NAME_KIND_GROUP, &idx));
   CHECK_EQ(idx, 0u);
-  CHECK(cat.find("Shared_Name", NameKind::FIELD, &idx));
+  CHECK(cat.find("Shared_Name", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 0u);
-  CHECK(!cat.find("Shared_Name", NameKind::ECU, &idx));
+  CHECK(!cat.find("Shared_Name", NameKind::NAME_KIND_ECU, &idx));
 }
 
 TEST(uds_catalog_find_resolves_a_merged_group_alias) {
@@ -450,13 +450,13 @@ TEST(uds_catalog_find_resolves_a_merged_group_alias) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx = 0xAAAA;
-  CHECK(cat.find("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::GROUP, &idx));
+  CHECK(cat.find("DT_Demo_Voltage_Maximum_Cell_Voltage", NameKind::NAME_KIND_GROUP, &idx));
   CHECK_EQ(idx, 0u);
   // The canonical name finds the same group, and a name that is neither still misses.
   idx = 0xAAAA;
-  CHECK(cat.find("DT_Demo_Voltage", NameKind::GROUP, &idx));
+  CHECK(cat.find("DT_Demo_Voltage", NameKind::NAME_KIND_GROUP, &idx));
   CHECK_EQ(idx, 0u);
-  CHECK(!cat.find("DT_Demo_Voltage_Maximum", NameKind::GROUP, &idx));
+  CHECK(!cat.find("DT_Demo_Voltage_Maximum", NameKind::NAME_KIND_GROUP, &idx));
 }
 
 TEST(uds_catalog_find_rejects_an_out_of_range_target) {
@@ -465,14 +465,14 @@ TEST(uds_catalog_find_rejects_an_out_of_range_target) {
   // accessor call that fails later — or worse, an index handed to a caller that trusts it.
   BlobBuilder b;
   b.add_field({"real_field", "", 24, 8, 0, 0, 0, 1, 0, 0});
-  b.add_name("ghost_field", NameKind::FIELD, 9);  // field 9 of a 1-field catalog
+  b.add_name("ghost_field", NameKind::NAME_KIND_FIELD, 9);  // field 9 of a 1-field catalog
   const std::vector<uint8_t> blob = b.build();
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t idx = 0xAAAA;
-  CHECK(!cat.find("ghost_field", NameKind::FIELD, &idx));
+  CHECK(!cat.find("ghost_field", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 0xAAAAu);  // untouched on a miss
-  CHECK(cat.find("real_field", NameKind::FIELD, &idx));
+  CHECK(cat.find("real_field", NameKind::NAME_KIND_FIELD, &idx));
   CHECK_EQ(idx, 0u);
 }
 
@@ -489,9 +489,9 @@ TEST(uds_catalog_find_entry_with_an_empty_name_ref_misses) {
   Catalog cat;
   CHECK(cat.open(broken.data(), broken.size()));
   uint32_t idx;
-  CHECK(!cat.find("target_field", NameKind::FIELD, &idx));
+  CHECK(!cat.find("target_field", NameKind::NAME_KIND_FIELD, &idx));
   // And the empty string does not resolve to it either.
-  CHECK(!cat.find("", NameKind::FIELD, &idx));
+  CHECK(!cat.find("", NameKind::NAME_KIND_FIELD, &idx));
 }
 
 TEST(uds_catalog_index_entry_is_twelve_bytes_at_the_documented_offsets) {
@@ -511,7 +511,7 @@ TEST(uds_catalog_index_entry_is_twelve_bytes_at_the_documented_offsets) {
   CHECK_EQ(load_u32(e + 0), fnv1a("DEMO"));
   CHECK(std::strcmp(cat.string(load_u32(e + 4)), "DEMO") == 0);
   const uint32_t target = load_u32(e + 8);
-  CHECK_EQ(target >> 28, static_cast<uint32_t>(NameKind::ECU));
+  CHECK_EQ(target >> 28, static_cast<uint32_t>(NameKind::NAME_KIND_ECU));
   CHECK_EQ(target & 0x0FFFFFFF, 0u);
   // The whole index fits inside the blob at 12 bytes an entry.
   CHECK(index_off + 12 <= cat.total_size());
@@ -525,5 +525,5 @@ TEST(uds_catalog_find_on_empty_index) {
   CHECK(cat.open(blob.data(), blob.size()));
   CHECK_EQ(cat.index_count(), 0u);
   uint32_t idx;
-  CHECK(!cat.find("anything", NameKind::FIELD, &idx));
+  CHECK(!cat.find("anything", NameKind::NAME_KIND_FIELD, &idx));
 }

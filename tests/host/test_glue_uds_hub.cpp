@@ -1194,7 +1194,7 @@ TEST(uds_hub_guarded_execute_has_no_session_as_is) {
   Catalog cat;
   CHECK(cat.open(r.blob.data(), r.blob.size()));
   uint32_t gi = 0;
-  CHECK(cat.find(GUARDED, NameKind::GROUP, &gi));
+  CHECK(cat.find(GUARDED, NameKind::NAME_KIND_GROUP, &gi));
   GroupView group;
   CHECK(cat.group(gi, &group));
   CHECK((group.flags & GROUP_FLAG_NEEDS_SESSION) != 0);
