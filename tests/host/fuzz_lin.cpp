@@ -150,7 +150,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   FUZZ_CHECK(h.get_statistics().frames_received_total == accepted_before + 1);
   LinDiscoveredId got{};
   FUZZ_CHECK(bus.lin_comm_->get_response_4id(DELIVERY_ID, &got));
-  FUZZ_CHECK(got.dataLength == len);
+  FUZZ_CHECK(got.data_length == len);
   FUZZ_CHECK(std::memcmp(got.data, payload, len) == 0);
   FUZZ_HIT(lin_frame_delivered);
   return 0;

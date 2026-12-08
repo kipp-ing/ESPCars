@@ -76,18 +76,18 @@ struct Observed {
 void check_decode(const uint8_t *in, uint8_t len) {
   const ccp::Dto dto = ccp::decode_dto(in, len);
   switch (dto.kind) {
-    case ccp::DtoKind::RESPONSE:
+    case ccp::DtoKind::DTO_KIND_RESPONSE:
       FUZZ_HIT(ccp_dto_response);
       FUZZ_CHECK(len >= 3 && in[0] == ccp::CCP_RESPONSE_MARKER);
       FUZZ_CHECK(dto.data == in + 3 && dto.data_len == len - 3);
       FUZZ_CHECK(dto.return_code == in[1] && dto.ctr == in[2]);
       break;
-    case ccp::DtoKind::DAQ:
+    case ccp::DtoKind::DTO_KIND_DAQ:
       FUZZ_HIT(ccp_dto_daq);
       FUZZ_CHECK(len >= 1 && in[0] != ccp::CCP_RESPONSE_MARKER);
       FUZZ_CHECK(dto.pid == in[0] && dto.data == in + 1 && dto.data_len == len - 1);
       break;
-    case ccp::DtoKind::INVALID:
+    case ccp::DtoKind::DTO_KIND_INVALID:
       FUZZ_HIT(ccp_dto_invalid);
       FUZZ_CHECK(len == 0 || (in[0] == ccp::CCP_RESPONSE_MARKER && len < 3));
       break;

@@ -47,7 +47,7 @@ PciInfo decode_our_flow_control(const IsoTpConfig &cfg, const Frame &out) {
   peer.receive_address = cfg.target_address;
   auto bytes = fuzz::exact_copy(out.data, out.dlc);
   const PciInfo info = decode_pci(peer, bytes.get(), out.dlc);
-  FUZZ_CHECK(info.type == PciType::FLOW_CONTROL);
+  FUZZ_CHECK(info.type == PciType::PCI_TYPE_FLOW_CONTROL);
   return info;
 }
 
@@ -78,12 +78,12 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
   for (uint32_t step = 0; step < 100000 && !delivered; step++) {
     Frame f{};
     const TxAction ta = tx.poll(tx_cfg, now, &f);
-    FUZZ_CHECK(ta != TxAction::FAILED);
-    if (ta == TxAction::NOTHING) {
+    FUZZ_CHECK(ta != TxAction::TX_ACTION_FAILED);
+    if (ta == TxAction::TX_ACTION_NOTHING) {
       now += 1 + st_min_to_ms(rx_cfg.st_min_raw);
       continue;
     }
-    if (ta == TxAction::COMPLETE)
+    if (ta == TxAction::TX_ACTION_COMPLETE)
       break;
     // SEND_FRAME: refuse at most once in a row, per the pattern, so B12 re-offers are exercised
     // without ever reaching the stall timeout.
@@ -98,20 +98,20 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
     Frame fc{};
     const RxAction ra = rx.on_frame(rx_cfg, bytes.get(), f.dlc, now, &fc);
     FUZZ_CHECK(rx.size() <= base.max_message_size);
-    FUZZ_CHECK(ra != RxAction::FAILED && ra != RxAction::SEND_FLOW_CONTROL_FAILED);
-    if (ra == RxAction::SEND_FLOW_CONTROL) {
+    FUZZ_CHECK(ra != RxAction::RX_ACTION_FAILED && ra != RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED);
+    if (ra == RxAction::RX_ACTION_SEND_FLOW_CONTROL) {
       // Route it back the way the component does: decoded from the sender's side.
       FUZZ_CHECK(fc.dlc <= FRAME_LEN);
       auto fc_bytes = fuzz::exact_copy(fc.data, fc.dlc);
       const PciInfo info = decode_pci(tx_cfg, fc_bytes.get(), fc.dlc);
-      FUZZ_CHECK(info.type == PciType::FLOW_CONTROL);
+      FUZZ_CHECK(info.type == PciType::PCI_TYPE_FLOW_CONTROL);
       tx.on_flow_control(info, now);
-    } else if (ra == RxAction::MESSAGE_COMPLETE) {
+    } else if (ra == RxAction::RX_ACTION_MESSAGE_COMPLETE) {
       FUZZ_CHECK(rx.size() == len);
       FUZZ_CHECK(std::memcmp(rx.data(), msg.get(), len) == 0);
       delivered = true;
     }
-    FUZZ_CHECK(rx.poll(rx_cfg, now) == RxAction::NOTHING);
+    FUZZ_CHECK(rx.poll(rx_cfg, now) == RxAction::RX_ACTION_NOTHING);
     now += 1;
   }
   FUZZ_CHECK(delivered);
@@ -155,51 +155,52 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     FUZZ_HIT(isotp_frames);
     FUZZ_CHECK(rx.size() <= cfg.max_message_size);
     switch (ra) {
-      case RxAction::MESSAGE_COMPLETE:
-        if (info.type == PciType::SINGLE) {
+      case RxAction::RX_ACTION_MESSAGE_COMPLETE:
+        if (info.type == PciType::PCI_TYPE_SINGLE) {
           FUZZ_CHECK(rx.size() == info.length);
           FUZZ_CHECK(std::memcmp(rx.data(), bytes.get() + info.payload_offset, info.length) == 0);
           FUZZ_HIT(isotp_single_complete);
         } else {
-          FUZZ_CHECK(info.type == PciType::CONSECUTIVE);
+          FUZZ_CHECK(info.type == PciType::PCI_TYPE_CONSECUTIVE);
           FUZZ_CHECK(declared != 0 && rx.size() == declared);
           FUZZ_HIT(isotp_multi_complete);
         }
         declared = 0;
         break;
-      case RxAction::SEND_FLOW_CONTROL: {
+      case RxAction::RX_ACTION_SEND_FLOW_CONTROL: {
         const PciInfo fc = decode_our_flow_control(cfg, out);
-        FUZZ_CHECK(fc.status == FlowStatus::CONTINUE);
+        FUZZ_CHECK(fc.status == FlowStatus::FLOW_STATUS_CONTINUE);
         FUZZ_CHECK(fc.block_size == cfg.block_size && fc.st_min_raw == cfg.st_min_raw);
-        if (info.type == PciType::FIRST) {
+        if (info.type == PciType::PCI_TYPE_FIRST) {
           FUZZ_CHECK(info.length <= cfg.max_message_size);
           declared = info.length;
         } else {
-          FUZZ_CHECK(info.type == PciType::CONSECUTIVE);
+          FUZZ_CHECK(info.type == PciType::PCI_TYPE_CONSECUTIVE);
         }
         FUZZ_HIT(isotp_flow_control_sent);
         break;
       }
-      case RxAction::SEND_FLOW_CONTROL_FAILED: {
+      case RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED: {
         const PciInfo fc = decode_our_flow_control(cfg, out);
-        FUZZ_CHECK(fc.status == FlowStatus::BUFFER_OVERFLOW);
-        FUZZ_CHECK(info.type == PciType::FIRST && info.length > cfg.max_message_size);
+        FUZZ_CHECK(fc.status == FlowStatus::FLOW_STATUS_BUFFER_OVERFLOW);
+        FUZZ_CHECK(info.type == PciType::PCI_TYPE_FIRST && info.length > cfg.max_message_size);
         FUZZ_CHECK(rx.error() == IsoTpError::OVERFLOW_LOCAL);
         declared = 0;
         FUZZ_HIT(isotp_overflow);
         break;
       }
-      case RxAction::FAILED:
+      case RxAction::RX_ACTION_FAILED:
         FUZZ_CHECK(rx.error() == IsoTpError::WRONG_SEQUENCE);
         declared = 0;
         break;
-      case RxAction::NOTHING:
+      case RxAction::RX_ACTION_NOTHING:
         break;
     }
     if (!rx.is_busy())
       declared = 0;
     const RxAction pa = rx.poll(cfg, now);
-    FUZZ_CHECK(pa == RxAction::NOTHING || (pa == RxAction::FAILED && rx.error() == IsoTpError::TIMEOUT_CF));
+    FUZZ_CHECK(pa == RxAction::RX_ACTION_NOTHING ||
+               (pa == RxAction::RX_ACTION_FAILED && rx.error() == IsoTpError::TIMEOUT_CF));
     FUZZ_CHECK(rx.size() <= cfg.max_message_size);
   }
 
