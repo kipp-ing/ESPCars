@@ -600,13 +600,13 @@ async def ccp_daq_read(
         _register_receive_id(parent, config[CONF_ID], config[CONF_DTO_ID])
     for field in config[CONF_FIELDS]:
         cg.add(var.add_field(field[CONF_SIZE], field[CONF_EXT], field[CONF_ADDRESS]))
-    cg.add(var.set_list(await cg.templatable(config[CONF_LIST], args, cg.uint8)))
+    cg.add(var.set_list(await cg.templatable(config[CONF_LIST], args, cg.uint32)))
     cg.add(var.set_dto_id(await cg.templatable(config[CONF_DTO_ID], args, cg.uint32)))
-    cg.add(var.set_event(await cg.templatable(config[CONF_EVENT], args, cg.uint8)))
+    cg.add(var.set_event(await cg.templatable(config[CONF_EVENT], args, cg.uint32)))
     cg.add(
-        var.set_prescaler(await cg.templatable(config[CONF_PRESCALER], args, cg.uint16))
+        var.set_prescaler(await cg.templatable(config[CONF_PRESCALER], args, cg.uint32))
     )
-    cg.add(var.set_samples(await cg.templatable(config[CONF_SAMPLES], args, cg.uint16)))
+    cg.add(var.set_samples(await cg.templatable(config[CONF_SAMPLES], args, cg.uint32)))
     cg.add(
         var.set_collect_timeout(
             await cg.templatable(config[CONF_COLLECT_TIMEOUT], args, cg.uint32)

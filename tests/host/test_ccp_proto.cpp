@@ -156,14 +156,14 @@ TEST(ccp_s3_encoder_layouts_both_byte_orders) {
   }
 }
 
-// D5 (behavior open in #217): CCP 2.1 reserves PID 0xFE for the Event Message; a fix must invert this, do not delete
-// Mutation: treat FE as invalid instead of DAQ, or permit an empty DTO.
-TEST(ccp_s3_empty_dto_invalid_and_event_pid_as_is) {
+// D5 (fixed in #217): decode FE separately; a missing event error code is invalid.
+TEST(ccp_s3_empty_dto_invalid_and_event_pid_decodes_event) {
   const uint8_t data[]{0xFE, 9, 8};
   CHECK_EQ(decode_dto(data, 0).kind, DtoKind::DTO_KIND_INVALID);
   CHECK_EQ(decode_dto(nullptr, 0).kind, DtoKind::DTO_KIND_INVALID);
   const Dto dto = decode_dto(data, 3);
-  CHECK_EQ(dto.kind, DtoKind::DTO_KIND_DAQ);
+  CHECK_EQ(dto.kind, DtoKind::DTO_KIND_EVENT);
+  CHECK_EQ(decode_dto(data, 1).kind, DtoKind::DTO_KIND_INVALID);
   CHECK_EQ(dto.pid, 0xFE);
   CHECK_EQ(dto.data_len, 2);
   CHECK_BYTES(dto.data, data + 1, 2);

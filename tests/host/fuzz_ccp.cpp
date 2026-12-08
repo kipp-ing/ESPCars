@@ -26,8 +26,9 @@
 //
 // Invariants (abort on violation):
 //   - decode_dto: RESPONSE => len >= 3, in[0] == 0xFF, data == in + 3, data_len == len - 3,
-//     return_code/ctr are in[1]/in[2]; DAQ => len >= 1, in[0] != 0xFF, pid == in[0],
-//     data == in + 1, data_len == len - 1; INVALID => len == 0 or (in[0] == 0xFF and len < 3).
+//     return_code/ctr are in[1]/in[2]; DAQ => len >= 1, in[0] <= 0xFD, pid == in[0],
+//     data == in + 1, data_len == len - 1; EVENT => PID FE, len >= 2, same payload layout;
+//     INVALID => len == 0, (in[0] == 0xFF and len < 3), or (in[0] == 0xFE and len < 2).
 //     Never past the input (ASan, exact-size copies).
 //   - daq_anchor_matches equals an independent reference (offset + expect_len <= len and the
 //     bytes equal).
@@ -89,12 +90,17 @@ void check_decode(const uint8_t *in, uint8_t len) {
       break;
     case ccp::DtoKind::DTO_KIND_DAQ:
       FUZZ_HIT(ccp_dto_daq);
-      FUZZ_CHECK(len >= 1 && in[0] != ccp::CCP_RESPONSE_MARKER);
+      FUZZ_CHECK(len >= 1 && in[0] <= 0xFD);
+      FUZZ_CHECK(dto.pid == in[0] && dto.data == in + 1 && dto.data_len == len - 1);
+      break;
+    case ccp::DtoKind::DTO_KIND_EVENT:
+      FUZZ_CHECK(len >= 2 && in[0] == ccp::CCP_EVENT_MARKER);
       FUZZ_CHECK(dto.pid == in[0] && dto.data == in + 1 && dto.data_len == len - 1);
       break;
     case ccp::DtoKind::DTO_KIND_INVALID:
       FUZZ_HIT(ccp_dto_invalid);
-      FUZZ_CHECK(len == 0 || (in[0] == ccp::CCP_RESPONSE_MARKER && len < 3));
+      FUZZ_CHECK(len == 0 || (in[0] == ccp::CCP_RESPONSE_MARKER && len < 3) ||
+                 (in[0] == ccp::CCP_EVENT_MARKER && len < 2));
       break;
   }
   if (dto.data != nullptr)
@@ -173,7 +179,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
   Observed obs;
   hub.add_on_daq_callback([&obs](uint8_t pid, std::vector<uint8_t> payload) {
-    FUZZ_CHECK(obs.frame != nullptr && obs.frame_len >= 1 && pid == obs.frame[0]);
+    FUZZ_CHECK(obs.frame != nullptr && obs.frame_len >= 1 && pid <= 0xFD && pid == obs.frame[0]);
     FUZZ_CHECK(payload.size() == static_cast<size_t>(obs.frame_len - 1));
     FUZZ_CHECK(payload.empty() || std::memcmp(payload.data(), obs.frame + 1, payload.size()) == 0);
     FUZZ_HIT(ccp_daq_delivered);

@@ -9,6 +9,8 @@ namespace esphome::ccp {
 
 constexpr uint8_t CCP_FRAME_LEN = 8;
 constexpr uint8_t CCP_RESPONSE_MARKER = 0xFF;
+constexpr uint8_t CCP_EVENT_MARKER = 0xFE;
+constexpr uint8_t CCP_MAX_DAQ_PID = 0xFD;
 constexpr uint8_t CCP_PORT_DOWN = 0xFC;
 constexpr uint8_t CCP_TIMEOUT = 0xFE;
 constexpr uint8_t CCP_SEND_REFUSED = 0xFD;
@@ -176,7 +178,7 @@ inline Cro sized_u32(uint8_t code, uint8_t ctr, uint32_t size, ByteOrder order) 
   return out;
 }
 
-enum class DtoKind : uint8_t { DTO_KIND_INVALID, DTO_KIND_RESPONSE, DTO_KIND_DAQ };
+enum class DtoKind : uint8_t { DTO_KIND_INVALID, DTO_KIND_RESPONSE, DTO_KIND_DAQ, DTO_KIND_EVENT };
 struct Dto {
   DtoKind kind{DtoKind::DTO_KIND_INVALID};
   uint8_t return_code{0};
@@ -189,8 +191,10 @@ inline Dto decode_dto(const uint8_t *data, uint8_t len) {
   Dto out{};
   if (data == nullptr || len == 0)
     return out;
-  if (data[0] != CCP_RESPONSE_MARKER) {  // also 0xFE, which CCP 2.1 section 7.2.2 reserves for the Event Message (#217)
-    out.kind = DtoKind::DTO_KIND_DAQ;
+  if (data[0] != CCP_RESPONSE_MARKER) {
+    if (data[0] == CCP_EVENT_MARKER && len < 2)
+      return out;
+    out.kind = data[0] == CCP_EVENT_MARKER ? DtoKind::DTO_KIND_EVENT : DtoKind::DTO_KIND_DAQ;
     out.pid = data[0];
     out.data = data + 1;
     out.data_len = static_cast<uint8_t>(len - 1);
@@ -214,7 +218,8 @@ inline bool matches_response(const Dto &dto, uint8_t ctr) {
 // so gating SET_S_STATUS does not change measurement.
 inline bool is_write_command(uint8_t code) {
   return code == DNLOAD || code == DNLOAD_6 || code == WRITE_DAQ || code == MOVE || code == CLEAR_MEMORY ||
-         code == PROGRAM || code == PROGRAM_6 || code == SELECT_CAL_PAGE || code == SET_S_STATUS;
+         code == PROGRAM || code == PROGRAM_6 || code == SELECT_CAL_PAGE || code == SET_S_STATUS ||
+         code == ACTION_SERVICE || code == DIAG_SERVICE || code == UNLOCK || code == GET_SEED || code == TEST;
 }
 inline const char *return_code_name(uint8_t code) {
   switch (code) {
