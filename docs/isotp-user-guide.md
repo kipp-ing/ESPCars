@@ -45,18 +45,26 @@ as can_gateway's decode entities do: an RTR never starts or feeds a reassembly,
 releases a waiting sender or triggers flow control, and is not counted.
 
 As sender, the instance spaces consecutive frames by at least the STmin the peer's
-flow control requests, timed in microseconds from the moment `inject` accepted the
-previous frame to the next offer, so the 100–900 µs encodings are honored exactly
-rather than rounded to a millisecond tick. The first consecutive frame after each
-flow control is not delayed, and with STmin 0 at most 8 frames leave per loop pass.
-`inject` acceptance is not the wire time: a frame that waits in the gateway's
-transmit queue can leave closer to the next one than STmin.
+flow control requests. ISO 15765-2 measures STmin from the end of one frame to the
+start of the next, and isotp learns no transmit-complete time, so it estimates the
+end: the moment `inject` accepted the previous frame plus that frame's worst-case
+time on the wire, with bit stuffing, at the port's `bit_rate` (132 bit times for a
+full frame with an 11-bit ID, 157 with a 29-bit ID: 1056 µs at 125 kbit/s, 264 µs
+at 500 kbit/s). It times this in microseconds, so the 100–900 µs encodings are
+honored exactly rather than rounded to a millisecond tick. The first consecutive
+frame after each flow control is not delayed. STmin 0 holds nothing, and at most
+8 frames leave per loop pass. One case remains: if the previous frame waits in the
+gateway's transmit queue behind other traffic, or for the bus, it ends later than
+estimated, and the next frame can follow it by less than STmin, short by that wait.
 
 `block_size` is a burst every instance on a port can receive in the same loop
 pass, so the port's `observe_queue_depth` must be at least the sum of `block_size`
-over all `isotp` instances on that port, plus 4. `n_bs_timeout`, `n_cr_timeout`
+over all `isotp` instances on that port, plus 4. The depth tops out at 128; past
+that, lower `block_size` or split the instances across ports. `n_bs_timeout`, `n_cr_timeout`
 and `tx_stall_timeout` must each be at least `1ms`; 0 ms would expire in the pass
-that arms the timer.
+that arms the timer. Timers are checked once per loop pass, so with a real ECU a
+`1ms` timeout expires on the next pass; set timeouts well above the loop period
+plus the ECU's response time.
 
 PCI-only consecutive frames are ignored and counted in `frames_ignored`; they do
 not consume sequence numbers, grant another block or restart N_Cr. This follows

@@ -87,6 +87,7 @@ struct IsoTpConfig {
   uint32_t n_bs_timeout_ms{1000};
   uint32_t n_cr_timeout_ms{1000};
   uint32_t tx_stall_timeout_ms{1000};
+  uint32_t cf_wire_us{0};  ///< worst-case wire time of a full CF on the port (frame_wire_us); 0 = not modeled
 };
 
 /// Decoded first-PCI-byte information. Which members are meaningful depends on `type`.
@@ -117,6 +118,19 @@ inline uint32_t st_min_to_us(uint8_t raw) {
   if (raw >= 0xF1 && raw <= 0xF9)
     return (raw - 0xF0u) * 100u;
   return 127000u;
+}
+
+/// Worst-case wire time of one classic CAN data frame, start of frame to end of frame, rounded up
+/// to whole microseconds: 34 stuffed bits of header and CRC (54 extended) plus 8 per data byte, at
+/// most one stuff bit per 4 of them, and 10 unstuffed bits of delimiters, ACK and EOF; 132 bits for
+/// a standard 8-byte frame, 157 extended (https://en.wikipedia.org/wiki/CAN_bus#Bit_stuffing).
+/// CF n ends by its accept plus this if it starts at once; STmin is held from there (ITP-TX-6). 0 = no rate.
+inline uint32_t frame_wire_us(bool extended, uint8_t dlc, uint32_t bit_rate) {
+  if (bit_rate == 0)
+    return 0;
+  const uint32_t stuffed = (extended ? 54u : 34u) + 8u * dlc;
+  const uint32_t bits = stuffed + (stuffed - 1u) / 4u + 10u;
+  return (bits * 1000000u + bit_rate - 1u) / bit_rate;
 }
 
 /// True when `raw` is a value this component is willing to *request* (config validation mirrors
@@ -348,7 +362,10 @@ class TxTransfer {
         return TxAction::TX_ACTION_NOTHING;
 
       case State::STATE_SEND_CF: {
-        if (this->cf_paced_ && static_cast<uint32_t>(now_us - this->last_cf_us_) < this->st_min_us_)
+        // STmin runs from CF n's end: its accept plus its worst-case wire time, unless it queued. At
+        // STmin 0 the controller's FIFO alone keeps CF n+1 behind CF n, so nothing is held.
+        if (this->cf_paced_ && this->st_min_us_ != 0 &&
+            static_cast<uint32_t>(now_us - this->last_cf_us_) < this->st_min_us_ + cfg.cf_wire_us)
           return TxAction::TX_ACTION_NOTHING;
         // Work out this frame's sequence number WITHOUT committing it. The CAN layer may refuse
         // the frame, and B12 requires the next poll to re-offer exactly the same one; because

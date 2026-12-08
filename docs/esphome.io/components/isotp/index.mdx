@@ -51,7 +51,8 @@ The identifiers here are fictional. Configure the referenced port separately as 
 - **max_message_size** (*Optional*, int): Reassembly buffer, 8–4095 bytes. Defaults to `256`.
 - **block_size** (*Optional*, int): Consecutive frames granted per flow-control block, 1–255. Defaults to `8`.
   The port's `observe_queue_depth` must be at least the `block_size` of every `isotp` instance on that port,
-  summed, plus four; the error names each instance.
+  summed, plus four; the error names each instance. The depth tops out at 128; past that, lower `block_size` or split
+  the instances across ports.
 - **st_min** (*Optional*, [Time](/guides/configuration-types/#time)): Requested separation, whole milliseconds 0–127 or
   100–900 µs in 100 µs steps.
   Defaults to `0ms`.
@@ -62,6 +63,8 @@ The identifiers here are fictional. Configure the referenced port separately as 
   at least `1ms`. Defaults to `1000ms`.
 - **tx_stall_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Maximum stalled transmit duration,
   at least `1ms`. Defaults to `1000ms`.
+  The timeouts are checked once per loop pass, so with a real ECU `1ms` expires on the next pass; set them well above
+  the loop period plus the ECU's response time.
 - **on_message** (*Optional*, automation): Runs after a complete message arrives.
 - **on_error** (*Optional*, automation): Runs after a transport failure.
 - All other options from [Component](/components/esphome/).
@@ -130,9 +133,12 @@ Warning: this action transmits on the CAN bus; receiving multi-frame replies als
 Use an explicitly commissioned transmit-capable port for this action.
 
 A multi-frame message waits for the ECU's flow control and spaces its consecutive frames by at least the STmin the
-ECU requests, including 100–900 µs values, timed from the moment the previous frame was accepted for transmission;
-the first consecutive frame after each flow control is not delayed. A frame that waits in the gateway's transmit
-queue can still leave closer to the next one.
+ECU requests, including 100–900 µs values. ISO 15765-2 measures STmin from the end of one frame to the start of the
+next, so the wait runs from the moment the previous frame was accepted for transmission plus its worst-case time on
+the wire at the port's `bit_rate` (1056 µs at 125 kbit/s, 264 µs at 500 kbit/s for a full frame with an 11-bit ID).
+The first consecutive frame after each flow control is not delayed. If the previous frame waits in the gateway's
+transmit queue behind other traffic, it ends later than estimated, and the next one can follow it by less than
+STmin, short by that wait.
 
 ```yaml
 then:

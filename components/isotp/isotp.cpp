@@ -35,8 +35,8 @@ static const char *error_to_string(IsoTpError error) {
 }
 
 void IsoTpProtocol::setup() {
-  // One allocation each, here and never again: everything after setup() is allocation-free so a
-  // long-running diagnostic session cannot fragment the heap.
+  // One allocation each, here and never again, so a long diagnostic session cannot fragment the heap.
+  this->cfg_.cf_wire_us = frame_wire_us(this->extended_, 8, this->port_->bit_rate());  // a full CF (ITP-TX-6)
   this->tx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->rx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);

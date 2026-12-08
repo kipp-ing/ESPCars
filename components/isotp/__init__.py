@@ -6,6 +6,7 @@ V7 are unassigned); the numbering is kept stable so test names and error message
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from esphome import automation, core
@@ -73,19 +74,22 @@ MIN_MESSAGE_SIZE = 8
 # room to spare for whatever else that port carries (V5).
 BLOCK_SIZE_RING_MARGIN = 4
 
+# can_gateway's ceiling for a port's 'observe_queue_depth' (its cv.int_range max).
+OBSERVE_QUEUE_DEPTH_MAX = 128
+
 # Normal-fixed addressing builds 29-bit identifiers as 0x18DA<target><source> (ISO 15765-2).
 NORMAL_FIXED_BASE = 0x18DA0000
 
 
-def _validate_timeout(key: str):
+def _validate_timeout(key: str) -> Callable[[Any], core.TimePeriodMilliseconds]:
     """V14: a timeout of at least 1 ms.
 
     0 ms expires in the loop pass that starts the timer, so every transfer that waits on it fails,
-    or works only by accident of when frames are drained.
+    or works only by accident of when frames are drained. cv.All keeps the base validator visible
+    to the language-schema dump.
     """
 
-    def validator(value: Any) -> core.TimePeriodMilliseconds:
-        period = cv.positive_time_period_milliseconds(value)
+    def check(period: core.TimePeriodMilliseconds) -> core.TimePeriodMilliseconds:
         if period.total_milliseconds < 1:
             raise cv.Invalid(
                 f"'{key}' must be at least 1ms (it is {period}): a 0 ms timeout expires in the "
@@ -93,7 +97,7 @@ def _validate_timeout(key: str):
             )
         return period
 
-    return validator
+    return cv.All(cv.positive_time_period_milliseconds, check)
 
 
 def _validate_st_min(value: Any) -> int:
@@ -286,12 +290,20 @@ def _final_validate(config: ConfigType) -> ConfigType:
         for other in fv.full_config.get().get(DOMAIN, [])
         if str(other.get(CONF_PORT_ID)) == str(config[CONF_PORT_ID])
     ]
-    if not any(other is config for other in sharing):
+    # Match by id, not identity: an equal copy of this config must not count twice.
+    own = str(config.get(CONF_ID, ""))
+    if not own or not any(str(other.get(CONF_ID)) == own for other in sharing):
         sharing.insert(0, config)
     required = sum(c[CONF_BLOCK_SIZE] for c in sharing) + BLOCK_SIZE_RING_MARGIN
     if depth < required:
         blocks = " + ".join(
             f"{c.get(CONF_ID, DOMAIN)} {c[CONF_BLOCK_SIZE]}" for c in sharing
+        )
+        fix = (
+            f"Raise '{CONF_OBSERVE_QUEUE_DEPTH}' on the port, or lower '{CONF_BLOCK_SIZE}'."
+            if required <= OBSERVE_QUEUE_DEPTH_MAX
+            else f"'{CONF_OBSERVE_QUEUE_DEPTH}' cannot exceed {OBSERVE_QUEUE_DEPTH_MAX}, so lower "
+            f"'{CONF_BLOCK_SIZE}' or split the instances across ports."
         )
         raise cv.Invalid(
             f"'{CONF_BLOCK_SIZE}' of the isotp instances on port {config[CONF_PORT_ID]} "
@@ -299,8 +311,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
             f"'{CONF_OBSERVE_QUEUE_DEPTH}' to be at least {required} (it is {depth}). Each "
             f"granted block arrives as one burst, and every instance can receive one in the "
             f"same loop pass, so a smaller ring drops consecutive frames and transfers fail "
-            f"with an N_Cr timeout. Raise '{CONF_OBSERVE_QUEUE_DEPTH}' on the port, or lower "
-            f"'{CONF_BLOCK_SIZE}'.",
+            f"with an N_Cr timeout. {fix}",
             path=[CONF_BLOCK_SIZE],
         )
     return config

@@ -149,6 +149,9 @@ class GatewayPort {
     return state;
   }
   bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
+  // 0 leaves isotp's CF wire-time term out (frame_wire_us); a test that pins it sets a real rate.
+  uint32_t bit_rate_value{0};
+  uint32_t bit_rate() const { return this->bit_rate_value; }
   std::function<void()> after_operational_check;
   bool operational() const {
     const bool up = this->health() == PortHealth::UP;
