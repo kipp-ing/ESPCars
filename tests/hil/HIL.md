@@ -310,8 +310,9 @@ board. Each builds, flashes and captures its own image.
 
 The deep step needs a function list chosen from step 3; run it as a manual
 `profile` call. Every step gets `--board <MAC>` (Purple also `--port <CP2102>`,
-resolved passively; esp_timing reads his chip MAC after its own lock check),
-`--esphome 'sh $ESP_TIMING_DIR/scripts/esphome.sh'` and its own `--out`.
+resolved passively; esp_timing reads its chip MAC after its own lock check),
+`--esphome 'sh <ESP_TIMING_DIR>/scripts/esphome.sh'` with the path resolved (esp_timing splits it
+without a shell, so a `$VAR` would never expand) and its own `--out`.
 
 ```bash
 # Inside the caller's session (the usual case):

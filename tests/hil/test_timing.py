@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -345,7 +346,10 @@ def check_index(doc, *, finished=True):
     et = doc["esp_timing"]
     assert HEX40.fullmatch(et["commit"]) and HEX40.fullmatch(et["min_commit"])
     assert et["dirty"] is False
-    assert et["esphome"] == "sh $ESP_TIMING_DIR/scripts/esphome.sh"
+    # esp_timing shlex-splits --esphome and runs it without a shell: no `$VAR` may reach it.
+    esphome = shlex.split(et["esphome"])
+    assert esphome[0] == "sh" and esphome[1].endswith("/scripts/esphome.sh")
+    assert Path(esphome[1]).is_absolute() and "$" not in et["esphome"]
     assert "esphome_version" in et
     assert doc["lock"]["mode"] in {"caller", "own"} and doc["lock"]["owner"].startswith(
         "espcars/"
@@ -728,7 +732,7 @@ def test_tim13_argv_table(bench, held, monkeypatch):
         "--board",
         CYAN,
         "--esphome",
-        "sh $ESP_TIMING_DIR/scripts/esphome.sh",
+        timing.esphome_command(bench.et),
         "--seconds",
         "7",
         "--out",

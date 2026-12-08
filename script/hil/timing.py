@@ -58,8 +58,14 @@ ENV_DIR = "ESP_TIMING_DIR"
 ESP_TIMING_MIN_COMMIT = "045522a6613dc08cc172de38e699bd1bf2f00fab"
 KIPP_LOCK_DIR = "KIPP_BENCH_LOCK_DIR"
 OWNER = "espcars/timing"
-# Passed verbatim; the child env carries ESP_TIMING_DIR.
-ESPHOME = "sh $ESP_TIMING_DIR/scripts/esphome.sh"
+
+
+def esphome_command(et_root):
+    """esp_timing's `--esphome`: it shlex-splits the value and runs it without a shell
+    (esp_timing cli/commands.py:749 at 045522a6), so the path is resolved here, never as `$VAR`."""
+    return shlex.join(["sh", str(Path(et_root) / "scripts/esphome.sh")])
+
+
 SCHEMA = "espcars-timing-run/1"
 STEPS = ("1-untraced", "2-aggregate", "3-lean")
 # The overlay esp_timing writes beside the YAML, per step.
@@ -270,7 +276,7 @@ def step_argv(step, ctx, board):
         board["mac"],
         *port,
         "--esphome",
-        ESPHOME,
+        esphome_command(ctx["et_root"]),
         "--seconds",
         seconds_text(ctx["seconds"]),
         "--out",
@@ -614,7 +620,7 @@ def ladder_in_session(ctx, argv, own_lock):
             "commit": ctx["et_head"],
             "min_commit": ESP_TIMING_MIN_COMMIT,
             "dirty": False,
-            "esphome": ESPHOME,
+            "esphome": esphome_command(ctx["et_root"]),
             "esphome_version": esphome_version(ctx["et_root"]),
         },
         "lock": {
