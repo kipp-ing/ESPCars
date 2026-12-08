@@ -87,7 +87,7 @@ void LinBusComponent::loop() {
   if (this->lin_comm_ == nullptr)
     return;
 
-  // Process LIN communication (commander scheduling, statistics, etc.)
+  // Process loop-context housekeeping (self-test evaluation and statistics).
   this->lin_comm_->lin_process();
   if (this->lin_comm_->self_test_incomplete())
     this->status_set_warning(LOG_STR("LIN self-test incomplete; test traffic refused"));
@@ -166,16 +166,8 @@ void LinBusComponent::loop() {
     if (this->self_test_pass_sensor_)
       this->self_test_pass_sensor_->publish_state(this->lin_comm_->self_test_passed());
 
-    // Every counter below except `Unique IDs` is a 10 s WINDOW (zeroed by
-    // update_statistics(); the *_total fields never reset). Printing the windowed
-    // value under a bare "Data Bytes RX" cost three sessions: a steady bus
-    // carries the same bytes every window, so the identical number reappeared in
-    // report after report and in two separate sessions, and was read as a frozen
-    // counter — even filed as a defect needing a fix. It was correct all along.
-    // 199 frames/window x 5 bytes (4 data + checksum) = ~995, which is exactly
-    // what a 19 200 baud bus running one 4-byte ID at ~20 Hz should show.
-    // "Total Bus Bytes" was the worst of it: windowed, but named like a total.
-    // So: name the window, and print the lifetime beside it wherever one exists.
+    // Counters below are 10 s windows, except lifetime unique_ids_seen and *_total
+    // fields. Label the window and print lifetime totals beside it where available.
     ESP_LOGI(TAG, "=== LIN Bus Statistics (10s window | lifetime) ===");
     ESP_LOGI(TAG, "Commander Requests: %" PRIu32 " | %" PRIu32, stats.commander_requests_sent,
              stats.commander_requests_total);
@@ -209,33 +201,33 @@ void LinBusComponent::loop() {
 
     // Get current frame data for this LIN ID
     if (this->lin_comm_->get_response_4id(lin_id, &frame_data)) {
-      // Check if this is a new frame (updateCount increased)
+      // Check if this is a new frame (update_count increased)
       auto it = this->last_update_counts_.find(lin_id);
       uint32_t last_count = (it != this->last_update_counts_.end()) ? it->second : 0;
 
       // Fire on any change, not just an increase: after LRU eviction + rediscovery the
-      // discovered-table updateCount restarts at 1, which is < a stale high-water mark and
+      // discovered-table update_count restarts at 1, which is < a stale high-water mark and
       // would otherwise silence the trigger forever. See UPGRADES.md H2.
-      if (frame_data.updateCount != last_count) {
+      if (frame_data.update_count != last_count) {
         // Frames that arrived between loop iterations were coalesced into this one update —
         // count them so the loss is visible, not silent (H3/N6). Only when the count advanced
         // monotonically (skip the H2 eviction/rediscovery restart, where it drops).
-        if (frame_data.updateCount > last_count && (frame_data.updateCount - last_count) > 1) {
-          this->lin_comm_->note_frames_coalesced(frame_data.updateCount - last_count - 1);
+        if (frame_data.update_count > last_count && (frame_data.update_count - last_count) > 1) {
+          this->lin_comm_->note_frames_coalesced(frame_data.update_count - last_count - 1);
         }
 
         // New frame received! Fire the trigger
-        std::vector<uint8_t> data_vec(frame_data.data, frame_data.data + frame_data.dataLength);
+        std::vector<uint8_t> data_vec(frame_data.data, frame_data.data + frame_data.data_length);
         for (auto *matching : this->frame_triggers_) {
           if (matching->get_lin_id() == lin_id)
-            matching->trigger_frame(data_vec, frame_data.dataLength);
+            matching->trigger_frame(data_vec, frame_data.data_length);
         }
 
         // Update last seen count
-        this->last_update_counts_[lin_id] = frame_data.updateCount;
+        this->last_update_counts_[lin_id] = frame_data.update_count;
 
         ESP_LOGD(TAG, "Fired trigger for LIN ID 0x%02X (count: %" PRIu32 " -> %" PRIu32 ")", lin_id, last_count,
-                 frame_data.updateCount);
+                 frame_data.update_count);
       }
     }
   }

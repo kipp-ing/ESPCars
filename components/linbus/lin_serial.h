@@ -24,7 +24,7 @@ class LinSerial {
   bool read_byte(uint8_t &byte);
   bool write_bytes(const uint8_t *data, size_t len);
   void flush();
-  uart_port_t get_port() const { return uart_num_; }
+  uart_port_t get_port() const { return this->uart_num_; }
 
   // Sende LIN Header: Break (HW oder Fallback), Sync (0x55) und PID (ID + Parity)
   // id: 0..63 (nur 6 Bit), break_bits typisch 13
@@ -35,7 +35,7 @@ class LinSerial {
   bool send_break();
 
   // Event queue accessor (driver-owned ISR pushes events here)
-  QueueHandle_t get_event_queue() const { return uart_queue_; }
+  QueueHandle_t get_event_queue() const { return this->uart_queue_; }
 
  private:
   uart_port_t uart_num_;

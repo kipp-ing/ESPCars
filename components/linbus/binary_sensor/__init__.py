@@ -3,6 +3,7 @@
 import esphome.codegen as cg
 from esphome.components import binary_sensor
 import esphome.config_validation as cv
+from esphome.types import ConfigType
 
 from .. import CONF_LINBUS_ID, LinBusComponent
 
@@ -19,7 +20,7 @@ CONFIG_SCHEMA = cv.Schema(
 )
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     """Generate code for LIN bus binary sensors."""
     parent = await cg.get_variable(config[CONF_LINBUS_ID])
 

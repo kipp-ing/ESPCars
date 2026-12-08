@@ -1,6 +1,8 @@
 """LIN Bus component for ESPHome."""
 
+from collections.abc import Callable
 import logging
+from typing import Any
 
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
@@ -30,6 +32,8 @@ from esphome.const import (
     CONF_TRIGGER_ID,
     CONF_TX_PIN,
 )
+from esphome.core import ID, TimePeriodMilliseconds
+from esphome.types import ConfigType, TemplateArgsType
 
 CONF_UART = "uart"
 
@@ -93,7 +97,7 @@ _MODE_ENUM = cv.enum(
 )
 
 
-def _validate_mode(value):
+def _validate_mode(value: Any) -> str:
     value = cv.string(value).lower()
     if replacement := _DEPRECATED_MODES.get(value):
         _LOGGER.warning(
@@ -137,7 +141,7 @@ def _validate_uart_port(value: str) -> str:
     return value
 
 
-def _validate_interval(value):
+def _validate_interval(value: Any) -> TimePeriodMilliseconds:
     # 0 ms is the "free slot" sentinel in the C++ scheduler, so an entry with interval: 0ms
     # would silently never be scheduled. Reject it here. See UPGRADES.md H6.
     period = cv.positive_time_period_milliseconds(value)
@@ -166,7 +170,7 @@ RESPONSE_SCHEMA = cv.Schema(
 )
 
 
-def _validate_rx_id_entry(conf):
+def _validate_rx_id_entry(conf: ConfigType) -> ConfigType:
     # An rx_ids entry with neither length nor checksum would carry no information (V5).
     if CONF_LENGTH not in conf and CONF_CHECKSUM not in conf:
         raise cv.Invalid(
@@ -189,9 +193,11 @@ RX_ID_SCHEMA = cv.All(
 )
 
 
-def _no_duplicate_lin_ids(key):
-    # A duplicate lin_id in schedule/responses was silently last-wins in C++ (M9). Reject it.
-    def validator(value):
+def _no_duplicate_lin_ids(
+    key: str,
+) -> Callable[[list[ConfigType]], list[ConfigType]]:
+    # Each table must contain at most one entry per lin_id (M9).
+    def validator(value: list[ConfigType]) -> list[ConfigType]:
         seen = set()
         for item in value:
             lin_id = item[CONF_LIN_ID]
@@ -203,7 +209,7 @@ def _no_duplicate_lin_ids(key):
     return validator
 
 
-def _validate_mode_config(config):
+def _validate_mode_config(config: ConfigType) -> ConfigType:
     mode = config.get(CONF_MODE, MODE_COMMANDER)
     if CONF_SCHEDULE in config and mode != MODE_COMMANDER:
         raise cv.Invalid("linbus schedule is only valid with mode: commander")
@@ -215,8 +221,10 @@ def _validate_mode_config(config):
     return config
 
 
-def _validate_uart_pin(schema):
-    def validator(value):
+def _validate_uart_pin(
+    schema: Callable[[Any], ConfigType],
+) -> Callable[[Any], ConfigType]:
+    def validator(value: Any) -> ConfigType:
         if isinstance(value, dict) and any(
             key in value for key in pins.PIN_SCHEMA_REGISTRY if key != "esp32"
         ):
@@ -231,7 +239,7 @@ def _validate_uart_pin(schema):
     return validator
 
 
-def _validate_lengths(config):
+def _validate_lengths(config: ConfigType) -> ConfigType:
     lengths = {}
     for key in (CONF_SCHEDULE, CONF_RX_IDS, CONF_ON_FRAME):
         for item in config.get(key, []):
@@ -323,7 +331,7 @@ _PIN_ROLE_KEYS = frozenset(
 )
 
 
-def _pin_identity(pin_conf):
+def _pin_identity(pin_conf: Any) -> tuple[tuple[str, str], ...] | None:
     """Hashable identity of a pin, or None if it carries no comparable number.
 
     Built by *subtraction* so an unknown future key counts as identity: a new
@@ -337,7 +345,7 @@ def _pin_identity(pin_conf):
     )
 
 
-def _pin_identities(config):
+def _pin_identities(config: ConfigType) -> dict[tuple[tuple[str, str], ...], str]:
     """{pin identity: config key} for this instance's declared pins."""
     result = {}
     for key in (CONF_TX_PIN, CONF_RX_PIN, CONF_CS_PIN):
@@ -349,7 +357,7 @@ def _pin_identities(config):
     return result
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     """Cross-instance checks for multi-segment boards.
 
     Two linbus instances that share a UART or a GPIO break *both* channels, and
@@ -425,7 +433,7 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     """Generate C++ code for the LIN bus component."""
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
@@ -451,10 +459,9 @@ async def to_code(config):
     # Encode an optional checksum enum as the C++ tri-state: -1 undeclared, 0 classic, 1 enhanced.
     # cv.enum does NOT replace the config value with the mapping result — it returns a
     # string-like object carrying the mapped bool in .enum_value (applied only when the value
-    # is rendered by codegen). Truth-testing the object directly is therefore always True
-    # ("classic" is a non-empty string) — that bug shipped classic rx_ids/on_frame
-    # declarations as enhanced (caught on the bench, HW-4).
-    def _checksum_mode(conf):
+    # is rendered by codegen). Read .enum_value because both "classic" and "enhanced"
+    # are non-empty strings and therefore truthy (HW-4).
+    def _checksum_mode(conf: ConfigType) -> int:
         if CONF_CHECKSUM not in conf:
             return -1
         enhanced = conf[CONF_CHECKSUM]
@@ -528,7 +535,12 @@ async def to_code(config):
     ),
     synchronous=True,
 )
-async def update_response_to_code(config, action_id, template_arg, args):
+async def update_response_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     """Generate code for update_response action."""
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
@@ -561,7 +573,12 @@ async def update_response_to_code(config, action_id, template_arg, args):
     # play() flips a flag on the component inline — nothing deferred.
     synchronous=True,
 )
-async def run_self_test_to_code(config, action_id, template_arg, args):
+async def run_self_test_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     """Generate code for the run_self_test action."""
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)

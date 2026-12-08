@@ -14,8 +14,7 @@ namespace esphome::linbus {
 
 ESPHOME_LOG_TAG(TAG, "LinProt");
 
-// The former IDF logger compiled non-error logs out (CONFIG_LOG_MAXIMUM_LEVEL=1).
-// Keep them at VERBOSE so DEBUG adds no logging work on LIN timing paths.
+// Keep timing-path diagnostics at VERBOSE so DEBUG adds no logging work.
 
 LinProtocolHandler::LinProtocolHandler(LinSerial *serial, int baud_rate, LinScheduleItem *schedule,
                                        LinDiscoveredId *discovered_ids, LinRespondData *responses, LinMode mode,
@@ -28,17 +27,16 @@ LinProtocolHandler::LinProtocolHandler(LinSerial *serial, int baud_rate, LinSche
       schedule_(schedule),
       responses_(responses),
       discovered_ids_(discovered_ids) {
-  byte_time_us_ = 1000000 / baud_rate_ * 10;  // 10 bits per byte at 19200 baud ≈ 520us
+  this->byte_time_us_ = 1000000 / this->baud_rate_ * 10;  // 10 bits per byte at 19200 baud ≈ 520us
 
   // Per-ID RX hints: no length known and no checksum mode declared until config sets them.
-  memset(rx_expected_len_, 0, sizeof(rx_expected_len_));
-  memset(rx_checksum_mode_, -1, sizeof(rx_checksum_mode_));  // 0xFF bytes -> int8_t -1
+  memset(this->rx_expected_len_, 0, sizeof(this->rx_expected_len_));
+  memset(this->rx_checksum_mode_, -1, sizeof(this->rx_checksum_mode_));  // 0xFF bytes -> int8_t -1
 
   // Initialize statistics
-  reset_statistics();
+  this->reset_statistics();
 }
 
-// Destructor to free buffer
 LinProtocolHandler::~LinProtocolHandler() { ; }
 
 bool LinProtocolHandler::lock_data_(TickType_t timeout) const {
@@ -46,8 +44,8 @@ bool LinProtocolHandler::lock_data_(TickType_t timeout) const {
 }
 
 void LinProtocolHandler::unlock_data_() const {
-  if (data_mutex_ != nullptr) {
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr) {
+    xSemaphoreGive(this->data_mutex_);
   }
 }
 
@@ -57,14 +55,14 @@ void LinProtocolHandler::on_id(uint8_t id) {
     this->current_frame_bytes_ = this->expected_frame_bytes_(id);
     return;
   }
-  if (!lock_data_())
+  if (!this->lock_data_())
     return;
   // Snapshot framing and send under the same table lock: a concurrent action
   // must not pair an old length with a newly sized response.
   this->current_frame_bytes_ = this->expected_frame_bytes_(id);
   for (size_t i = 0; i < LIN_MAX_RESPONSES; ++i) {
-    if (responses_[i].id == id && responses_[i].dataLength) {
-      if (!this->serial_->write_bytes(this->responses_[i].responseData, this->responses_[i].dataLength)) {
+    if (this->responses_[i].id == id && this->responses_[i].data_length) {
+      if (!this->serial_->write_bytes(this->responses_[i].response_data, this->responses_[i].data_length)) {
         this->response_send_failed_ = true;
         this->statistics_.commander_send_failures++;
         this->statistics_.commander_send_failures_total++;
@@ -73,24 +71,24 @@ void LinProtocolHandler::on_id(uint8_t id) {
       }
 
       // Update statistics - ID request answered
-      statistics_.id_requests_answered++;
-      statistics_.id_requests_answered_total++;
+      this->statistics_.id_requests_answered++;
+      this->statistics_.id_requests_answered_total++;
 
       // Copy the just-written bytes before releasing the table mutex: an action
       // may replace the response afterwards. The echo FIFO remains worker-owned;
       // collision deltas are retained independently of table-lock contention.
-      uint8_t echo_len = responses_[i].dataLength;
+      uint8_t echo_len = this->responses_[i].data_length;
       uint8_t echo_bytes[LIN_MAX_DATA_SIZE + 1];
-      memcpy(echo_bytes, responses_[i].responseData, echo_len);
-      unlock_data_();
+      memcpy(echo_bytes, this->responses_[i].response_data, echo_len);
+      this->unlock_data_();
 
-      echo_begin_tx_();
+      this->echo_begin_tx_();
       for (uint8_t k = 0; k < echo_len; ++k)
-        echo_push_(echo_bytes[k]);
+        this->echo_push_(echo_bytes[k]);
       return;
     }
   }
-  unlock_data_();
+  this->unlock_data_();
 }
 
 void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
@@ -98,19 +96,19 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   if (len == 0 || len > 16)
     return;
 
-  if (!lock_data_())
+  if (!this->lock_data_())
     return;
 
   // Update statistics - data received
-  statistics_.data_bytes_received += len;
-  statistics_.data_bytes_received_total += len;
-  statistics_.total_bus_bytes += len;
+  this->statistics_.data_bytes_received += len;
+  this->statistics_.data_bytes_received_total += len;
+  this->statistics_.total_bus_bytes += len;
 
   // Track unique IDs
   uint8_t id = pid & 0x3F;
-  if (!(unique_id_tracker_[id / 8] & (1 << (id % 8)))) {
-    unique_id_tracker_[id / 8] |= (1 << (id % 8));
-    statistics_.unique_ids_seen++;
+  if (!(this->unique_id_tracker_[id / 8] & (1 << (id % 8)))) {
+    this->unique_id_tracker_[id / 8] |= (1 << (id % 8));
+    this->statistics_.unique_ids_seen++;
   }
 
   // Preferred checksum mode: the checksum type is a *static per-ID property* (defined in the
@@ -120,70 +118,70 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   // mode instead of dropping the frame, so a listener/sniffer still receives classic (LIN 1.x)
   // traffic it never transmits — counted as checksum_fallback. See UPGRADES.md C2.
   bool enhanced_checksum = true;
-  int8_t declared_mode = rx_checksum_mode_[id & 0x3F];
+  int8_t declared_mode = this->rx_checksum_mode_[id & 0x3F];
   if (declared_mode >= 0) {
     enhanced_checksum = (declared_mode != 0);
   } else {
     for (size_t i = 0; i < LIN_MAX_RESPONSES; ++i) {
-      if (responses_[i].id == id && responses_[i].dataLength) {
-        enhanced_checksum = responses_[i].enhancedChecksum;
+      if (this->responses_[i].id == id && this->responses_[i].data_length) {
+        enhanced_checksum = this->responses_[i].enhanced_checksum;
         break;
       }
     }
   }
 
-  uint8_t expected_checksum = calculate_checksum(pid, data, len - 1, enhanced_checksum);
+  uint8_t expected_checksum = this->calculate_checksum(pid, data, len - 1, enhanced_checksum);
   if (data[len - 1] != expected_checksum) {
-    uint8_t alt_checksum = calculate_checksum(pid, data, len - 1, !enhanced_checksum);
+    uint8_t alt_checksum = this->calculate_checksum(pid, data, len - 1, !enhanced_checksum);
     if (data[len - 1] == alt_checksum) {
       // Accept, but record that we needed the other checksum mode.
-      statistics_.checksum_fallback++;
-      statistics_.checksum_fallback_total++;
+      this->statistics_.checksum_fallback++;
+      this->statistics_.checksum_fallback_total++;
     } else {
       ESP_LOGV(TAG, "Checksum error for PID 0x%02X: got 0x%02X, expected 0x%02X", pid, data[len - 1],
                expected_checksum);
-      statistics_.checksum_errors++;
-      statistics_.checksum_errors_total++;
-      unlock_data_();
+      this->statistics_.checksum_errors++;
+      this->statistics_.checksum_errors_total++;
+      this->unlock_data_();
       return;
     }
   }
 
   // Frame accepted (checksum valid under the preferred or fallback mode).
-  statistics_.frames_received++;
-  statistics_.frames_received_total++;
+  this->statistics_.frames_received++;
+  this->statistics_.frames_received_total++;
 
   // id already declared above - reuse it
   int oldest_idx = -1;
   int64_t oldest_time = INT64_MAX;
 
-  // Scan for existing entry (match by ID) or first free (dataLength == 0)
+  // Scan for existing entry (match by ID) or first free (data_length == 0)
   for (size_t i = 0; i < LIN_MAX_DISCOVERED_PIDS; ++i) {
-    if (discovered_ids_[i].dataLength > 0) {
+    if (this->discovered_ids_[i].data_length > 0) {
       // Used slot
-      if (discovered_ids_[i].id == id) {
+      if (this->discovered_ids_[i].id == id) {
         size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-        memcpy(discovered_ids_[i].data, data, copy_len);
-        discovered_ids_[i].dataLength = copy_len;
-        discovered_ids_[i].updateCount++;
-        discovered_ids_[i].lastUpdateTime = esp_timer_get_time();
-        unlock_data_();
+        memcpy(this->discovered_ids_[i].data, data, copy_len);
+        this->discovered_ids_[i].data_length = copy_len;
+        this->discovered_ids_[i].update_count++;
+        this->discovered_ids_[i].last_update_time = esp_timer_get_time();
+        this->unlock_data_();
         return;
       }
-      if (discovered_ids_[i].lastUpdateTime < oldest_time) {
-        oldest_time = discovered_ids_[i].lastUpdateTime;
+      if (this->discovered_ids_[i].last_update_time < oldest_time) {
+        oldest_time = this->discovered_ids_[i].last_update_time;
         oldest_idx = (int) i;
       }
     } else {
-      // Free slot (dataLength == 0). Use it.
-      discovered_ids_[i].id = id;
+      // Free slot (data_length == 0). Use it.
+      this->discovered_ids_[i].id = id;
       size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-      memcpy(discovered_ids_[i].data, data, copy_len);
-      discovered_ids_[i].dataLength = copy_len;
-      discovered_ids_[i].updateCount = 1;
-      discovered_ids_[i].lastUpdateTime = esp_timer_get_time();
+      memcpy(this->discovered_ids_[i].data, data, copy_len);
+      this->discovered_ids_[i].data_length = copy_len;
+      this->discovered_ids_[i].update_count = 1;
+      this->discovered_ids_[i].last_update_time = esp_timer_get_time();
       ESP_LOGV(TAG, "Discovered new ID 0x%02X", id);
-      unlock_data_();
+      this->unlock_data_();
       return;
     }
   }
@@ -191,14 +189,14 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   // All slots used – overwrite oldest
   if (oldest_idx >= 0) {
     size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-    discovered_ids_[oldest_idx].id = id;
-    memcpy(discovered_ids_[oldest_idx].data, data, copy_len);
-    discovered_ids_[oldest_idx].dataLength = copy_len;
-    discovered_ids_[oldest_idx].updateCount = 1;
-    discovered_ids_[oldest_idx].lastUpdateTime = esp_timer_get_time();
+    this->discovered_ids_[oldest_idx].id = id;
+    memcpy(this->discovered_ids_[oldest_idx].data, data, copy_len);
+    this->discovered_ids_[oldest_idx].data_length = copy_len;
+    this->discovered_ids_[oldest_idx].update_count = 1;
+    this->discovered_ids_[oldest_idx].last_update_time = esp_timer_get_time();
     ESP_LOGV(TAG, "Overwrote oldest slot with ID 0x%02X", id);
   }
-  unlock_data_();
+  this->unlock_data_();
 }
 
 // Runs in the UART event task (A5 off-loop tick) — the same context as the response TX in
@@ -206,67 +204,67 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
 // non-blocking: if the main loop holds the mutex (schedule/response mutation) this wake is
 // skipped and the next one (≤ ~2 ms later) retries; due-ness is not consumed by a skip.
 uint8_t LinProtocolHandler::commander_send() {
-  if (mode_ != LIN_MODE_COMMANDER)
+  if (this->mode_ != LIN_MODE_COMMANDER)
     return 0;
-  if (!lock_data_(0))
+  if (!this->lock_data_(0))
     return 0;
   // Unsigned millis with wrap-safe subtraction: no int32 overflow at ~24.8 days. See UPGRADES.md C4.
   uint32_t current_time_ms = (uint32_t) (esp_timer_get_time() / 1000);
   for (size_t k = 0; k < LIN_MAX_ID_RQ_COUNT; k++) {
     // Rotating scan start: resume after the last-sent slot so an always-due short interval
     // in a low slot cannot starve later slots at the ~2 ms tick rate.
-    size_t i = (schedule_scan_next_ + k) % LIN_MAX_ID_RQ_COUNT;
-    if (schedule_[i].updateInterval == 0)
+    size_t i = (this->schedule_scan_next_ + k) % LIN_MAX_ID_RQ_COUNT;
+    if (this->schedule_[i].update_interval == 0)
       continue;  // free slot sentinel
 
-    uint32_t elapsed_ms = current_time_ms - schedule_[i].last_send_time_ms;
-    if (!schedule_[i].sent_once || elapsed_ms >= schedule_[i].updateInterval) {
-      if (!is_bus_idle(3)) {
-        unlock_data_();
+    uint32_t elapsed_ms = current_time_ms - this->schedule_[i].last_send_time_ms;
+    if (!this->schedule_[i].sent_once || elapsed_ms >= this->schedule_[i].update_interval) {
+      if (!this->is_bus_idle(3)) {
+        this->unlock_data_();
         return 0;
       }
 
-      uint8_t id = schedule_[i].id;
+      uint8_t id = this->schedule_[i].id;
       bool sent = false;
-      if (serial_) {
-        sent = serial_->send_break();
+      if (this->serial_) {
+        sent = this->serial_->send_break();
         if (sent) {
           uint8_t sync = 0x55;
-          sent = serial_->write_bytes(&sync, 1);
-          uint8_t pid = calculate_pid_(id);
-          sent = serial_->write_bytes(&pid, 1) && sent;
+          sent = this->serial_->write_bytes(&sync, 1);
+          uint8_t pid = this->calculate_pid_(id);
+          sent = this->serial_->write_bytes(&pid, 1) && sent;
         }
       }
       if (sent) {
         // Update statistics - commander request sent
-        statistics_.commander_requests_sent++;
-        statistics_.commander_requests_total++;
+        this->statistics_.commander_requests_sent++;
+        this->statistics_.commander_requests_total++;
       } else {
         // Update statistics - real commander send failure (TX error/timeout), see UPGRADES.md M2
-        statistics_.commander_send_failures++;
-        statistics_.commander_send_failures_total++;
+        this->statistics_.commander_send_failures++;
+        this->statistics_.commander_send_failures_total++;
       }
-      schedule_[i].last_send_time_ms = current_time_ms;
-      schedule_[i].sent_once = true;
-      schedule_scan_next_ = (i + 1) % LIN_MAX_ID_RQ_COUNT;
-      unlock_data_();
+      this->schedule_[i].last_send_time_ms = current_time_ms;
+      this->schedule_[i].sent_once = true;
+      this->schedule_scan_next_ = (i + 1) % LIN_MAX_ID_RQ_COUNT;
+      this->unlock_data_();
       // Register the header's echo expectation (A6) — outside the lock, see on_id(). Only on a
       // successful send: a failed TX is already counted as send_failure, and whatever fragment
       // reached the wire passes as foreign traffic rather than faking a collision.
       if (sent) {
-        echo_begin_tx_();
-        echo_push_(ECHO_BREAK);
-        echo_push_(0x55);
-        echo_push_(calculate_pid_(id));
+        this->echo_begin_tx_();
+        this->echo_push_(ECHO_BREAK);
+        this->echo_push_(0x55);
+        this->echo_push_(this->calculate_pid_(id));
       }
       return id;
     }
   }
-  unlock_data_();
+  this->unlock_data_();
   return 0;
 }
 
-// FIX: Treat argument as PID (with parity) OR raw ID. Always mask to 6-bit ID
+// Accept PID (with parity) or raw ID. Always mask to 6-bit ID
 // and only include PID in checksum for enhanced frames (non-diagnostic).
 uint8_t LinProtocolHandler::calculate_checksum(uint8_t pid_or_id, const uint8_t *data, size_t len, bool enhanced) {
   uint8_t id = pid_or_id & 0x3F;  // 6-bit ID
@@ -277,7 +275,7 @@ uint8_t LinProtocolHandler::calculate_checksum(uint8_t pid_or_id, const uint8_t 
   // Diagnostic frames (0x3C, 0x3D) ALWAYS use classic checksum.
   if (enhanced && id != 0x3C && id != 0x3D) {
     // Use canonical PID value (rebuild from ID) to avoid parity inconsistencies
-    uint8_t pid = calculate_pid_(id);
+    uint8_t pid = this->calculate_pid_(id);
     sum += pid;
   }
 
@@ -294,36 +292,36 @@ uint8_t LinProtocolHandler::calculate_checksum(uint8_t pid_or_id, const uint8_t 
 
 // Get data for a specific PID, returns length or 0 if not found
 size_t LinProtocolHandler::get_data_for_id(uint8_t id, uint8_t *data_buf) {
-  if (!lock_data_())
+  if (!this->lock_data_())
     return 0;
   for (size_t i = 0; i < LIN_MAX_DISCOVERED_PIDS; ++i) {
-    if (discovered_ids_[i].dataLength == 0)
+    if (this->discovered_ids_[i].data_length == 0)
       continue;  // skip free
-    if (discovered_ids_[i].id == id) {
-      memcpy(data_buf, discovered_ids_[i].data, discovered_ids_[i].dataLength);
-      size_t data_length = discovered_ids_[i].dataLength;
-      unlock_data_();
+    if (this->discovered_ids_[i].id == id) {
+      memcpy(data_buf, this->discovered_ids_[i].data, this->discovered_ids_[i].data_length);
+      size_t data_length = this->discovered_ids_[i].data_length;
+      this->unlock_data_();
       return data_length;
     }
   }
-  unlock_data_();
+  this->unlock_data_();
   return 0;
 }
 
-void inline LinProtocolHandler::reset_decode_state_() { state_ = READ_STATE_BREAK; }
+void inline LinProtocolHandler::reset_decode_state_() { this->state_ = READ_STATE_BREAK; }
 
 void LinProtocolHandler::set_rx_expected_length(uint8_t id, uint8_t len) {
   if ((id & 0x3F) != id)
     return;
   if (len > LIN_MAX_DATA_SIZE)
     len = LIN_MAX_DATA_SIZE;
-  rx_expected_len_[id] = len;
+  this->rx_expected_len_[id] = len;
 }
 
 void LinProtocolHandler::set_rx_checksum_mode(uint8_t id, bool enhanced) {
   if ((id & 0x3F) != id)
     return;
-  rx_checksum_mode_[id] = enhanced ? 1 : 0;
+  this->rx_checksum_mode_[id] = enhanced ? 1 : 0;
 }
 
 int LinProtocolHandler::expected_frame_bytes_(uint8_t id) const {
@@ -355,30 +353,30 @@ void LinProtocolHandler::echo_begin_tx_() {
   // Leftover expectations at the start of a new TX mean the previous echo never fully
   // returned although the write succeeded — count ONE collision and start clean (N6: one
   // cause, one counter; the inter-byte timeout usually catches this first).
-  if (echo_count_ > 0) {
-    echo_count_collision_();
-    echo_clear_();
+  if (this->echo_count_ > 0) {
+    this->echo_count_collision_();
+    this->echo_clear_();
   }
 }
 
 void LinProtocolHandler::echo_push_(uint16_t v) {
-  if (echo_count_ >= ECHO_FIFO_SIZE) {
+  if (this->echo_count_ >= ECHO_FIFO_SIZE) {
     // Cannot happen (header 3 + max response 9 ≤ 16) — defensive guard, never wedge (N3).
-    echo_count_collision_();
-    echo_clear_();
+    this->echo_count_collision_();
+    this->echo_clear_();
   }
-  echo_fifo_[(echo_head_ + echo_count_) % ECHO_FIFO_SIZE] = v;
-  echo_count_++;
+  this->echo_fifo_[(this->echo_head_ + this->echo_count_) % ECHO_FIFO_SIZE] = v;
+  this->echo_count_++;
 }
 
 void LinProtocolHandler::echo_compare_(uint8_t readbyte) {
-  uint16_t front = echo_front_();
+  uint16_t front = this->echo_front_();
   if (front == ECHO_BREAK) {
     // Our own break echoes as a bare 0x00 data byte on this silicon (HW-0b). Anything else
     // while we drove the bus dominant means another node overdrove us.
-    echo_pop_();
+    this->echo_pop_();
     if (readbyte != 0x00)
-      echo_count_collision_();
+      this->echo_count_collision_();
     return;
   }
   if (front == 0x55 && readbyte == 0x00) {
@@ -387,47 +385,47 @@ void LinProtocolHandler::echo_compare_(uint8_t readbyte) {
     // decoder's stray-0x00-in-SYNC tolerance (B3).
     return;
   }
-  echo_pop_();
+  this->echo_pop_();
   if (readbyte != (uint8_t) front)
-    echo_count_collision_();
+    this->echo_count_collision_();
 }
 
 void LinProtocolHandler::on_inter_byte_timeout() {
-  if (state_ == READ_STATE_DATA) {
+  if (this->state_ == READ_STATE_DATA) {
     // If we already have at least 2 bytes (payload+checksum min) finalize
-    if (current_data_count_ >= 2) {
-      on_data(current_pid_with_parity_, current_data_, current_data_count_);
+    if (this->current_data_count_ >= 2) {
+      this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
     } else {
-      note_empty_slot_();
+      this->note_empty_slot_();
     }
-    reset_decode_state_();
+    this->reset_decode_state_();
   }
   // A6 desync recovery: expectations still queued after an idle gap mean our echo never
   // arrived (bus held dominant / overdriven end-to-end) -> one collision, start clean.
-  if (echo_count_ > 0) {
-    echo_count_collision_();
-    echo_clear_();
+  if (this->echo_count_ > 0) {
+    this->echo_count_collision_();
+    this->echo_clear_();
   }
 }
 
 void LinProtocolHandler::on_uart_break() {
   // A6: a genuine external-style break can surface as the UART_BREAK event instead of a
   // 0x00 data byte (HW-0c) — if we are expecting our own break's echo, this event is it.
-  if (echo_count_ > 0 && echo_front_() == ECHO_BREAK)
-    echo_pop_();
+  if (this->echo_count_ > 0 && this->echo_front_() == ECHO_BREAK)
+    this->echo_pop_();
   // A hardware BREAK deterministically ends the previous frame slot and starts a new
   // header. Finalize any complete pending frame, then wait for the sync byte. This is the
   // authoritative resync and removes the "ghost header" collision risk. See UPGRADES.md C3.
-  if (state_ == READ_STATE_DATA) {
-    if (current_data_count_ >= 2) {
-      on_data(current_pid_with_parity_, current_data_, current_data_count_);
+  if (this->state_ == READ_STATE_DATA) {
+    if (this->current_data_count_ >= 2) {
+      this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
     } else {
-      note_empty_slot_();
+      this->note_empty_slot_();
     }
   }
-  current_data_count_ = 0;
-  state_ = READ_STATE_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated in SYNC
-  last_bus_activity_us_ = esp_timer_get_time();
+  this->current_data_count_ = 0;
+  this->state_ = READ_STATE_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated in SYNC
+  this->last_bus_activity_us_ = esp_timer_get_time();
   // Count that the driver actually delivered a UART_BREAK event. On the C6 self-loopback this
   // stays 0 (the break arrives as a 0x00 data byte, HW-0b); a climbing count on a two-node bus
   // answers HW-0c — a genuine external break does raise the event. Retain the
@@ -439,15 +437,15 @@ void LinProtocolHandler::on_frame_error() {
   // A6: corrupted wire state — drop any echo expectations silently; frame_errors (below)
   // already counts this fault, and double-counting it as a collision would blur the N6
   // taxonomy.
-  echo_clear_();
+  this->echo_clear_();
   this->pending_frame_errors_.fetch_add(1, std::memory_order_relaxed);
   // Event-order robustness (N3/B3): a UART_FRAME_ERR can *trail* the very break that
   // on_uart_break() just resynced on (a real 13-bit break violates framing). If we are already
   // waiting for the sync byte, keep waiting — do not bounce back to BREAK and swallow the
   // following 0x55. In any other state, drop the in-flight frame and resync from scratch;
   // a corrupt byte must never be finalized into a frame.
-  if (state_ != READ_STATE_SYNC) {
-    reset_decode_state_();  // -> BREAK; partial data is discarded on the next break byte
+  if (this->state_ != READ_STATE_SYNC) {
+    this->reset_decode_state_();  // -> BREAK; partial data is discarded on the next break byte
   }
 }
 
@@ -457,49 +455,49 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
   // no blocking, so response TX timing (on_id) stays tight (N7).
 
   if (command == 0) {
-    last_bus_activity_us_ = esp_timer_get_time();
+    this->last_bus_activity_us_ = esp_timer_get_time();
     // TX readback (A6/N5): if we are expecting our own echo, compare-and-consume first. The
     // byte then ALWAYS continues through the state machine below — a mismatch counts a
     // collision but never corrupts decode state (B9). Empty FIFO (foreign traffic, the
     // steady listener/responder-idle path) costs one comparison.
-    if (echo_count_ > 0)
-      echo_compare_(readbyte);
+    if (this->echo_count_ > 0)
+      this->echo_compare_(readbyte);
   }
 
-  switch (state_) {
+  switch (this->state_) {
     case READ_STATE_BREAK:
-      current_data_count_ = 0;  // init for later data receive
-      if (readbyte == 0x00) {   // LIN_BREAK
-        state_ = READ_STATE_SYNC;
+      this->current_data_count_ = 0;  // init for later data receive
+      if (readbyte == 0x00) {         // LIN_BREAK
+        this->state_ = READ_STATE_SYNC;
       }
       break;
     case READ_STATE_SYNC:
       if (readbyte == 0x55) {  // LIN_SYNC
-        state_ = READ_STATE_SID;
+        this->state_ = READ_STATE_SID;
       } else if (readbyte == 0x00) {
         // Stray break byte before sync (e.g. after on_uart_break() resync): keep waiting for 0x55.
       } else {
-        state_ = READ_STATE_BREAK;
+        this->state_ = READ_STATE_BREAK;
       }
       break;
     case READ_STATE_SID: {
       // Accept any PID (0..63 with parity)
       uint8_t pid = readbyte;
       uint8_t id = pid & 0x3F;
-      if (calculate_pid_(id) == pid) {
-        current_pid_with_parity_ = pid;
-        current_id_ = id;
+      if (this->calculate_pid_(id) == pid) {
+        this->current_pid_with_parity_ = pid;
+        this->current_id_ = id;
 
         // Immediately transmit response (first data byte timing critical)
-        on_id(id);
+        this->on_id(id);
 
         // Enter data phase to capture response (including our own echo HW loops back)
-        current_data_count_ = 0;
-        state_ = READ_STATE_DATA;
+        this->current_data_count_ = 0;
+        this->state_ = READ_STATE_DATA;
       } else {
         // Parity error -> reset
         this->pending_pid_errors_.fetch_add(1, std::memory_order_relaxed);
-        state_ = READ_STATE_BREAK;
+        this->state_ = READ_STATE_BREAK;
       }
       // Account after response TX to keep diagnostics off its latency path.
       // Local echoes and foreign headers use this same observation point.
@@ -509,33 +507,33 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
 
     case READ_STATE_DATA:
       if (command == 0) {  // only real bytes
-        if (current_data_count_ < (LIN_MAX_DATA_SIZE + 1)) {
-          current_data_[current_data_count_++] = readbyte;
+        if (this->current_data_count_ < (LIN_MAX_DATA_SIZE + 1)) {
+          this->current_data_[this->current_data_count_++] = readbyte;
           // Length-aware finalize (A3/H1): when the ID's frame length is known, end the frame
           // deterministically after exactly length+1 bytes (payload + checksum) instead of
           // waiting for the inter-byte silence. This makes back-to-back frames and
           // within-budget mid-response pauses safe, and is the primary end-of-frame boundary
           // on silicon that never signals a hardware BREAK (HW-0b). Silence stays the fallback.
           int expect = this->current_frame_bytes_;
-          if (expect > 0 && (int) current_data_count_ >= expect) {
-            on_data(current_pid_with_parity_, current_data_, current_data_count_);
-            reset_decode_state_();
+          if (expect > 0 && (int) this->current_data_count_ >= expect) {
+            this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
+            this->reset_decode_state_();
           }
         } else {
           // Overflow guard (unknown length): finalize what we have and resync.
-          if (current_data_count_ >= 2) {
-            on_data(current_pid_with_parity_, current_data_, current_data_count_);
+          if (this->current_data_count_ >= 2) {
+            this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
           }
-          reset_decode_state_();
+          this->reset_decode_state_();
         }
       }
       break;
 
     default:
-      reset_decode_state_();
+      this->reset_decode_state_();
       break;
   }
-  return state_;
+  return this->state_;
 }
 
 // Helper: check bus idle (driver-only)
@@ -543,23 +541,23 @@ bool LinProtocolHandler::is_bus_idle(uint32_t required_idle_bits) {
   if (required_idle_bits == 0)
     required_idle_bits = 3;
   int64_t now = esp_timer_get_time();
-  int64_t bit_time_us = (baud_rate_ > 0) ? (1000000LL / baud_rate_) : 52;
+  int64_t bit_time_us = (this->baud_rate_ > 0) ? (1000000LL / this->baud_rate_) : 52;
   int64_t needed_us = (int64_t) required_idle_bits * bit_time_us;
 
-  if (state_ == READ_STATE_DATA)
+  if (this->state_ == READ_STATE_DATA)
     return false;
-  if ((now - last_bus_activity_us_) < needed_us)
+  if ((now - this->last_bus_activity_us_) < needed_us)
     return false;
 
-  if (serial_ == nullptr)
+  if (this->serial_ == nullptr)
     return false;
-  if (uart_wait_tx_done(serial_->get_port(), 0) != ESP_OK)
+  if (uart_wait_tx_done(this->serial_->get_port(), 0) != ESP_OK)
     return false;
 
   return true;
 }
 
-// Utility functions remain unchanged
+// PID parity helpers
 uint8_t LinProtocolHandler::calculate_pid_(uint8_t id) {
   uint8_t p0 = ((id >> 0) ^ (id >> 1) ^ (id >> 2) ^ (id >> 4)) & 0x01;
   uint8_t p1 = ~((id >> 1) ^ (id >> 3) ^ (id >> 4) ^ (id >> 5)) & 0x01;
@@ -569,7 +567,7 @@ uint8_t LinProtocolHandler::calculate_pid_(uint8_t id) {
 
 uint8_t LinProtocolHandler::get_id_from_pid_(uint8_t pid) {
   uint8_t id = pid & 0x3F;
-  if (calculate_pid_(id) == pid) {
+  if (this->calculate_pid_(id) == pid) {
     return id;
   } else {
     return 0x3F;  // Invalid PID
@@ -600,22 +598,22 @@ void LinProtocolHandler::merge_pending_statistics_() const {
 }
 
 void LinProtocolHandler::reset_statistics() {
-  if (!lock_data_())
+  if (!this->lock_data_())
     return;
   this->merge_pending_statistics_();
-  memset(&statistics_, 0, sizeof(statistics_));
-  memset(&statistics_snapshot_, 0, sizeof(statistics_snapshot_));
-  memset(unique_id_tracker_, 0, sizeof(unique_id_tracker_));
-  statistics_.stats_start_time = esp_timer_get_time();
-  unlock_data_();
+  memset(&this->statistics_, 0, sizeof(this->statistics_));
+  memset(&this->statistics_snapshot_, 0, sizeof(this->statistics_snapshot_));
+  memset(this->unique_id_tracker_, 0, sizeof(this->unique_id_tracker_));
+  this->statistics_.stats_start_time = esp_timer_get_time();
+  this->unlock_data_();
 }
 
 void LinProtocolHandler::update_statistics() {
-  if (!lock_data_())
+  if (!this->lock_data_())
     return;
   this->merge_pending_statistics_();
   int64_t now = esp_timer_get_time();
-  int64_t window_duration_us = now - statistics_.stats_start_time;
+  int64_t window_duration_us = now - this->statistics_.stats_start_time;
 
   // Update every 10 seconds (10,000,000 microseconds)
   if (window_duration_us >= 10000000) {
@@ -623,21 +621,22 @@ void LinProtocolHandler::update_statistics() {
     ESP_LOGV(TAG,
              "Stats window: commander_reqs=%" PRIu32 ", id_answers=%" PRIu32 ", data_bytes=%" PRIu32 ", errors=%" PRIu32
              "+%" PRIu32 "+%" PRIu32,
-             statistics_.commander_requests_sent, statistics_.id_requests_answered, statistics_.data_bytes_received,
-             statistics_.commander_send_failures, statistics_.pid_errors, statistics_.checksum_errors);
+             this->statistics_.commander_requests_sent, this->statistics_.id_requests_answered,
+             this->statistics_.data_bytes_received, this->statistics_.commander_send_failures,
+             this->statistics_.pid_errors, this->statistics_.checksum_errors);
 
     // Calculate rates (per second)
     double window_duration_s = window_duration_us / 1000000.0;
 
-    statistics_.commander_reqs_per_sec = statistics_.commander_requests_sent / window_duration_s;
-    statistics_.id_answers_per_sec = statistics_.id_requests_answered / window_duration_s;
-    statistics_.data_bytes_per_sec = statistics_.data_bytes_received / window_duration_s;
+    this->statistics_.commander_reqs_per_sec = this->statistics_.commander_requests_sent / window_duration_s;
+    this->statistics_.id_answers_per_sec = this->statistics_.id_requests_answered / window_duration_s;
+    this->statistics_.data_bytes_per_sec = this->statistics_.data_bytes_received / window_duration_s;
 
     // Calculate bus load percentage
     // Assuming 8N1 format: 1 start + 8 data + 1 stop = 10 bits per byte
-    int64_t theoretical_max_bits = (int64_t) baud_rate_ * window_duration_s;
-    int64_t actual_bits = statistics_.total_bus_bytes * 10;
-    statistics_.estimated_bus_load_percent =
+    int64_t theoretical_max_bits = (int64_t) this->baud_rate_ * window_duration_s;
+    int64_t actual_bits = this->statistics_.total_bus_bytes * 10;
+    this->statistics_.estimated_bus_load_percent =
         (theoretical_max_bits > 0) ? (double) actual_bits / theoretical_max_bits * 100.0 : 0.0;
 
     // Calculate error rates
@@ -650,40 +649,40 @@ void LinProtocolHandler::update_statistics() {
                            this->statistics_.frame_errors + this->statistics_.collisions +
                            this->statistics_.no_responses;
     int64_t total_transactions = this->statistics_.frames_received + total_errors;
-    statistics_.error_rate_percent =
+    this->statistics_.error_rate_percent =
         (total_transactions > 0) ? (double) total_errors / total_transactions * 100.0 : 0.0;
 
     // Reset for next window (windowed counters only; lifetime *_total fields never reset)
-    statistics_.stats_start_time = now;
-    statistics_.commander_requests_sent = 0;
-    statistics_.id_requests_answered = 0;
-    statistics_.data_bytes_received = 0;
-    statistics_.frames_received = 0;
-    statistics_.commander_send_failures = 0;
-    statistics_.pid_errors = 0;
-    statistics_.checksum_errors = 0;
-    statistics_.checksum_fallback = 0;
-    statistics_.frame_errors = 0;
-    statistics_.collisions = 0;
-    statistics_.no_responses = 0;
-    statistics_.frames_coalesced = 0;
-    statistics_.uart_breaks = 0;
-    statistics_.total_bus_bytes = 0;
+    this->statistics_.stats_start_time = now;
+    this->statistics_.commander_requests_sent = 0;
+    this->statistics_.id_requests_answered = 0;
+    this->statistics_.data_bytes_received = 0;
+    this->statistics_.frames_received = 0;
+    this->statistics_.commander_send_failures = 0;
+    this->statistics_.pid_errors = 0;
+    this->statistics_.checksum_errors = 0;
+    this->statistics_.checksum_fallback = 0;
+    this->statistics_.frame_errors = 0;
+    this->statistics_.collisions = 0;
+    this->statistics_.no_responses = 0;
+    this->statistics_.frames_coalesced = 0;
+    this->statistics_.uart_breaks = 0;
+    this->statistics_.total_bus_bytes = 0;
   }
-  unlock_data_();
+  this->unlock_data_();
 }
 
 const LinStatistics &LinProtocolHandler::get_statistics() const {
-  if (lock_data_()) {
+  if (this->lock_data_()) {
     this->merge_pending_statistics_();
-    statistics_snapshot_ = statistics_;
-    unlock_data_();
+    this->statistics_snapshot_ = this->statistics_;
+    this->unlock_data_();
   }
-  return statistics_snapshot_;
+  return this->statistics_snapshot_;
 }
 
 void LinProtocolHandler::log_statistics() const {
-  const LinStatistics &stats = get_statistics();
+  const LinStatistics &stats = this->get_statistics();
   ESP_LOGV(TAG, "LIN Statistics (10s window):");
   ESP_LOGV(TAG, "  Commander requests: %.1f/s", stats.commander_reqs_per_sec);
   ESP_LOGV(TAG, "  ID responses: %.1f/s", stats.id_answers_per_sec);

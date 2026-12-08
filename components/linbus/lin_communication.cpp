@@ -16,35 +16,34 @@ namespace esphome::linbus {
 
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
 
-// The former IDF logger compiled non-error logs out (CONFIG_LOG_MAXIMUM_LEVEL=1).
-// Keep them at VERBOSE so DEBUG adds no logging work on LIN timing paths.
+// Keep timing-path diagnostics at VERBOSE so DEBUG adds no logging work.
 
 LINCommunication::LINCommunication(uart_port_t uart_num, int tx_pin, int rx_pin)
     : uart_num_(uart_num), tx_pin_(tx_pin), rx_pin_(rx_pin), mode_(LIN_MODE_LISTENER), baud_rate_(0) {
   // Initialize LinSerial (can be nullptr until init)
-  lin_serial_ = nullptr;
+  this->lin_serial_ = nullptr;
 
   // Initialize arrays to zero
-  memset(schedule_, 0, sizeof(schedule_));
-  memset(responses_, 0, sizeof(responses_));
-  memset(discovered_ids_, 0, sizeof(discovered_ids_));
-  data_mutex_ = xSemaphoreCreateMutex();
+  memset(this->schedule_, 0, sizeof(this->schedule_));
+  memset(this->responses_, 0, sizeof(this->responses_));
+  memset(this->discovered_ids_, 0, sizeof(this->discovered_ids_));
+  this->data_mutex_ = xSemaphoreCreateMutex();
 }
 
 LINCommunication::~LINCommunication() {
   // Stop the UART event task BEFORE deleting the objects it dereferences, to avoid a
   // use-after-free on the serial/handler pointers. See UPGRADES.md H8.
-  if (uart_event_task_handle_ != nullptr) {
-    vTaskDelete(uart_event_task_handle_);
-    uart_event_task_handle_ = nullptr;
+  if (this->uart_event_task_handle_ != nullptr) {
+    vTaskDelete(this->uart_event_task_handle_);
+    this->uart_event_task_handle_ = nullptr;
   }
-  delete lin_protocol_handler_;
-  lin_protocol_handler_ = nullptr;
-  delete lin_serial_;
-  lin_serial_ = nullptr;
-  if (data_mutex_ != nullptr) {
-    vSemaphoreDelete(data_mutex_);
-    data_mutex_ = nullptr;
+  delete this->lin_protocol_handler_;
+  this->lin_protocol_handler_ = nullptr;
+  delete this->lin_serial_;
+  this->lin_serial_ = nullptr;
+  if (this->data_mutex_ != nullptr) {
+    vSemaphoreDelete(this->data_mutex_);
+    this->data_mutex_ = nullptr;
   }
 }
 
@@ -53,7 +52,7 @@ esp_err_t LINCommunication::init(LinMode mode, int baud_rate, bool start_task) {
     ESP_LOGE(TAG, "Cannot initialize LIN: mutex allocation failed");
     return ESP_ERR_NO_MEM;
   }
-  if (is_initialized_) {
+  if (this->is_initialized_) {
     ESP_LOGV(TAG, "LINCommunication is already initialized. Skipping reinitialization.");
     return ESP_ERR_INVALID_STATE;
   }
@@ -63,28 +62,29 @@ esp_err_t LINCommunication::init(LinMode mode, int baud_rate, bool start_task) {
     return ESP_ERR_INVALID_ARG;
   }
 
-  mode_ = mode;
-  baud_rate_ = baud_rate;
+  this->mode_ = mode;
+  this->baud_rate_ = baud_rate;
 
   // Compute the inter-byte timeout BEFORE the event task can run, so the task never
   // latches a 0 -> forced-1-tick queue timeout that chops frames. See UPGRADES.md C1.
   // Approx 3 byte times (10 bits/byte). 3 * 10 * 1e6 / baud
-  inter_byte_timeout_us_ = (uint32_t) ((3ULL * 10ULL * 1000000ULL) / (uint32_t) baud_rate_);
+  this->inter_byte_timeout_us_ = (uint32_t) ((3ULL * 10ULL * 1000000ULL) / (uint32_t) this->baud_rate_);
 
   // Initialize LinSerial. A driver-install failure returns an error to mark_failed()
   // instead of aborting into a bootloop. See UPGRADES.md H5.
-  lin_serial_ = new LinSerial(uart_num_, tx_pin_, rx_pin_, baud_rate_);
-  esp_err_t serr = lin_serial_->init();
+  this->lin_serial_ = new LinSerial(this->uart_num_, this->tx_pin_, this->rx_pin_, this->baud_rate_);
+  esp_err_t serr = this->lin_serial_->init();
   if (serr != ESP_OK) {
     ESP_LOGE(TAG, "LinSerial init failed: %s", esp_err_to_name(serr));
-    delete lin_serial_;
-    lin_serial_ = nullptr;
+    delete this->lin_serial_;
+    this->lin_serial_ = nullptr;
     return serr;
   }
 
   // Now create LinProtocolHandler with valid pointers
-  lin_protocol_handler_ =
-      new LinProtocolHandler(lin_serial_, baud_rate_, schedule_, discovered_ids_, responses_, mode_, data_mutex_);
+  this->lin_protocol_handler_ =
+      new LinProtocolHandler(this->lin_serial_, this->baud_rate_, this->schedule_, this->discovered_ids_,
+                             this->responses_, this->mode_, this->data_mutex_);
 
   this->is_initialized_ = true;
   return start_task ? this->start() : ESP_OK;
@@ -140,9 +140,8 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   // driver posts BREAK / error events when the condition is detected on the WIRE, while the
   // bytes that precede it may still sit unread in the ring (evt.size batching, boot
   // backlog). Resyncing the decoder on such an event before draining those bytes latches a
-  // permanent skew between the event stream and the byte stream — measured on the bench as
-  // a listener that reboots onto a busy bus and then decodes ~nothing while uart_breaks
-  // keeps climbing (HW-6b). Draining first keeps the decoder aligned; the in-band 0x00
+  // permanent skew between the event stream and the byte stream (HW-6b).
+  // Draining first keeps the decoder aligned; the in-band 0x00
   // break byte then does the actual framing (A2).
   auto drain_rx = [self, &buf]() {
     for (;;) {
@@ -210,7 +209,7 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
     // loop, so the bus keeps being polled through OTA writes and heavy-lambda stalls (N2 for
     // the commander side). This task wakes on every UART event and at least every wait_ticks
     // (~2 ms), which bounds schedule jitter to ~2 ms + any in-flight frame time. Header TX
-    // and response TX (on_id) now share this one task context, so they can never interleave
+    // and response TX (on_id) share this one task context, so they can never interleave
     // on the wire; data_mutex_ + the is_bus_idle() gate inside commander_send() still guard
     // against main-loop table mutation and mid-frame transmission.
     if (self->mode_ == LIN_MODE_COMMANDER) {
@@ -220,7 +219,7 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
 }
 
 bool LINCommunication::lin_process() {
-  if (lin_protocol_handler_ == nullptr)
+  if (this->lin_protocol_handler_ == nullptr)
     return false;
 
   // Note: the commander schedule is NOT ticked here. Header cadence runs in the UART event
@@ -231,11 +230,11 @@ bool LINCommunication::lin_process() {
   // off-loop engine automatically (self_test_init_if_needed_() adds them via the mutex-protected
   // schedule API); this tick is observation/evaluation only, so a loop stall can delay the
   // verdict but never the exercised traffic.
-  if (self_test_enabled_) {
-    self_test_tick_();
+  if (this->self_test_enabled_) {
+    this->self_test_tick_();
   }
 
-  update_statistics();
+  this->update_statistics();
   return true;
 }
 
@@ -245,57 +244,57 @@ bool LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_m
   if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
     return false;
   // Update existing
-  for (auto &schedule : schedule_) {
-    if (schedule.updateInterval == 0)
+  for (auto &schedule : this->schedule_) {
+    if (schedule.update_interval == 0)
       continue;  // skip free
     if (schedule.id == id) {
-      schedule.updateInterval = interval_ms;
+      schedule.update_interval = interval_ms;
       schedule.last_send_time_ms = 0;
       schedule.sent_once = false;
       ESP_LOGV(TAG, "Updated schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
-      if (data_mutex_ != nullptr)
-        xSemaphoreGive(data_mutex_);
+      if (this->data_mutex_ != nullptr)
+        xSemaphoreGive(this->data_mutex_);
       return true;
     }
   }
   // Find free slot
-  for (auto &schedule : schedule_) {
-    if (schedule.updateInterval == 0) {
+  for (auto &schedule : this->schedule_) {
+    if (schedule.update_interval == 0) {
       schedule.id = id;
-      schedule.updateInterval = interval_ms;
+      schedule.update_interval = interval_ms;
       schedule.last_send_time_ms = 0;
       schedule.sent_once = false;
       ESP_LOGV(TAG, "Added schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
-      if (data_mutex_ != nullptr)
-        xSemaphoreGive(data_mutex_);
+      if (this->data_mutex_ != nullptr)
+        xSemaphoreGive(this->data_mutex_);
       return true;
     }
   }
   ESP_LOGV(TAG, "Schedule full, cannot add ID 0x%02X", id);
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
   return false;
 }
 
 bool LINCommunication::commander_remove_id_schedule(uint8_t id) {
   if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
     return false;
-  for (auto &schedule : schedule_) {
-    if (schedule.updateInterval == 0)
+  for (auto &schedule : this->schedule_) {
+    if (schedule.update_interval == 0)
       continue;
     if (schedule.id == id) {
-      schedule.updateInterval = 0;  // mark free
+      schedule.update_interval = 0;  // mark free
       schedule.last_send_time_ms = 0;
       schedule.sent_once = false;
       ESP_LOGV(TAG, "Removed schedule ID 0x%02X", id);
-      if (data_mutex_ != nullptr)
-        xSemaphoreGive(data_mutex_);
+      if (this->data_mutex_ != nullptr)
+        xSemaphoreGive(this->data_mutex_);
       return true;
     }
   }
   ESP_LOGV(TAG, "ID 0x%02X not found in schedule", id);
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
   return false;
 }
 
@@ -319,60 +318,60 @@ bool LINCommunication::set_response_data(uint8_t id, uint8_t *data, uint8_t data
 
   // If caller wants to clear: data_length == 0
   if (data_length == 0) {
-    for (auto &response : responses_) {
-      if (response.dataLength == 0)
+    for (auto &response : this->responses_) {
+      if (response.data_length == 0)
         continue;
       if (response.id == id) {
         this->lin_protocol_handler_->set_response_length(id, 0);
-        response.dataLength = 0;  // mark free
+        response.data_length = 0;  // mark free
         // (optional) zero buffer
-        memset(response.responseData, 0, sizeof(response.responseData));
-        response.enhancedChecksum = true;
-        if (data_mutex_ != nullptr)
-          xSemaphoreGive(data_mutex_);
+        memset(response.response_data, 0, sizeof(response.response_data));
+        response.enhanced_checksum = true;
+        if (this->data_mutex_ != nullptr)
+          xSemaphoreGive(this->data_mutex_);
         return true;
       }
     }
-    if (data_mutex_ != nullptr)
-      xSemaphoreGive(data_mutex_);
+    if (this->data_mutex_ != nullptr)
+      xSemaphoreGive(this->data_mutex_);
     return true;  // nothing to clear
   }
 
   // Update existing
-  for (auto &response : responses_) {
-    if (response.dataLength == 0)
+  for (auto &response : this->responses_) {
+    if (response.data_length == 0)
       continue;
     if (response.id == id) {
-      bool checksum_enhanced = preserve_existing_checksum ? response.enhancedChecksum : enhanced;
-      memcpy(response.responseData, data, data_length);
-      uint8_t cs = lin_protocol_handler_->calculate_checksum(id, data, data_length, checksum_enhanced);
-      response.responseData[data_length] = cs;
-      response.enhancedChecksum = checksum_enhanced;
-      response.dataLength = data_length + 1;
+      bool checksum_enhanced = preserve_existing_checksum ? response.enhanced_checksum : enhanced;
+      memcpy(response.response_data, data, data_length);
+      uint8_t cs = this->lin_protocol_handler_->calculate_checksum(id, data, data_length, checksum_enhanced);
+      response.response_data[data_length] = cs;
+      response.enhanced_checksum = checksum_enhanced;
+      response.data_length = data_length + 1;
       this->lin_protocol_handler_->set_response_length(id, data_length);
-      if (data_mutex_ != nullptr)
-        xSemaphoreGive(data_mutex_);
+      if (this->data_mutex_ != nullptr)
+        xSemaphoreGive(this->data_mutex_);
       return true;
     }
   }
-  // Find free (dataLength == 0)
-  for (auto &response : responses_) {
-    if (response.dataLength != 0)
+  // Find free (data_length == 0)
+  for (auto &response : this->responses_) {
+    if (response.data_length != 0)
       continue;
     response.id = id;  // keep ID
-    memcpy(response.responseData, data, data_length);
-    uint8_t cs = lin_protocol_handler_->calculate_checksum(id, data, data_length, enhanced);
-    response.responseData[data_length] = cs;
-    response.enhancedChecksum = enhanced;
-    response.dataLength = data_length + 1;
+    memcpy(response.response_data, data, data_length);
+    uint8_t cs = this->lin_protocol_handler_->calculate_checksum(id, data, data_length, enhanced);
+    response.response_data[data_length] = cs;
+    response.enhanced_checksum = enhanced;
+    response.data_length = data_length + 1;
     this->lin_protocol_handler_->set_response_length(id, data_length);
-    response.lastResponseTime = 0;
-    if (data_mutex_ != nullptr)
-      xSemaphoreGive(data_mutex_);
+    response.last_response_time = 0;
+    if (this->data_mutex_ != nullptr)
+      xSemaphoreGive(this->data_mutex_);
     return true;
   }
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
   return false;  // no free slot
 }
 
@@ -381,17 +380,17 @@ void LINCommunication::configure_rx_hint(uint8_t id, uint8_t length, int8_t chec
     ESP_LOGW(TAG, "RX hints must be configured before starting the UART task");
     return;
   }
-  if (lin_protocol_handler_ == nullptr)
+  if (this->lin_protocol_handler_ == nullptr)
     return;
   if (length > 0)
-    lin_protocol_handler_->set_rx_expected_length(id, length);
+    this->lin_protocol_handler_->set_rx_expected_length(id, length);
   if (checksum_mode >= 0)
-    lin_protocol_handler_->set_rx_checksum_mode(id, checksum_mode != 0);
+    this->lin_protocol_handler_->set_rx_checksum_mode(id, checksum_mode != 0);
 }
 
 void LINCommunication::note_frames_coalesced(uint32_t n) {
-  if (lin_protocol_handler_ != nullptr)
-    lin_protocol_handler_->note_coalesced(n);
+  if (this->lin_protocol_handler_ != nullptr)
+    this->lin_protocol_handler_->note_coalesced(n);
 }
 
 bool LINCommunication::get_response_4id(uint8_t id, LinDiscoveredId *lindata) {
@@ -402,18 +401,18 @@ bool LINCommunication::get_response_4id(uint8_t id, LinDiscoveredId *lindata) {
     return false;
 
   // Search for the ID in discovered_ids_ array
-  for (const auto &discovered_id : discovered_ids_) {
-    if (discovered_id.dataLength > 0 && discovered_id.id == id) {
+  for (const auto &discovered_id : this->discovered_ids_) {
+    if (discovered_id.data_length > 0 && discovered_id.id == id) {
       // Found the ID, copy data
       *lindata = discovered_id;
-      if (data_mutex_ != nullptr)
-        xSemaphoreGive(data_mutex_);
+      if (this->data_mutex_ != nullptr)
+        xSemaphoreGive(this->data_mutex_);
       return true;
     }
   }
 
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
   return false;
 }
 
@@ -422,23 +421,23 @@ void LINCommunication::dump_received_pids_to_log() const {
     return;
   ESP_LOGV(TAG, "| %-5s | %-4s | %-3s | %-7s | %-8s | %-24s |", "Idx", "ID", "Len", "Count", "Last(ms)", "Data(hex)");
   ESP_LOGV(TAG, "|-------|------|-----|---------|----------|--------------------------|");
-  for (const auto &discovered_id : discovered_ids_) {
-    if (discovered_id.dataLength == 0)
+  for (const auto &discovered_id : this->discovered_ids_) {
+    if (discovered_id.data_length == 0)
       continue;  // skip free slot (ID may be 0 validly)
 
     char data_str[3 * LIN_MAX_DATA_SIZE + 1] = {0};
     char *p = data_str;
-    for (uint8_t j = 0; j < discovered_id.dataLength; ++j) {
+    for (uint8_t j = 0; j < discovered_id.data_length; ++j) {
       snprintf(p, sizeof(data_str) - (p - data_str), "%02X ", discovered_id.data[j]);
       p += 3;
     }
 
     ESP_LOGV(TAG, "| %-5zu | 0x%02X | %-3u | %-7" PRIu32 " | %-8" PRId64 " | %-24s |",
-             static_cast<size_t>(&discovered_id - discovered_ids_), discovered_id.id, discovered_id.dataLength,
-             discovered_id.updateCount, (esp_timer_get_time() - discovered_id.lastUpdateTime) / 1000, data_str);
+             static_cast<size_t>(&discovered_id - this->discovered_ids_), discovered_id.id, discovered_id.data_length,
+             discovered_id.update_count, (esp_timer_get_time() - discovered_id.last_update_time) / 1000, data_str);
   }
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
 }
 
 // TEST stuff
@@ -479,31 +478,25 @@ void LINCommunication::enable_self_test(bool enable) {
 }
 
 void LINCommunication::self_test_tick_() {
-  if (mode_ != LIN_MODE_COMMANDER)
+  if (this->mode_ != LIN_MODE_COMMANDER)
     return;
-  if (!lin_protocol_handler_)
+  if (!this->lin_protocol_handler_)
     return;
-  if (!self_test_initialized_) {
-    self_test_init_if_needed_();
+  if (!this->self_test_initialized_) {
+    this->self_test_init_if_needed_();
     return;
   }
   if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
     return;
-  for (size_t i = 0; i < self_test_count_; ++i) {
-    auto &st = self_test_stats_[i];
-    for (const auto &discovered_id : discovered_ids_) {
-      if (discovered_id.dataLength == 0)
+  for (size_t i = 0; i < this->self_test_count_; ++i) {
+    auto &st = this->self_test_stats_[i];
+    for (const auto &discovered_id : this->discovered_ids_) {
+      if (discovered_id.data_length == 0)
         continue;
       if (discovered_id.id == st.id) {
-        const int64_t t = discovered_id.lastUpdateTime;
-        // A new update is one whose timestamp differs from the last one RECORDED.
-        // Anchoring this on first_update_time_us (as it did until 2026-07-29)
-        // re-counted on every loop pass as soon as an id had updated twice: the
-        // condition `t != first` stays true forever once lastUpdateTime moves off
-        // the first timestamp, so seen_updates counted main-loop iterations rather
-        // than LIN traffic, and an id that answered twice and then went silent
-        // still climbed. min/max interval were computed off the same bad anchor
-        // and so reported ~0 ms.
+        const int64_t t = discovered_id.last_update_time;
+        // Compare with the last recorded timestamp so repeated loop passes do not
+        // recount a frame or distort its min/max interval.
         if (t != 0 && t != st.last_update_time_us) {
           if (st.first_update_time_us == 0)
             st.first_update_time_us = t;
@@ -525,9 +518,9 @@ void LINCommunication::self_test_tick_() {
       }
     }
   }
-  if (data_mutex_ != nullptr)
-    xSemaphoreGive(data_mutex_);
-  self_test_evaluate_();
+  if (this->data_mutex_ != nullptr)
+    xSemaphoreGive(this->data_mutex_);
+  this->self_test_evaluate_();
 }
 
 void LINCommunication::self_test_init_if_needed_() {
@@ -560,20 +553,20 @@ void LINCommunication::self_test_init_if_needed_() {
     const auto &c = CASES[i];
     LinScheduleItem *schedule = nullptr;
     for (auto &item : this->schedule_) {
-      if (item.updateInterval != 0 && item.id == c.id) {
+      if (item.update_interval != 0 && item.id == c.id) {
         schedule = &item;
         break;
       }
-      if (item.updateInterval == 0 && schedule == nullptr)
+      if (item.update_interval == 0 && schedule == nullptr)
         schedule = &item;
     }
     LinRespondData *response = nullptr;
     for (auto &item : this->responses_) {
-      if (item.dataLength != 0 && item.id == c.id) {
+      if (item.data_length != 0 && item.id == c.id) {
         response = &item;
         break;
       }
-      if (item.dataLength == 0 && response == nullptr)
+      if (item.data_length == 0 && response == nullptr)
         response = &item;
     }
     if (schedule == nullptr || response == nullptr) {
@@ -586,17 +579,17 @@ void LINCommunication::self_test_init_if_needed_() {
       return;
     }
     schedule->id = c.id;
-    schedule->updateInterval = c.interval_ms;
+    schedule->update_interval = c.interval_ms;
     schedule->last_send_time_ms = 0;
     schedule->sent_once = false;
     for (uint8_t k = 0; k < c.payload_len; ++k)
-      response->responseData[k] = (uint8_t) (0xA0 + c.id + k);
-    response->responseData[c.payload_len] =
-        this->lin_protocol_handler_->calculate_checksum(c.id, response->responseData, c.payload_len);
+      response->response_data[k] = (uint8_t) (0xA0 + c.id + k);
+    response->response_data[c.payload_len] =
+        this->lin_protocol_handler_->calculate_checksum(c.id, response->response_data, c.payload_len);
     response->id = c.id;
-    response->dataLength = c.payload_len + 1;
-    response->enhancedChecksum = true;
-    response->lastResponseTime = 0;
+    response->data_length = c.payload_len + 1;
+    response->enhanced_checksum = true;
+    response->last_response_time = 0;
     this->self_test_stats_[i] = {.id = c.id,
                                  .scheduled_interval_ms = c.interval_ms,
                                  .seen_updates = 0,
@@ -642,8 +635,8 @@ void LINCommunication::self_test_evaluate_() {
 
 // Statistics methods (low overhead wrappers)
 const LinStatistics &LINCommunication::get_statistics() const {
-  if (lin_protocol_handler_) {
-    return lin_protocol_handler_->get_statistics();
+  if (this->lin_protocol_handler_) {
+    return this->lin_protocol_handler_->get_statistics();
   }
   // Return empty statistics if not initialized
   static LinStatistics empty_stats = {};
@@ -651,20 +644,20 @@ const LinStatistics &LINCommunication::get_statistics() const {
 }
 
 void LINCommunication::log_statistics() const {
-  if (lin_protocol_handler_) {
-    lin_protocol_handler_->log_statistics();
+  if (this->lin_protocol_handler_) {
+    this->lin_protocol_handler_->log_statistics();
   }
 }
 
 void LINCommunication::reset_statistics() {
-  if (lin_protocol_handler_) {
-    lin_protocol_handler_->reset_statistics();
+  if (this->lin_protocol_handler_) {
+    this->lin_protocol_handler_->reset_statistics();
   }
 }
 
 void LINCommunication::update_statistics() {
-  if (lin_protocol_handler_) {
-    lin_protocol_handler_->update_statistics();
+  if (this->lin_protocol_handler_) {
+    this->lin_protocol_handler_->update_statistics();
   }
 }
 

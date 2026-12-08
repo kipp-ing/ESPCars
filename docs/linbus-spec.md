@@ -31,7 +31,7 @@
 | PID | 6-bit ID plus parity: bit 6 = ID0⊕ID1⊕ID2⊕ID4, bit 7 = ¬(ID1⊕ID3⊕ID4⊕ID5) (`linbus/lin_protocol_handler.cpp:563-568`) |
 | slot | the response phase after a header with a valid PID (decoder state `READ_STATE_DATA`) until the frame is finalized |
 | classic / enhanced checksum | inverted 8-bit sum with end-around carry over the data bytes; enhanced adds the PID. IDs `0x3C`/`0x3D` are always classic (`linbus/lin_protocol_handler.cpp:271-293`) |
-| response entry | one of 16 slots in `responses_`: payload plus checksum byte, checksum mode; `dataLength == 0` marks it free |
+| response entry | one of 16 slots in `responses_`: payload plus checksum byte, checksum mode; `data_length == 0` marks it free |
 | explicit length | a `length:` from `schedule:`, `rx_ids:` or `on_frame:`; immutable after the event task starts |
 | derived length | the payload length of this node's own response entry for an ID; changes with `linbus.update_response` |
 | inter-byte timeout | queue wait of the event task: ⌈3 byte times in ms⌉ ticks, at least 2 ticks (`linbus/lin_communication.cpp:72`, `:135-137`) |

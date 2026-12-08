@@ -255,7 +255,7 @@ def test_unbounded_wait_inventory():
         "update_statistics",
         "get_statistics",
     ]
-    assert callers(protocol, "!lock_data_(0)") == ["commander_send"]
+    assert callers(protocol, "!this->lock_data_(0)") == ["commander_send"]
 
 
 def test_production_statistics_log_matches_verify_parser(monkeypatch):
