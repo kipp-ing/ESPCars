@@ -390,22 +390,22 @@ def _pin_identities(config: ConfigType) -> dict[tuple[tuple[str, str], ...], str
     return result
 
 
-def _run_self_test_actions(
-    node: Any, path: list[str | int]
+def _linbus_actions(
+    node: Any, path: list[str | int], action_name: str
 ) -> Iterator[tuple[list[str | int], ConfigType]]:
-    """Yield (path, config) of every validated ``linbus.run_self_test`` action, at any depth.
+    """Yield (path, config) of each named validated action, at any depth.
 
     Actions have no final-validate hook of their own, and the gate they need is the
-    mode of the instance they target, so each instance looks for them instead.
+    target instance's mode or configured response IDs, so each instance checks them.
     """
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "linbus.run_self_test" and isinstance(value, dict):
+            if key == action_name and isinstance(value, dict):
                 yield [*path, key], value
-            yield from _run_self_test_actions(value, [*path, key])
+            yield from _linbus_actions(value, [*path, key], action_name)
     elif isinstance(node, list):
         for index, item in enumerate(node):
-            yield from _run_self_test_actions(item, [*path, index])
+            yield from _linbus_actions(item, [*path, index], action_name)
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
@@ -481,7 +481,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
     # The self_test key is gated in _validate_mode_config; the action needs the
     # full config to find its target. Off commander it could only be a silent no-op.
     if config[CONF_MODE] != MODE_COMMANDER:
-        for path, action in _run_self_test_actions(full_config, []):
+        for path, action in _linbus_actions(full_config, [], "linbus.run_self_test"):
             if action.get(CONF_ID) == my_id:
                 # ROOT_CONFIG_PATH makes the path absolute, so the error lands on the action.
                 raise cv.Invalid(
@@ -489,6 +489,20 @@ def _final_validate(config: ConfigType) -> ConfigType:
                     f"{config[CONF_MODE]}; the self-test requires mode: commander",
                     path=[cv.ROOT_CONFIG_PATH, *path],
                 )
+
+    configured_ids = {item[CONF_LIN_ID] for item in config.get(CONF_RESPONSES, [])}
+    for path, action in _linbus_actions(full_config, [], "linbus.update_response"):
+        lin_id = action[CONF_LIN_ID]
+        if (
+            action.get(CONF_ID) == my_id
+            and not cg.is_template(lin_id)
+            and lin_id not in configured_ids
+        ):
+            raise cv.Invalid(
+                f"linbus.update_response targets LIN ID {lin_id} on linbus '{my_id}': "
+                "not configured under responses",
+                path=[cv.ROOT_CONFIG_PATH, *path, CONF_LIN_ID],
+            )
 
     return config
 

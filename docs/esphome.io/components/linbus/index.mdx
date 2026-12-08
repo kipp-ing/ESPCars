@@ -31,9 +31,9 @@ linbus:
   inversion is unsupported.
 - **rx_pin** (**Required**, [Pin](/guides/configuration-types/#pin)): Internal ESP32 transceiver receive pin;
   inversion is unsupported.
-- **cs_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Transceiver enable pin, driven logically high
-  once during
-  setup; inversion and GPIO expanders are supported.
+- **cs_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Transceiver enable pin, disabled before TX/RX setup
+  and enabled only after UART initialization and worker startup succeed. Setup failure leaves it disabled;
+  inversion and GPIO expanders are supported.
 - **baud_rate** (*Optional*, int): Bus speed, 1000–20000 bits/s. Defaults to `19200`.
 - **uart_port** (*Optional*, enum): Select a UART physically present on the target.
   - `UART_NUM_0`
@@ -125,16 +125,20 @@ linbus:
 ### `linbus.update_response` Action
 
 Warning: publishing response bytes enables transmission on a responder or commander bus.
-An existing entry keeps its checksum mode; a new entry uses enhanced checksum. A listener remains passive.
+The identifier must be declared under the target instance's `responses`. A constant undeclared identifier
+is a configuration error; a templated undeclared identifier is refused at runtime with an error log and
+component warning, taking no slot. An existing entry keeps its checksum mode; a cleared configured entry
+can be re-enabled using enhanced checksum. Self-test entries do not authorize action identifiers.
+A listener remains passive.
 Changing payload size updates the derived receive length for subsequent headers. An explicit length in
 `rx_ids`, `on_frame`, or `schedule` must agree; an incompatible update, or templated data longer than eight
 bytes, is refused with a warning and keeps the old response. Empty data clears the response and its derived
-length; explicit hints remain.
+length; explicit hints remain. The example assumes `lin_publisher` declares a `responses` entry for `0x22`.
 
 ```yaml
 then:
   - linbus.update_response:
-      id: lin_monitor
+      id: lin_publisher
       lin_id: 0x22
       data: [0x01]
 ```
@@ -164,8 +168,9 @@ then:
 
 BASIC PASS latches while test traffic continues until explicitly stopped. Only `enable: false`
 clears that latch and restores the exact pre-test schedule and response tables, including overwritten
-user entries. Restored user traffic resumes; in-flight UART bytes may finish. Edits to those tables
-during a run are temporary. All nine cases must fit in both tables, or installation is refused
+user entries and lengths. Test cases use their own payload lengths, overriding shorter user response
+lengths and explicit hints until stop. Restored user traffic resumes; in-flight UART bytes may finish.
+Edits to those tables during a run are temporary. All nine cases must fit in both tables, or installation is refused
 atomically with an `INCOMPLETE` log and component warning; the pass sensor stays false.
 
 ## Transmitting Roles

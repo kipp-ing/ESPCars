@@ -46,8 +46,9 @@ UARTs it has.
 
 1. **A transceiver wired to `tx_pin`/`rx_pin`** on a free UART, plus
    `cs_pin` if the transceiver has an enable/sleep pin (a TJA1021, the
-   reference part, does) — `linbus` drives it logically high (honoring inversion) once at boot and leaves it
-   there; there is no runtime sleep control.
+   reference part, does) — `linbus` first disables it (honoring inversion), then enables it
+   only after UART initialization and worker startup succeed. Setup failure leaves it disabled;
+   there is no runtime sleep control.
 2. **Firmware YAML** — one `linbus:` block per physical segment, in the mode
    that segment actually needs. **The default mode is `commander`** — an
    instance with a `schedule:` starts driving the bus from the moment it
@@ -148,9 +149,11 @@ interval:
 ```
 
 `linbus.update_response` on an id that already has a `responses:` entry keeps
-that entry's checksum mode; called on an id with no prior entry it creates
-one and defaults to enhanced. Its derived RX length follows payload-size changes for subsequent
-headers, leaving an in-flight frame's boundary intact. An explicit `length` in `rx_ids`, `on_frame`
+that entry's checksum mode. The id must be declared under this instance's `responses:`:
+a constant undeclared `lin_id` is a configuration error; a templated undeclared id is refused at
+runtime with an error log, a component warning and no slot taken. A cleared configured id can be
+re-enabled (using enhanced checksum); self-test IDs do not authorize new action IDs.
+The derived RX length follows payload-size changes for subsequent headers, leaving an in-flight frame's boundary intact. An explicit `length` in `rx_ids`, `on_frame`
 or `schedule` must match: incompatible updates, like templated `data` longer than 8 bytes, set the
 component warning and retain the old publication. Empty data clears
 the response and its derived length, retaining explicit hints. TX/RX require internal, non-inverted
@@ -254,7 +257,9 @@ seen twice and 5 s have elapsed. BASIC PASS latches; test traffic continues
 until explicitly stopped, preserving the bench's 40 s observation window.
 Only stopping with `enable: false` clears the pass latch and restores the exact
 schedule and response tables saved before the run, including user entries
-temporarily overridden by test IDs. Runtime table edits made during a run are temporary.
+temporarily overridden by test IDs. Each test ID uses its test payload length even if the user
+configured a shorter response or explicit length; stopping restores the user lengths too.
+Runtime table edits made during a run are temporary.
 User traffic from the restored tables resumes; stopping the test is not a
 bus-wide TX disable. A frame already handed to the UART may still finish.
 
@@ -304,7 +309,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 |---|---|
 | `id` | this instance's id — required explicitly whenever more than one exists |
 | `tx_pin` / `rx_pin` | the only required keys |
-| `cs_pin` | optional; transceiver enable/sleep, driven logically high once at `setup()`; inversion and expanders supported |
+| `cs_pin` | optional; transceiver enable/sleep, disabled during setup, enabled only after UART/worker startup succeeds; inversion and expanders supported |
 | `baud_rate` | default `19200`; `1000`–`20000` |
 | `uart_port` | default `UART_NUM_1`; one of `UART_NUM_0`/`UART_NUM_1`/`UART_NUM_2` — only HP UARTs physically available on the target are accepted; each instance needs its own, checked against LIN instances, active hardware logger and stock UART allocations at config time; an installed driver fails setup before UART reconfiguration |
 | `mode` | default `commander`; `commander` / `responder` / `listener` |
@@ -346,7 +351,7 @@ and `0` doubles as the internal "unknown length" sentinel.
 
 | action | does |
 |---|---|
-| `linbus.update_response: {id, lin_id, data}` | publish new response bytes for an id already known to this instance (via `responses:` or a prior call); templatable `data` |
+| `linbus.update_response: {id, lin_id, data}` | publish new response bytes only for an id declared under this instance's `responses:`; templatable `data` |
 | `linbus.run_self_test: {id, enable}` | start/stop the loopback self-test at runtime; `enable` defaults to `true`; commander only, a config error on any other mode |
 
 ### `sensor: platform: linbus` (bus statistics, not frame values)
