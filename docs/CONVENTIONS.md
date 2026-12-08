@@ -157,12 +157,22 @@ When in doubt, call it bench-pending.
   ESPHome and overlays this tree's components in a temporary directory, then runs
   the checksum-verified upstream dumper from the pinned tag unchanged. Exceptions,
   missing component dumps or missing hub/platform CONFIG_SCHEMA entries fail.
-  Q4 currently reports four omitted CONFIG_SCHEMA entries: can_gateway's sensor,
+  Q4 tolerates four known omitted CONFIG_SCHEMA entries: can_gateway's sensor,
   binary_sensor and text_sensor platforms, and uds.sensor. They use function
-  dispatchers that upstream does not extract. The gate is report-only in
-  `check.sh` and CI's validate job (cg#10 in #135, uds#10 in #133) until those findings are resolved.
-  It fetches the script from GitHub; offline, pass
-  `--upstream-script <copy-of-script/build_language_schema.py-from-the-pinned-tag>`.
+  dispatchers that upstream does not extract (cg#10 in #135, uds#10 in #133).
+  Only those `KNOWN_FINDINGS` are tolerated; new findings and setup/dump failures
+  block `check.sh` and CI's validate job. `--report-only` is a compatibility
+  alias for the same policy. A disappeared known finding prompts removal from
+  the set and does not fail.
+  The verified upstream script is cached in `.cache/language-schema/`, keyed by
+  tag and SHA256 and checked again on every use. The cache is used before the
+  network. Offline, an explicit copy can also be supplied with
+  `--upstream-script <copy-of-script/build_language_schema.py-from-the-pinned-tag>`
+  or `ESPCARS_UPSTREAM_SCHEMA_SCRIPT` (the option takes precedence).
+  `check.sh` uses `--prepare-script` to acquire the script first: only exit 2
+  (no cache and download unavailable) prints a SKIP reason and continues.
+  Normal invocation, including CI, always fails in that situation; invalid
+  checksums, version mismatches and dump failures never skip.
   An ESPHome pin bump must re-read that script and update `SCRIPT_HASHES` too.
 - The no-commit-to-branch hook also remains advisory in `check.sh` and CI: the commit-time
   hook rejects `main`, including legitimate post-merge CI runs on that branch.

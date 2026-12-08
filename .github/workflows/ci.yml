@@ -35,8 +35,7 @@ jobs:
       - name: Validate build configs
         run: python script/test_build_components.py config
       - name: Dump language schemas with pinned upstream
-        # Report-only until cg#10 (#135) and uds#10 (#133) register schema extractors for four platforms.
-        continue-on-error: true
+        # Only the four known omissions (cg#10 in #135, uds#10 in #133) are tolerated.
         run: python script/check_language_schema.py
 
   host-tests:

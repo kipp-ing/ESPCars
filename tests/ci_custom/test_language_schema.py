@@ -149,9 +149,8 @@ def test_cli_findings_exit_codes(monkeypatch, capsys, report_only, findings):
     monkeypatch.setattr(gate, "expected_modules", lambda _: {"demo": {"demo"}})
     monkeypatch.setattr(gate, "upstream_script", lambda *args: b"")
     monkeypatch.setattr(gate, "run_dump", lambda *args: findings)
-    assert gate.main(["--report-only"] if report_only else []) == int(
-        bool(findings) and not report_only
-    )
+    # --report-only is an alias of the known-findings policy: an unknown finding fails either way.
+    assert gate.main(["--report-only"] if report_only else []) == int(bool(findings))
     assert f"{len(findings)} findings" in capsys.readouterr().out
 
 
@@ -164,7 +163,7 @@ def test_report_only_does_not_hide_setup_errors(monkeypatch, capsys):
     assert "ERROR: pin mismatch" in capsys.readouterr().err
 
 
-def test_schema_gate_is_report_only_in_local_and_ci_gates():
+def test_schema_gate_blocks_in_local_and_ci_gates():
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
         (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -174,9 +173,9 @@ def test_schema_gate_is_report_only_in_local_and_ci_gates():
         for s in workflow["jobs"]["validate"]["steps"]
         if "check_language_schema.py" in s.get("run", "")
     )
-    assert step["continue-on-error"] is True
+    assert "continue-on-error" not in step
     assert step["run"] == "python script/check_language_schema.py"
-    assert '"$PY" script/check_language_schema.py --report-only' in (
+    assert '"$PY" script/check_language_schema.py\n' in (
         root / "script/check.sh"
     ).read_text(encoding="utf-8")
     assert "#135" in (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")

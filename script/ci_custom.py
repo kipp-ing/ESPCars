@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only upstream custom lint for external components.
 
-Ported from esphome/esphome script/ci-custom.py at
+Existing checks ported from esphome/esphome script/ci-custom.py on dev at
 03eebae7b6e4cc81058f36a00a7f8c0c98eba341 (GPLv3/MIT).
 Upstream predicates and exclusions are retained; real components/ paths are
 mapped to virtual esphome/components/ paths only while invoking the checks.
@@ -9,20 +9,24 @@ The upstream find_all() offset-zero bailout is corrected so first-byte matches
 are checked too. The extension check does not turn the empty suffix into a
 wildcard excluding every file. Diagnostics are flattened and have no ANSI color.
 
-Q4 parity source: esphome/esphome tag 2026.11.0 (requirements_test.txt).
+Omissions and the three Q4 checks re-read at esphome/esphome tag 2026.11.0
+(requirements_test.txt).
 List active checks with --list-checks. Constants are compared with the installed
 esphome.const and esphome.components.const, never files in a core checkout.
 The bus-package check now covers tests/components test/validate fixtures,
 including variants. P6's fixture migration has merged.
+test-package-key-matches-bus has no matching inputs today and guards future
+fixtures that import shared bus packages.
 
 Remaining omissions, re-evaluated against that tag:
 - lint_const_ordered: only targets upstream's two shared constant registries;
   this tree owns neither (local component constants are not its targets).
 - lint_no_components_const_outside_components: enforces upstream core's import
   boundary; this external tree owns no core modules. Tests are excluded upstream.
-- lint_constants_usage and lint_unit_constants_usage: mandate moving definitions
-  used in >=3 files into upstream's shared registry. An external tree cannot
-  make that move; counting this subset also misses upstream uses.
+- lint_constants_usage and lint_unit_constants_usage: count definitions in >=3
+  files and mandate moving them into upstream's shared registry. An external
+  tree cannot make that move. A hub-local variant would find zero today
+  (maximum two files defining the same constant).
 - lint_const_py_frozen: guards upstream's core registry and fixed size limit;
   this tree cannot add entries there.
 - lint_no_powf_in_core: targets core and built-in base entity platforms only;
