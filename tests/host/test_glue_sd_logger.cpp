@@ -1254,7 +1254,7 @@ TEST(sdl_w14_idle_override_preserves_every_other_response_bit) {
 }
 
 TEST(sdl_w15_all_loss_baselines_survive_header_as_is) {
-  // D10: as-is; a fix must invert this assertion, do not delete
+  // Documented behaviour (spec §7 Layer C, SDL-W-15; #194): a header resets no baseline. Do not delete.
   reset_fakes();
   SdLogger log;
   log.marked_dropped_ = log.marked_card_dropped_ = log.marked_write_lost_ = log.marked_text_dropped_ = 2;
@@ -1432,7 +1432,7 @@ TEST(sdl_w21_shutdown_requests_clean_without_blocking) {
 }
 
 TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is) {
-  // D13: as-is; a fix must invert this assertion, do not delete
+  // Documented behaviour (sdlog-collection-design.md §3, SDL-COL-4; #194). Do not delete.
   // Seeded through the production handler, the only way an intent reaches the queue: the chunk is
   // CONFIRMED when the intent is queued, so the writer's rename outcome cannot demote it.
   for (int error : {0, ENOENT, EIO}) {

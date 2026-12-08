@@ -835,7 +835,7 @@ def _validate_recovery(config: ConfigType) -> ConfigType:
     """V19/V20/V21/V28: the recovery block against the rest of the config.
 
     V19  `power_cycle: true` needs `card_power_pin:` — without a high-side switch there is
-         nothing to cycle, and remounting alone does not revive a wedged card.
+         nothing to cycle. The in-band reset revives a wedged card, not a power cycle (spec §7).
     V20  `max_delay` cannot sit below `initial_delay`, or the ladder would step backwards.
     V21  `format_if_mount_failed:` deliberately does not apply to retries; say so.
     V28  `max_busy_timeout` cannot sit below `busy_timeout`, for the same reason as V20.
