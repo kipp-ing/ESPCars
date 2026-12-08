@@ -712,7 +712,7 @@ TEST(linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id) {
               sizeof(before));
 }
 
-TEST(linbus_refused_id_and_full_table_preserve_publications) {
+TEST(linbus_refused_out_of_range_and_unconfigured_ids_preserve_publications) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
@@ -890,12 +890,15 @@ TEST(linbus_cs_is_unchanged_across_loops_and_actions) {
   bus.add_response(0x12, {1, 2}, true);
   bus.setup();
   CHECK_EQ(linbus_test::write_count, 0);
+  // Setup writes disabled (before and after pin setup), then enabled; nothing after setup touches CS.
+  const unsigned setup_writes = cs.writes;
+  CHECK_EQ(setup_writes, 3);
   bus.update_response(0x12, {3, 4});
   bus.run_self_test(true);
   for (unsigned i = 0; i < 10; ++i)
     bus.loop();
   bus.run_self_test(false);
-  CHECK_EQ(cs.writes, 2);
+  CHECK_EQ(cs.writes, setup_writes);
   CHECK(!cs.physical);
   CHECK_EQ(linbus_test::write_count, 0);
 }
@@ -1482,7 +1485,38 @@ TEST(linbus_runtime_mutex_wait_contract) {
   linbus_test::taking = {};
 }
 
-TEST(linbus_cs_enables_only_after_uart_claim_and_stays_disabled_on_failure) {
+TEST(linbus_cs_first_driven_level_is_disabled) {
+  for (bool inverted : {false, true}) {
+    for (bool held : {false, true}) {
+      reset();
+      struct CS : esphome::InternalGPIOPin {
+        bool set_up = false;
+        std::vector<std::pair<bool, bool>> writes_seen;  // {after setup(), physical level}
+        void setup() override { set_up = true; }
+        void digital_write(bool value) override {
+          esphome::InternalGPIOPin::digital_write(value);
+          writes_seen.emplace_back(set_up, physical);
+        }
+      } cs;
+      cs.inverted = inverted;
+      cs.held = held;
+      Bus bus;
+      bus.set_cs_pin(&cs);
+      bus.setup();
+      CHECK(!bus.is_failed());
+      CHECK(cs.writes_seen.size() >= 2);
+      // A free pad is written before setup() makes it an output; a held pad keeps its latch until setup().
+      CHECK_EQ(cs.writes_seen[0].first, held);
+      CHECK_EQ(cs.writes_seen[0].second, inverted);  // physical level of the disabled state
+      // Every write up to the final enable keeps the transceiver disabled.
+      for (size_t i = 0; i + 1 < cs.writes_seen.size(); ++i)
+        CHECK_EQ(cs.writes_seen[i].second, inverted);
+      CHECK_EQ(cs.writes_seen.back().second, !inverted);
+    }
+  }
+}
+
+TEST(linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure) {
   for (bool inverted : {false, true}) {
     for (unsigned failure = 0; failure < 7; ++failure) {
       reset();
@@ -1492,11 +1526,14 @@ TEST(linbus_cs_enables_only_after_uart_claim_and_stays_disabled_on_failure) {
           if (value) {
             CHECK(linbus_test::installed);
             CHECK_EQ(linbus_test::pin_calls, 1);
+            // Enabled before the worker exists, so its first header never meets a disabled transceiver.
+            CHECK_EQ(linbus_test::task_creations, 0);
             ++enables;
           }
           esphome::InternalGPIOPin::digital_write(value);
         }
       } cs;
+      linbus_test::task_created = [&cs](void *) { CHECK_EQ(cs.physical, !cs.inverted); };
       cs.inverted = inverted;
       // Begin enabled: even an init failure must explicitly disable the transceiver.
       cs.physical = !inverted;
@@ -1519,6 +1556,9 @@ TEST(linbus_cs_enables_only_after_uart_claim_and_stays_disabled_on_failure) {
         CHECK(bus.lin_comm_ == nullptr);
       if (failure >= 1 && failure <= 5)
         CHECK_EQ(cs.enables, 0);
+      // A worker start failure enabled CS once and disabled it again; success enables it once.
+      if (failure == 0 || failure == 6)
+        CHECK_EQ(cs.enables, 1);
     }
   }
 }

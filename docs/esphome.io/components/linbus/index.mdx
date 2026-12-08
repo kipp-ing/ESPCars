@@ -31,9 +31,9 @@ linbus:
   inversion is unsupported.
 - **rx_pin** (**Required**, [Pin](/guides/configuration-types/#pin)): Internal ESP32 transceiver receive pin;
   inversion is unsupported.
-- **cs_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Transceiver enable pin, disabled before TX/RX setup
-  and enabled only after UART initialization and worker startup succeed. Setup failure leaves it disabled;
-  inversion and GPIO expanders are supported.
+- **cs_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Transceiver enable pin, written disabled before
+  it becomes an output and kept disabled through TX/RX setup; enabled after UART initialization, just before
+  the worker starts. Any setup failure leaves it disabled; inversion and GPIO expanders are supported.
 - **baud_rate** (*Optional*, int): Bus speed, 1000–20000 bits/s. Defaults to `19200`.
 - **uart_port** (*Optional*, enum): Select a UART physically present on the target.
   - `UART_NUM_0`
@@ -170,7 +170,8 @@ BASIC PASS latches while test traffic continues until explicitly stopped. Only `
 clears that latch and restores the exact pre-test schedule and response tables, including overwritten
 user entries and lengths. Test cases use their own payload lengths, overriding shorter user response
 lengths and explicit hints until stop. Restored user traffic resumes; in-flight UART bytes may finish.
-Edits to those tables during a run are temporary. All nine cases must fit in both tables, or installation is refused
+Edits to those tables during a run are temporary and may also fail framing until stop, because test IDs keep
+their test lengths. All nine cases must fit in both tables, or installation is refused
 atomically with an `INCOMPLETE` log and component warning; the pass sensor stays false.
 
 ## Transmitting Roles

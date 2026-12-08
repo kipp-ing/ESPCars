@@ -120,7 +120,7 @@ no free slot shall be logged and refused, preserving existing publications. List
 never transmits (LIN-TX-2). Constant undeclared IDs fail configuration validation (LIN-V18).
 *Acceptance:* an unconfigured action ID takes no slot and answers no header, even during self-test;
 a configured ID still updates, clears and re-enables; a refusal leaves all stored responses intact.
-*Source:* `linbus/linbus.cpp:58-68`, `:282-310`; `linbus/linbus.h:114-116`;
+*Source:* `linbus/linbus.cpp:64-74`, `:291-319`; `linbus/linbus.h:114-116`;
 `linbus/__init__.py:494-507`; `linbus/lin_communication.cpp:302-376`.
 *Rationale:* actions cannot widen the configured TX ID set (#155, row (c)).
 
@@ -151,18 +151,23 @@ the run, and a stop issued during a header send returns only after that send.
 *Source:* `linbus/lin_communication.cpp:445-480`; `linbus/lin_protocol_handler.cpp:209`, `:58`.
 
 **LIN-TX-9** The component shall send no LIN wake-up pulse and no go-to-sleep frame of its own,
-and shall drive `cs_pin` logically low before TX/RX pin setup, then high only after successful UART
-initialization and event-task creation; successful setup leaves it high with no runtime sleep control.
-*Acceptance:* inverted CS honors both levels; no loop or action changes CS; failure leaves CS disabled.
-*Source:* `linbus/linbus.cpp:19-91`; `linbus/lin_communication.cpp:50-120`.
+and shall write `cs_pin` logically low before its pad becomes an output (a held pad keeps its latch
+until its own setup) and again before TX/RX pin setup, then high only after successful UART
+initialization, immediately before event-task creation; a failed task start drives it low again.
+Successful setup leaves it high with no runtime sleep control.
+*Acceptance:* the first level written is the disabled level for both polarities; inverted CS honors
+both levels; no loop or action changes CS; failure leaves CS disabled.
+*Source:* `linbus/linbus.cpp:19-100`; `linbus/lin_communication.cpp:50-120`.
 
 **LIN-TX-10** No TX shall happen before the event task starts, and the task shall start only after
 the initial schedule, responses and RX hints are applied; the transceiver shall stay disabled until
-the UART owns TX and its worker starts successfully; failed init or task start shall leave CS disabled,
-no task running and the component failed.
-*Acceptance:* at task creation both tables hold their configured entries; an installed UART,
-failed mutex, UART parameter/pin/driver failure or failed task leaves no enabled transceiver or worker.
-*Source:* `linbus/linbus.cpp:19-91`; `linbus/lin_communication.cpp:50-120`.
+the UART owns TX and shall be enabled before the worker starts, so its first header never meets a
+disabled transceiver; failed init or task start shall leave CS disabled, no task running and the
+component failed.
+*Acceptance:* at task creation both tables hold their configured entries and CS is enabled; an
+installed UART, failed mutex, UART parameter/pin/driver failure or failed task leaves no enabled
+transceiver or worker.
+*Source:* `linbus/linbus.cpp:19-100`; `linbus/lin_communication.cpp:50-120`.
 
 Cross-check with [ARCHITECTURE.md §TX gate matrix, LIN](ARCHITECTURE.md#lin):
 
@@ -173,7 +178,7 @@ Cross-check with [ARCHITECTURE.md §TX gate matrix, LIN](ARCHITECTURE.md#lin):
 | (c) `linbus.update_response` | LIN-TX-6 | yes; configured IDs only (#155) |
 | (d) self-test | LIN-TX-7, LIN-TX-8 | yes; the config gates are `linbus/__init__.py:220` (`self_test:`) and `:481-491` (`linbus.run_self_test`), the runtime gate `linbus/lin_communication.cpp:483` |
 | "`mode: listener` transmits nothing" | LIN-TX-2 | yes |
-| not in the matrix | LIN-TX-9, LIN-TX-10 | CS stays disabled through UART/worker setup; physical boot waveforms remain unmeasured (#173) |
+| not in the matrix | LIN-TX-9, LIN-TX-10 | CS stays disabled until the UART owns TX and is enabled just before the worker starts; physical boot waveforms remain unmeasured (#173) |
 
 ## 4. Receive and frame handling (LIN-RX)
 
@@ -218,7 +223,7 @@ error and drops the frame. Declared RX modes are set at setup from `responses:` 
 for one ID must agree (LIN-V20), so neither overrides the other.
 *Acceptance:* a classic frame on an ID declared enhanced is accepted with `checksum_fallback` +1;
 a frame failing both modes is never stored; `0x3C`/`0x3D` frames are checked classic in both passes.
-*Source:* `linbus/lin_protocol_handler.cpp:114-148`; `linbus/linbus.cpp:59-74`.
+*Source:* `linbus/lin_protocol_handler.cpp:114-148`; `linbus/linbus.cpp:65-80`.
 
 **LIN-RX-6** An accepted frame shall be stored by ID in the 32-entry frame table (data, length =
 bytes − 1, update count + 1, timestamp): an existing entry is updated, else the first free one is
@@ -234,7 +239,7 @@ the stored frame under the table mutex and, when its update count differs from t
 `data_length`, and add `count − last − 1` to `frames_coalesced` when the count rose by more than one.
 *Acceptance:* three frames between two passes fire each handler once and count 2 coalesced, once per
 ID; an evicted and rediscovered ID fires again.
-*Source:* `linbus/linbus.cpp:199-240`.
+*Source:* `linbus/linbus.cpp:208-249`.
 
 **LIN-RX-8** RX hints (explicit length, declared checksum mode) shall be applied only before the event
 task starts; a later call shall be refused with a warning and change nothing.
@@ -297,7 +302,7 @@ failed` and set the component warning; the warning stays until `linbus.run_self_
 component warnings (only on a commander: LIN-V8 rejects the action elsewhere).
 *Acceptance:* one failed response write yields the warning on the next pass and not again until the
 total changes.
-*Source:* `linbus/linbus.cpp:102-107`, `:279`.
+*Source:* `linbus/linbus.cpp:111-116`, `:288`.
 
 **LIN-FLT-6** Bus load shall be `100 × 10 × bus bytes / (baud × window seconds)` with bus bytes = 3
 per PID byte observed plus the bytes of every finalized slot (own echoes counted once); error rate
@@ -314,12 +319,12 @@ count since the last LIN-FLT-1 rollover (a partial window: the rollover runs on 
 the log on the loop clock), and bus load and error rate are the last completed window.
 *Acceptance:* sensors never decrease; the log lines `Commander Requests`, `ID Answers`, `Frames RX`,
 `Checksum Errors`, `No Responses`, `Framing Errors`, `PID Errors` match `verify.py`'s `LIN_STAT_RE`.
-*Source:* `linbus/linbus.cpp:134-197`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:57-60`.
+*Source:* `linbus/linbus.cpp:143-206`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:57-60`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
 siblings) shall return the counts since the last LIN-FLT-1 rollover, not lifetime totals.
 *Acceptance:* a getter reads 0 right after a rollover while the sensor keeps its total.
-*Source:* `linbus/linbus.h:75-86`; `linbus/linbus.cpp:312-353`.
+*Source:* `linbus/linbus.h:75-86`; `linbus/linbus.cpp:321-362`.
 
 **LIN-FLT-9** When `on_error` is configured, each loop pass shall fire every `on_error` trigger once per
 fault class whose lifetime total changed since the previous pass, with the class name `checksum`,
@@ -327,7 +332,7 @@ fault class whose lifetime total changed since the previous pass, with the class
 fire once.
 *Acceptance:* one new no-response fires `no_response` once; a later pass with no new fault fires
 nothing.
-*Source:* `linbus/linbus.cpp:109-132`.
+*Source:* `linbus/linbus.cpp:118-141`.
 
 **LIN-FLT-10** *(bench)* On the rig v2 release gate, `verify.py` shall pass the LIN budget: on the
 commander (Cyan), lost = requests − frames ≤ 10 % of requests with at most 2 losses not counted as
@@ -386,14 +391,15 @@ self-test snapshots of both tables and of 64 derived lengths, 64 test framing ov
 64-bit configured response ID bitmap.
 *Acceptance:* a counting allocator sees no allocation from the decoder, `on_id` or `commander_send`.
 *Source:* `linbus/lin_protocol_handler.h:138-140`, `:219-223`; `linbus/lin_communication.h:112-117`, `:144-150`;
-`linbus/linbus.cpp:227`, `:234`, `:129`; `linbus/linbus.h:39`, `:186-197`.
+`linbus/linbus.cpp:236`, `:243`, `:138`; `linbus/linbus.h:39`, `:186-197`.
 
 **LIN-RES-6** `setup()` (priority `BUS`) shall disable `cs_pin`, set up TX and RX pins, install the
 UART, create the protocol handler, apply schedule, responses with their RX checksum hints, explicit
-hints and the self-test flag, then start the event task and enable `cs_pin`; on any failure it shall
-leave CS disabled, release what it created and mark the component failed with a reason.
+hints and the self-test flag, then enable `cs_pin` and start the event task; on any failure it shall
+leave CS disabled (a failed task start disables it again), release what it created and mark the
+component failed with a reason.
 *Acceptance:* a failed task start deletes the UART driver and the mutex and leaves `lin_comm_` null.
-*Source:* `linbus/linbus.cpp:19-91`; `linbus/lin_communication.cpp:50-120`.
+*Source:* `linbus/linbus.cpp:19-100`; `linbus/lin_communication.cpp:50-120`.
 
 **LIN-RES-7** Instances shall share no runtime state: each owns its UART, task, mutex, tables and
 statistics.
@@ -534,11 +540,11 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-TX-3 | `tests/host/test_glue_linbus_self_test.cpp: linbus_pass_latches_and_keeps_transmitting_until_stopped` (one header per call with nine due slots), `linbus_stop_self_test_stops_headers_and_responses` (empty schedule sends nothing); `tests/host/test_glue_linbus_runtime.cpp: linbus_scheduler_preserves_due_slots_on_busy_and_locked_wakes`; `tests/host/test_glue_linbus_runtime.cpp: linbus_header_vectors_and_failed_attempts_consume_due_without_echo` | covered |
 | LIN-TX-4 | `tests/host/test_glue_linbus_runtime.cpp: linbus_header_vectors_and_failed_attempts_consume_due_without_echo` (no PID after a failed sync write; the next slot sends a whole header) | partial. **GAP (bench)**: break length on the wire (P9 `lin.break_us`, `lin.sync_us`). |
 | LIN-TX-5 | `tests/host/test_glue_linbus_self_test.cpp: linbus_pass_latches_and_keeps_transmitting_until_stopped` (one write per answered ID, `0x3C`/`0x3D` included), `linbus_stop_self_test_restores_exact_user_tables`; `tests/host/test_glue_linbus_runtime.cpp: linbus_failed_response_has_no_answer_or_echo_and_warns_in_loop`, `linbus_own_failed_response_is_not_also_a_no_response`, `linbus_response_update_and_header_snapshot_share_tx_lock`; `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id` | partial. **GAP (bench)**: response latency (bench re-check #141). |
-| LIN-TX-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_explicit_length_refuses_incompatible_response_update`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint` (keeps classic mode, clears); `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id`; `tests/host/test_glue_linbus_runtime.cpp: linbus_refused_id_and_full_table_preserve_publications`, `linbus_oversized_update_logs_and_sets_component_warning`, `linbus_configured_response_can_clear_and_reenable_without_authorizing_test_ids` | covered |
+| LIN-TX-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_explicit_length_refuses_incompatible_response_update`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint` (keeps classic mode, clears); `tests/host/test_glue_linbus_runtime.cpp: linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id`; `tests/host/test_glue_linbus_runtime.cpp: linbus_refused_out_of_range_and_unconfigured_ids_preserve_publications`, `linbus_oversized_update_logs_and_sets_component_warning`, `linbus_configured_response_can_clear_and_reenable_without_authorizing_test_ids` | covered |
 | LIN-TX-7 | `tests/host/test_glue_linbus_self_test.cpp: linbus_full_schedule_self_test_never_passes_on_subset`, `linbus_full_responses_self_test_is_incomplete_and_restores`, `linbus_full_tables_with_all_case_ids_can_run_and_restore`, `linbus_pass_latches_and_keeps_transmitting_until_stopped`, `linbus_repeated_start_preserves_original_snapshot`, `linbus_passed_self_test_restores_tables_on_stop_and_can_rearm`; `tests/host/test_glue_linbus_runtime.cpp: linbus_noncommander_self_test_installs_nothing`, `linbus_incomplete_self_test_warns_in_component_loop`, `linbus_self_test_overrides_stale_lengths_and_restores_on_stop`, `linbus_self_test_length_install_serializes_with_header`; `tests/linbus/test_modes.py::test_run_self_test_action_requires_commander`, `::test_run_self_test_action_checks_only_its_target` | covered. Noncommander config error and runtime no-op, full-table and no-lock warnings covered. Bench re-check #141. |
 | LIN-TX-8 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_self_test_stops_headers_and_responses`, `linbus_stop_self_test_restores_exact_user_tables`, `linbus_stop_waits_for_inflight_send_then_prevents_more_tx`, `linbus_passed_self_test_restores_tables_on_stop_and_can_rearm`; `tests/host/test_glue_linbus_runtime.cpp: linbus_self_test_restores_derived_lengths_after_temporary_action` | covered. Bench re-check #141. |
-| LIN-TX-9 | `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_inversion_survives_setup`; `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_is_unchanged_across_loops_and_actions` | covered |
-| LIN-TX-10 | `tests/host/test_glue_linbus_runtime.cpp: linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_hints_present_at_worker_start`, `linbus_uart_owner_refused_before_reconfiguration`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_task_failure_unwinds_resources_and_retains_reason` | covered by `linbus_cs_enables_only_after_uart_claim_and_stays_disabled_on_failure` for ordering and failure levels. **GAP (bench)**: physical boot/failure waveforms, scope box remains unticked (#173). |
+| LIN-TX-9 | `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_inversion_survives_setup`, `linbus_cs_first_driven_level_is_disabled`; `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_is_unchanged_across_loops_and_actions` | covered |
+| LIN-TX-10 | `tests/host/test_glue_linbus_runtime.cpp: linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_hints_present_at_worker_start`, `linbus_uart_owner_refused_before_reconfiguration`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_task_failure_unwinds_resources_and_retains_reason` | covered by `linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure` for ordering (CS enabled at task creation) and failure levels. **GAP (bench)**: physical boot/failure waveforms, scope box remains unticked (#173). |
 | LIN-RX-1 | `tests/host/test_glue_linbus_runtime.cpp: linbus_event_task_drains_before_resync_and_flushes_overflow` | covered |
 | LIN-RX-2 | the `header()` helper in `tests/host/test_glue_linbus_runtime.cpp` (valid header opens a slot, used throughout); `linbus_contended_worker_faults_are_retained_exactly_once` (bad parity counts one PID error); `tests/host/test_glue_linbus_runtime.cpp: linbus_sync_noise_and_invalid_pid_cannot_answer` | covered |
 | LIN-RX-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_response_length_change_keeps_inflight_frame_boundary`, `linbus_response_update_and_header_snapshot_share_tx_lock`, `linbus_hints_present_at_worker_start`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint`; `tests/host/test_glue_linbus_runtime.cpp: linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot` | covered |
@@ -562,7 +568,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-RES-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_uart_owner_refused_before_reconfiguration`; `tests/host/test_glue_linbus_runtime.cpp: linbus_task_and_uart_parameters_are_observed_at_setup` | covered |
 | LIN-RES-4 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` (loop blocks while the event task holds the mutex); `tests/host/test_glue_linbus_runtime.cpp: linbus_runtime_mutex_wait_contract`; `tests/linbus/test_spec.py: test_unbounded_wait_inventory` | covered |
 | LIN-RES-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates` | covered |
-| LIN-RES-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_task_failure_unwinds_resources_and_retains_reason`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_self_test_preserves_initial_classic_rx_preference` (response checksum becomes the RX hint); `tests/host/test_glue_linbus_runtime.cpp: linbus_setup_failures_explain_reason_and_create_no_worker` | covered; `linbus_cs_enables_only_after_uart_claim_and_stays_disabled_on_failure` checks CS on all setup failures. Scope measurement pending (#173) |
+| LIN-RES-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_task_failure_unwinds_resources_and_retains_reason`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_self_test_preserves_initial_classic_rx_preference` (response checksum becomes the RX hint); `tests/host/test_glue_linbus_runtime.cpp: linbus_setup_failures_explain_reason_and_create_no_worker` | covered; `linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure` checks CS on all setup failures. Scope measurement pending (#173) |
 | LIN-RES-7 | `tests/linbus/test_multi_instance.py::test_component_is_multi_conf`, `::test_two_segments_accepted`; compiles `tests/components/linbus/test-dual.esp32-idf.yaml`, config-validates `validate-dual.esp32-idf.yaml` | partial. **GAP (bench)**: two instances on one chip running at once (bench re-check #141, P9-05 dual listener). |
 | LIN-V5 | `tests/linbus/test_spec.py: test_rx_id_requires_information` | covered |
 | LIN-V6 | `tests/test_platform_limits.py::test_platform_rejected` | covered |
@@ -603,8 +609,9 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   inside `set_response_data` before releasing the table mutex (`linbus/lin_communication.cpp:314-315`).
   `on_id` can wait without a bound and write its response after the slot is no longer current: a late
   response is TX-relevant. Leave the behavior as is for #122. Affects LIN-RES-4, LIN-FLT-2, LIN-TX-5.
-- **D8 (#173, fixed; scope and bench pending).** CS is disabled before GPIO setup and is enabled
-  only after the UART owns TX and the event task starts; every setup failure leaves CS disabled.
+- **D8 (#173, fixed; scope and bench pending).** CS is written disabled before its pad becomes an
+  output and again after pin setup, and is enabled only after the UART owns TX, just before the event
+  task starts; a failed task start disables it again, so every setup failure leaves CS disabled.
   Jan approved fixing without measuring first on 2026-12-08. LIN-TX-9, LIN-TX-10 and LIN-RES-6
   specify this order, covered on the host for both CS polarities and UART/task failures.
   - [ ] Scope result: dominant level/pulse and duration on normal boot and forced init failure.

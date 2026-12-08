@@ -19,8 +19,14 @@ static int get_pin_no(GPIOPin *pin) {
 void LinBusComponent::setup() {
   ESP_LOGCONFIG(TAG, "Setting up LIN Bus...");
 
-  // Keep the transceiver disabled while GPIO setup and UART ownership can fail.
+  // Keep the transceiver disabled while GPIO setup and UART ownership can fail. Write the disabled level
+  // before setup() turns the pad into an output, so an inverted CS never drives its enabled level, not even
+  // for the microseconds before the first write. ESP-IDF's gpio_config() leaves the output register alone,
+  // so the pre-setup write is what the pad drives once it becomes an output; write again after setup() for
+  // pins that ignore writes until then. Mirrors ESPHome's GPIOSwitch::setup(), including the held-pad skip.
   if (this->cs_pin_ != nullptr) {
+    if (!this->cs_pin_->is_held())
+      this->cs_pin_->digital_write(false);
     this->cs_pin_->setup();
     this->cs_pin_->digital_write(false);
   }
@@ -78,15 +84,18 @@ void LinBusComponent::setup() {
     this->lin_comm_->enable_self_test(true);
   }
 
+  // The UART owns TX now. Enable the transceiver before the worker starts, so its first header never goes
+  // into a disabled transceiver; if the worker cannot start, disable it again.
+  if (this->cs_pin_ != nullptr)
+    this->cs_pin_->digital_write(true);
   if (this->lin_comm_->start() != ESP_OK) {
+    if (this->cs_pin_ != nullptr)
+      this->cs_pin_->digital_write(false);
     delete this->lin_comm_;
     this->lin_comm_ = nullptr;
     this->mark_failed(LOG_STR("LIN UART task creation failed"));
     return;
   }
-  // The UART owns TX and its worker started successfully. No failure path enables CS.
-  if (this->cs_pin_ != nullptr)
-    this->cs_pin_->digital_write(true);
   ESP_LOGCONFIG(TAG, "LIN Bus setup complete");
 }
 

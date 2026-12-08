@@ -259,7 +259,8 @@ Only stopping with `enable: false` clears the pass latch and restores the exact
 schedule and response tables saved before the run, including user entries
 temporarily overridden by test IDs. Each test ID uses its test payload length even if the user
 configured a shorter response or explicit length; stopping restores the user lengths too.
-Runtime table edits made during a run are temporary.
+Runtime table edits made during a run are temporary, and may also fail framing
+until stop, because test IDs keep their test payload lengths.
 User traffic from the restored tables resumes; stopping the test is not a
 bus-wide TX disable. A frame already handed to the UART may still finish.
 
@@ -309,7 +310,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 |---|---|
 | `id` | this instance's id — required explicitly whenever more than one exists |
 | `tx_pin` / `rx_pin` | the only required keys |
-| `cs_pin` | optional; transceiver enable/sleep, disabled during setup, enabled only after UART/worker startup succeeds; inversion and expanders supported |
+| `cs_pin` | optional; transceiver enable/sleep, written disabled before it becomes an output and kept disabled during setup, enabled after UART init just before the worker starts (disabled again if that fails); inversion and expanders supported |
 | `baud_rate` | default `19200`; `1000`–`20000` |
 | `uart_port` | default `UART_NUM_1`; one of `UART_NUM_0`/`UART_NUM_1`/`UART_NUM_2` — only HP UARTs physically available on the target are accepted; each instance needs its own, checked against LIN instances, active hardware logger and stock UART allocations at config time; an installed driver fails setup before UART reconfiguration |
 | `mode` | default `commander`; `commander` / `responder` / `listener` |
