@@ -1891,7 +1891,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 
 ### 14.6 Divergences and open questions
 
-Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86). D2–D10 and D13 were closed by fixing the docs to match the code in [#194](https://github.com/kipp-ing/ESPCars/issues/194) and are removed here; their numbers are not reused. D12 is only partly closed there: §8 V19 and the validator's docstring and comment are fixed, and its rejection message is left for a follow-up (below). None of them is TX-safety-relevant: sd_logger transmits on no bus.
+Decided 2026-12-07: D11 is fixed in [#193](https://github.com/kipp-ing/ESPCars/issues/193); D1 and D14 are items of [#86](https://github.com/kipp-ing/ESPCars/issues/86). D2–D10 and D13 were closed by fixing the docs to match the code in [#194](https://github.com/kipp-ing/ESPCars/issues/194) and are removed here; their numbers are not reused. D12 is only partly closed there: §8 V19 and the validator's docstring and comment are fixed, and its rejection message is left for [#220](https://github.com/kipp-ing/ESPCars/issues/220) (below). None of them is TX-safety-relevant: sd_logger transmits on no bus.
 
 **Data loss.** Three items can lose logged data: **D1** (a mis-set threshold stops logging ~10 ms
 after boot, for the run; tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86)),
@@ -1925,7 +1925,8 @@ open data-loss items; the remaining open item, **D12**, is a stale user-facing m
   records 12/12 wedges recovered in band without touching power, and §7 Layer D handles the latched
   idle bit in software. §8 V19, the `_validate_recovery` docstring and its comment were corrected in
   [#194](https://github.com/kipp-ing/ESPCars/issues/194); the message is a string literal, left for a
-  follow-up. The rule itself is unaffected. Not data loss. Affects SDL-V19.
+  follow-up, [#220](https://github.com/kipp-ing/ESPCars/issues/220). The rule itself is unaffected.
+  Not data loss. Affects SDL-V19.
 - **D14 (monitor read failures).** The code comment on `VCC_TRIP_SAMPLES` (`sd_logger.cpp:94-96`)
   speaks of consecutive under-threshold samples;
   `monitor_loop_()` has no branch for a failed `adc_oneshot_read()` (`sd_logger.cpp:4151`), so failed
