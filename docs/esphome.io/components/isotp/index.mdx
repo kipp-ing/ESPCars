@@ -103,7 +103,10 @@ Receives the `IsoTpError` enum as `x`.
 `PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
 is down or the can_gateway transmit switch is off. The error does not tell bus-off, a stopped controller and the
 switch apart; the instance's WARN line at the down edge names the cause (`bus-off`, `transmit switched off`, …).
-Refusal errors arrive asynchronously from the next loop pass.
+Refusal errors arrive asynchronously from the next loop pass. A down edge also discards a TX completion or
+failure still awaiting delivery and reports `PORT_DOWN` once for it; the original outcome is not delivered
+after recovery. A fresh send can be accepted before the first recovered loop pass and starts with a cleared
+stall timer, including when issued from an error callback.
 Nothing refused or dropped is sent later. With the switch off, single-frame messages are still delivered;
 first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
@@ -131,6 +134,10 @@ isotp:
 
 Warning: this action transmits on the CAN bus; receiving multi-frame replies also transmits flow control.
 Use an explicitly commissioned transmit-capable port for this action.
+
+The `messages_sent` counter and the C++ consumer's `on_sent()` update in the same loop pass that accepts the
+final frame, including frame 8. This means acceptance by `inject`, not acknowledgement on the wire.
+A new send queued by `on_sent()` starts transmitting on the next pass.
 
 A multi-frame message waits for the ECU's flow control and spaces its consecutive frames by at least the STmin the
 ECU requests, including 100–900 µs values. ISO 15765-2 measures STmin from the end of one frame to the start of the

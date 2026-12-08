@@ -143,7 +143,9 @@ void IsoTpProtocol::loop() {
     }
   }
 
-  for (uint8_t i = 0; i < TX_FRAMES_PER_LOOP; i++) {
+  // Completion consumes no frame budget. Only DONE may be polled after frame 8:
+  // polling a send state would arm a stall timer before the frame was offered.
+  for (uint8_t i = 0; i < TX_FRAMES_PER_LOOP || this->tx_.is_complete(); i++) {
     Frame frame{};
     const TxAction action = this->tx_.poll(this->cfg_, now, micros(), &frame);
     if (action == TxAction::TX_ACTION_SEND_FRAME) {
