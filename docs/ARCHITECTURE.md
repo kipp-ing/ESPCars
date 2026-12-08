@@ -19,7 +19,7 @@ Each edge is a hard dependency unless it says otherwise.
 
 | From | To | Evidence |
 |---|---|---|
-| uds | isotp | `uds/__init__.py:77` `DEPENDENCIES`, `uds/uds.h:25` include |
+| uds | isotp | `uds/__init__.py:80` `DEPENDENCIES`, `uds/uds.h:25` include |
 | isotp | can_gateway | `isotp/__init__.py:21` `DEPENDENCIES`, `isotp/isotp.h:6` include |
 | ccp | can_gateway | `ccp/__init__.py:19` `DEPENDENCIES`, `ccp/ccp.h:11` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
 | sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:60-76`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:26`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:57`). |

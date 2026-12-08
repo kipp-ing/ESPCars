@@ -434,7 +434,7 @@ TEST(uds_hub_pending_before_sent_hook_keeps_extended_deadline) {
 }
 
 TEST(uds_hub_foreign_answer_does_not_extend_deadline) {
-  // UDS-RX-3: a NOT_OURS answer leaves P2 running from on_sent, for the scheduler's deadline
+  // UDS-RX-3: a RESP_VERDICT_NOT_OURS answer leaves P2 running from on_sent, for the scheduler's deadline
   // (poll) and the hub's own one (on-demand, raw) alike.
   for (unsigned kind : {0u, 1u, 2u}) {
     Rig r;
