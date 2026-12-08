@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cinttypes>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +61,23 @@ struct StatusFields {
   uint32_t writer_stack_free;  // bytes; 0 == never sampled
 };
 
+/// Appends one formatted field to a `format_status_json` result. Counts every append even
+/// after truncation, without advancing beyond the caller's buffer, so `total` keeps
+/// snprintf's would-have-written length, including for a zero-sized buffer. The format
+/// attribute keeps -Wformat checking every call site.
+__attribute__((format(printf, 4, 5))) inline void append_status_json(char *out, size_t len, int &total,
+                                                                     const char *format, ...) {
+  if (total < 0)
+    return;
+  const size_t offset = static_cast<size_t>(total);
+  const bool fits = offset < len;
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(fits ? out + offset : nullptr, fits ? len - offset : 0, format, args);
+  va_end(args);
+  total = n < 0 ? n : total + n;
+}
+
 /// Formats the status response and returns `snprintf`'s result. A card percent
 /// above 100 means its fill is not known yet and is intentionally rendered null.
 /// The last_write_* facts are absent until write_failures > 0: the action is
@@ -73,67 +91,52 @@ inline int format_status_json(char *out, size_t len, const StatusFields &fields)
   if (fields.card_percent <= 100)
     snprintf(fill_text, sizeof(fill_text), "%" PRIu32, fields.card_percent);
 
-  if (fields.write_failures == 0) {
-    return snprintf(
-        out, len,
-        "{\"device\":\"%s\",\"sealed\":%" PRIu32 ",\"confirmed\":%" PRIu32
-        ",\"card_percent\":%s,\"discarded_chunks\":%" PRIu32 ",\"discarded_bytes\":%" PRIu64
-        ",\"oldest_uncollected\":%s,\"index_refused\":%" PRIu32 ",\"torn_unsealed\":%" PRIu32
-        ",\"mounted\":%s,\"degraded\":%s"
-        ",\"capacity\":\"%s\""
-        ",\"records\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"card_dropped\":%" PRIu32 ",\"write_lost\":%" PRIu32
-        ",\"tap_shutdown_lost\":%" PRIu32 ",\"tap_accepted\":%" PRIu32 ",\"tap_drained\":%" PRIu32
-        ",\"tap_record_ring_accepted\":%" PRIu32
-        ",\"recovery_state\":\"%s\",\"write_failures\":0,\"last_write_action\":\"none\""
-        ",\"last_write_errno\":null,\"last_write_result\":null,\"last_write_offset\":null"
-        ",\"last_write_derived_offset\":null,\"last_write_lseek_errno\":null,\"last_write_committed_end\":null"
-        ",\"last_write_len\":null,\"last_write_elapsed_us\":null,\"last_write_spi_begin\":null"
-        ",\"last_write_spi_end\":null,\"last_write_spi_commands\":null,\"last_write_spi_available\":null"
-        ",\"last_write_spi_missing\":null,\"last_write_spi_worst_err\":null,\"last_write_card_sectors\":null"
-        ",\"last_write_volume_first_lba\":null,\"last_write_volume_sectors\":null"
-        ",\"last_write_heap_default_free\":null,\"last_write_heap_default_largest\":null"
-        ",\"last_write_heap_dma_free\":null,\"last_write_heap_dma_largest\":null"
-        ",\"writer_stack_free\":%" PRIu32 "}",
-        fields.device, fields.sealed, fields.confirmed, fill_text, fields.discarded_chunks, fields.discarded_bytes,
-        oldest_text, fields.index_refused, fields.torn_unsealed, fields.mounted ? "true" : "false",
-        fields.degraded ? "true" : "false", fields.capacity, fields.records, fields.dropped, fields.card_dropped,
-        fields.write_lost, fields.tap_shutdown_lost, fields.tap_accepted, fields.tap_drained,
-        fields.tap_record_ring_accepted, fields.recovery_state, fields.writer_stack_free);
-  }
+  int total = snprintf(out, len,
+                       "{\"device\":\"%s\",\"sealed\":%" PRIu32 ",\"confirmed\":%" PRIu32
+                       ",\"card_percent\":%s,\"discarded_chunks\":%" PRIu32 ",\"discarded_bytes\":%" PRIu64
+                       ",\"oldest_uncollected\":%s,\"index_refused\":%" PRIu32 ",\"torn_unsealed\":%" PRIu32
+                       ",\"mounted\":%s,\"degraded\":%s"
+                       ",\"capacity\":\"%s\""
+                       ",\"records\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"card_dropped\":%" PRIu32
+                       ",\"write_lost\":%" PRIu32 ",\"tap_shutdown_lost\":%" PRIu32 ",\"tap_accepted\":%" PRIu32
+                       ",\"tap_drained\":%" PRIu32 ",\"tap_record_ring_accepted\":%" PRIu32
+                       ",\"recovery_state\":\"%s\",\"write_failures\":%" PRIu32 ",\"last_write_action\":\"%s\"",
+                       fields.device, fields.sealed, fields.confirmed, fill_text, fields.discarded_chunks,
+                       fields.discarded_bytes, oldest_text, fields.index_refused, fields.torn_unsealed,
+                       fields.mounted ? "true" : "false", fields.degraded ? "true" : "false", fields.capacity,
+                       fields.records, fields.dropped, fields.card_dropped, fields.write_lost, fields.tap_shutdown_lost,
+                       fields.tap_accepted, fields.tap_drained, fields.tap_record_ring_accepted, fields.recovery_state,
+                       fields.write_failures, fields.write_failures == 0 ? "none" : fields.last_write_action);
 
-  return snprintf(
-      out, len,
-      "{\"device\":\"%s\",\"sealed\":%" PRIu32 ",\"confirmed\":%" PRIu32
-      ",\"card_percent\":%s,\"discarded_chunks\":%" PRIu32 ",\"discarded_bytes\":%" PRIu64
-      ",\"oldest_uncollected\":%s,\"index_refused\":%" PRIu32 ",\"torn_unsealed\":%" PRIu32
-      ",\"mounted\":%s,\"degraded\":%s"
-      ",\"capacity\":\"%s\""
-      ",\"records\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"card_dropped\":%" PRIu32 ",\"write_lost\":%" PRIu32
-      ",\"tap_shutdown_lost\":%" PRIu32 ",\"tap_accepted\":%" PRIu32 ",\"tap_drained\":%" PRIu32
-      ",\"tap_record_ring_accepted\":%" PRIu32 ",\"recovery_state\":\"%s\",\"write_failures\":%" PRIu32
-      ",\"last_write_action\":\"%s\""
-      ",\"last_write_errno\":%" PRId32 ",\"last_write_result\":%" PRId32 ",\"last_write_offset\":%" PRIu32
-      ",\"last_write_derived_offset\":%" PRIu32 ",\"last_write_lseek_errno\":%" PRId32
-      ",\"last_write_committed_end\":%" PRIu32 ",\"last_write_len\":%" PRIu32 ",\"last_write_elapsed_us\":%" PRIu32
-      ",\"last_write_spi_begin\":%" PRIu32 ",\"last_write_spi_end\":%" PRIu32 ",\"last_write_spi_commands\":%" PRIu32
-      ",\"last_write_spi_available\":%" PRIu32 ",\"last_write_spi_missing\":%" PRIu32
-      ",\"last_write_spi_worst_err\":%" PRId32 ",\"last_write_card_sectors\":%" PRIu32
-      ",\"last_write_volume_first_lba\":%" PRIu32 ",\"last_write_volume_sectors\":%" PRIu32
-      ",\"last_write_heap_default_free\":%" PRIu32 ",\"last_write_heap_default_largest\":%" PRIu32
-      ",\"last_write_heap_dma_free\":%" PRIu32 ",\"last_write_heap_dma_largest\":%" PRIu32
-      ",\"writer_stack_free\":%" PRIu32 "}",
-      fields.device, fields.sealed, fields.confirmed, fill_text, fields.discarded_chunks, fields.discarded_bytes,
-      oldest_text, fields.index_refused, fields.torn_unsealed, fields.mounted ? "true" : "false",
-      fields.degraded ? "true" : "false", fields.capacity, fields.records, fields.dropped, fields.card_dropped,
-      fields.write_lost, fields.tap_shutdown_lost, fields.tap_accepted, fields.tap_drained,
-      fields.tap_record_ring_accepted, fields.recovery_state, fields.write_failures, fields.last_write_action,
-      fields.last_write_errno, fields.last_write_result, fields.last_write_offset, fields.last_write_derived_offset,
-      fields.last_write_lseek_errno, fields.last_write_committed_end, fields.last_write_len,
-      fields.last_write_elapsed_us, fields.last_write_spi_begin, fields.last_write_spi_end,
-      fields.last_write_spi_commands, fields.last_write_spi_available, fields.last_write_spi_missing,
-      fields.last_write_spi_worst_err, fields.last_write_card_sectors, fields.last_write_volume_first_lba,
-      fields.last_write_volume_sectors, fields.last_write_heap_default_free, fields.last_write_heap_default_largest,
-      fields.last_write_heap_dma_free, fields.last_write_heap_dma_largest, fields.writer_stack_free);
+  const auto append_nullable_number = [&](const char *key, int64_t value) {
+    char number[21] = "null";  // Space for any int64_t and its NUL; all facts are 32-bit.
+    if (fields.write_failures != 0)
+      snprintf(number, sizeof(number), "%" PRId64, value);
+    append_status_json(out, len, total, ",\"%s\":%s", key, number);
+  };
+  append_nullable_number("last_write_errno", fields.last_write_errno);
+  append_nullable_number("last_write_result", fields.last_write_result);
+  append_nullable_number("last_write_offset", fields.last_write_offset);
+  append_nullable_number("last_write_derived_offset", fields.last_write_derived_offset);
+  append_nullable_number("last_write_lseek_errno", fields.last_write_lseek_errno);
+  append_nullable_number("last_write_committed_end", fields.last_write_committed_end);
+  append_nullable_number("last_write_len", fields.last_write_len);
+  append_nullable_number("last_write_elapsed_us", fields.last_write_elapsed_us);
+  append_nullable_number("last_write_spi_begin", fields.last_write_spi_begin);
+  append_nullable_number("last_write_spi_end", fields.last_write_spi_end);
+  append_nullable_number("last_write_spi_commands", fields.last_write_spi_commands);
+  append_nullable_number("last_write_spi_available", fields.last_write_spi_available);
+  append_nullable_number("last_write_spi_missing", fields.last_write_spi_missing);
+  append_nullable_number("last_write_spi_worst_err", fields.last_write_spi_worst_err);
+  append_nullable_number("last_write_card_sectors", fields.last_write_card_sectors);
+  append_nullable_number("last_write_volume_first_lba", fields.last_write_volume_first_lba);
+  append_nullable_number("last_write_volume_sectors", fields.last_write_volume_sectors);
+  append_nullable_number("last_write_heap_default_free", fields.last_write_heap_default_free);
+  append_nullable_number("last_write_heap_default_largest", fields.last_write_heap_default_largest);
+  append_nullable_number("last_write_heap_dma_free", fields.last_write_heap_dma_free);
+  append_nullable_number("last_write_heap_dma_largest", fields.last_write_heap_dma_largest);
+  append_status_json(out, len, total, ",\"writer_stack_free\":%" PRIu32 "}", fields.writer_stack_free);
+  return total;
 }
 
 }  // namespace esphome::sd_logger

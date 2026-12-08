@@ -734,7 +734,7 @@ esp_err_t CollectionServer::serve_done_(httpd_req_t *req) {
   // retry is exactly the case where the first 200 was lost on the wire. This is the single most
   // likely bug in this file, and `CollectionPolicy::confirm()` already encodes the right answer.
   switch (this->parent_->collection_confirm(seq)) {
-    case SdLogger::ConfirmResult::CONFIRMED: {
+    case SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED: {
       // **Exactly 200.** The client's confirm loop is `if response.status == 200`, not "2xx means
       // yes": a 204 — the tempting choice for an empty ack — is reported as `confirm: HTTP 204` and
       // the chunk is left uncollected forever. The body is never read.
@@ -742,13 +742,13 @@ esp_err_t CollectionServer::serve_done_(httpd_req_t *req) {
       snprintf(body, sizeof(body), R"({"confirmed":"%s"})", name);
       return reply_json(req, "200 OK", body);
     }
-    case SdLogger::ConfirmResult::IS_OPEN:
+    case SdLogger::ConfirmResult::CONFIRM_RESULT_IS_OPEN:
       return reply_json(req, "409 Conflict", R"({"error":"open"})");
-    case SdLogger::ConfirmResult::BUSY:
+    case SdLogger::ConfirmResult::CONFIRM_RESULT_BUSY:
       // The writer's intent queue is full, which on a healthy board means it has not run for a
       // while. 503 is retryable and the confirm is idempotent, so a retry costs nothing.
       return reply_json(req, "503 Service Unavailable", R"({"error":"busy"})");
-    case SdLogger::ConfirmResult::NOT_TRACKED:
+    case SdLogger::ConfirmResult::CONFIRM_RESULT_NOT_TRACKED:
     default:
       // Unpinned by the contract — the fake can never reach it (§11.5). 404 for both readings:
       // retention discarded the chunk while the transfer was in flight, or the index was full when
@@ -853,9 +853,9 @@ esp_err_t CollectionServer::serve_fsdebug_(httpd_req_t *req) {
     return reply_json(req, "404 Not Found", R"({"error":"invalid chunk name"})");
 
   const SdLogger::FsDebugResult result = this->parent_->collection_fs_debug(name, this->block_, SD_LOG_SERVE_BLOCK);
-  if (result == SdLogger::FsDebugResult::NOT_INDEXED)
+  if (result == SdLogger::FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED)
     return reply_json(req, "404 Not Found", this->block_);
-  if (result != SdLogger::FsDebugResult::OK)
+  if (result != SdLogger::FsDebugResult::FS_DEBUG_RESULT_OK)
     return reply_json(req, "503 Service Unavailable", this->block_);
   return reply_json(req, "200 OK", this->block_);
 }
@@ -871,9 +871,9 @@ esp_err_t CollectionServer::serve_raw_(httpd_req_t *req) {
   char error[96] = {};
   const SdLogger::RawReadResult begin =
       this->parent_->collection_begin_raw_read(request.lba, request.count, error, sizeof(error));
-  if (begin == SdLogger::RawReadResult::INVALID)
+  if (begin == SdLogger::RawReadResult::RAW_READ_RESULT_INVALID)
     return reply_json(req, STATUS_BAD_REQUEST, R"({"error":"raw LBA range is outside the card"})");
-  if (begin != SdLogger::RawReadResult::OK) {
+  if (begin != SdLogger::RawReadResult::RAW_READ_RESULT_OK) {
     snprintf(this->block_, SD_LOG_SERVE_BLOCK, R"({"error":"%s"})", error);
     return reply_json(req, "503 Service Unavailable", this->block_);
   }
@@ -905,9 +905,9 @@ esp_err_t CollectionServer::serve_chain_(httpd_req_t *req) {
 
   const SdLogger::FsDebugResult result =
       this->parent_->collection_chain_debug(page.name, page.from, page.count, this->block_, SD_LOG_SERVE_BLOCK);
-  if (result == SdLogger::FsDebugResult::NOT_INDEXED)
+  if (result == SdLogger::FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED)
     return reply_json(req, "404 Not Found", this->block_);
-  if (result != SdLogger::FsDebugResult::OK)
+  if (result != SdLogger::FsDebugResult::FS_DEBUG_RESULT_OK)
     return reply_json(req, "503 Service Unavailable", this->block_);
   return reply_json(req, "200 OK", this->block_);
 }

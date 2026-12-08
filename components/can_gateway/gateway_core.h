@@ -661,12 +661,13 @@ CAN_GATEWAY_CORE_INLINE uint32_t estimate_frame_bits(bool extended, bool rtr, ui
 /// derives the average period as sum / (count - 1). Kept in microseconds so the
 /// ISR never divides and the value is already in the logged unit.
 struct IdTimingEntry {
+  uint64_t sum_period_us{0};
   uint32_t can_id{0};
   uint32_t count{0};
   uint32_t last_us{0};
-  uint64_t sum_period_us{0};
   bool extended{false};
 };
+static_assert(sizeof(IdTimingEntry) == 24, "ID timing entries must stay compact");
 
 /// Per-port table of per-ID arrival timings (opt-in `id_timings`).
 /// Single writer: the port's RX ISR calls record() for every received frame.

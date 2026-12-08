@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/gpio.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #define private public
@@ -134,7 +135,7 @@ TEST(linbus_updated_response_length_decodes_complete_echo) {
   frame(h, 0x12, {1, 2, 3, 4});
   LinDiscoveredId got{};
   CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
-  CHECK_EQ(got.dataLength, 4);
+  CHECK_EQ(got.data_length, 4);
 }
 
 TEST(linbus_explicit_length_refuses_incompatible_response_update) {
@@ -147,7 +148,7 @@ TEST(linbus_explicit_length_refuses_incompatible_response_update) {
   bus.update_response(0x12, {1, 2, 3, 4});
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
               reinterpret_cast<const uint8_t *>(&original), sizeof(original));
-  CHECK_EQ(bus.lin_comm_->responses_[0].dataLength, 3);
+  CHECK_EQ(bus.lin_comm_->responses_[0].data_length, 3);
   CHECK(bus.warning);
   CHECK_EQ(log_count("conflicts with explicit RX length"), 1);
 }
@@ -353,7 +354,7 @@ TEST(linbus_response_clear_removes_derived_length_but_keeps_explicit_hint) {
   bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   bus.update_response(0x12, {3, 4});
-  CHECK(!bus.lin_comm_->responses_[0].enhancedChecksum);
+  CHECK(!bus.lin_comm_->responses_[0].enhanced_checksum);
   bus.update_response(0x12, {});
   bus.update_response(0x13, {});
   CHECK_EQ(h.expected_frame_bytes_(0x12), -1);
@@ -368,8 +369,8 @@ TEST(linbus_late_hint_is_refused_and_initial_tables_precede_worker) {
   bus.add_schedule_item(0x12, 777);
   linbus_test::task_created = [&](void *arg) {
     const auto &comm = *static_cast<LINCommunication *>(arg);
-    CHECK_EQ(comm.responses_[0].dataLength, 3);
-    CHECK_EQ(comm.schedule_[0].updateInterval, 777);
+    CHECK_EQ(comm.responses_[0].data_length, 3);
+    CHECK_EQ(comm.schedule_[0].update_interval, 777);
   };
   bus.setup();
   linbus_test::task_created = {};
@@ -437,8 +438,8 @@ TEST(linbus_self_test_restores_derived_lengths_after_temporary_action) {
   bus.run_self_test(false);
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   CHECK_EQ(h.expected_frame_bytes_(0x12), 3);
-  CHECK_EQ(bus.lin_comm_->responses_[0].dataLength, 3);
-  CHECK(!bus.lin_comm_->responses_[0].enhancedChecksum);
+  CHECK_EQ(bus.lin_comm_->responses_[0].data_length, 3);
+  CHECK(!bus.lin_comm_->responses_[0].enhanced_checksum);
   // Self-test-only IDs retain their original unknown-length timeout behavior.
   CHECK_EQ(h.expected_frame_bytes_(0x01), -1);
 }
@@ -453,7 +454,7 @@ TEST(linbus_self_test_preserves_initial_classic_rx_preference) {
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   CHECK_EQ(h.rx_checksum_mode_[0], 0);
   const auto &response = bus.lin_comm_->responses_[0];
-  h.on_data(response.id, response.responseData, response.dataLength);
+  h.on_data(response.id, response.response_data, response.data_length);
   CHECK_EQ(h.get_statistics().checksum_fallback_total, 1);
 }
 
@@ -557,7 +558,7 @@ TEST(linbus_listener_with_action_entries_never_transmits) {
   update.lin_id_.stored = 0x12;
   update.set_data_static({1, 2});
   update.play();
-  CHECK_EQ(bus.lin_comm_->responses_[0].dataLength, 3);
+  CHECK_EQ(bus.lin_comm_->responses_[0].data_length, 3);
   RunSelfTestAction<> selftest(&bus);
   selftest.enable_.stored = true;
   selftest.play();
@@ -801,11 +802,11 @@ TEST(linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is) {
     for (unsigned lap = 0; lap < 2; ++lap) {
       linbus_test::now_us += 3'000'000;
       for (const auto &response : comm.responses_) {
-        if (response.dataLength == 0)
+        if (response.data_length == 0)
           continue;
         header(h, response.id);
-        for (unsigned i = 0; i < response.dataLength; ++i)
-          h.receive_decode(response.responseData[i], 0);
+        for (unsigned i = 0; i < response.data_length; ++i)
+          h.receive_decode(response.response_data[i], 0);
         h.on_inter_byte_timeout();
       }
       bus.loop();
@@ -844,7 +845,7 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
     CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(comm.responses_),
                 sizeof(before));
     for (const auto &slot : comm.schedule_)
-      CHECK_EQ(slot.updateInterval, 0);
+      CHECK_EQ(slot.update_interval, 0);
     comm.lin_protocol_handler_->on_id(0x3C);
     CHECK_EQ(linbus_test::write_count, 0);
   }
@@ -908,7 +909,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   h.receive_decode(0x55, 0);
   LinDiscoveredId got{};
   CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
-  CHECK_EQ(got.dataLength, 8);
+  CHECK_EQ(got.data_length, 8);
   CHECK_EQ(got.data[7], 8);
   CHECK_EQ(h.state_, READ_STATE_BREAK);
   // as-is, D5
@@ -976,7 +977,7 @@ TEST(linbus_checksum_vectors_fallback_and_rejected_frame_storage) {
   LinDiscoveredId got{};
   CHECK(!bus.lin_comm_->get_response_4id(0x13, &got));
   CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
-  CHECK_EQ(got.updateCount, 2);
+  CHECK_EQ(got.update_count, 2);
 }
 
 TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
@@ -1005,8 +1006,8 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   CHECK(bus.lin_comm_->get_response_4id(0, &refreshed));
   CHECK_EQ(refreshed.data[0], 0x56);
   CHECK_EQ(refreshed.data[1], 0x78);
-  CHECK_EQ(refreshed.updateCount, 2);
-  CHECK_EQ(refreshed.lastUpdateTime, linbus_test::now_us.load());
+  CHECK_EQ(refreshed.update_count, 2);
+  CHECK_EQ(refreshed.last_update_time, linbus_test::now_us.load());
   frame(h, 1, {0x12, 0x34});
   bus.loop();
   CHECK_EQ(calls, 2);
@@ -1023,8 +1024,8 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   CHECK(!bus.lin_comm_->get_response_4id(1, &got));
   CHECK(bus.lin_comm_->get_response_4id(0, &got));
   CHECK(bus.lin_comm_->get_response_4id(32, &got));
-  CHECK_EQ(got.updateCount, 1);
-  CHECK_EQ(got.lastUpdateTime, linbus_test::now_us.load());
+  CHECK_EQ(got.update_count, 1);
+  CHECK_EQ(got.last_update_time, linbus_test::now_us.load());
   const auto coalesced = h.get_statistics().frames_coalesced_total;
   ++linbus_test::now_us;
   frame(h, 1, {0x12, 0x34});
@@ -1033,7 +1034,7 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   CHECK_EQ(calls, 4);
   CHECK_EQ(h.get_statistics().frames_coalesced_total, coalesced);
   CHECK(bus.lin_comm_->get_response_4id(1, &got));
-  CHECK_EQ(got.updateCount, 1);
+  CHECK_EQ(got.update_count, 1);
 }
 
 TEST(linbus_echo_mismatch_decodes_and_missing_echo_counts_once) {

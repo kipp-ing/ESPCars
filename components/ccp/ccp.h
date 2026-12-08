@@ -3,6 +3,7 @@
 
 #include <array>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "esphome/core/automation.h"
@@ -38,21 +39,21 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void loop() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA - 1.0f; }
-  void set_command_id(uint32_t id) { command_id_ = id; }
-  void set_response_id(uint32_t id) { response_id_ = id; }
-  void set_station_address(uint16_t address) { station_address_ = address; }
-  void set_byte_order(ByteOrder order) { byte_order_ = order; }
-  void set_response_timeout(uint32_t timeout) { response_timeout_ = timeout; }
-  void set_allow_write(bool allow) { allow_write_ = allow; }
-  void set_enabled(bool enabled) { enabled_ = enabled; }
+  void set_command_id(uint32_t id) { this->command_id_ = id; }
+  void set_response_id(uint32_t id) { this->response_id_ = id; }
+  void set_station_address(uint16_t address) { this->station_address_ = address; }
+  void set_byte_order(ByteOrder order) { this->byte_order_ = order; }
+  void set_response_timeout(uint32_t timeout) { this->response_timeout_ = timeout; }
+  void set_allow_write(bool allow) { this->allow_write_ = allow; }
+  void set_enabled(bool enabled) { this->enabled_ = enabled; }
   // Codegen only: response and DAQ IDs must be registered before gateway setup.
   void register_receive_id(uint32_t id);
   void set_daq_anchor(uint8_t ext, uint32_t address, const std::vector<uint8_t> &expect) {
-    daq_anchor_ = DaqField{static_cast<uint8_t>(expect.size()), ext, address};
-    daq_anchor_expect_ = expect;
+    this->daq_anchor_ = DaqField{static_cast<uint8_t>(expect.size()), ext, address};
+    this->daq_anchor_expect_ = expect;
   }
-  bool is_connected() const { return connected_; }
-  bool is_enabled() const { return enabled_; }
+  bool is_connected() const { return this->connected_; }
+  bool is_enabled() const { return this->enabled_; }
 
   bool connect(uint16_t station = 0);
   bool disconnect(bool end = false);
@@ -91,15 +92,17 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void on_frame(const can_gateway::FrameView &frame) override;
 
   template<typename F> void add_on_connected_callback(F &&callback) {
-    connected_callback_.add(std::forward<F>(callback));
+    this->connected_callback_.add(std::forward<F>(callback));
   }
   template<typename F> void add_on_response_callback(F &&callback) {
-    response_callback_.add(std::forward<F>(callback));
+    this->response_callback_.add(std::forward<F>(callback));
   }
-  template<typename F> void add_on_error_callback(F &&callback) { error_callback_.add(std::forward<F>(callback)); }
-  template<typename F> void add_on_daq_callback(F &&callback) { daq_callback_.add(std::forward<F>(callback)); }
+  template<typename F> void add_on_error_callback(F &&callback) {
+    this->error_callback_.add(std::forward<F>(callback));
+  }
+  template<typename F> void add_on_daq_callback(F &&callback) { this->daq_callback_.add(std::forward<F>(callback)); }
   template<typename F> void add_on_daq_read_callback(F &&callback) {
-    daq_read_callback_.add(std::forward<F>(callback));
+    this->daq_read_callback_.add(std::forward<F>(callback));
   }
 
  protected:
@@ -205,13 +208,13 @@ template<typename... Ts> class CcpShortUploadAction : public Action<Ts...>, publ
 };
 template<typename... Ts> class CcpDownloadAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  void set_data_static(const std::vector<uint8_t> &data) { data_ = data; }
+  void set_data_static(const std::vector<uint8_t> &data) { this->data_ = data; }
   void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) {
-    func_ = std::move(func);
-    templated_ = true;
+    this->func_ = std::move(func);
+    this->templated_ = true;
   }
   void play(const Ts &...x) override {
-    const auto data = templated_ ? func_(x...) : data_;
+    const auto data = this->templated_ ? this->func_(x...) : this->data_;
     this->parent_->dnload(data.data(), data.size());
   }
 
@@ -234,13 +237,14 @@ template<typename... Ts> class CcpReadMemoryAction : public Action<Ts...>, publi
 template<typename... Ts> class CcpWriteMemoryAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
   TEMPLATABLE_VALUE(uint8_t, ext)
-  TEMPLATABLE_VALUE(uint32_t, address) void set_data_static(const std::vector<uint8_t> &data) { data_ = data; }
+  TEMPLATABLE_VALUE(uint32_t, address) void set_data_static(const std::vector<uint8_t> &data) { this->data_ = data; }
   void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) {
-    func_ = std::move(func);
-    templated_ = true;
+    this->func_ = std::move(func);
+    this->templated_ = true;
   }
   void play(const Ts &...x) override {
-    this->parent_->write_memory(this->ext_.value(x...), this->address_.value(x...), templated_ ? func_(x...) : data_);
+    this->parent_->write_memory(this->ext_.value(x...), this->address_.value(x...),
+                                this->templated_ ? this->func_(x...) : this->data_);
   }
 
  protected:
@@ -263,7 +267,7 @@ template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public P
   TEMPLATABLE_VALUE(uint16_t, samples)
   TEMPLATABLE_VALUE(uint32_t, collect_timeout)
   TEMPLATABLE_VALUE(bool, require_anchor)
-  void add_field(uint8_t size, uint8_t ext, uint32_t address) { fields_.push_back(DaqField{size, ext, address}); }
+  void add_field(uint8_t size, uint8_t ext, uint32_t address) { this->fields_.push_back(DaqField{size, ext, address}); }
   void play(const Ts &...x) override {
     DaqReadRequest req{};
     req.fields = this->fields_;
@@ -282,13 +286,13 @@ template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public P
 };
 template<typename... Ts> class CcpRawAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  void set_data_static(const std::vector<uint8_t> &data) { data_ = data; }
+  void set_data_static(const std::vector<uint8_t> &data) { this->data_ = data; }
   void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) {
-    func_ = std::move(func);
-    templated_ = true;
+    this->func_ = std::move(func);
+    this->templated_ = true;
   }
   void play(const Ts &...x) override {
-    const auto data = templated_ ? func_(x...) : data_;
+    const auto data = this->templated_ ? this->func_(x...) : this->data_;
     this->parent_->raw(data.data(), data.size());
   }
 

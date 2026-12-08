@@ -223,15 +223,17 @@ int run(const std::string &scenario, const char *path) {
   static ActionDef adefs[4];
   static ActionSample asamples[4];
   if (scenario == "actions") {
-    adefs[0] = ActionDef{"logging", "Logging", Control::SWITCH, 2, nullptr, 0};
-    adefs[1] = ActionDef{"restart", "Restart", Control::BUTTON, 2, nullptr, 0};
-    adefs[2] = ActionDef{"mode", "Mode", Control::SELECT, 2, OPTS, 2};
-    adefs[3] = ActionDef{"interval", "Interval", Control::NUMBER, 1, nullptr, 0};
+    adefs[0] = ActionDef{"logging", "Logging", Control::CONTROL_SWITCH, 2, nullptr, 0};
+    adefs[1] = ActionDef{"restart", "Restart", Control::CONTROL_BUTTON, 2, nullptr, 0};
+    adefs[2] = ActionDef{"mode", "Mode", Control::CONTROL_SELECT, 2, OPTS, 2};
+    adefs[3] = ActionDef{"interval", "Interval", Control::CONTROL_NUMBER, 1, nullptr, 0};
     asamples[0].has_value = true;
     asamples[0].boolean = true;
-    asamples[0].result =
-        ActionResult{ActionState::ACCEPTED, ActionCode::APPLIED, 2140, {ValueKind::BOOL, true, 0.0f, {}}};
-    asamples[1].result = ActionResult{ActionState::RUNNING, ActionCode::QUEUED, 5, {}};
+    asamples[0].result = ActionResult{ActionState::ACTION_STATE_ACCEPTED,
+                                      ActionCode::ACTION_CODE_APPLIED,
+                                      2140,
+                                      {ValueKind::VALUE_KIND_BOOL, true, 0.0f, {}}};
+    asamples[1].result = ActionResult{ActionState::ACTION_STATE_RUNNING, ActionCode::ACTION_CODE_QUEUED, 5, {}};
     asamples[2].has_value = true;
     std::snprintf(asamples[2].text, sizeof asamples[2].text, "two");
     asamples[3].enabled = false;

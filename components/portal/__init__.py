@@ -16,6 +16,7 @@ Static UI hints (spec 4.9: `lang`, `layout`, value `expert`/limits, action `conf
 flash only.
 """
 
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import gzip
 import json
 import logging
@@ -23,6 +24,7 @@ import math
 from pathlib import Path
 import re
 import struct
+from typing import Any, NoReturn
 
 import esphome.codegen as cg
 from esphome.components import (
@@ -64,6 +66,7 @@ from esphome.const import (
 )
 from esphome.core import CORE, ID
 import esphome.final_validate as fv
+from esphome.types import ConfigType
 
 CODEOWNERS = ["@swifty99"]
 DEPENDENCIES = ["network"]
@@ -149,8 +152,8 @@ _NON_COMPONENT_TOP_LEVEL_KEYS = frozenset(
 )
 
 
-def _identifier(what):
-    def validate(value):
+def _identifier(what: str) -> Callable[[Any], str]:
+    def validate(value: Any) -> str:
         value = cv.string_strict(value)
         if not _IDENT_RE.match(value):
             raise cv.Invalid(f"{what} {value!r} must match [a-z][a-z0-9_]*")
@@ -164,7 +167,7 @@ _value_key = _identifier("key")
 _why_code = _identifier("why code")
 
 
-def _role_name(value):
+def _role_name(value: Any) -> str:
     value = _identifier("role")(value)
     if len(value.encode("utf-8")) > 39:
         raise cv.Invalid("role must fit in 39 bytes")
@@ -175,7 +178,7 @@ UINT32_MAX = 2**32 - 1
 INT32_MAX = 2**31 - 1
 
 
-def _finite_float32(value):
+def _finite_float32(value: Any) -> float:
     value = cv.float_(value)
     try:
         narrowed = struct.unpack("f", struct.pack("f", value))[0]
@@ -193,7 +196,7 @@ def _finite_float32(value):
     return value
 
 
-def _select_option(value):
+def _select_option(value: str) -> str:
     if "\0" in value:
         raise cv.Invalid("select option must not contain NUL")
     if len(value.encode("utf-8")) >= 64:
@@ -209,7 +212,7 @@ _EVIDENCE_GATED_WHY_CODES = frozenset(
 )
 
 
-def _config_why_code(value):
+def _config_why_code(value: Any) -> str:
     """Backs `unknown_when.why`: unconditionally refuses the evidence-gated codes."""
     value = _why_code(value)
     if value in _EVIDENCE_GATED_WHY_CODES:
@@ -235,8 +238,15 @@ SERIES_PROVIDERS: dict = {}
 
 
 def register_absent_provider(
-    name, *, args, source_type, body, evidence=None, for_why=(), default_why=None
-):
+    name: str,
+    *,
+    args: Mapping[str, Callable[[Any], Any]],
+    source_type: cg.MockObjClass,
+    body: str,
+    evidence: str | None = None,
+    for_why: Iterable[str] = (),
+    default_why: str | None = None,
+) -> None:
     """`default_why`: the why-code a node gets when it declares `absent_when` with this provider
     but no `absent:` of its own (spec 4.1)."""
     ABSENT_PROVIDERS[name] = {
@@ -250,7 +260,13 @@ def register_absent_provider(
     }
 
 
-def register_series_provider(name, *, args, source_type, body):
+def register_series_provider(
+    name: str,
+    *,
+    args: Mapping[str, Callable[[Any], Any]],
+    source_type: cg.MockObjClass,
+    body: str,
+) -> None:
     SERIES_PROVIDERS[name] = {
         "args": dict(args),
         "source_type": source_type,
@@ -259,18 +275,18 @@ def register_series_provider(name, *, args, source_type, body):
     }
 
 
-def _registered(registry):
+def _registered(registry: Mapping[str, dict[str, Any]]) -> list[str] | str:
     names = sorted(registry)
     return names or "none registered"
 
 
-def _provider_backs_why(entry: dict, code: str) -> bool:
+def _provider_backs_why(entry: dict[str, Any], code: str) -> bool:
     """`for_why` alone is not enough: a provider naming a code but carrying no `evidence`
     fragment would ship the wire-invalid `"evidence":{}`. Both must be present together."""
     return bool(entry.get("evidence")) and code in entry.get("for_why", ())
 
 
-def _validate_absent_evidence(value):
+def _validate_absent_evidence(value: ConfigType) -> ConfigType:
     code = value.get(CONF_ABSENT)
     if code is None or code not in _EVIDENCE_GATED_WHY_CODES:
         return value
@@ -290,7 +306,9 @@ def _validate_absent_evidence(value):
     return value
 
 
-def _check_provider_args(what, provider, spec, present_args):
+def _check_provider_args(
+    what: str, provider: str, spec: dict[str, Any], present_args: set[str]
+) -> None:
     declared = set(spec["args"])
     missing = declared - present_args
     if missing:
@@ -302,7 +320,7 @@ def _check_provider_args(what, provider, spec, present_args):
         )
 
 
-def _validated_args(what, spec, value):
+def _validated_args(what: str, spec: dict[str, Any], value: ConfigType) -> ConfigType:
     out = {}
     for arg_key, validator in spec["args"].items():
         try:
@@ -312,7 +330,7 @@ def _validated_args(what, spec, value):
     return out
 
 
-def _absent_when_schema(value):
+def _absent_when_schema(value: ConfigType) -> ConfigType:
     if not isinstance(value, dict):
         raise cv.Invalid("absent_when must be a mapping")
     if CONF_PROVIDER not in value:
@@ -334,28 +352,28 @@ def _absent_when_schema(value):
     return out
 
 
-def _nonempty_string(value):
+def _nonempty_string(value: Any) -> str:
     value = cv.string_strict(value)
     if value == "":
         raise cv.Invalid("must not be empty")
     return value
 
 
-def _port(value):
+def _port(value: Any) -> int:
     value = cv.port(value)
     if value in (32767, 65535):
         raise cv.Invalid(f"port {value} is forbidden: it wedges httpd_stop() and OTA")
     return value
 
 
-def _mac(value):
+def _mac(value: Any) -> str:
     value = cv.string_strict(value)
     if not _MAC_RE.match(value):
         raise cv.Invalid(f"mac {value!r} must be 6 colon-separated hex octets")
     return value.upper()
 
 
-def _node_id(value):
+def _node_id(value: Any) -> str:
     if isinstance(value, bool):
         raise cv.Invalid("node_id must be an int or a string")
     if isinstance(value, int):
@@ -369,7 +387,7 @@ def _node_id(value):
     raise cv.Invalid("node_id must be an int or a string")
 
 
-def _budget_ms(value):
+def _budget_ms(value: Any) -> int | None:
     """A node budget: a positive number of milliseconds, or an explicit null.
 
     Explicit null is distinct from omitting the key (omitted -> derived from `cadence_ms`). Every
@@ -381,7 +399,7 @@ def _budget_ms(value):
     return cv.int_range(min=1, max=UINT32_MAX)(value)
 
 
-def _component_level_budget_removed(value):
+def _component_level_budget_removed(value: Any) -> NoReturn:
     raise cv.Invalid(
         "budget_ms is a per-node key, not a component-level one: put it on a 'tree' node, or "
         "omit it and declare 'cadence_ms' on that node's values so the budget is derived. A "
@@ -390,7 +408,7 @@ def _component_level_budget_removed(value):
     )
 
 
-def _unique_segments(nodes):
+def _unique_segments(nodes: list[ConfigType]) -> list[ConfigType]:
     seen = set()
     for node in nodes:
         segment = node[CONF_SEGMENT]
@@ -400,7 +418,7 @@ def _unique_segments(nodes):
     return nodes
 
 
-def _limit_bound(value):
+def _limit_bound(value: ConfigType) -> ConfigType:
     """`{below: x, above: y}`, at least one (spec 4.3)."""
     value = cv.Schema(
         {
@@ -436,7 +454,7 @@ VALUE_SCHEMA = cv.Schema(
 _ENTITY_KEYS = (CONF_SENSOR, CONF_TEXT_SENSOR, CONF_BINARY_SENSOR)
 
 
-def _require_one_entity(value):
+def _require_one_entity(value: ConfigType) -> ConfigType:
     present = [key for key in _ENTITY_KEYS if key in value]
     if len(present) != 1:
         raise cv.Invalid(
@@ -445,7 +463,7 @@ def _require_one_entity(value):
     return value
 
 
-def _no_cadence_on_binary_sensor(value):
+def _no_cadence_on_binary_sensor(value: ConfigType) -> ConfigType:
     """ESPHome fires no state callback when a boolean republishes an unchanged value, so a
     `cadence_ms` on a binary_sensor value would be a number the portal cannot observe."""
     if CONF_BINARY_SENSOR in value and CONF_CADENCE_MS in value:
@@ -457,7 +475,7 @@ def _no_cadence_on_binary_sensor(value):
     return value
 
 
-def _limits_fit_entity(value):
+def _limits_fit_entity(value: ConfigType) -> ConfigType:
     """Spec 4.3: numeric limits on `sensor` values, `*_when` on `binary_sensor` values, none on text."""
     numeric = [k for k in (CONF_WARN, CONF_BAD) if k in value]
     boolean = [k for k in (CONF_WARN_WHEN, CONF_BAD_WHEN) if k in value]
@@ -483,7 +501,7 @@ VALUE_SCHEMA = cv.All(
 _index_frame_name = _identifier("index_frame")
 
 
-def _index_frame(value):
+def _index_frame(value: Any) -> str | None:
     """Required-but-nullable: a producer that cannot name the frame must STATE that explicitly.
     Every YAML null spelling resolves to Python None before this runs, so None always means "the
     config said null"; omission is rejected by `cv.Required`."""
@@ -506,7 +524,7 @@ _SERIES_BASE_KEYS = frozenset(
 )
 
 
-def _validate_series_provider(value):
+def _validate_series_provider(value: ConfigType) -> ConfigType:
     value = dict(value)
     has_source = CONF_SOURCE in value
     has_provider = CONF_PROVIDER in value
@@ -564,8 +582,8 @@ UNKNOWN_WHEN_SCHEMA = cv.Schema(
 _ACTION_CONTROL_KEYS = (CONF_SWITCH, CONF_BUTTON, CONF_SELECT, CONF_NUMBER)
 
 
-def _ref(what):
-    def validate(value):
+def _ref(what: str) -> Callable[[Any], str]:
+    def validate(value: Any) -> str:
         value = cv.string_strict(value)
         if not _REF_RE.match(value):
             raise cv.Invalid(
@@ -576,7 +594,7 @@ def _ref(what):
     return validate
 
 
-def _node_id_ref(value):
+def _node_id_ref(value: Any) -> str:
     value = cv.string_strict(value)
     if not _NODE_ID_RE.match(value):
         raise cv.Invalid(f"node id {value!r} must be a dotted id (e.g. 'bus.unit')")
@@ -598,7 +616,7 @@ BORROW_SCHEMA = cv.Schema(
 DEFAULT_ACTION_DECIMALS = 2
 
 
-def _validate_action(value):
+def _validate_action(value: ConfigType) -> ConfigType:
     present = [key for key in _ACTION_CONTROL_KEYS if key in value]
     if len(present) != 1:
         raise cv.Invalid(
@@ -633,11 +651,11 @@ ACTION_SCHEMA = cv.All(
 )
 
 
-def _node_schema(value):
+def _node_schema(value: ConfigType) -> ConfigType:
     return NODE_SCHEMA(value)
 
 
-def _validate_node_cross_fields(value):
+def _validate_node_cross_fields(value: ConfigType) -> ConfigType:
     if CONF_ABSENT_WHEN in value and CONF_ABSENT not in value:
         default_why = ABSENT_PROVIDERS[value[CONF_ABSENT_WHEN][CONF_PROVIDER]].get(
             "default_why"
@@ -750,7 +768,7 @@ def _validate_node_cross_fields(value):
     return value
 
 
-def _apply_derived_budget(value):
+def _apply_derived_budget(value: ConfigType) -> ConfigType:
     """Resolves every node's effective `budget_ms` at schema time and writes it back, so
     `esphome config` shows it. An explicit `budget_ms:` (any null spelling normalised to None)
     wins; otherwise no own values, or any own value without `cadence_ms`, means None; else 3x the
@@ -815,7 +833,7 @@ AUTH_SCHEMA = cv.Schema(
 )
 
 
-def _web_asset(value):
+def _web_asset(value: Any) -> str:
     """`web_asset:` replaces the built-in page. Relative paths resolve against the YAML."""
     value = cv.string_strict(value)
     path = Path(value)
@@ -830,7 +848,9 @@ def _web_asset(value):
     return str(path)
 
 
-def _iter_tree(nodes, prefix):
+def _iter_tree(
+    nodes: list[ConfigType], prefix: str
+) -> Iterator[tuple[str, ConfigType]]:
     """Depth-first (dotted_id, node_config) pairs. `tree:` is the synthetic root's children, so a
     top-level node's id is its bare segment; every level below prefixes with its parent."""
     for node in nodes:
@@ -839,14 +859,16 @@ def _iter_tree(nodes, prefix):
         yield from _iter_tree(node.get(CONF_CHILDREN, []), node_id)
 
 
-def _iter_tree_with_parent(nodes, prefix, parent_id):
+def _iter_tree_with_parent(
+    nodes: list[ConfigType], prefix: str, parent_id: str | None
+) -> Iterator[tuple[str, ConfigType, str | None]]:
     for node in nodes:
         node_id = node[CONF_SEGMENT] if not prefix else f"{prefix}.{node[CONF_SEGMENT]}"
         yield node_id, node, parent_id
         yield from _iter_tree_with_parent(node.get(CONF_CHILDREN, []), node_id, node_id)
 
 
-def _resolve_submodule_positions(config):
+def _resolve_submodule_positions(config: ConfigType) -> None:
     """Written back onto each series config as `resolved_pack_index_base` (needs the whole tree).
 
     1. No two nodes may declare the same `submodule_position`, and a position needs the
@@ -915,7 +937,7 @@ def _resolve_submodule_positions(config):
             series[CONF_RESOLVED_PACK_INDEX_BASE] = None
 
 
-def _validate_owns(config):
+def _validate_owns(config: ConfigType) -> None:
     """Spec 4.2: `owns` is YAML, never derived from which components are compiled."""
     owns = list(config.get(CONF_OWNS, []))
     all_ids = {node_id for node_id, _ in _iter_tree(config[CONF_TREE], "")}
@@ -938,7 +960,9 @@ def _validate_owns(config):
     config[CONF_RESOLVED_OWNS] = owns
 
 
-def _tree_refs(config):
+def _tree_refs(
+    config: ConfigType,
+) -> tuple[list[str], dict[str, ConfigType], dict[str, tuple[str, ConfigType]]]:
     """(node ids, value refs -> value conf, action refs -> (control, action conf)), refs as
     `<node id>/<key>` (spec 4.9)."""
     node_ids, value_refs, action_refs = [], {}, {}
@@ -952,7 +976,7 @@ def _tree_refs(config):
     return node_ids, value_refs, action_refs
 
 
-def _unknown_ref(what, ref, valid):
+def _unknown_ref(what: str, ref: str, valid: Iterable[str]) -> cv.Invalid:
     return cv.Invalid(
         f"{what} {ref!r} names nothing in 'tree'; valid: {sorted(valid) or 'none'}"
     )
@@ -965,7 +989,12 @@ _BEFORE_VALUE = {
 }
 
 
-def _check_before(where, entries, action_refs, own_ref=None):
+def _check_before(
+    where: str,
+    entries: list[ConfigType],
+    action_refs: dict[str, tuple[str, ConfigType]],
+    own_ref: str | None = None,
+) -> None:
     """Spec 4.7: each `before` entry names a select/number/switch action (not the action itself)
     and carries a value of that control's type; written back typed."""
     settable = {
@@ -993,7 +1022,7 @@ def _check_before(where, entries, action_refs, own_ref=None):
             raise cv.Invalid(f"{where}: before {ref!r} is a {control}: {err}") from err
 
 
-def _check_ui_refs(config):
+def _check_ui_refs(config: ConfigType) -> None:
     """Spec 4.9: every ref in `layout`, `before` and `borrow` names something in the tree."""
     node_ids, value_refs, action_refs = _tree_refs(config)
     tabs = config.get(CONF_LAYOUT, {}).get(CONF_TABS, [])
@@ -1024,7 +1053,9 @@ def _check_ui_refs(config):
                 )
 
 
-def _entity_config(full, domain, entity_id):
+def _entity_config(
+    full: ConfigType, domain: str, entity_id: ID | str
+) -> ConfigType | None:
     for item in full.get(domain, []) or []:
         if (
             isinstance(item, dict)
@@ -1035,7 +1066,7 @@ def _entity_config(full, domain, entity_id):
     return None
 
 
-def _check_before_against_entities(config, full):
+def _check_before_against_entities(config: ConfigType, full: ConfigType) -> None:
     """Spec 4.7: where the target entity's config is known (a select's `options`, a number's
     `min_value`/`max_value`), the `before` value must fit it."""
     _, _, action_refs = _tree_refs(config)
@@ -1078,7 +1109,7 @@ def _check_before_against_entities(config, full):
                 )
 
 
-def _check_tree(config):
+def _check_tree(config: ConfigType) -> ConfigType:
     """Rules that need the whole tree. Run at schema time (also reachable without the loader) and
     again in the final validation; both are idempotent."""
     nodes = list(_iter_tree(config[CONF_TREE], ""))
@@ -1111,7 +1142,7 @@ LAYOUT_SCHEMA = cv.Schema(
 )
 
 
-def _consume_sockets(config):
+def _consume_sockets(config: ConfigType) -> ConfigType:
     # The listening socket belongs to web_server_base.
     socket.consume_sockets(3, "portal")(config)
     return config
@@ -1152,7 +1183,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     full = fv.full_config.get()
 
     if "web_server" in full:
@@ -1187,16 +1218,16 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-def _num(x):
+def _num(x: Any) -> Any:
     """Whole floats as ints in the hints JSON (`95.0` -> `95`)."""
     return int(x) if isinstance(x, float) and x.is_integer() else x
 
 
-def _before_json(entries):
+def _before_json(entries: list[ConfigType]) -> list[dict[str, Any]]:
     return [{"action": e[CONF_ACTION], "value": _num(e[CONF_VALUE])} for e in entries]
 
 
-def build_ui_hints(config) -> dict:
+def build_ui_hints(config: ConfigType) -> dict[str, Any]:
     """The static UI hints of spec 4.9 from a validated config."""
     tabs = [
         {
@@ -1254,7 +1285,7 @@ def build_ui_hints(config) -> dict:
     }
 
 
-def inject_ui(page: bytes, hints: dict) -> bytes:
+def inject_ui(page: bytes, hints: dict[str, Any]) -> bytes:
     """Spec 4.9: every `/*PORTAL_UI*/null` in the page becomes the compact hints JSON, with `<`
     escaped so no string can close the surrounding <script>. No token -> the page unchanged."""
     token = UI_TOKEN.encode()
@@ -1266,28 +1297,28 @@ def inject_ui(page: bytes, hints: dict) -> bytes:
     return page.replace(token, text.encode("utf-8"))
 
 
-def _limit_initializer(v) -> str | None:
+def _limit_initializer(v: ConfigType) -> str | None:
     """C++ aggregate initializer of core::ValueLimit, or None for a value without limits."""
     if not any(k in v for k in (CONF_WARN, CONF_BAD, CONF_WARN_WHEN, CONF_BAD_WHEN)):
         return None
 
-    def f(x):
+    def f(x: float) -> str:
         return f"{float(x)!r}f"
 
-    def bound(key):
+    def bound(key: str) -> str:
         b = v.get(key, {})
         return (
             f"{{{str(CONF_BELOW in b).lower()}, {str(CONF_ABOVE in b).lower()}, "
             f"{f(b.get(CONF_BELOW, 0.0))}, {f(b.get(CONF_ABOVE, 0.0))}}}"
         )
 
-    def when(key):
+    def when(key: str) -> str:
         return f"{str(key in v).lower()}, {str(bool(v.get(key, False))).lower()}"
 
     return f"{{{bound(CONF_WARN)}, {bound(CONF_BAD)}, {when(CONF_WARN_WHEN)}, {when(CONF_BAD_WHEN)}}}"
 
 
-def _string_array(prefix, values):
+def _string_array(prefix: str, values: Sequence[str]) -> cg.MockObj:
     """A `static const char *const NAME[] = {...}` global, the shape Identity.owns and
     Identity.components need."""
     arr_id = ID(
@@ -1298,7 +1329,7 @@ def _string_array(prefix, values):
     return cg.static_const_array(arr_id, cg.ArrayInitializer(*values))
 
 
-def _provider_thunk_name(provider: str, args: dict) -> str:
+def _provider_thunk_name(provider: str, args: ConfigType) -> str:
     """Deterministic, never from a counter: first letter of each declared arg name plus its
     resolved value, in the provider's declared order (`cells` + {a: 0, b: 3} ->
     `portal_prov_cells_a0_b3`)."""
@@ -1327,7 +1358,7 @@ inline bool {name}(void *ctx, uint16_t index, esphome::portal::core::SeriesEleme
 """
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_PORTAL")
 
     nodes = list(_iter_tree(config[CONF_TREE], ""))
@@ -1409,7 +1440,7 @@ async def to_code(config):
                     str(action_conf[CONF_SWITCH]), f"{node_id}/{action_conf[CONF_KEY]}"
                 )
 
-    def emit_limit(value_conf):
+    def emit_limit(value_conf: ConfigType) -> int:
         """The value's 1-based slot in the limits table, 0 without limits."""
         init = _limit_initializer(value_conf)
         if init is None:
@@ -1421,7 +1452,12 @@ async def to_code(config):
     # to this call: dedup must hold within one image and never leak across validation runs.
     emitted_thunks: set[str] = set()
 
-    def emit_thunk(registry, provider, args, template):
+    def emit_thunk(
+        registry: Mapping[str, dict[str, Any]],
+        provider: str,
+        args: ConfigType,
+        template: str,
+    ) -> str:
         spec = registry[provider]
         name = _provider_thunk_name(provider, args)
         if name not in emitted_thunks:
@@ -1434,7 +1470,7 @@ async def to_code(config):
             )
         return name
 
-    async def emit(node_conf, dotted_id, parent_index):
+    async def emit(node_conf: ConfigType, dotted_id: str, parent_index: int) -> None:
         index = counter["next"]
         counter["next"] += 1
 

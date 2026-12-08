@@ -7,6 +7,7 @@ import esphome.codegen as cg
 from esphome.components import binary_sensor
 import esphome.config_validation as cv
 from esphome.const import DEVICE_CLASS_PROBLEM, ENTITY_CATEGORY_DIAGNOSTIC
+from esphome.types import ConfigType
 
 from . import (
     CONF_BIT,
@@ -50,13 +51,13 @@ DECODE_SCHEMA = cv.All(
 )
 
 
-def CONFIG_SCHEMA(config):
+def CONFIG_SCHEMA(config: ConfigType) -> ConfigType:
     if isinstance(config, dict) and CONF_CAN_ID in config:
         return DECODE_SCHEMA(config)
     return BUS_OFF_SCHEMA(config)
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     if CONF_CAN_ID in config:
         cg.add_define("USE_CAN_GATEWAY_OBSERVE")
         var = await binary_sensor.new_binary_sensor(config)

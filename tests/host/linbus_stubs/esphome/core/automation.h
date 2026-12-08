@@ -1,8 +1,7 @@
 #pragma once
 #include <functional>
-#include <optional>
+#include "esphome/core/optional.h"
 namespace esphome {
-using std::optional;
 template<typename... Ts> class Trigger {
  public:
   std::function<void(Ts...)> callback;

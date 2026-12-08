@@ -24,13 +24,9 @@ class LinSerial;
  * @file lin_communication.h
  * @brief Local Interconnect Network (LIN) communication driver
  *
- * This library implements a non-blocking LIN communication driver using a layered,
- * event-driven architecture for improved maintainability and low latency.
- *
- * The LINCommunication class integrates three main components:
- * - LinSerial: Handles UART serial I/O
- * - LinStateMachine: Implements the LIN protocol state machine, parsing frames and emitting events
- * - LinProtocolHandler: Handles PID requests, decodes frames, and sends responses
+ * LINCommunication owns the schedule, response and discovered-ID tables and the UART
+ * event task. LinSerial handles UART I/O; LinProtocolHandler decodes frames and sends
+ * scheduled headers and registered responses from that task.
  *
  * # Operation Modes
  *
@@ -56,12 +52,7 @@ class LinSerial;
  * 4. For responder: Set response data with set_response_data()
  * 5. Call lin_process() regularly in your main loop for the loop-context housekeeping
  *    (self-test evaluation, statistics windows) — the data path does not depend on it
- *
- * This design separates concerns into distinct layers, making the code easier to maintain,
- * extend, and test. The protocol logic is event-driven and non-blocking, suitable for embedded real-time systems.
  */
-
-// Core constants (define only if not already defined elsewhere)
 
 class LINCommunication {
  public:
@@ -92,7 +83,7 @@ class LINCommunication {
   void note_frames_coalesced(uint32_t n);
 
   // Built-in self test: whether every exercised ID has reached the pass threshold (S6/B15).
-  bool self_test_passed() const { return self_test_passed_; }
+  bool self_test_passed() const { return this->self_test_passed_; }
   bool self_test_incomplete() const { return this->self_test_incomplete_; }
 
   // Debug
@@ -131,13 +122,13 @@ class LINCommunication {
   // Inter-byte timeout in microseconds (≈ 3 byte times at current baud)
   uint32_t inter_byte_timeout_us_ = 0;
 
-  // test stuff
+  // Built-in loopback self-test state
   bool self_test_enabled_ = false;
   bool self_test_initialized_ = false;
   bool self_test_passed_ = false;
   bool self_test_incomplete_ = false;
   int64_t self_test_start_time_us_ = 0;
-  int64_t self_test_last_eval_us_ = 0;  // per-instance (was a function-local static, UPGRADES.md M6)
+  int64_t self_test_last_eval_us_ = 0;  // per-instance evaluation throttle
 
   struct SelfTestStat {
     uint8_t id;

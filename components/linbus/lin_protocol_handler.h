@@ -23,7 +23,7 @@ static constexpr uint8_t LIN_SYNC = 0x55;
 // LIN frame structure
 struct LinFrame {
   uint8_t id;                       // ID
-  uint8_t dataLength;               // Length of data bytes
+  uint8_t data_length;              // Length of data bytes
   uint8_t data[LIN_MAX_DATA_SIZE];  // Data bytes
   uint8_t checksum;                 // Checksum byte
 };
@@ -31,27 +31,27 @@ struct LinFrame {
 // Structure to track discovered PIDs
 struct LinDiscoveredId {
   uint8_t id;                       // ID
-  uint8_t dataLength;               // Length of data observed
+  uint8_t data_length;              // Length of data observed
   uint8_t data[LIN_MAX_DATA_SIZE];  // Data bytes
-  int64_t lastUpdateTime;           // Last time this PID was seen (microseconds)
-  uint32_t updateCount;             // How many times this PID was observed
+  int64_t last_update_time;         // Last time this PID was seen (microseconds)
+  uint32_t update_count;            // How many times this PID was observed
 };
 
 struct LinScheduleItem {
   uint8_t id;                  // ID
-  uint32_t updateInterval;     // Send interval (ms); 0 marks a free slot
+  uint32_t update_interval;    // Send interval (ms); 0 marks a free slot
   uint32_t last_send_time_ms;  // esp_timer_get_time() / 1000 at last send (unsigned; wrap-safe subtraction)
   bool sent_once;              // false until first send (replaces the ambiguous 0 sentinel)
 };
 
 struct LinRespondData {
   uint8_t id;
-  uint8_t dataLength;                           // Payload plus checksum; 0 marks a free slot
-  uint8_t responseData[LIN_MAX_DATA_SIZE + 1];  // last byte = checksum
-  bool enhancedChecksum;
-  uint32_t lastResponseTime;
+  uint8_t data_length;                           // Payload plus checksum; 0 marks a free slot
+  uint8_t response_data[LIN_MAX_DATA_SIZE + 1];  // last byte = checksum
+  bool enhanced_checksum;
+  uint32_t last_response_time;
 };
-// NOTE: Free / unused response slot is now indicated by dataLength == 0 (ID may be any valid value, including 0).
+// A free response slot has data_length == 0; its ID may be any valid value, including 0.
 
 // LIN Statistics structure (10-second rolling window)
 struct LinStatistics {
@@ -66,14 +66,14 @@ struct LinStatistics {
   uint32_t commander_send_failures;
   uint32_t pid_errors;
   uint32_t checksum_errors;
-  uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode (see UPGRADES.md C2)
-  uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors", UPGRADES.md C3)
+  uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode
+  uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors")
   uint32_t collisions;         // TX readback mismatch — competing publisher on a shared ID (N5)
   uint32_t no_responses;       // commander header whose slot closed with nothing decodable (0-1 bytes)
   uint32_t frames_coalesced;   // on_frame drops when frames arrive faster than the loop drains (H3)
   uint32_t uart_breaks;        // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
 
-  // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors, UPGRADES.md H4)
+  // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors)
   uint32_t commander_requests_total;
   uint32_t id_requests_answered_total;
   uint32_t data_bytes_received_total;
@@ -107,7 +107,7 @@ enum LinReadState {
   READ_STATE_DATA,
 };
 
-// Example: Handler for PID requests and responses
+// Handler for PID requests and responses
 class LinProtocolHandler {
  public:
   // Pass schedule pointer to constructor
@@ -164,7 +164,7 @@ class LinProtocolHandler {
   // from the control loop; folds into the frames_coalesced windowed + lifetime counters.
   void note_coalesced(uint32_t n);
 
-  // UART-event hooks (called from the UART event task, see UPGRADES.md C3)
+  // UART-event hooks (called from the UART event task)
   void on_uart_break();   // hardware BREAK: finalize any pending frame, resync to the sync byte
   void on_frame_error();  // UART framing/parity error: reset the decoder and count it
 
@@ -226,15 +226,15 @@ class LinProtocolHandler {
   void note_empty_slot_();
   bool response_send_failed_ = false;  // event task only; set by on_id(), cleared per header
   void echo_clear_() {
-    echo_head_ = 0;
-    echo_count_ = 0;
+    this->echo_head_ = 0;
+    this->echo_count_ = 0;
   }
   void echo_begin_tx_();  // stale leftovers (previous echo never returned) -> one collision + clear
   void echo_push_(uint16_t v);
-  uint16_t echo_front_() const { return echo_fifo_[echo_head_]; }
+  uint16_t echo_front_() const { return this->echo_fifo_[this->echo_head_]; }
   void echo_pop_() {
-    echo_head_ = (uint8_t) ((echo_head_ + 1) % ECHO_FIFO_SIZE);
-    echo_count_--;
+    this->echo_head_ = (uint8_t) ((this->echo_head_ + 1) % ECHO_FIFO_SIZE);
+    this->echo_count_--;
   }
   void echo_compare_(uint8_t readbyte);  // consume/compare the front against an incoming byte
 

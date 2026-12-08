@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace esphome::isotp {
@@ -20,8 +21,8 @@ namespace esphome::isotp {
 /// Non-owning view of one reassembled message.
 ///
 /// Small and trivially copyable on purpose: it is passed by value into YAML automation lambdas,
-/// where a std::vector would cost a heap allocation per message (the same trap that removed
-/// can_gateway's on_frame). At 8 bytes it fits any std::function small-buffer optimisation.
+/// where a std::vector would cost a heap allocation per message. It must stay this small: at
+/// 8 bytes on the 32-bit targets it fits any std::function small-buffer optimisation.
 struct MessageView {
   const uint8_t *data;
   uint16_t size;
@@ -61,7 +62,6 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::DATA; }
 
   /// can_gateway subscriber entry point. Loop context, inside the bounded ring drain.
   void on_frame(const can_gateway::FrameView &view) override;
@@ -83,12 +83,6 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   void set_n_cr_timeout(uint32_t ms) { this->cfg_.n_cr_timeout_ms = ms; }
   void set_tx_stall_timeout(uint32_t ms) { this->cfg_.tx_stall_timeout_ms = ms; }
   /// The instance's YAML id, so every line this instance logs names which instance said it.
-  ///
-  /// Not cosmetic. The component is MULTI_CONF and the bench tester runs two instances as a
-  /// matter of course, so a bare "transfer failed" is attributed to whichever instance the
-  /// reader already suspects. An unattributable log cost the uds side a whole diagnosis of a
-  /// bug that was never a bug (HANDOVER-uds.md §6c); its hubs name themselves now, and the
-  /// same rule holds one layer down.
   void set_log_name(const char *name) { this->log_name_ = name; }
 
   // -- C++ API for the layer above ---------------------------------------------------------
@@ -104,11 +98,10 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
   /// this to time P2 correctly: P2 bounds the START of a response (ISO 14229), and a long
-  /// answer paced at STmin stretches far past it legitimately — a multi-block response at
-  /// 20 ms STmin easily runs past half a second of consecutive frames. A client that runs its
-  /// deadline to completion kills every response longer than one flow-control block, which the
-  /// bench demonstrated on 2026-07-30. A stalled transfer cannot hide behind this: N_Cr bounds
-  /// every inter-frame gap and reports on_error.
+  /// answer paced at STmin legitimately runs far past it. A client must not expire its P2
+  /// deadline while this is true, or it kills every response longer than one flow-control
+  /// block. A stalled transfer cannot hide behind this: N_Cr bounds every inter-frame gap and
+  /// reports on_error.
   bool receiving() const { return this->rx_.is_busy(); }
 
   // -- YAML automation hooks ---------------------------------------------------------------
@@ -181,7 +174,6 @@ class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol>
  public:
   void update() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::DATA; }
 
   void set_messages_sent_sensor(sensor::Sensor *s) { this->messages_sent_sensor_ = s; }
   void set_messages_received_sensor(sensor::Sensor *s) { this->messages_received_sensor_ = s; }
