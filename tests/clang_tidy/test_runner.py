@@ -509,7 +509,7 @@ def test_ci_targets_and_blocking_wiring(capsys):
     assert not job.get("continue-on-error", False)
     assert not any(step.get("continue-on-error", False) for step in job["steps"])
     runs = "\n".join(step.get("run", "") for step in job["steps"])
-    assert job["needs"] == "compile"
+    assert job["needs"] == ["changes", "compile"]
     assert 'test "${{ needs.compile.result }}" = success' in runs
     assert {"compile", "component-targets", "host-tsan"} <= set(
         jobs["required-checks"]["needs"]

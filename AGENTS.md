@@ -55,6 +55,8 @@ PR and say so under "What changed / left out".
 ## Working rules
 
 - Branch off `main`, open a PR, merge with a merge commit. Never push to `main`.
+  A component PR in a wave targets its `train/<wave>` branch, not `main`
+  (`docs/CONVENTIONS.md`, "Trains").
 - Never mix reformatting with logic changes in one PR.
 - Don't silence a linter with `NOLINT` or `noqa` unless a comment says why.
 - If a step needs a decision the plan doesn't cover, stop and ask. Don't guess.

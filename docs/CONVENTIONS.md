@@ -89,7 +89,8 @@ unexecuted files and Python subprocesses; it excludes tests. It writes terminal,
 XML and HTML reports; `PYTHON` can override `.venv/bin/python`. The command
 refuses to run pytest if that interpreter lacks coverage's subprocess `.pth`
 hook; reinstall coverage into that venv with the command it prints.
-The independent CI job **Coverage (report-only)** publishes both totals and a
+The independent CI job **Coverage (report-only)** runs nightly on `main` and on
+`workflow_dispatch`, not per PR (Jan, 2026-12-08). It publishes both totals and a
 per-component line table in its summary, and uploads reports as an artifact.
 It fails for broken tooling or failed tests, never for a coverage percentage,
 and is deliberately absent from `Required checks`' dependencies.
@@ -109,8 +110,10 @@ Every parser of bus, network or card input has a fuzz target (Q3, #129):
 - `fuzz` is coverage-guided libFuzzer (`-fsanitize=fuzzer`). Apple clang ships no
   libFuzzer, so it runs on Linux clang with the runtime installed
   (`apt-get install clang libclang-rt-dev`). CI's **Fuzz** job runs it for 60 s per
-  target and uploads crash artifacts. It is blocking (part of `Required checks`)
-  since it ran with zero findings (#211). Its job summary shows
+  target and uploads crash artifacts. #211 made it block every PR once it ran with
+  zero findings; since 2026-12-08 (Jan) it runs nightly on `main` (02:17 UTC) and on
+  `workflow_dispatch` instead, outside `Required checks`. A finding shows as a red
+  scheduled run on `main`; triage it as below. Its job summary shows
   the `make fuzz` outcome and every `FAILED:` run, so a broken build never reads as
   "no findings".
 - One target by hand, from `tests/host`:
@@ -177,8 +180,9 @@ finding: fix the harness.
    driver-FIFO mirror) get a case with a real thread, not a reasoned argument:
    that is how the `SnapshotRing` reader fence was found.
 6. C++ follows `.clang-format` (ESPHome style); CI enforces it.
-7. Component behavior changed → the bench gate, `verify.py` exit 0. See
-   [`HIL.md`](../tests/hil/HIL.md). Without the bench the change is
+7. Component behavior changed → the bench gate, `verify.py` exit 0, run once per
+   wave on its train (see "Trains" below and [`HIL.md`](../tests/hil/HIL.md)).
+   Without the bench the change is
    bench-pending: the PR says `Refs #N`, not `Closes #N`, and #N is labelled
    `bench-pending` (open one if none) with a **Bench check.** section: what
    could differ and the bench check (see Behavior neutrality).
@@ -229,6 +233,36 @@ When in doubt, call it bench-pending.
 
 ## CI and `main`
 
+### Trains: component PRs, the train PR and the bench gate
+
+Decided by Jan on 2026-12-08: one bench gate per wave, not one per PR, and CI
+to match.
+
+- A wave's component PRs target `train/<wave>`, a branch off `main`, and are
+  reviewed and merged there. Stack them in the wave's train order. They get the
+  fast CI tier: schema tests + config validation + no-private-data, host tests
+  with fuzz-smoke, clang-format, source and hook lint, and the HA glue.
+- One train PR, `train/<wave>` → `main`, gets the full CI (TSan, the compile
+  matrix with clang-tidy, the bench ring images, size delta) and the bench gate:
+  `verify.py` exit 0 on that tree, with the result posted on the train PR. Then
+  it merges with a merge commit.
+- `Closes #N` lines go in the train PR body: GitHub closes issues only on a
+  merge into the default branch, so one in a component PR into `train/<wave>`
+  closes nothing. Bench-pending work still says `Refs #N`.
+- A PR that is not part of a wave (CI, tooling, docs) targets `main` directly
+  and gets the full tier. A PR into `main` that changes only `docs/**` and
+  `*.md` files gets the fast tier; validation and lint still check the docs.
+  A push to `main`, the nightly schedule and `workflow_dispatch` always run
+  everything.
+- CI's first job, **Select CI tier** (`changes`), decides this with a
+  `git diff --name-only` between the PR merge commit and its first parent, and
+  heavy jobs skip on its `full_ci` output. Its summary says which tier ran and why.
+- A base change does not re-run CI. If GitHub retargets an open component PR
+  to `main` (its train branch was deleted), its green `Required checks` is still
+  the fast tier's: push a commit or re-run CI before merging.
+
+### Rules
+
 - `script/vendor_skills.py verify` blocks and `drift` is report-only in both
   `script/check.sh` and the CI `upstream-lint` job; CI appends drift to its summary.
 
@@ -236,7 +270,13 @@ When in doubt, call it bench-pending.
   requires a green `Required checks`, pinned to the GitHub Actions app. That job
   in `.github/workflows/ci.yml` collects all the others. Add a new job to its
   `needs:`, never to the ruleset: a required context that never reports blocks
-  every merge.
+  every merge. It runs on every PR, whatever its base: a job the tier skipped
+  reads as passed, a failed or cancelled one fails it. Nightly-only jobs (Fuzz,
+  Coverage) and the report-only size delta are not in its `needs:`.
+- The bench ring images `tests/hil/ring-yellow.yaml` and `ring-purple.yaml`
+  compile in the full tier (`hil-images`) exactly as `script/hil/flash.sh` builds
+  them. `ring-cyan.yaml` cannot: `cyan_power.yaml` pulls the usb_pd fork from a
+  local path ([#95](https://github.com/kipp-ing/ESPCars/issues/95)).
 - CI runs everything `script/check.sh` runs, plus the compile matrix. When you
   add a step to one of them, add it to the other too. Until 2026-10-10 the
   private-data guard ran only in `check.sh`.
