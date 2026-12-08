@@ -1,6 +1,6 @@
 # Hardware-in-the-loop bench — rig v2
 
-The isolated rear Ugreen hub (`2-1.4.4.3.*`) carries the rig v2 cast below;
+The isolated rig hub (`5-1.*` on the M3 Ultra bench host) carries the rig v2 cast below;
 this file is the binding cast, topology and gate contract (the short bench
 state is `docs/HANDOVER.md`). These images transmit; never connect a vehicle.
 The retired Green/Blue/Orange ring and its measurements live in git history.

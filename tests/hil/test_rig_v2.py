@@ -16,7 +16,7 @@ topology = __import__("topology")
 verify = __import__("verify")
 
 
-def board(name, mac="", port=None, location="2-1.4.4.3.2"):
+def board(name, mac="", port=None, location="5-1.2"):
     return {
         "name": name,
         "mac": mac,
@@ -506,7 +506,7 @@ def test_bridge_matching_requires_vid_pid_and_factory_serial(
         vid=vid,
         pid=pid,
         serial_number=serial_number,
-        location="2-1.4.4.3.2",
+        location="5-1.2",
         product="test",
     )
     monkeypatch.setattr(ports.list_ports, "comports", lambda: [device])

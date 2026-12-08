@@ -49,7 +49,7 @@ FOREIGN_MACS = {
 }
 KNOWN_BRIDGES = {(0x10C4, 0xEA60, "0001"): "purple"}
 PURPLE_MAC = "94:B9:7E:E4:80:C0"
-REAR_HUB = "2-1.4.4.3."
+REAR_HUB = "5-1."
 CHIPS = {"cyan": "esp32c6", "yellow": "esp32c5", "purple": "esp32"}
 ROLES = {
     "cyan": "ring owner, bus0 segA / bus1 segC, LIN master, 12V PD sink, rig supply",
