@@ -129,7 +129,7 @@ and the CTS of a second transfer releases its first CF at once; with STmin 0 and
 8 CFs. `micros()` wraps every 2³² µs (about 71.6 min); a wrap can only delay a CF, by at most STmin
 plus the wire time.
 *Source:* at HEAD: `isotp/isotp_core.h:90`, `:109-121`, `:123-134`, `:370-372`, `:416-417`,
-`:442-443`, `:502-504`; `isotp/isotp.h:127-129`; `isotp/isotp.cpp:39`, `:146-156`.
+`:442-443`, `:502-504`; `isotp/isotp.h:127-129`; `isotp/isotp.cpp:39`, `:146-166`.
 *Rationale:* STmin is the peer's receive limit; undershooting it on a vehicle bus can overrun an ECU.
 ISO 15765-2 measures it from the end of one CF to the start of the next
 ([ISO 15765-2](https://en.wikipedia.org/wiki/ISO_15765-2)). isotp gets no per-frame transmit-complete

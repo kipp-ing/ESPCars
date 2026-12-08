@@ -340,6 +340,7 @@ class TxTransfer {
       this->error_ = IsoTpError::ABORTED;
       this->state_ = State::STATE_IDLE;
     }
+    this->pending_ = Pending::PENDING_NONE;
   }
 
   /// Produces at most one frame per call; `now_us` is a fresh micros() taken just before the frame
