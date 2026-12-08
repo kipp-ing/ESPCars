@@ -104,6 +104,7 @@ asynchronously from the next loop pass, including a refused `ccp.daq_read` initi
 notifications are queued; excess notifications are dropped with a DEBUG count. Return code `0xFD` reports a
 `ccp.read_memory` or `ccp.write_memory` step that could not be sent for another reason, for example a disabled hub or
 a frame the port refused; it fires synchronously, inside the action or response callback that issued the step.
+A refusal before the first step (busy, length 0, or the `allow_write` gate) fires no `on_error`.
 Nothing refused or dropped is re-sent after recovery, including DAQ teardown commands.
 
 ```yaml

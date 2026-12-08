@@ -232,7 +232,7 @@ response ID nor a registered ID.
 **CCP-RX-3** `decode_dto` shall classify a frame with byte 0 `0xFF` and at least 3 bytes as a CRM
 (return code byte 1, counter byte 2, data from byte 3); `0xFF` with fewer than 3 bytes, or an empty
 frame, as invalid; anything else as a DAQ DTO with PID byte 0 and data from byte 1, including PID
-`0xFE`, which ASAM CCP 2.1 §7.2.2 reserves for the event message (see D5).
+`0xFE`, which ASAM CCP 2.1 §7.2.2 reserves for the event message (as-is, see D5).
 *Acceptance:* `FF 00 42 01..05` decodes to CRM, rc 0, ctr `0x42`, 5 data bytes; `01 09 08 07` to
 DAQ PID 1 with 3 bytes; `FF 00` to invalid.
 *Source:* `ccp/ccp_proto.h:179-208`.
@@ -463,9 +463,9 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-TX-17 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_initial_refusal_releases_state`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_disable_during_daq_does_not_abort_as_is`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_sequence_refusal_reports_reason_synchronously`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusals_do_not_report_sequence_errors_as_is` | covered; as-is reproduction of D2 and D8, not acceptance |
 | CCP-RX-1 | `tests/ccp/test_codegen.py::test_response_subscription_emitted_before_setup`, `test_static_daq_action_subscribes_dto_id_before_setup`, `test_dynamic_daq_uses_only_predeclared_receive_ids`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_pre_setup_registration_receives_response_and_daq_once`; `tests/ccp/test_codegen.py::test_duplicate_receive_registrations_as_is` | covered; as-is reproduction of D10, not acceptance |
 | CCP-RX-2 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (unregistered `0x704`); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_receive_filters_preserve_inflight_and_triggers` | covered |
-| CCP-RX-3 | `tests/host/test_ccp_proto.cpp: ccp_proto_decodes_response_matches_counter_and_routes_daq`; `tests/host/test_ccp_proto.cpp: ccp_s3_empty_dto_invalid_and_event_pid_as_is` | covered |
+| CCP-RX-3 | `tests/host/test_ccp_proto.cpp: ccp_proto_decodes_response_matches_counter_and_routes_daq`; `tests/host/test_ccp_proto.cpp: ccp_s3_empty_dto_invalid_and_event_pid_as_is` | covered; as-is reproduction of D5, not acceptance |
 | CCP-RX-4 | `tests/host/test_ccp_proto.cpp: ccp_proto_decodes_response_matches_counter_and_routes_daq`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_negative_response_callback_observes_warning_once` (foreign counter ignored, rc `0x32`); `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (CRM on DAQ ID ignored); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_receive_filters_preserve_inflight_and_triggers` | covered |
-| CCP-RX-5 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_pre_setup_registration_receives_response_and_daq_once`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_callbacks_on_all_subscribed_ids_as_is` | covered |
+| CCP-RX-5 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_pre_setup_registration_receives_response_and_daq_once`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_callbacks_on_all_subscribed_ids_as_is` | covered; as-is reproduction of D5, not acceptance |
 | CCP-RX-6 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately`; `tests/host/test_ccp_proto.cpp: ccp_proto_daq_layout_totals_fit_and_offsets`, `ccp_proto_daq_anchor_comparison`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_anchor_collection_counts_and_last_valid_sample`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_nonzero_first_pid_collect_timeout_as_is` | covered; as-is reproduction of D4, not acceptance |
 | CCP-RX-7 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_aborts_daq_collect_no_teardown_after_recovery`, `ccp_switch_off_daq_no_teardown_after_on` (`port_down`); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_collection_failure_reasons`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_failures_keep_first_step` | covered |
 | CCP-RX-8 | `tests/host/test_ccp_proto.cpp: ccp_port_down_code_is_distinct`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_negative_response_callback_observes_warning_once`; `tests/host/test_ccp_proto.cpp: ccp_s3_empty_dto_invalid_and_event_pid_as_is` | covered |
@@ -538,7 +538,7 @@ ESPHome-review rows isotp/ccp), [#142](https://github.com/kipp-ing/ESPCars/issue
   ignored (`ccp/ccp.cpp:435-439`), and collection counts only PID 0 (`:503`). For a `list` whose
   first PID is not 0, no sample counts and the read ends with `collect_timeout`. Neither guide states
   the PID-0 assumption. Affects CCP-RX-6, CCP-TX-13.
-- **D5 (docs fixed in #184; behavior open).** ASAM CCP 2.1 §7.2.2 "Meaning of PID" assigns `0xFF` to
+- **D5 (documented in #184; behavior open in #217).** ASAM CCP 2.1 §7.2.2 "Meaning of PID" assigns `0xFF` to
   the Command Return Message, `0xFE` to the Event Message ("CTR is don't care") and `0 ≤ n ≤ 0xFD` to
   DAQ messages; §11 lets the slave report asynchronous errors "as Event Messages (Packet ID 0xFE)"
   ([ASAM MCD-1 CCP](https://www.asam.net/standards/detail/mcd-1-ccp/)). The decoder still returns
@@ -549,8 +549,10 @@ ESPHome-review rows isotp/ccp), [#142](https://github.com/kipp-ing/ESPCars/issue
   port-down edge (`:33-40`), a timeout, or an ECU reset. `connect_and` then reports `true` without
   sending (`:272-276`). Not a TX widening (it sends less). Affects CCP-RX-10, CCP-TX-15.
 - **D7 (fixed in #184).** ARCHITECTURE row (k) now names the synchronous `0xFD` report of a refused
-  memory-sequence step, the teardown sent from `on_frame` when a DAQ read reaches `samples`, and
-  current cites and §Layers line counts; the ESPHome page limits "next loop pass" to `0xFC`.
+  memory-sequence step, the teardown sent from `on_frame` when a DAQ read reaches `samples` or after
+  a failed DAQ step, and current cites; the ESPHome page limits "next loop pass" to `0xFC`. The
+  §Layers line counts were not a divergence: the table is pinned to `7dddd9b`, where ccp's files have
+  273/302/560 lines.
 - **D8.** Several refusals return `false` with no log, no `on_error` and no warning: `upload` and
   `short_up` size outside 1–5 (`ccp/ccp.cpp:208-211`), `read_memory` length 0 or busy (`:287-288`),
   `write_memory` empty or busy (`:332-333`), `unlock`/`diag_service`/`action_service` over 6 bytes,

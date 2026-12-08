@@ -29,11 +29,13 @@ interrupted message is dropped with no `on_error`, no `transfers_failed` count a
 no N_UNEXP_PDU-style report. An oversized First Frame reports only its own
 `OVERFLOW_LOCAL`.
 
-On a transmit-capable port, every First Frame on `rx_id` is answered with flow
-control, and so is every `block_size`-th Consecutive Frame after it, also when the
-transfer answers another tester's request on the same identifiers. The clear-to-send
-can drive the ECU's transfer with this instance's `block_size` and `st_min`; an
-overflow answer makes the ECU, as sender, abort the other tester's transfer
+On a transmit-capable port with the can_gateway transmit switch on, every First
+Frame on `rx_id` is answered with flow control, and so is every `block_size`-th
+Consecutive Frame after it, also when the transfer answers another tester's request
+on the same identifiers. That response is also delivered to this instance as if it
+were its own. The clear-to-send can drive the ECU's transfer with this instance's
+`block_size` and `st_min`; an overflow answer can make the ECU, as sender, abort the
+other tester's transfer
 ([ISO-TP flow control](https://uds.readthedocs.io/en/latest/pages/knowledge_base/can.html)).
 Two testers on one identifier pair therefore conflict: give each its own pair, or
 observe the other tester from a `listen_only` port, which sends no flow control.

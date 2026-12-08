@@ -142,8 +142,9 @@ declaring more than `max_message_size`; it shall never emit WAIT (as-is, see D5)
 → 9; an FF declaring 9 bytes on an 8-byte instance → one FC `32 00 00`; the FC is in `port.sent`
 when `on_frame` returns.
 *Source:* `isotp/isotp_core.h:545-565`, `:585-599`; `isotp/isotp.cpp:71-85`.
-*Rationale:* automatic TX with no action and no enable (row (f)): any FF on `rx_id`, including one
-answering another tester, makes this instance transmit, so two testers on one ID pair conflict
+*Rationale:* automatic TX with no action and no enable (row (f)): on a transmit-capable port with
+the switch on, any FF on `rx_id`, including one answering another tester, makes this instance
+transmit, so two testers on one ID pair conflict
 (documented in the [user guide](isotp-user-guide.md) and the ESPHome page).
 
 **ITP-TX-10** A receiver FC that `inject_frame_` refuses shall be kept as the single pending FC and
@@ -325,11 +326,12 @@ DEBUG lines and no WARN beyond the transition's one.
 
 ## 7. Configuration rules (ITP-V)
 
-**ID convention.** `isotp/__init__.py:3-4` points V1–V10 to this section. The code and tests cite V1, V3, V4, V5, V6, V8, V9 and V10, kept as
-**ITP-V1** etc. V2 and V7 are cited nowhere and stay unassigned. Uncited rules are numbered from
-ITP-V11 on, each *(new ID, uncited in code)*. All paths are repo-relative. All rules are enforced at
-`esphome config` time (`CONFIG_SCHEMA`, the action schema or `FINAL_VALIDATE_SCHEMA`), except
-ITP-V8, which is codegen; a rejected config produces no firmware.
+**ID convention.** `isotp/__init__.py:3-4` points V1–V10 to this section. The code and tests cite
+V1, V3, V4, V5, V6, V8, V9 and V10, kept as **ITP-V1** etc. V2 and V7 are cited nowhere and stay
+unassigned. Uncited rules are numbered from ITP-V11 on, each *(new ID, uncited in code)*. All paths
+are repo-relative. All rules are enforced at `esphome config` time (`CONFIG_SCHEMA`, the action
+schema or `FINAL_VALIDATE_SCHEMA`), except ITP-V8, which is codegen; a rejected config produces no
+firmware.
 
 **ITP-V1** — `tx_id` and `rx_id` shall differ, after `normal_fixed` derivation.
 *Acceptance:* equal IDs are rejected with "must differ" in `normal`, `extended` and (equal
@@ -484,11 +486,12 @@ packet, ITP-RX-10), [#152](https://github.com/kipp-ing/ESPCars/issues/152) (fram
 binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.com/kipp-ing/ESPCars/issues/162)
 (uds synchronous `on_error`; outside isotp, whose refusals are deferred per ITP-HLT-4).
 
-- **D1 (fixed in #184).** `ABORTED` is unreachable and nothing cancels an in-flight transfer (ITP-TX-11).
-  Kept; the enum comment (`isotp/isotp_core.h:64`) and the ESPHome page now say so.
-- **D2 (fixed in #184).** `PORT_DOWN` also reports a switch-off abort or refusal. Kept; the enum
-  comment (`isotp/isotp_core.h:65`) and the ESPHome page now name the switch and point to the WARN
-  line for the cause.
+- **D1 (documented in #184; behavior kept).** `ABORTED` is unreachable and nothing cancels an
+  in-flight transfer (ITP-TX-11). The enum comment (`isotp/isotp_core.h:66`) and the ESPHome page
+  now say so.
+- **D2 (documented in #184; behavior kept).** `PORT_DOWN` also reports a switch-off abort or
+  refusal. The enum comment (`isotp/isotp_core.h:67`) and the ESPHome page now name the switch and
+  point to the WARN line at the down edge for the cause.
 - **D3 (TX safety).** STmin is honored on whole-millisecond loop-start timestamps
   (`isotp/isotp.cpp:125`, `isotp/isotp_core.h:351`, `:395`), so two CFs can leave up to about 1 ms
   plus intra-pass jitter closer than requested; a 100–900 µs request becomes a 1 ms tick, which the
@@ -497,15 +500,17 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
   closer together than they were accepted (ARCHITECTURE row (n)). The comment "we send at most one
   frame a loop" (`isotp/isotp_core.h:417-418`) disagrees with `TX_FRAMES_PER_LOOP` = 8
   (`isotp/isotp.h:134-136`), which applies at STmin 0. Affects ITP-TX-6; bench check under #142.
-- **D4 (fixed in #184).** An SF or a new FF accepted during a reassembly ends it with no error event
-  and no counter (ITP-RX-4, ITP-RX-5). Kept; the user guide and the ESPHome page now say so.
+- **D4 (documented in #184; behavior kept).** An SF or a new FF accepted during a reassembly ends
+  it with no error event and no counter (ITP-RX-4, ITP-RX-5). The user guide and the ESPHome page now
+  say so.
 - **D5 (TX safety).** `on_frame` does not check `view.rtr` (`isotp/isotp.cpp:44-69`); can_gateway's
   decode consumers skip RTR frames because "remote requests carry no payload, regardless of DLC"
   (`can_gateway/can_gateway.cpp:1140-1141`). An RTR on `rx_id` is decoded from bytes that are not frame
   data and can start a reassembly that transmits an FC. Affects ITP-RX-9, ITP-TX-9.
-- **D6 (fixed in #184).** On a `listen_only` port the instance still reassembles multi-frame messages
-  that another node's FC releases, and its own FCs are refused by `inject` with a rate-limited WARN
-  (ITP-HLT-7). Kept; the ESPHome pages and ARCHITECTURE row (f) now say so.
+- **D6 (documented in #184; behavior kept).** On a `listen_only` port the instance still
+  reassembles multi-frame messages that another node's FC releases, and its own FCs are refused by
+  `inject` with a rate-limited WARN (ITP-HLT-7). The ESPHome pages and ARCHITECTURE row (f) now say
+  so.
 - **D7 (fixed in S3).** The isotp compile fixture named a real vehicle make in two comments
   (`tests/components/isotp/common.yaml:26`, `:45`), against CLAUDE.md's rule that no real vehicle name
   goes in this repo. S3 made both comments generic. `script/check_no_private_data.py` does not flag
@@ -520,8 +525,9 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
   (`isotp/__init__.py:252-262`), while the margin is meant to cover "whatever else that port carries"
   (`:63-65`). Several instances on one port (the fixture has four, block sizes 8 and 16, depth 32)
   can receive blocks in the same loop pass. Whether the rule should sum the blocks is open. Affects ITP-V5.
-- **D10 (fixed in #184).** ARCHITECTURE.md §Layers line counts and the `isotp/__init__.py:3-4` spec
-  reference are current.
+- **D10 (fixed in #184).** The `isotp/__init__.py:3-4` spec reference now points to this spec. The
+  ARCHITECTURE.md §Layers line counts are not a divergence: the table is pinned to `7dddd9b`, where
+  isotp's files have 623/236/216 lines.
 - **D11.** Final confirmation sets DONE, but COMPLETE comes from the following `poll()`
   (`isotp/isotp_core.h:364-366`, `:396-397`). When the final CF is frame 8 of a pass, the loop budget
   ends before that poll (`isotp/isotp.cpp:144-163`): `on_sent` and `messages_sent` wait one pass,
@@ -540,6 +546,7 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
   elapsed time wraps and gives `TX_STALLED` without offering the frame. This stops TX and reports an
   error; it cannot emit a wrong or extra frame and is not TX safety. Code bug: [#178](https://github.com/kipp-ing/ESPCars/issues/178);
   clear `pending_` in `abort(IsoTpError)`/`begin()` there. Affects ITP-TX-7, ITP-HLT-4.
-- **D14 (TX safety, fixed in #184).** Any FF on `rx_id`, also one meant for another tester, makes
-  this instance transmit CTS or OVFLW (ITP-TX-9). Kept; the user guide, the ESPHome page and
-  ARCHITECTURE row (f) now say that two testers on one ID pair conflict.
+- **D14 (TX safety; documented in #184; behavior kept).** On a transmit-capable port with the
+  switch on, any FF on `rx_id`, also one meant for another tester, makes this instance transmit CTS
+  or OVFLW (ITP-TX-9). The user guide, the ESPHome page and ARCHITECTURE row (f) now say that two
+  testers on one ID pair conflict.
