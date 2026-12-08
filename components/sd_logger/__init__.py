@@ -851,8 +851,8 @@ def _validate_recovery(config: ConfigType) -> ConfigType:
         raise cv.Invalid(
             f"'{CONF_POWER_CYCLE}: true' needs '{CONF_CARD_POWER_PIN}:' on the sd_logger "
             f"block. Without a high-side switch on the card's supply there is nothing to "
-            f"power-cycle, and a card wedged mid-write does not come back from a remount "
-            f"alone — it needs its power dropped.",
+            f"power-cycle. For a card wedged mid-write, a remount alone does not clear it; "
+            f"the in-band reset does, and power_cycle adds a power drop on top.",
             path=[CONF_RECOVERY, CONF_POWER_CYCLE],
         )
 

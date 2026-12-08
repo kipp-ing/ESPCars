@@ -81,7 +81,8 @@ sd_logger:
     initial delay. Defaults to `30s`.
   - **max_attempts** (*Optional*, int): Retry count, 0–1000; zero means unlimited. Defaults to `0`.
   - **power_cycle** (*Optional*, boolean): Cycle card supply during recovery. Defaults to whether `card_power_pin`
-    exists.
+    exists; `true` requires that pin. A remount alone does not clear a mid-write wedge; the in-band
+    reset does, and power cycling adds a power drop on top.
   - **in_band_reset** (*Optional*, boolean): Attempt card protocol reset from the second recovery attempt.
     Defaults to `true`.
   - **busy_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Initial reset busy wait, 100 ms–60 s.
@@ -97,6 +98,10 @@ sd_logger:
     Defaults to `80`. Retention can delete uncollected chunks and records that loss as `#gap`.
   - **max_chunks** (*Optional*, int): RAM index entries, 16–2048. Defaults to `256`.
 - **vcc_monitor** (*Optional*, mapping): Best-effort emergency close on supply sag; requires board hold-up energy.
+  Syncs existing file bytes first, then drains the record and text rings within one 50 ms budget
+  starting before that sync, then writes the close marker and syncs again. Queued entries left at
+  the deadline are discarded and counted (`#drop,…,ring_shutdown` / `text_shutdown`). An in-flight
+  card operation can overrun the budget. An orderly shutdown (OTA, restart) drains fully.
   - **adc_pin** (**Required**, int): ADC1 pin number, 0–6 on C6; distinct from other logger pins.
   - **threshold** (**Required**, voltage): Rail voltage at which closing begins.
   - **divider** (**Required**, positive float): Physical ratio in `rail voltage = ADC voltage × divider`.
