@@ -767,27 +767,64 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
   // back, which is what `serve_index_()` becomes if someone keeps the pointer: 41 027 torn entries
   // out of 168 787 listed. Merely moving the whole 12-byte `copy = *entry` outside the lock is *not*
   // enough to see it, which is worth knowing before trusting a green run on a narrower mutation.
+  // Re-verified against the paced writer (#201), the live read forced through a `volatile` pointer so
+  // the compiler cannot pull it back next to the unlock: every run red, at anywhere from tens to
+  // thousands of torn entries per run depending on the host and its load.
   //
   // The ordering counter has its own trigger, and it is a real one: replacing `discard()`'s
   // hole-closing memmove with the swap-the-last-entry-in that collection_policy.h explicitly rejects
   // makes the walk list a chunk it had already walked past (verified at 20 000 out of 20 000 walks
-  // against a patched copy of the header). The duplicate counter never fired under any mutation
-  // tried — no operation on this index moves an entry to a *higher* index — so it is a cheap
-  // standing invariant rather than a demonstrated one.
+  // against a patched copy of the header, and at 19 999 of 20 000 after #201). The duplicate
+  // counter never fires for a policy-side mutation — no operation on this index moves an entry to a
+  // *higher* index — but it does for a walker-side one: re-listing the slot when the index moved
+  // during the socket write (`i--`) fires it every run.
   struct WalkRig {
     std::mutex index_mux;
     CollectionPolicy policy;
     std::atomic<bool> stop{false};
     std::atomic<uint32_t> adds{0};
     std::atomic<uint32_t> discards{0};
+    std::atomic<uint32_t> mutations{0};  ///< adds + discards after the seed, bumped under the lock: the change detector
+    std::atomic<uint32_t> walks_started{0};  ///< the walker's progress: the writer's pacing clock
   };
+  /// The number of walks, unchanged since before #201: ~0.2 s idle under ASan, a few seconds on a
+  /// loaded host, and enough for the torn-walk mutation above to go red every run.
   static const uint32_t WALKS = 20000;
+  /// The two threads are paced by each other, not by the clock (#201). Before, the writer ran free
+  /// against a fixed `spin(150)`, and mutations per walk swung from ~6 (writer starved by CPU load)
+  /// to past 100 (walker losing every lock handoff to the writer), so the same build either hit the
+  /// cap below or walked a nearly static index, depending on what else the host was doing. Now:
+  ///   - the writer gets this many *successful* mutations per walk the walker starts, in total:
+  ///     unspent budget is not banked, but it is only re-checked once spent, so the tail of one
+  ///     budget can run into the next walk and a single walk can see up to about twice this;
+  ///   - each walk, with the lock given back after entry `walks % 8`, waits until the writer has
+  ///     mutated the index since the walk began, so every walk overlaps live mutation by construction.
+  /// The budget is granted only after the walk has read its baseline, so as long as the writer *can*
+  /// mutate, the walker's wait has a mutation coming and the two waits cannot deadlock. A writer that
+  /// cannot (a policy regression that makes add() or discard() refuse, a pacing bug) is caught by the
+  /// rendezvous deadline instead of hanging the suite. Beyond that one forced overlap the threads
+  /// race freely. 48 rather than 24 because 24 listed half as many torn entries per run or fewer
+  /// under the torn-walk mutation (both red every run); the cap leaves room up to ~100.
+  static const uint32_t MUTATIONS_PER_WALK = 48;
+  /// The floor under it. One forced mutation per walk satisfies the overlap check but misses the
+  /// torn-walk mutation most runs. Measured averages: ~47 per walk under ASan, idle or loaded; 13–21
+  /// under TSan idle and ~40 with the host loaded (see the check at the bottom).
+  static const uint32_t MIN_MUTATIONS_PER_WALK = 4;
+  /// How long one rendezvous may wait for the writer before the case gives up and goes red. Real
+  /// waits are microseconds idle; the worst whole run seen, TSan at load average ~100, took ~30 s
+  /// over ~20 000 waits, so no single one comes near this.
+  static const auto RENDEZVOUS_DEADLINE = std::chrono::seconds(5);
+  /// Entries the writer seeds before the walker starts; it keeps the index at this or one less.
+  static const uint32_t SEED = 9;
   /// Safety cap on the mutator, and not an arbitrary one: the fixture below encodes `bytes` as
   /// `seq * 1000`, so a seq past ~4.29 million makes `chunk_bytes()` saturate and every entry then
   /// reads as torn — a false positive that says nothing about the walk. (The first draft had no cap,
   /// ran 10 million mutations in four seconds, walked straight past `SD_LOG_SEQ_MAX` where `add()`
   /// starts refusing, and reported 15012 torn entries out of 16049.)
   static const uint32_t MUTATION_CAP = 2000000;
+  // Pacing makes the cap unreachable by construction: the seed plus one budget per started walk. The
+  // writer's loop bound and the runtime check at the bottom stay as a backstop.
+  static_assert(SEED + WALKS * MUTATIONS_PER_WALK < MUTATION_CAP, "the paced writer could reach the cap");
 
   WalkRig rig;
   rig.policy.configure(50);
@@ -802,22 +839,47 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
       // empty index is instantaneous and 2000 of those finish before the mutator is even scheduled —
       // which is how the first draft of this case passed while measuring nothing at all.
       std::lock_guard<std::mutex> lock(rig.index_mux);
-      for (uint32_t i = 0; i < 9; i++, next++) {
+      for (uint32_t i = 0; i < SEED; i++, next++) {
         if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::CHUNK_STATE_SEALED))
           rig.adds.fetch_add(1, std::memory_order_relaxed);
       }
     }
-    for (uint32_t mutation = 0; mutation < MUTATION_CAP && !rig.stop.load(std::memory_order_relaxed); mutation++) {
+    uint32_t epoch = 0;                      // the walks_started value the current budget belongs to
+    uint32_t in_epoch = MUTATIONS_PER_WALK;  // mutations spent from it; none granted before the first walk
+    for (uint32_t mutation = 0; mutation < MUTATION_CAP && !rig.stop.load(std::memory_order_relaxed);) {
+      if (in_epoch >= MUTATIONS_PER_WALK) {
+        // Budget spent: wait for the walker to start another walk. One fresh budget per observed
+        // advance, however many walks it was, so a writer that was descheduled cannot burst afterwards.
+        const uint32_t now = rig.walks_started.load(std::memory_order_acquire);
+        if (now == epoch) {
+          std::this_thread::yield();
+          continue;
+        }
+        epoch = now;
+        in_epoch = 0;
+      }
+      bool mutated = false;
       {
         std::lock_guard<std::mutex> lock(rig.index_mux);
-        if (rig.policy.count() > 8) {
+        if (rig.policy.count() > SEED - 1) {
           const ChunkEntry *oldest = rig.policy.at(0);
-          if (oldest != nullptr && rig.policy.discard(oldest->seq))
+          if (oldest != nullptr && rig.policy.discard(oldest->seq)) {
             rig.discards.fetch_add(1, std::memory_order_relaxed);
+            mutated = true;
+          }
         } else if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::CHUNK_STATE_SEALED)) {
           rig.adds.fetch_add(1, std::memory_order_relaxed);
           next++;
+          mutated = true;
         }
+        if (mutated)
+          rig.mutations.fetch_add(1, std::memory_order_relaxed);
+      }
+      // Budget is spent on what the walker can see, not on attempts: a refused add() or discard()
+      // moved nothing, and charging it would let the budget run out with the index static.
+      if (mutated) {
+        mutation++;
+        in_epoch++;
       }
       spin(150);  // the writer task mutates the index a few times per 20 ms pass, not per nanosecond
     }
@@ -828,11 +890,23 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
   uint32_t out_of_order = 0;
   uint64_t entries_listed = 0;
   uint32_t walks = 0;
-  while (!rig.adds.load(std::memory_order_relaxed))
-    std::this_thread::yield();  // the seed above; a walk before it would list nothing
-  // Both bounds: enough walks, and enough of the array shifts that make the walk interesting. A
-  // walker that outran the mutator would report "0 torn" over an index nothing was moving.
-  for (; walks < WALKS || rig.discards.load(std::memory_order_relaxed) < 200u; walks++) {
+  uint32_t overlapped = 0;          // walks during which the index changed
+  uint64_t mutations_in_walks = 0;  // and how many mutations landed inside them
+  uint32_t forced_waits = 0;        // walks that reached their rendezvous before any mutation had
+  uint32_t stalled = 0;             // waits that ran into their deadline: the writer stopped moving
+  {
+    // The seed above; a walk before it would list nothing.
+    const auto deadline = std::chrono::steady_clock::now() + RENDEZVOUS_DEADLINE;
+    while (!rig.adds.load(std::memory_order_relaxed) && stalled == 0) {
+      if (std::chrono::steady_clock::now() > deadline && !rig.adds.load(std::memory_order_relaxed))
+        stalled++;
+      std::this_thread::yield();
+    }
+  }
+  for (; walks < WALKS && stalled == 0; walks++) {
+    // Baseline first, then grant the writer its budget for this walk (see MUTATIONS_PER_WALK).
+    const uint32_t mutations_before = rig.mutations.load(std::memory_order_relaxed);
+    rig.walks_started.store(walks + 1, std::memory_order_release);
     uint32_t last_seq = 0;
     for (uint16_t i = 0;; i++) {
       uint16_t n = 0;
@@ -863,20 +937,53 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
         out_of_order++;
       last_seq = copy.seq;
       entries_listed++;
+      if (i == walks % 8u && rig.mutations.load(std::memory_order_relaxed) == mutations_before) {
+        // The rendezvous, lock given back: a socket write that lasts until the writer has moved the
+        // index. Without it a walker the scheduler favours walks a static index and proves nothing.
+        forced_waits++;
+        const auto deadline = std::chrono::steady_clock::now() + RENDEZVOUS_DEADLINE;
+        while (rig.mutations.load(std::memory_order_relaxed) == mutations_before && stalled == 0) {
+          // Re-check after reading the clock: a walker that was itself paused past the deadline
+          // must not report a stall the writer did not cause.
+          if (std::chrono::steady_clock::now() > deadline &&
+              rig.mutations.load(std::memory_order_relaxed) == mutations_before)
+            stalled++;
+          std::this_thread::yield();
+        }
+        if (stalled != 0)
+          break;
+      }
       spin(150);  // httpd_resp_send_chunk() onto the socket, with the lock given back
+    }
+    if (stalled != 0)
+      break;  // this walk never saw its mutation; it is not counted
+    const uint32_t mutations_during = rig.mutations.load(std::memory_order_relaxed) - mutations_before;
+    if (mutations_during != 0) {
+      overlapped++;
+      mutations_in_walks += mutations_during;
     }
   }
   rig.stop.store(true, std::memory_order_relaxed);
   writer.join();
 
+  // First, because every count below is short when it fires: the writer stopped mutating.
+  CHECK_EQ_MSG(stalled, 0u, "the writer stopped mutating: a rendezvous waited out its deadline");
   CHECK_EQ_MSG(torn, 0u, "the index walk listed an entry mixing two chunks");
   CHECK_EQ_MSG(duplicates, 0u, "the index walk listed the same chunk twice");
   CHECK_EQ_MSG(out_of_order, 0u, "the index walk listed a chunk it had already walked past");
   CHECK_MSG(entries_listed > 1000u, "the walk never listed anything");
   CHECK_MSG(rig.adds.load() > 100u, "the mutator never grew the index");
   CHECK_MSG(rig.discards.load() > 100u, "the mutator never shifted the array — the hazard never arose");
+  // Every walk, not most. A writer that stops is the stall above; this fires if the rendezvous itself
+  // is lost (removed, or keyed to an entry the walk never reaches).
+  CHECK_EQ_MSG(overlapped, walks, "a walk listed a static index — it never overlapped a live mutation");
+  CHECK_MSG(mutations_in_walks >= static_cast<uint64_t>(MIN_MUTATIONS_PER_WALK) * walks,
+            "too few mutations per walk: the overlap is nominal and a torn walk would mostly go unseen");
   CHECK_MSG(rig.adds.load() + rig.discards.load() < MUTATION_CAP,
             "the mutator hit its safety cap: seq * 1000 is about to saturate and every entry would read as torn");
-  std::printf("           (%u walks, %llu entries listed against %u adds / %u discards, 0 torn, 0 duplicates)\n", walks,
-              static_cast<unsigned long long>(entries_listed), rig.adds.load(), rig.discards.load());
+  std::printf("           (%u walks, %u against a changing index (%u waited for it, %u stalled), %llu entries listed "
+              "against %u adds / %u discards, %llu inside a walk, %u torn, %u duplicates, %u out of order)\n",
+              walks, overlapped, forced_waits, stalled, static_cast<unsigned long long>(entries_listed),
+              rig.adds.load(), rig.discards.load(), static_cast<unsigned long long>(mutations_in_walks), torn,
+              duplicates, out_of_order);
 }
