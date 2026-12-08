@@ -821,8 +821,9 @@ NODE_SCHEMA = cv.All(
     _apply_derived_budget,
 )
 
-# `auth:` is optional, also with actions. When set, it guards the POST actions only; viewing
-# (the page and /api/v1/state) is always open.
+# `auth:` is required as soon as any action is configured (#188, enforced in _check_tree
+# below); without actions it is optional. It guards the POST actions only; viewing (the page and
+# /api/v1/state) is always open.
 AUTH_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_USERNAME): _nonempty_string,

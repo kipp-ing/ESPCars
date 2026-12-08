@@ -600,12 +600,15 @@ struct DigestFields {
   uint32_t nc{0};
 };
 
+enum class DigestParse : uint8_t { OK, MALFORMED, URI_MISMATCH };
+
 // Parse the whole list, rejecting duplicate security fields and ambiguous syntax. The accepted
 // values have exactly the same bytes as web_server_idf's digest_param() (no unescaping or trimming).
 // Views refer to the caller's Authorization header; nothing is allocated here.
-bool parse_digest_fields(const char *header, size_t len, const char *uri, DigestFields *out) {
+DigestParse parse_digest_fields(const char *header, size_t len, const char *uri, DigestFields *out) {
   if (len < 7 || std::memcmp(header, "Digest ", 7) != 0)
-    return false;
+    return DigestParse::MALFORMED;
+  bool uri_mismatch = false;
   size_t pos = 7;
   unsigned seen = 0;
   while (pos < len) {
@@ -617,8 +620,9 @@ bool parse_digest_fields(const char *header, size_t len, const char *uri, Digest
     const size_t key_len = pos - key_start;
     while (pos < len && header[pos] == ' ')
       pos++;
-    if (key_len == 0 || pos == len || header[pos++] != '=')
-      return false;
+    if (key_len == 0 || pos == len || header[pos] != '=')
+      return DigestParse::MALFORMED;
+    pos++;
     const bool quoted = pos < len && header[pos] == '"';
     if (quoted)
       pos++;
@@ -626,12 +630,15 @@ bool parse_digest_fields(const char *header, size_t len, const char *uri, Digest
     while (pos < len && header[pos] != (quoted ? '"' : ',')) {
       // Escaped quotes are not understood by the upstream parser. Refuse rather than disagree.
       if (header[pos] == '\\' || static_cast<unsigned char>(header[pos]) < 0x20)
-        return false;
+        return DigestParse::MALFORMED;
       pos++;
     }
     const size_t value_len = pos - value_start;
-    if (quoted && (pos == len || header[pos++] != '"'))
-      return false;
+    if (quoted) {
+      if (pos == len || header[pos] != '"')
+        return DigestParse::MALFORMED;
+      pos++;
+    }
     const char *key = header + key_start;
     const char *value = header + value_start;
     unsigned field = 0;
@@ -641,67 +648,87 @@ bool parse_digest_fields(const char *header, size_t len, const char *uri, Digest
       out->nonce_len = value_len;
     } else if (key_len == 3 && std::memcmp(key, "uri", 3) == 0) {
       field = 2;
-      if (value_len != std::strlen(uri) || std::memcmp(value, uri, value_len) != 0)
-        return false;
+      // Byte-exact, query string included: the echoed uri is what the hash covers.
+      uri_mismatch = value_len != std::strlen(uri) || std::memcmp(value, uri, value_len) != 0;
     } else if (key_len == 2 && std::memcmp(key, "nc", 2) == 0) {
       field = 4;
       if (value_len != 8)
-        return false;
+        return DigestParse::MALFORMED;
       for (size_t i = 0; i < value_len; i++) {
         const char ch = value[i];
         uint32_t digit;
-        if (ch >= '0' && ch <= '9')
+        if (ch >= '0' && ch <= '9') {
           digit = ch - '0';
-        else if (ch >= 'a' && ch <= 'f')
+        } else if (ch >= 'a' && ch <= 'f') {
           digit = ch - 'a' + 10;
-        else if (ch >= 'A' && ch <= 'F')
+        } else if (ch >= 'A' && ch <= 'F') {
           digit = ch - 'A' + 10;
-        else
-          return false;
+        } else {
+          return DigestParse::MALFORMED;
+        }
         out->nc = (out->nc << 4) | digit;
       }
       if (out->nc == 0)
-        return false;
+        return DigestParse::MALFORMED;
     } else if (key_len == 3 && std::memcmp(key, "qop", 3) == 0) {
       field = 8;
       if (value_len != 4 || std::memcmp(value, "auth", 4) != 0)
-        return false;
+        return DigestParse::MALFORMED;
     }
     if ((seen & field) != 0)
-      return false;
+      return DigestParse::MALFORMED;
     seen |= field;
     while (pos < len && header[pos] == ' ')
       pos++;
-    if (pos < len && (header[pos++] != ',' || pos == len))
-      return false;
+    if (pos < len) {
+      if (header[pos] != ',' || pos + 1 == len)  // a trailing comma is malformed too
+        return DigestParse::MALFORMED;
+      pos++;
+    }
   }
-  return seen == 15 && out->nonce_len == 32;
+  if (seen != 15 || out->nonce_len != 32)
+    return DigestParse::MALFORMED;
+  return uri_mismatch ? DigestParse::URI_MISMATCH : DigestParse::OK;
 }
 }  // namespace
 #endif
 
 /// Every action fails closed without configured/compiled authentication. GETs never call here.
 /// Check portal-issued nonce, path and count before asking ESPHome to verify the credential hash.
+/// Each refusal of a request that carried an Authorization header logs its reason once at DEBUG;
+/// the header-less first leg of every Digest handshake stays silent.
 bool Portal::authorized_(AsyncWebServerRequest *request) {
 #ifdef USE_WEBSERVER_AUTH
   if (this->auth_enabled_) {
     httpd_req_t *req = *request;
     const auto header = request->get_header("Authorization");
-    DigestFields fields;
-    if (header.has_value() && parse_digest_fields(header->data(), header->size(), req->uri, &fields)) {
-      const uint64_t now = millis_64();
-      for (auto &nonce : this->nonces_) {
-        if (nonce.value[0] != '\0' && now - nonce.issued_ms < NONCE_LIFETIME_MS &&
-            std::memcmp(nonce.value, fields.nonce, 32) == 0 && fields.nc > nonce.nc) {
-          if (request->authenticate(this->auth_username_, this->auth_password_)) {
-            nonce.nc = fields.nc;  // failed credentials must not consume a counter
-            return true;
-          }
-          break;
+    bool stale = false;
+    if (header.has_value()) {
+      DigestFields fields;
+      const DigestParse parsed = parse_digest_fields(header->data(), header->size(), req->uri, &fields);
+      if (parsed == DigestParse::MALFORMED) {
+        ESP_LOGD(TAG, "action refused: Authorization is not a well-formed Digest qop=auth response");
+      } else if (parsed == DigestParse::URI_MISMATCH) {
+        ESP_LOGD(TAG, "action refused: Digest uri differs from the request target (path-rewriting proxy?)");
+      } else {
+        DigestNonce *nonce = this->find_live_nonce_(fields.nonce, millis_64());
+        if (nonce == nullptr || fields.nc <= nonce->nc) {
+          // RFC 7616 §3.3: stale=TRUE only for a valid digest on a refused nonce, so the browser
+          // retries with the fresh nonce instead of discarding the user's credentials.
+          stale = request->authenticate(this->auth_username_, this->auth_password_);
+          ESP_LOGD(TAG, "action refused: %s%s",
+                   nonce == nullptr ? LOG_STR_LITERAL("nonce unknown, expired or evicted")
+                                    : LOG_STR_LITERAL("nonce count not increasing"),
+                   stale ? LOG_STR_LITERAL("; challenge marked stale") : LOG_STR_LITERAL(""));
+        } else if (request->authenticate(this->auth_username_, this->auth_password_)) {
+          nonce->nc = fields.nc;  // failed credentials must not consume a counter
+          return true;
+        } else {
+          ESP_LOGD(TAG, "action refused: Digest credentials do not match");
         }
       }
     }
-    this->send_unauthorized_(req);
+    this->send_unauthorized_(req, stale);
     return false;
   }
 #endif
@@ -709,12 +736,46 @@ bool Portal::authorized_(AsyncWebServerRequest *request) {
   return false;
 }
 
-void Portal::send_unauthorized_(httpd_req_t *req) {
+#ifdef USE_WEBSERVER_AUTH
+Portal::DigestNonce *Portal::find_live_nonce_(const char *value, uint64_t now) {
+  for (auto &nonce : this->nonces_) {
+    if (nonce.value[0] != '\0' && now - nonce.issued_ms < NONCE_LIFETIME_MS && std::memcmp(nonce.value, value, 32) == 0)
+      return &nonce;
+  }
+  return nullptr;
+}
+
+/// Empty or expired first, then the oldest never-used challenge, then the oldest nonce in use.
+/// So unauthenticated requests rotate among unused challenges and cannot evict a live session
+/// until every slot holds a nonce that has already granted an action.
+Portal::DigestNonce &Portal::nonce_slot_for_challenge_(uint64_t now) {
+  DigestNonce *unused = nullptr;
+  DigestNonce *used = nullptr;
+  for (auto &slot : this->nonces_) {
+    if (slot.value[0] == '\0' || now - slot.issued_ms >= NONCE_LIFETIME_MS)
+      return slot;
+    DigestNonce *&oldest = slot.nc == 0 ? unused : used;
+    // Age by issue serial, wrap-safe: millis can repeat within one burst of challenges.
+    if (oldest == nullptr || this->nonce_serial_ - slot.serial > this->nonce_serial_ - oldest->serial)
+      oldest = &slot;
+  }
+  // The array is never empty, so one of the two is set; nonces_[0] only satisfies the analyzer.
+  if (unused != nullptr)
+    return *unused;
+  return used != nullptr ? *used : this->nonces_[0];
+}
+#endif
+
+void Portal::send_unauthorized_(httpd_req_t *req, bool stale) {
   // Match web_server_idf's challenge, but remember the nonce and send an empty body.
+  static constexpr char STALE[] = ", stale=TRUE";
+  static constexpr char FORMAT[] = R"(Digest realm="Login Required", qop="auth", nonce="%s", opaque="%s"%s)";
   uint8_t random_bytes[16];
   char nonce[33];
   char opaque[33];
   char header[160];
+  // Format minus its three %s, plus both 32-digit values, the stale marker and the terminator.
+  static_assert(sizeof(FORMAT) - 6 + 32 + 32 + sizeof(STALE) - 1 <= sizeof(header), "challenge must fit");
   static const char HEX[] = "0123456789abcdef";
   esp_fill_random(random_bytes, sizeof(random_bytes));
   for (size_t i = 0; i < sizeof(random_bytes); i++) {
@@ -723,10 +784,11 @@ void Portal::send_unauthorized_(httpd_req_t *req) {
   }
   nonce[32] = '\0';
 #ifdef USE_WEBSERVER_AUTH
-  auto &slot = this->nonces_[this->next_nonce_];
-  this->next_nonce_ = (this->next_nonce_ + 1) % this->nonces_.size();
+  const uint64_t now = millis_64();
+  auto &slot = this->nonce_slot_for_challenge_(now);
   std::memcpy(slot.value, nonce, sizeof(nonce));
-  slot.issued_ms = millis_64();
+  slot.issued_ms = now;
+  slot.serial = ++this->nonce_serial_;
   slot.nc = 0;
 #endif
   esp_fill_random(random_bytes, sizeof(random_bytes));
@@ -735,8 +797,7 @@ void Portal::send_unauthorized_(httpd_req_t *req) {
     opaque[2 * i + 1] = HEX[random_bytes[i] & 0x0F];
   }
   opaque[32] = '\0';
-  snprintf(header, sizeof(header), R"(Digest realm="Login Required", qop="auth", nonce="%s", opaque="%s")", nonce,
-           opaque);
+  snprintf(header, sizeof(header), FORMAT, nonce, opaque, stale ? STALE : "");
   httpd_resp_set_status(req, "401 Unauthorized");
   httpd_resp_set_hdr(req, "Connection", "keep-alive");
   httpd_resp_set_hdr(req, "WWW-Authenticate", header);  // header must outlive the send below

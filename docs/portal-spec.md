@@ -571,8 +571,17 @@ body, and **no side effect** (the tree and `seq` do not change). A valid Digest 
 `req->uri` (including any query), its nonce was issued by this portal and remains live, and its
 8-digit hexadecimal `nc` is nonzero and strictly greater than the last successfully authenticated
 count for that nonce. The portal stores eight nonces in a fixed array for five minutes from
-issuance. Fresh challenges replace slots round-robin; expiry, eviction or reboot requires a new
-challenge. Invalid requests receive a fresh challenge and cannot change the tree or `seq`.
+issuance. A fresh challenge takes an empty or expired slot first, then the oldest never-used
+challenge, and evicts the oldest nonce that has already granted an action only when all eight
+slots hold one; unauthenticated requests therefore cannot evict a nonce in active use. Invalid
+requests receive a fresh challenge and cannot change the tree or `seq`. When the refusal is an
+unknown, expired or evicted nonce or a non-increasing `nc` and the digest itself verifies, the
+challenge carries `, stale=TRUE` ([RFC 7616 §3.3](https://www.rfc-editor.org/rfc/rfc7616#section-3.3)),
+so a browser retries with the new nonce instead of prompting again; after a reboot the first
+action likewise retries silently. Each refusal of a request that carried an `Authorization`
+header logs its reason at DEBUG (malformed header, URI mismatch, unknown/expired nonce, `nc` not
+increasing, credentials); the header-less first leg of the handshake logs nothing. A reverse
+proxy that rewrites the path or query breaks the URI binding and is unsupported.
 A build without configured/compiled authentication refuses every action with 401.
 
 `auth:` over plain HTTP is **not a guard against someone on the same network**. Digest
@@ -974,15 +983,23 @@ buffered body; no `Origin` or an allowed one is dispatched.
 whose echoed `uri` equals `req->uri`, with `qop=auth`, a portal-issued unexpired nonce and a
 strictly increasing nonzero 8-hex-digit `nc`, before anything else in `serve_action_`.
 Duplicate security fields and malformed headers are refused. Only successful credential
-verification advances `nc`. Eight fixed slots expire five minutes after issuance and are
-replaced round-robin; the 64-bit clock prevents expiry from reviving at 32-bit uptime wrap. Failure gets `401` with a fresh
+verification advances `nc`. Eight fixed slots expire five minutes after issuance; a new
+challenge replaces an empty or expired slot, else the oldest never-used one, else the oldest in
+use; the 64-bit clock prevents expiry from reviving at 32-bit uptime wrap. Failure gets `401` with a fresh
 `WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce, opaque`, an empty body,
 no record, no `seq` change and no slot, also for an unknown node/key. Without configured or
-compiled auth, actions fail closed with 401. GET routes never check credentials.
+compiled auth, actions fail closed with 401. GET routes never check credentials. A refused
+nonce or count whose digest verifies appends `, stale=TRUE` to the challenge (RFC 7616 §3.3);
+a malformed header or mismatched URI never reaches the hash check and is never stale. Every
+refusal with an `Authorization` header logs its reason at DEBUG.
 *Acceptance:* missing credentials, mismatched URI, unknown/expired/evicted nonce or reused
-nonce/count → 401 with `seq` unchanged; valid credentials and increasing count → 202.
-*Source (HEAD):* `portal/portal.cpp:606-681` (`parse_digest_fields`), `:685-710` (`authorized_`),
-`:712-744` (`send_unauthorized_`); `portal/portal.h:203-213` (`nonces_`); esphome 2026.11.0
+nonce/count → 401 with `seq` unchanged; valid credentials and increasing count → 202; a valid
+digest on an expired/unknown nonce or reused count → challenge with `stale=TRUE`, invalid
+credentials → without it; unauthenticated challenges do not evict a nonce in use; a header `uri`
+without the request's query string → 401.
+*Source (HEAD):* `portal/portal.cpp:608-692` (`parse_digest_fields`), `:700-737` (`authorized_`),
+`:740-766` (`find_live_nonce_`, `nonce_slot_for_challenge_`), `:769-805` (`send_unauthorized_`);
+`portal/portal.h:203-217` (`nonces_`); esphome 2026.11.0
 `components/web_server_idf/web_server_idf.cpp` `check_digest_auth` (unchanged).
 *Rationale:* viewing stays open (§10 D2); plain HTTP Digest does not protect against a peer
 on the same network, including a race using an unused header with a modified body (§6).
@@ -1265,7 +1282,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-ACT-3 | `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler` (scans `handleRequest`/`handleBody`/`canHandle`, `serve_action_` and the other request-side helpers, asserts each was found, and bans `perform_action_(`/`run_actions_(` there; resolves D12); `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (POST from a second thread → 202, entity unchanged and result `running`/`queued`; `loop()` → each of the four controls' calls runs on the loop thread while a helper thread can take the mutex, result `accepted`/`applied`) | covered |
 | PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (a contended `loop()` defers the call to a later pass, §6.2 Execution), `portal_s4_disable_while_pending_overwrites_running_as_is` (a disable while pending records `refused`/`disabled` over `running` and the queued call still runs, §6.2 Execution) | covered |
 | PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body` (parametrized over the three policies; the probe request carries no method, so the verdict holds for GET and POST alike, §6) | covered |
-| PTL-ACT-6 | `tests/host/test_glue_portal.cpp`: `portal_s4_action_route_requires_digest`, `portal_s4_auth_precedes_unknown_route_as_is`, inverted `portal_s4_actions_without_auth_are_refused` and `portal_s4_digest_replay_is_refused`; added `portal_digest_mismatched_uri_is_refused_before_authentication`, `portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it`, `portal_digest_unknown_expired_and_evicted_nonces_are_refused`, `portal_digest_malformed_or_ambiguous_replay_fields_are_refused`; `test_glue_portal_no_auth.cpp`: inverted `portal_s4_build_without_auth_support_refuses_actions`. | partial. **GAP (bench)**: real Digest round trip and replay against `web_server_idf`, including changed route/body and repeated nonce/count (#187; PS-M2-09, #143). |
+| PTL-ACT-6 | `tests/host/test_glue_portal.cpp`: `portal_s4_action_route_requires_digest`, `portal_s4_auth_precedes_unknown_route_as_is`, inverted `portal_s4_actions_without_auth_are_refused` and `portal_s4_digest_replay_is_refused`; added `portal_digest_mismatched_uri_is_refused_before_authentication`, `portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it`, `portal_digest_unknown_expired_and_evicted_nonces_are_refused`, `portal_digest_malformed_or_ambiguous_replay_fields_are_refused`, `portal_digest_refused_nonce_with_valid_credentials_is_marked_stale`, `portal_digest_refusals_log_their_reason`, `portal_digest_new_challenges_prefer_expired_and_unused_slots`, `portal_digest_uri_binds_the_query_string`; `test_glue_portal_no_auth.cpp`: inverted `portal_s4_build_without_auth_support_refuses_actions`. | partial. **GAP (bench)**: real Digest round trip and replay against `web_server_idf`, including changed route/body and repeated nonce/count (#187; PS-M2-09, #143). |
 | PTL-ACT-7 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_malformed_action_paths_are_not_claimed`; `tests/host/test_glue_portal.cpp: portal_s4_unknown_actions_leave_tree_and_sequence_unchanged` | covered |
 | PTL-ACT-8 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` (static); `tests/host/test_glue_portal.cpp: portal_s4_mutex_timeout_records_nothing` (mutex held by another thread: POST waits 200 ms → 503, empty body, no slot, state unchanged) | covered |
 | PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample`; `tests/host/test_glue_portal.cpp: portal_s4_button_refuses_nonempty_objects_and_forms` (inverted #188 pin: keyed JSON and nonempty form bodies → 400, no press; empty and `{}` still press) | covered |

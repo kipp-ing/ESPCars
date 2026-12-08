@@ -42,8 +42,11 @@ Use only the fictional template controls. Capture one valid `Authorization` head
 Digest POST, then resend it unchanged, resend it with a different value, and send it to a different
 action route: each must return 401 with no result/sequence change and no entity call. A fresh nonce
 and increasing `nc` must still permit `curl --digest`; an unknown nonce and a nonce older than five
-minutes must return 401. Exercise eviction with eight newer challenges. This is PTL-ACT-6's remaining
-real `web_server_idf` GAP; host stubs do not check MD5.
+minutes must return 401, with `stale=TRUE` in the challenge when the credentials are right and without
+it for a wrong password. Exercise eviction with eight newer challenges on a never-used nonce; a nonce
+that has already granted an action must survive eight unauthenticated POSTs. In a browser, wait five
+minutes after a press and press again: no credential prompt may appear. A path-rewriting proxy is
+unsupported. This is PTL-ACT-6's remaining real `web_server_idf` GAP; host stubs do not check MD5.
 
 With fresh authentication per request, button bodies `{"value":false}`, `{"x":1}`, form `value=off`
 and form `x=1` must return 400 `invalid_body` without a press. Empty and `{}` must still press once.

@@ -174,7 +174,7 @@ class Portal : public Component, public AsyncWebHandler {
   static bool flush_chunk(void *ctx, const char *data, size_t size);
 
   bool authorized_(AsyncWebServerRequest *request);
-  void send_unauthorized_(httpd_req_t *req);
+  void send_unauthorized_(httpd_req_t *req, bool stale = false);
   void serve_state_(httpd_req_t *req);
   void serve_frontend_(httpd_req_t *req);
   void serve_action_(AsyncWebServerRequest *request, const core::RouteMatch &route);
@@ -203,13 +203,17 @@ class Portal : public Component, public AsyncWebHandler {
   struct DigestNonce {
     char value[33]{};
     uint64_t issued_ms{0};
-    uint32_t nc{0};
+    uint32_t serial{0};  // issue order; millis can tie, this cannot
+    uint32_t nc{0};      // 0 = issued but never used for a granted action
   };
-  // Owned solely by the serialized httpd request task, never by loop(). Five-minute lifetime;
-  // round-robin replacement bounds memory and invalidates evicted challenges immediately.
+  // Owned solely by the serialized httpd request task, never by loop(). Five-minute lifetime.
+  // A new challenge takes an empty or expired slot first, then the oldest never-used one, and
+  // evicts a nonce in active use only when all eight are in use (see nonce_slot_for_challenge_).
   static constexpr uint32_t NONCE_LIFETIME_MS = 300000;
   std::array<DigestNonce, 8> nonces_{};
-  size_t next_nonce_{0};
+  uint32_t nonce_serial_{0};
+  DigestNonce *find_live_nonce_(const char *value, uint64_t now);
+  DigestNonce &nonce_slot_for_challenge_(uint64_t now);
 #endif
 
   core::NodeDef nodes_[PORTAL_MAX_NODES]{};

@@ -50,6 +50,15 @@ inline void portal_test_log(const char *fmt, ...) {
   va_end(args);
   portal_test_logs.emplace_back(buf);
 }
+inline std::vector<std::string> portal_test_debug_logs;  // ESP_LOGD, kept apart from W/E
+inline void portal_test_debug_log(const char *fmt, ...) {
+  char buf[256];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  portal_test_debug_logs.emplace_back(buf);
+}
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
 template<typename... Args> inline void portal_test_ignore(const Args &...) {}
 #define LOG_STR(x) x
