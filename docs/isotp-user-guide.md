@@ -23,6 +23,21 @@ transfer. Completion, failure, timeout or a replacement SF/FF cancels it; receiv
 timeout is checked before retrying. Refused overflow notifications retain their
 existing retry behavior but expire after `n_cr_timeout`, without another error event.
 
+A Single Frame or a new First Frame that arrives during a reassembly ends it: the
+Single Frame is delivered, a valid First Frame restarts reassembly, and the
+interrupted message is dropped with no `on_error`, no `transfers_failed` count and
+no N_UNEXP_PDU-style report. An oversized First Frame reports only its own
+`OVERFLOW_LOCAL`.
+
+On a transmit-capable port, every First Frame on `rx_id` is answered with flow
+control, and so is every `block_size`-th Consecutive Frame after it, also when the
+transfer answers another tester's request on the same identifiers. The clear-to-send
+can drive the ECU's transfer with this instance's `block_size` and `st_min`; an
+overflow answer makes the ECU, as sender, abort the other tester's transfer
+([ISO-TP flow control](https://uds.readthedocs.io/en/latest/pages/knowledge_base/can.html)).
+Two testers on one identifier pair therefore conflict: give each its own pair, or
+observe the other tester from a `listen_only` port, which sends no flow control.
+
 PCI-only consecutive frames are ignored and counted in `frames_ignored`; they do
 not consume sequence numbers, grant another block or restart N_Cr. This follows
 [ISO 15765-2:2016](https://studylib.net/doc/27665798/iso-15765-2-2016), §10.4.3

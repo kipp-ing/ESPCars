@@ -13,8 +13,11 @@ It supports ESP32 with ESP-IDF only; the gateway rejects ESP32-C5. The maximum m
 ## Passive Observation
 
 Start with a gateway port configured with `listen_only: true`, no routes and no cyclic sends.
-The following instance queues no requests. Listen-only blocks flow-control transmission too: single-frame
-messages can be observed, but this is not a passive multi-frame conversation decoder.
+The following instance queues no requests, and nothing it does reaches the bus. Single-frame messages are
+delivered. Each first frame still makes the instance offer flow control, which the listen-only port refuses with an
+`inject failed (port cannot transmit)` warning, logged at most once per second per port. A multi-frame message is
+therefore reassembled only when another node, such as the tester that sent the request, answers with the flow
+control that releases the consecutive frames; otherwise the reassembly fails with `TIMEOUT_CF` after `n_cr_timeout`.
 
 ```yaml
 isotp:
@@ -67,6 +70,11 @@ The identifiers here are fictional. Configure the referenced port separately as 
 Receives `x`, a `MessageView`; its buffer is only valid during the callback. This logging callback is passive.
 Receiving a first frame on a normal port sends flow control; retain listen-only for passive observation.
 
+Warning: on a transmit-capable port the instance answers every first frame on `rx_id` with flow control, also one
+that answers another tester's request on the same identifiers. Its clear-to-send can drive the ECU's transfer with
+this instance's `block_size` and `st_min`, and an overflow answer can make the ECU abort the other tester's
+transfer. Two testers on one identifier pair conflict; give each its own pair or keep this port listen-only.
+
 ```yaml
 isotp:
   id: transport
@@ -86,11 +94,16 @@ isotp:
 
 Receives the `IsoTpError` enum as `x`.
 `PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
-is down or the can_gateway transmit switch is off. Refusal errors arrive asynchronously from the next loop pass.
+is down or the can_gateway transmit switch is off. The error does not tell bus-off, a stopped controller and the
+switch apart; the instance's WARN line at the transition names the cause (`bus-off`, `transmit switched off`, …).
+Refusal errors arrive asynchronously from the next loop pass.
 Nothing refused or dropped is sent later. With the switch off, single-frame messages are still delivered;
 first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
-while still attempting overflow flow control.
+while still attempting overflow flow control. A single or first frame that arrives during a reassembly ends it
+without an error: the interrupted message is dropped, not reported and not counted. `ABORTED` is never reported:
+a transfer in flight cannot be cancelled; it ends by completion, by a failure, or when the port goes down or the
+transmit switch goes off.
 
 ```yaml
 isotp:

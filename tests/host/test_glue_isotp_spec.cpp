@@ -432,7 +432,7 @@ TEST(isotp_spec_malformed_pci_vectors_count_once) {
 }
 
 TEST(isotp_spec_sf_replaces_reassembly_silently_as_is) {
-  // D4: as-is; a fix must invert this assertion, do not delete
+  // D4, kept and documented (#184): a behavior change must invert this assertion, do not delete
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
@@ -801,7 +801,7 @@ TEST(isotp_spec_switch_off_fc_cannot_release_waiting_sender) {
 }
 
 TEST(isotp_spec_down_edge_parks_both_before_callbacks_as_is) {
-  // D2: as-is; a fix must invert this assertion, do not delete
+  // D2, kept and documented (#184): a behavior change must invert this assertion, do not delete
   for (bool switched : {false, true}) {
     transport_now = 0;
     can_gateway::GatewayPort port;

@@ -7,7 +7,8 @@ import APIRef from '@components/APIRef.astro';
 
 Requires [ISO-TP](/components/isotp/) on ESP32 with ESP-IDF only; CAN Gateway rejects ESP32-C5.
 These entities report counters and send no requests. Keep the transport's gateway port listen-only for passive
-commissioning; receiving multi-frame messages otherwise sends flow control.
+commissioning; receiving multi-frame messages otherwise sends flow control. On a listen-only port the flow control
+is refused with a warning, so multi-frame messages complete only when another node's flow control releases them.
 
 ## Passive Observation
 

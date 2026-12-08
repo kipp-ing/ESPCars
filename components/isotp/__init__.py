@@ -1,7 +1,7 @@
 """ISO 15765-2 (ISO-TP) transport, layered on a can_gateway port.
 
-Validation rules referenced as V1-V10 are defined in the component specification; the numbering
-is kept stable so test names and error messages stay traceable.
+Validation rules referenced as V1-V10 are ITP-V1 to ITP-V10 in docs/isotp-spec.md section 7 (V2 and
+V7 are unassigned); the numbering is kept stable so test names and error messages stay traceable.
 """
 
 from __future__ import annotations
