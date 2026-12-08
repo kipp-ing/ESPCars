@@ -47,6 +47,8 @@ script/check.sh                                      # pytest + clang-format + c
 .venv/bin/python -m pytest tests/ -q                 # fast (<1s), run always
 make -C tests/host                                   # host C++ tests (~10 s)
 make -C tests/host tsan                              # all host binaries with TSan in build-tsan; FILTER works
+make -C tests/host coverage                          # report-only clang line coverage: tests/host/build-cov/
+script/coverage_py.sh                                # report-only pytest line coverage: coverage/python/
 .venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
 .venv/bin/python script/ci_custom.py --list-checks    # active custom checks and count
@@ -61,6 +63,29 @@ runs them all. The filter applies across binaries: an individual binary with
 no matches is ignored, but no matches anywhere fails, as does any test or
 sanitizer failure. If `.venv` is missing:
 `python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt -r requirements_lint.txt`.
+
+Coverage has no percentage gate and is separate from `script/check.sh`. Host
+coverage uses clang without sanitizers in `build-cov`, runs every test binary,
+and writes `coverage.lcov`, `report.txt` and per-file `html/`. Only compiled
+production sources and generated production extracts count; uncompiled firmware
+code is outside the host denominator. Extractors emit `*.map.json` sidecars
+mapping extract lines to their original production .h/.cpp lines. The summary
+unions DA lines across files, binaries and overlapping extracts: a production
+line hit anywhere counts once as covered. Synthetic wrappers, sentinels and
+stubs have no mapping and are excluded; DA lines count even if LLVM emits LF:0.
+The LLVM text/HTML reports retain raw extract counts; the per-component summary
+is the deduplicated production-line baseline. Override `CXX`, `LLVM_PROFDATA` and
+`LLVM_COV` with matching clang/LLVM tools if needed (macOS defaults: `clang++`,
+`xcrun llvm-profdata`, `xcrun llvm-cov`; Linux: `clang++`, `llvm-profdata`, `llvm-cov`).
+Python coverage includes all Python under `components/` and `script/`, including
+unexecuted files and Python subprocesses; it excludes tests. It writes terminal,
+XML and HTML reports; `PYTHON` can override `.venv/bin/python`. The command
+refuses to run pytest if that interpreter lacks coverage's subprocess `.pth`
+hook; reinstall coverage into that venv with the command it prints.
+The independent CI job **Coverage (report-only)** publishes both totals and a
+per-component line table in its summary, and uploads reports as an artifact.
+It fails for broken tooling or failed tests, never for a coverage percentage,
+and is deliberately absent from `Required checks`' dependencies.
 
 ## Definition of done — every change
 
