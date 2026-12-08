@@ -1,12 +1,16 @@
 #include "portal.h"
 
+#include "esphome/components/network/ip_address.h"
 #include "esphome/core/application.h"
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include <esp_random.h>
+#include <freertos/task.h>
 
 namespace esphome::portal {
 
@@ -146,22 +150,22 @@ uint16_t Portal::add_action_(const char *key, const char *label, core::Control c
 
 #ifdef USE_SWITCH
 void Portal::add_action_switch(const char *key, const char *label, switch_::Switch *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::SWITCH, 0)].sw = entity;
+  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_SWITCH, 0)].sw = entity;
 }
 #endif
 #ifdef USE_BUTTON
 void Portal::add_action_button(const char *key, const char *label, button::Button *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::BUTTON, 0)].button = entity;
+  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_BUTTON, 0)].button = entity;
 }
 #endif
 #ifdef USE_SELECT
 void Portal::add_action_select(const char *key, const char *label, select::Select *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::SELECT, 0)].select = entity;
+  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_SELECT, 0)].select = entity;
 }
 #endif
 #ifdef USE_NUMBER
 void Portal::add_action_number(const char *key, const char *label, int8_t decimals, number::Number *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::NUMBER, decimals)].number = entity;
+  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_NUMBER, decimals)].number = entity;
 }
 #endif
 
@@ -193,7 +197,7 @@ void Portal::setup() {
 #ifdef USE_SELECT
   for (size_t i = 0; i < this->action_count_; i++) {
     auto &bind = this->action_bind_[i];
-    if (bind.control != core::Control::SELECT || bind.select == nullptr)
+    if (bind.control != core::Control::CONTROL_SELECT || bind.select == nullptr)
       continue;
     const auto &options = bind.select->traits.get_options();
     bind.options_valid = true;
@@ -245,7 +249,7 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
   out->has_min = out->has_max = out->has_step = false;
   out->unit = nullptr;
   switch (bind.control) {
-    case core::Control::SWITCH:
+    case core::Control::CONTROL_SWITCH:
 #ifdef USE_SWITCH
       if (bind.sw != nullptr) {
         out->has_value = true;
@@ -253,9 +257,9 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
       }
 #endif
       break;
-    case core::Control::BUTTON:
+    case core::Control::CONTROL_BUTTON:
       break;
-    case core::Control::SELECT:
+    case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
       if (bind.select != nullptr && bind.options_valid) {
         auto active = bind.select->active_index();
@@ -274,7 +278,7 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
 #endif
       out->enabled = out->has_value;
       break;
-    case core::Control::NUMBER:
+    case core::Control::CONTROL_NUMBER:
 #ifdef USE_NUMBER
       if (bind.number != nullptr) {
         const auto &traits = bind.number->traits;
@@ -407,8 +411,8 @@ void Portal::run_actions_() {
     xSemaphoreTake(this->mutex_, portMAX_DELAY);
     auto &rt = this->action_rt_[i];
     rt.pending = false;
-    rt.result.state = core::ActionState::ACCEPTED;
-    rt.result.code = core::ActionCode::APPLIED;
+    rt.result.state = core::ActionState::ACTION_STATE_ACCEPTED;
+    rt.result.code = core::ActionCode::ACTION_CODE_APPLIED;
     rt.result_ms = millis();
     this->action_samples_[i].result = rt.result;
     this->update_seq_locked_();
@@ -420,7 +424,7 @@ void Portal::perform_action_(size_t index, const core::ActionValue &value) {
   const auto &bind = this->action_bind_[index];
   ESP_LOGD(TAG, "action %s performed", this->action_defs_[index].key);
   switch (bind.control) {
-    case core::Control::SWITCH:
+    case core::Control::CONTROL_SWITCH:
 #ifdef USE_SWITCH
       if (bind.sw != nullptr) {
         if (value.boolean) {
@@ -431,19 +435,19 @@ void Portal::perform_action_(size_t index, const core::ActionValue &value) {
       }
 #endif
       break;
-    case core::Control::BUTTON:
+    case core::Control::CONTROL_BUTTON:
 #ifdef USE_BUTTON
       if (bind.button != nullptr)
         bind.button->press();
 #endif
       break;
-    case core::Control::SELECT:
+    case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
       if (bind.select != nullptr)
         bind.select->make_call().set_option(value.text).perform();
 #endif
       break;
-    case core::Control::NUMBER:
+    case core::Control::CONTROL_NUMBER:
 #ifdef USE_NUMBER
       if (bind.number != nullptr)
         bind.number->make_call().set_value(value.number).perform();
@@ -514,7 +518,7 @@ bool Portal::canHandle(AsyncWebServerRequest *request) const {
   if (req->method != HTTP_GET && req->method != HTTP_POST)
     return false;
   return core::match_route(req->method == HTTP_POST, req->uri, this->action_count_ != 0, this->ap_active_()).route !=
-         core::Route::NONE;
+         core::Route::ROUTE_NONE;
 }
 
 bool Portal::ap_active_() const {
@@ -557,19 +561,19 @@ void Portal::handleRequest(AsyncWebServerRequest *request) {
   const core::RouteMatch route =
       core::match_route(req->method == HTTP_POST, req->uri, this->action_count_ != 0, this->ap_active_());
   switch (route.route) {
-    case core::Route::PAGE:
+    case core::Route::ROUTE_PAGE:
       this->serve_frontend_(req);
       break;
-    case core::Route::STATE:
+    case core::Route::ROUTE_STATE:
       this->serve_state_(req);
       break;
-    case core::Route::ACTION:
+    case core::Route::ROUTE_ACTION:
       this->serve_action_(request, route);
       break;
-    case core::Route::REDIRECT:
+    case core::Route::ROUTE_REDIRECT:
       this->serve_redirect_(req);
       break;
-    case core::Route::NONE:
+    case core::Route::ROUTE_NONE:
       this->send_status_(req, "404 Not Found");
       break;
   }
@@ -770,7 +774,7 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
               : core::evaluate_action_json(def, sample, busy, this->body_req_ == request ? this->body_buf_ : "",
                                            this->body_req_ == request ? this->body_total_ : request->contentLength());
 
-  if (outcome.verdict == core::Verdict::BUSY) {
+  if (outcome.verdict == core::Verdict::VERDICT_BUSY) {
     xSemaphoreGive(this->mutex_);
     httpd_resp_set_status(req, "409 Conflict");
     httpd_resp_set_type(req, "application/json");
@@ -778,15 +782,16 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
     return;
   }
 
-  if (outcome.verdict == core::Verdict::REFUSE && outcome.code == core::ActionCode::INVALID_BODY) {
+  if (outcome.verdict == core::Verdict::VERDICT_REFUSE && outcome.code == core::ActionCode::ACTION_CODE_INVALID_BODY) {
     ESP_LOGW(TAG, "Action %s refused: invalid body; no action dispatched", def.key);
   }
 
-  rt.result.state = outcome.verdict == core::Verdict::ACCEPT ? core::ActionState::RUNNING : core::ActionState::REFUSED;
+  rt.result.state = outcome.verdict == core::Verdict::VERDICT_ACCEPT ? core::ActionState::ACTION_STATE_RUNNING
+                                                                     : core::ActionState::ACTION_STATE_REFUSED;
   rt.result.code = outcome.code;
   rt.result.value = outcome.value;
   rt.result_ms = millis();
-  if (outcome.verdict == core::Verdict::ACCEPT) {
+  if (outcome.verdict == core::Verdict::VERDICT_ACCEPT) {
     rt.pending = true;
     rt.pending_value = outcome.value;
   }

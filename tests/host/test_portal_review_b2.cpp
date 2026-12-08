@@ -58,7 +58,7 @@ TEST(portal_b2_nonfinite_series_are_sna_without_float_to_int_cast) {
 TEST(portal_b2_json_nul_cannot_alias_key_or_select_option) {
   const char *options[] = {"run"};
   ActionDef def{};
-  def.control = Control::SELECT;
+  def.control = Control::CONTROL_SELECT;
   def.options = options;
   def.option_count = 1;
   ActionSample sample;
@@ -66,16 +66,16 @@ TEST(portal_b2_json_nul_cannot_alias_key_or_select_option) {
   for (const char *body : {R"({"value\u0000suffix":"run"})", R"({"value":"run\u0000suffix"})",
                            R"({"ignored":{"x":"\u0000"},"value":"run"})"}) {
     const auto result = evaluate_action_json(def, sample, false, body, std::strlen(body));
-    CHECK_EQ(result.verdict, Verdict::REFUSE);
-    CHECK_EQ(result.code, ActionCode::INVALID_BODY);
+    CHECK_EQ(result.verdict, Verdict::VERDICT_REFUSE);
+    CHECK_EQ(result.code, ActionCode::ACTION_CODE_INVALID_BODY);
   }
   const char *body = R"({"value":"run"})";
-  CHECK_EQ(evaluate_action_json(def, sample, false, body, std::strlen(body)).verdict, Verdict::ACCEPT);
+  CHECK_EQ(evaluate_action_json(def, sample, false, body, std::strlen(body)).verdict, Verdict::VERDICT_ACCEPT);
 }
 
 TEST(portal_b2_oversized_utf8_request_does_not_echo_a_partial_character) {
   ActionDef def{};
-  def.control = Control::SELECT;
+  def.control = Control::CONTROL_SELECT;
   ActionSample sample;
   sample.enabled = true;
   std::string text(62, 'x');
@@ -83,8 +83,8 @@ TEST(portal_b2_oversized_utf8_request_does_not_echo_a_partial_character) {
   std::string body = "{\"value\":\"" + text + "\"}";
   for (auto result : {evaluate_action_json(def, sample, false, body.c_str(), body.size()),
                       evaluate_action_text(def, sample, false, true, text.c_str(), text.size())}) {
-    CHECK_EQ(result.verdict, Verdict::REFUSE);
-    CHECK_EQ(result.value.kind, ValueKind::NONE);
+    CHECK_EQ(result.verdict, Verdict::VERDICT_REFUSE);
+    CHECK_EQ(result.value.kind, ValueKind::VALUE_KIND_NONE);
   }
 }
 

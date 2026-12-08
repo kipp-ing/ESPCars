@@ -137,7 +137,7 @@ class Portal : public Component, public AsyncWebHandler {
   };
 
   struct ActionBinding {
-    core::Control control{core::Control::SWITCH};
+    core::Control control{core::Control::CONTROL_SWITCH};
 #ifdef USE_SWITCH
     switch_::Switch *sw{nullptr};
 #endif

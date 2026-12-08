@@ -27,50 +27,50 @@ inline constexpr uint16_t SERIES_MAX_ELEMENTS = 64;
 
 /// Producer states. There is deliberately no DOWN member (see the file header).
 enum class State : uint8_t {
-  OK,
-  STALE,
-  DEGRADED,
-  REFUSED,
-  SILENT,
-  ABSENT,
-  UNREACHABLE,
-  UNKNOWN,
-  INCOMPATIBLE,
+  STATE_OK,
+  STATE_STALE,
+  STATE_DEGRADED,
+  STATE_REFUSED,
+  STATE_SILENT,
+  STATE_ABSENT,
+  STATE_UNREACHABLE,
+  STATE_UNKNOWN,
+  STATE_INCOMPATIBLE,
 };
 
 inline const char *state_name(State state) {
   switch (state) {
-    case State::OK:
+    case State::STATE_OK:
       return "ok";
-    case State::STALE:
+    case State::STATE_STALE:
       return "stale";
-    case State::DEGRADED:
+    case State::STATE_DEGRADED:
       return "degraded";
-    case State::REFUSED:
+    case State::STATE_REFUSED:
       return "refused";
-    case State::SILENT:
+    case State::STATE_SILENT:
       return "silent";
-    case State::ABSENT:
+    case State::STATE_ABSENT:
       return "absent";
-    case State::UNREACHABLE:
+    case State::STATE_UNREACHABLE:
       return "unreachable";
-    case State::UNKNOWN:
+    case State::STATE_UNKNOWN:
       return "unknown";
-    case State::INCOMPATIBLE:
+    case State::STATE_INCOMPATIBLE:
       return "incompatible";
   }
   return "unknown";
 }
 
-enum class Classification : uint8_t { REAL, SNA, IMPLAUSIBLE };
+enum class Classification : uint8_t { CLASSIFICATION_REAL, CLASSIFICATION_SNA, CLASSIFICATION_IMPLAUSIBLE };
 
 inline const char *classification_name(Classification classification) {
   switch (classification) {
-    case Classification::REAL:
+    case Classification::CLASSIFICATION_REAL:
       return "real";
-    case Classification::SNA:
+    case Classification::CLASSIFICATION_SNA:
       return "sna";
-    case Classification::IMPLAUSIBLE:
+    case Classification::CLASSIFICATION_IMPLAUSIBLE:
       return "implausible";
   }
   return "real";
@@ -96,17 +96,17 @@ struct ValueLimit {
 };
 
 /// A value's `level` (§5.3). NONE is the JSON null: no limits, or no reading.
-enum class Level : uint8_t { NONE, OK, WARN, BAD };
+enum class Level : uint8_t { LEVEL_NONE, LEVEL_OK, LEVEL_WARN, LEVEL_BAD };
 
 inline const char *level_name(Level level) {
   switch (level) {
-    case Level::OK:
+    case Level::LEVEL_OK:
       return "ok";
-    case Level::WARN:
+    case Level::LEVEL_WARN:
       return "warn";
-    case Level::BAD:
+    case Level::LEVEL_BAD:
       return "bad";
-    case Level::NONE:
+    case Level::LEVEL_NONE:
       break;
   }
   return nullptr;
@@ -175,34 +175,39 @@ struct SeriesDef {
 inline constexpr size_t ACTION_BODY_MAX = 256;  ///< larger request bodies are refused body_too_large
 inline constexpr size_t ACTION_TEXT_MAX = 64;   ///< incl. NUL; select option / text value capacity
 
-enum class Control : uint8_t { SWITCH, BUTTON, SELECT, NUMBER };
+enum class Control : uint8_t { CONTROL_SWITCH, CONTROL_BUTTON, CONTROL_SELECT, CONTROL_NUMBER };
 
 inline const char *control_name(Control control) {
   switch (control) {
-    case Control::SWITCH:
+    case Control::CONTROL_SWITCH:
       return "switch";
-    case Control::BUTTON:
+    case Control::CONTROL_BUTTON:
       return "button";
-    case Control::SELECT:
+    case Control::CONTROL_SELECT:
       return "select";
-    case Control::NUMBER:
+    case Control::CONTROL_NUMBER:
       return "number";
   }
   return "switch";
 }
 
 /// NONE means "never invoked since boot" (wire: `"result": null`).
-enum class ActionState : uint8_t { NONE, RUNNING, ACCEPTED, REFUSED };
+enum class ActionState : uint8_t {
+  ACTION_STATE_NONE,
+  ACTION_STATE_RUNNING,
+  ACTION_STATE_ACCEPTED,
+  ACTION_STATE_REFUSED
+};
 
 inline const char *action_state_name(ActionState state) {
   switch (state) {
-    case ActionState::NONE:
+    case ActionState::ACTION_STATE_NONE:
       return "none";
-    case ActionState::RUNNING:
+    case ActionState::ACTION_STATE_RUNNING:
       return "running";
-    case ActionState::ACCEPTED:
+    case ActionState::ACTION_STATE_ACCEPTED:
       return "accepted";
-    case ActionState::REFUSED:
+    case ActionState::ACTION_STATE_REFUSED:
       return "refused";
   }
   return "none";
@@ -210,54 +215,54 @@ inline const char *action_state_name(ActionState state) {
 
 /// Why-code of a result: QUEUED (running), APPLIED (accepted), or one refusal code.
 enum class ActionCode : uint8_t {
-  NONE,
-  QUEUED,
-  APPLIED,
-  INVALID_BODY,
-  WRONG_TYPE,
-  OUT_OF_RANGE,
-  UNKNOWN_OPTION,
-  DISABLED,
-  BODY_TOO_LARGE,
+  ACTION_CODE_NONE,
+  ACTION_CODE_QUEUED,
+  ACTION_CODE_APPLIED,
+  ACTION_CODE_INVALID_BODY,
+  ACTION_CODE_WRONG_TYPE,
+  ACTION_CODE_OUT_OF_RANGE,
+  ACTION_CODE_UNKNOWN_OPTION,
+  ACTION_CODE_DISABLED,
+  ACTION_CODE_BODY_TOO_LARGE,
 };
 
 inline const char *action_code_name(ActionCode code) {
   switch (code) {
-    case ActionCode::NONE:
+    case ActionCode::ACTION_CODE_NONE:
       return "none";
-    case ActionCode::QUEUED:
+    case ActionCode::ACTION_CODE_QUEUED:
       return "queued";
-    case ActionCode::APPLIED:
+    case ActionCode::ACTION_CODE_APPLIED:
       return "applied";
-    case ActionCode::INVALID_BODY:
+    case ActionCode::ACTION_CODE_INVALID_BODY:
       return "invalid_body";
-    case ActionCode::WRONG_TYPE:
+    case ActionCode::ACTION_CODE_WRONG_TYPE:
       return "wrong_type";
-    case ActionCode::OUT_OF_RANGE:
+    case ActionCode::ACTION_CODE_OUT_OF_RANGE:
       return "out_of_range";
-    case ActionCode::UNKNOWN_OPTION:
+    case ActionCode::ACTION_CODE_UNKNOWN_OPTION:
       return "unknown_option";
-    case ActionCode::DISABLED:
+    case ActionCode::ACTION_CODE_DISABLED:
       return "disabled";
-    case ActionCode::BODY_TOO_LARGE:
+    case ActionCode::ACTION_CODE_BODY_TOO_LARGE:
       return "body_too_large";
   }
   return "none";
 }
 
-enum class ValueKind : uint8_t { NONE, BOOL, NUMBER, TEXT };
+enum class ValueKind : uint8_t { VALUE_KIND_NONE, VALUE_KIND_BOOL, VALUE_KIND_NUMBER, VALUE_KIND_TEXT };
 
 /// A requested value as parsed. Plain data, copyable, no pointers.
 struct ActionValue {
-  ValueKind kind{ValueKind::NONE};
+  ValueKind kind{ValueKind::VALUE_KIND_NONE};
   bool boolean{false};
   float number{0.0f};
   char text[ACTION_TEXT_MAX]{};
 };
 
 struct ActionResult {
-  ActionState state{ActionState::NONE};
-  ActionCode code{ActionCode::NONE};
+  ActionState state{ActionState::ACTION_STATE_NONE};
+  ActionCode code{ActionCode::ACTION_CODE_NONE};
   uint32_t age_ms{0};  ///< ms since this result was set; never part of the fingerprint
   ActionValue value;
 };
@@ -595,19 +600,19 @@ inline bool is_finite_float(float value) {
 
 inline uint8_t severity(State state) {
   switch (state) {
-    case State::OK:
+    case State::STATE_OK:
       return 0;
-    case State::STALE:
+    case State::STATE_STALE:
       return 1;
-    case State::DEGRADED:
-    case State::REFUSED:
-    case State::SILENT:
+    case State::STATE_DEGRADED:
+    case State::STATE_REFUSED:
+    case State::STATE_SILENT:
       return 2;
-    case State::ABSENT:
-    case State::UNREACHABLE:
+    case State::STATE_ABSENT:
+    case State::STATE_UNREACHABLE:
       return 3;
-    case State::UNKNOWN:
-    case State::INCOMPATIBLE:
+    case State::STATE_UNKNOWN:
+    case State::STATE_INCOMPATIBLE:
       return 4;
   }
   return 4;
@@ -632,19 +637,21 @@ struct ValueVerdict {
 /// positive `budget_ms`; this is the second half, for a `Snapshot` built outside the YAML path.
 inline ValueVerdict classify_value(const ValueSample &v, uint32_t node_budget_ms, bool budget_known) {
   if (!v.has_value || !v.age_known)
-    return {Classification::SNA, State::ABSENT, "value_not_available", nullptr};
+    return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
   if (!v.is_text && !v.is_bool && !is_finite_float(v.number))
-    return {Classification::SNA, State::ABSENT, "value_not_available", nullptr};
-  if (v.is_text && v.text_overflow)
-    return {Classification::SNA, State::DEGRADED, "value_not_available", "text longer than the configured limit"};
+    return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
+  if (v.is_text && v.text_overflow) {
+    return {Classification::CLASSIFICATION_SNA, State::STATE_DEGRADED, "value_not_available",
+            "text longer than the configured limit"};
+  }
   if (budget_known && !v.is_bool && v.age_ms > node_budget_ms)
-    return {Classification::REAL, State::STALE, "stale_data", nullptr};
-  return {Classification::REAL, State::OK, nullptr, nullptr};
+    return {Classification::CLASSIFICATION_REAL, State::STATE_STALE, "stale_data", nullptr};
+  return {Classification::CLASSIFICATION_REAL, State::STATE_OK, nullptr, nullptr};
 }
 
 /// Which limit matched a reading (§5.3 `limit` evidence).
 struct LimitHit {
-  Level level{Level::NONE};
+  Level level{Level::LEVEL_NONE};
   uint8_t which{0};  ///< 0 below, 1 above, 2 when (boolean)
   float bound{0.0f};
   bool when{false};
@@ -681,14 +688,14 @@ inline LimitHit limit_hit(const Snapshot &s, const ValueSample &v) {
   if (v.is_bool) {
     const bool reading = v.number != 0.0f;
     if (lim.has_bad_when && reading == lim.bad_when)
-      return {Level::BAD, 2, 0.0f, lim.bad_when};
+      return {Level::LEVEL_BAD, 2, 0.0f, lim.bad_when};
     if (lim.has_warn_when && reading == lim.warn_when)
-      return {Level::WARN, 2, 0.0f, lim.warn_when};
+      return {Level::LEVEL_WARN, 2, 0.0f, lim.warn_when};
   } else {
-    if (bound_hit(lim.bad, v.number, &hit, Level::BAD) || bound_hit(lim.warn, v.number, &hit, Level::WARN))
+    if (bound_hit(lim.bad, v.number, &hit, Level::LEVEL_BAD) || bound_hit(lim.warn, v.number, &hit, Level::LEVEL_WARN))
       return hit;
   }
-  hit.level = Level::OK;
+  hit.level = Level::LEVEL_OK;
   return hit;
 }
 
@@ -699,7 +706,7 @@ inline int worst_limit(const Snapshot &s, const NodeDef &node, LimitHit *out) {
   LimitHit worst;
   for (uint16_t k = 0; k < node.value_count; k++) {
     const LimitHit hit = limit_hit(s, s.values[node.value_first + k]);
-    if ((hit.level == Level::WARN || hit.level == Level::BAD) &&
+    if ((hit.level == Level::LEVEL_WARN || hit.level == Level::LEVEL_BAD) &&
         static_cast<uint8_t>(hit.level) > static_cast<uint8_t>(worst.level)) {
       worst = hit;
       index = k;
@@ -766,24 +773,24 @@ struct NodeReason {
 };
 
 inline NodeReason describe_node_reason(const Snapshot &s, const Resolved &r, size_t index) {
-  if (r.states[index] == State::OK)
+  if (r.states[index] == State::STATE_OK)
     return {nullptr, nullptr, false};
   const NodeDef &node = s.nodes[index];
   // Read the verdict `resolve()` already committed, never re-invoke `node_is_absent()`:
-  // State::ABSENT is reachable only from resolve()'s own predicate branch.
-  if (r.states[index] == State::ABSENT)
+  // State::STATE_ABSENT is reachable only from resolve()'s own predicate branch.
+  if (r.states[index] == State::STATE_ABSENT)
     return {node.absent_why, nullptr, false, node.absent_evidence};
   if (unknown_when_matches(s, node))
     return {node.unknown_why, nullptr, false};
-  if (r.states[index] == State::UNKNOWN && not_requested(s, node))
+  if (r.states[index] == State::STATE_UNKNOWN && not_requested(s, node))
     return {"not_requested", nullptr, false};
   bool any_unavailable = false;
   bool any_stale = false;
   for (uint16_t k = 0; k < node.value_count; k++) {
     const ValueVerdict verdict = classify_value(s.values[node.value_first + k], node.budget_ms, node.budget_known);
-    if (verdict.classification == Classification::SNA) {
+    if (verdict.classification == Classification::CLASSIFICATION_SNA) {
       any_unavailable = true;
-    } else if (verdict.state == State::STALE) {
+    } else if (verdict.state == State::STATE_STALE) {
       any_stale = true;
     }
   }
@@ -805,7 +812,7 @@ inline NodeReason describe_node_reason(const Snapshot &s, const Resolved &r, siz
 /// A child that does not upgrade its parent and is left out of `child_degraded` evidence:
 /// `unknown` / `not_requested` (§5.3).
 inline bool child_is_quiet(const Snapshot &s, const Resolved &r, size_t index) {
-  return r.states[index] == State::UNKNOWN && not_requested(s, s.nodes[index]);
+  return r.states[index] == State::STATE_UNKNOWN && not_requested(s, s.nodes[index]);
 }
 
 }  // namespace detail
@@ -827,9 +834,9 @@ inline void resolve(const Snapshot &s, Resolved &out) {
       if (v.age_known)
         any_known_age = true;
       const detail::ValueVerdict verdict = detail::classify_value(v, node.budget_ms, node.budget_known);
-      if (verdict.classification == Classification::SNA) {
+      if (verdict.classification == Classification::CLASSIFICATION_SNA) {
         any_unavailable = true;
-      } else if (verdict.state == State::STALE) {
+      } else if (verdict.state == State::STATE_STALE) {
         any_stale = true;
       }
     }
@@ -839,11 +846,11 @@ inline void resolve(const Snapshot &s, Resolved &out) {
     bool age_known = any_known_age;
 
     if (node_is_absent(s, i)) {
-      state = State::ABSENT;
+      state = State::STATE_ABSENT;
       age_known = false;
       age_ms = 0;
     } else if (node.unknown_value_key != nullptr && detail::unknown_when_matches(s, node)) {
-      state = State::UNKNOWN;
+      state = State::STATE_UNKNOWN;
       const ValueSample *target = detail::find_value(s, node, node.unknown_value_key);
       if (target != nullptr && target->age_known) {
         age_known = true;
@@ -853,15 +860,15 @@ inline void resolve(const Snapshot &s, Resolved &out) {
         age_ms = 0;
       }
     } else if (detail::not_requested(s, node)) {
-      state = State::UNKNOWN;
+      state = State::STATE_UNKNOWN;
       age_known = false;
       age_ms = 0;
     } else if (any_unavailable || detail::worst_limit(s, node, nullptr) >= 0) {
-      state = State::DEGRADED;
+      state = State::STATE_DEGRADED;
     } else if (any_stale) {
-      state = State::STALE;
+      state = State::STATE_STALE;
     } else {
-      state = State::OK;
+      state = State::STATE_OK;
     }
 
     out.states[i] = state;
@@ -873,17 +880,17 @@ inline void resolve(const Snapshot &s, Resolved &out) {
   // > i, so by the time propagation reaches i every child (and everything below it) already
   // carries its final state.
   for (size_t idx = limit; idx-- > 0;) {
-    if (detail::severity(out.states[idx]) >= detail::severity(State::DEGRADED))
+    if (detail::severity(out.states[idx]) >= detail::severity(State::STATE_DEGRADED))
       continue;
     bool any_child_not_ok = false;
     for (size_t j = idx + 1; j < limit; j++) {
       if (s.nodes[j].parent != static_cast<uint16_t>(idx))
         continue;
-      if (out.states[j] != State::OK && !detail::child_is_quiet(s, out, j))
+      if (out.states[j] != State::STATE_OK && !detail::child_is_quiet(s, out, j))
         any_child_not_ok = true;
     }
     if (any_child_not_ok)
-      out.states[idx] = State::DEGRADED;
+      out.states[idx] = State::STATE_DEGRADED;
   }
 }
 
@@ -946,7 +953,7 @@ inline bool write_csv_as_json_array(ChunkWriter &w, const char *csv) {
 inline bool write_value(ChunkWriter &w, const Snapshot &s, const ValueSample &v, uint32_t node_budget_ms,
                         bool budget_known) {
   const ValueVerdict verdict = classify_value(v, node_budget_ms, budget_known);
-  const bool is_sna = verdict.classification == Classification::SNA;
+  const bool is_sna = verdict.classification == Classification::CLASSIFICATION_SNA;
   if (!w.literal("{\"key\":") || !w.json_string(v.key))
     return false;
   if (!w.literal(",\"label\":") || !w.json_string(v.label))
@@ -990,7 +997,7 @@ inline bool write_value(ChunkWriter &w, const Snapshot &s, const ValueSample &v,
     return false;
   if (!w.literal(",\"why\":"))
     return false;
-  if (verdict.state == State::OK) {
+  if (verdict.state == State::STATE_OK) {
     if (!w.literal("null"))
       return false;
   } else {
@@ -1011,7 +1018,7 @@ inline bool write_value(ChunkWriter &w, const Snapshot &s, const ValueSample &v,
 }
 
 inline bool write_node_why(ChunkWriter &w, const Snapshot &s, const Resolved &r, size_t index) {
-  if (r.states[index] == State::OK)
+  if (r.states[index] == State::STATE_OK)
     return w.literal("null");
   const NodeReason reason = describe_node_reason(s, r, index);
   if (!w.literal("{\"code\":") || !w.json_string(reason.code))
@@ -1061,7 +1068,7 @@ inline bool write_node_why(ChunkWriter &w, const Snapshot &s, const Resolved &r,
     for (size_t j = index + 1; j < s.node_count; j++) {
       if (s.nodes[j].parent != static_cast<uint16_t>(index))
         continue;
-      if (r.states[j] == State::OK || child_is_quiet(s, r, j))
+      if (r.states[j] == State::STATE_OK || child_is_quiet(s, r, j))
         continue;
       if (!first && !w.literal(","))
         return false;
@@ -1224,7 +1231,7 @@ inline bool write_series_with(ChunkWriter &w, const SeriesDef &def, SeriesElemen
 /// `subtree_has_series` MUST call this: two copies of the condition is how the legend ends up
 /// naming characters no emitted series carries.
 inline bool node_emits_series(const Snapshot &s, const Resolved &r, size_t index) {
-  return index < s.node_count && s.nodes[index].series != nullptr && r.states[index] != State::ABSENT;
+  return index < s.node_count && s.nodes[index].series != nullptr && r.states[index] != State::STATE_ABSENT;
 }
 
 __attribute__((noinline)) inline bool write_series_stack(ChunkWriter &w, const SeriesDef &def) {
@@ -1264,13 +1271,13 @@ inline bool subtree_has_series(const Snapshot &s, const Resolved &r, size_t root
 
 inline bool write_action_value(ChunkWriter &w, const ActionValue &v, int8_t decimals) {
   switch (v.kind) {
-    case ValueKind::BOOL:
+    case ValueKind::VALUE_KIND_BOOL:
       return w.literal(v.boolean ? "true" : "false");
-    case ValueKind::NUMBER:
+    case ValueKind::VALUE_KIND_NUMBER:
       return w.number_float(v.number, decimals);
-    case ValueKind::TEXT:
+    case ValueKind::VALUE_KIND_TEXT:
       return w.json_string(v.text);
-    case ValueKind::NONE:
+    case ValueKind::VALUE_KIND_NONE:
       break;
   }
   return w.literal("null");
@@ -1303,7 +1310,7 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
     return false;
   if (!w.literal("/") || !w.write(def.key, std::strlen(def.key)))
     return false;
-  const bool enabled = a.enabled || def.control == Control::SWITCH || def.control == Control::BUTTON;
+  const bool enabled = a.enabled || def.control == Control::CONTROL_SWITCH || def.control == Control::CONTROL_BUTTON;
   if (!w.literal(R"(","enabled":)") || !w.literal(enabled ? "true" : "false"))
     return false;
   if (!w.literal(",\"why\":"))
@@ -1318,16 +1325,16 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
     return false;
   const char *body = "null";
   switch (def.control) {
-    case Control::SWITCH:
+    case Control::CONTROL_SWITCH:
       body = R"({"value":"bool"})";
       break;
-    case Control::SELECT:
+    case Control::CONTROL_SELECT:
       body = R"({"value":"string"})";
       break;
-    case Control::NUMBER:
+    case Control::CONTROL_NUMBER:
       body = R"({"value":"number"})";
       break;
-    case Control::BUTTON:
+    case Control::CONTROL_BUTTON:
       break;
   }
   if (!w.literal(body))
@@ -1337,11 +1344,11 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
   if (!w.literal(",\"value\":"))
     return false;
   bool ok = true;
-  if (!a.has_value || def.control == Control::BUTTON) {
+  if (!a.has_value || def.control == Control::CONTROL_BUTTON) {
     ok = w.literal("null");
-  } else if (def.control == Control::SWITCH) {
+  } else if (def.control == Control::CONTROL_SWITCH) {
     ok = w.literal(a.boolean ? "true" : "false");
-  } else if (def.control == Control::SELECT) {
+  } else if (def.control == Control::CONTROL_SELECT) {
     ok = w.json_string(a.text);
   } else {
     ok = is_finite_float(a.number) ? w.number_float(a.number, def.decimals) : w.literal("null");
@@ -1350,7 +1357,7 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
     return false;
   if (!w.literal(",\"options\":"))
     return false;
-  if (def.control == Control::SELECT) {
+  if (def.control == Control::CONTROL_SELECT) {
     if (!w.literal("["))
       return false;
     for (uint16_t i = 0; i < def.option_count; i++) {
@@ -1364,7 +1371,7 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
   } else if (!w.literal("null")) {
     return false;
   }
-  const bool is_number = def.control == Control::NUMBER;
+  const bool is_number = def.control == Control::CONTROL_NUMBER;
   if (!w.literal(",\"min\":") || !write_optional_number(w, is_number && a.has_min, a.min, def.decimals))
     return false;
   if (!w.literal(",\"max\":") || !write_optional_number(w, is_number && a.has_max, a.max, def.decimals))
@@ -1377,7 +1384,7 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
     return false;
   if (!w.literal(",\"result\":"))
     return false;
-  if (a.result.state == ActionState::NONE)
+  if (a.result.state == ActionState::ACTION_STATE_NONE)
     return w.literal("null}");
   return write_action_result(w, a.result, def.decimals) && w.literal("}");
 }
@@ -1724,16 +1731,16 @@ inline bool parse_after(const char *text, uint32_t *out) {
 // tree and (for ACCEPT) hands the parsed value to loop(). No entity is touched here.
 
 enum class Verdict : uint8_t {
-  ACCEPT,  ///< valid -> 202, recorded as running/queued
-  REFUSE,  ///< recorded as refused with `code`
-  BUSY,    ///< previous invocation still running -> 409 {"error":"busy"}, nothing recorded
+  VERDICT_ACCEPT,  ///< valid -> 202, recorded as running/queued
+  VERDICT_REFUSE,  ///< recorded as refused with `code`
+  VERDICT_BUSY,    ///< previous invocation still running -> 409 {"error":"busy"}, nothing recorded
 };
 
 struct ActionOutcome {
-  Verdict verdict{Verdict::REFUSE};
+  Verdict verdict{Verdict::VERDICT_REFUSE};
   int http{400};
-  ActionCode code{ActionCode::NONE};  ///< QUEUED for ACCEPT, the refusal code for REFUSE
-  ActionValue value;                  ///< the requested value as parsed (kind NONE if unparseable)
+  ActionCode code{ActionCode::ACTION_CODE_NONE};  ///< QUEUED for ACCEPT, the refusal code for REFUSE
+  ActionValue value;                              ///< the requested value as parsed (kind NONE if unparseable)
 };
 
 namespace detail {
@@ -2001,10 +2008,17 @@ inline bool skip_json_value(Cursor &c, int depth) {
          parse_number_span(start, len, false, &ignored);
 }
 
-enum class JsonKind : uint8_t { MISSING, BOOL, NUMBER, TEXT, NULL_VALUE, OTHER };
+enum class JsonKind : uint8_t {
+  JSON_KIND_MISSING,
+  JSON_KIND_BOOL,
+  JSON_KIND_NUMBER,
+  JSON_KIND_TEXT,
+  JSON_KIND_NULL_VALUE,
+  JSON_KIND_OTHER
+};
 
 struct JsonValue {
-  JsonKind kind{JsonKind::MISSING};
+  JsonKind kind{JsonKind::JSON_KIND_MISSING};
   bool boolean{false};
   double number{0.0};
   char text[ACTION_TEXT_MAX]{};
@@ -2044,11 +2058,11 @@ inline bool parse_json_body(const char *body, size_t len, JsonValue *out, bool *
         JsonValue v;
         const char ch = *c.p;
         if (ch == '"') {
-          v.kind = JsonKind::TEXT;
+          v.kind = JsonKind::JSON_KIND_TEXT;
           if (!parse_json_string(c, v.text, sizeof(v.text), &v.truncated))
             return false;
         } else if (ch == '{' || ch == '[') {
-          v.kind = JsonKind::OTHER;
+          v.kind = JsonKind::JSON_KIND_OTHER;
           if (!skip_json_value(c, 0))
             return false;
         } else {
@@ -2057,14 +2071,14 @@ inline bool parse_json_body(const char *body, size_t len, JsonValue *out, bool *
             c.p++;
           const size_t n = static_cast<size_t>(c.p - start);
           if (n == 4 && std::memcmp(start, "true", 4) == 0) {
-            v.kind = JsonKind::BOOL;
+            v.kind = JsonKind::JSON_KIND_BOOL;
             v.boolean = true;
           } else if (n == 5 && std::memcmp(start, "false", 5) == 0) {
-            v.kind = JsonKind::BOOL;
+            v.kind = JsonKind::JSON_KIND_BOOL;
           } else if (n == 4 && std::memcmp(start, "null", 4) == 0) {
-            v.kind = JsonKind::NULL_VALUE;
+            v.kind = JsonKind::JSON_KIND_NULL_VALUE;
           } else if (parse_number_span(start, n, false, &v.number)) {
-            v.kind = JsonKind::NUMBER;
+            v.kind = JsonKind::JSON_KIND_NUMBER;
           } else {
             return false;
           }
@@ -2093,14 +2107,14 @@ inline bool parse_json_body(const char *body, size_t len, JsonValue *out, bool *
 
 inline ActionOutcome refuse(int http, ActionCode code) {
   ActionOutcome o;
-  o.verdict = Verdict::REFUSE;
+  o.verdict = Verdict::VERDICT_REFUSE;
   o.http = http;
   o.code = code;
   return o;
 }
 
 inline void set_text(ActionValue *v, const char *text, size_t len) {
-  v->kind = ValueKind::TEXT;
+  v->kind = ValueKind::VALUE_KIND_TEXT;
   const size_t n = len < ACTION_TEXT_MAX - 1 ? len : ACTION_TEXT_MAX - 1;
   std::memcpy(v->text, text, n);
   v->text[n] = '\0';
@@ -2116,13 +2130,13 @@ inline bool has_option(const ActionDef &def, const char *text) {
 
 inline ActionValue value_from(const JsonValue &jv) {
   ActionValue v;
-  if (jv.kind == JsonKind::BOOL) {
-    v.kind = ValueKind::BOOL;
+  if (jv.kind == JsonKind::JSON_KIND_BOOL) {
+    v.kind = ValueKind::VALUE_KIND_BOOL;
     v.boolean = jv.boolean;
-  } else if (jv.kind == JsonKind::NUMBER && double_is_finite(jv.number)) {
-    v.kind = ValueKind::NUMBER;
+  } else if (jv.kind == JsonKind::JSON_KIND_NUMBER && double_is_finite(jv.number)) {
+    v.kind = ValueKind::VALUE_KIND_NUMBER;
     v.number = static_cast<float>(jv.number);
-  } else if (jv.kind == JsonKind::TEXT && !jv.truncated) {
+  } else if (jv.kind == JsonKind::JSON_KIND_TEXT && !jv.truncated) {
     set_text(&v, jv.text, std::strlen(jv.text));
   }
   return v;
@@ -2130,7 +2144,7 @@ inline ActionValue value_from(const JsonValue &jv) {
 
 /// The entity can be driven: switch and button always, select/number only with a state.
 inline bool action_enabled(const ActionDef &def, const ActionSample &sample) {
-  return def.control == Control::SWITCH || def.control == Control::BUTTON || sample.enabled;
+  return def.control == Control::CONTROL_SWITCH || def.control == Control::CONTROL_BUTTON || sample.enabled;
 }
 
 inline ActionOutcome evaluate_typed(const ActionDef &def, const ActionSample &sample, const JsonValue &jv) {
@@ -2138,38 +2152,38 @@ inline ActionOutcome evaluate_typed(const ActionDef &def, const ActionSample &sa
   ActionOutcome out;
   out.value = parsed;
   switch (def.control) {
-    case Control::SWITCH:
-      if (jv.kind != JsonKind::BOOL) {
-        out = refuse(400, ActionCode::WRONG_TYPE);
+    case Control::CONTROL_SWITCH:
+      if (jv.kind != JsonKind::JSON_KIND_BOOL) {
+        out = refuse(400, ActionCode::ACTION_CODE_WRONG_TYPE);
         out.value = parsed;
       }
       break;
-    case Control::SELECT:
-      if (jv.kind != JsonKind::TEXT) {
-        out = refuse(400, ActionCode::WRONG_TYPE);
+    case Control::CONTROL_SELECT:
+      if (jv.kind != JsonKind::JSON_KIND_TEXT) {
+        out = refuse(400, ActionCode::ACTION_CODE_WRONG_TYPE);
         out.value = parsed;
       } else if (jv.truncated || !has_option(def, jv.text)) {
-        out = refuse(422, ActionCode::UNKNOWN_OPTION);
+        out = refuse(422, ActionCode::ACTION_CODE_UNKNOWN_OPTION);
         out.value = parsed;
       }
       break;
-    case Control::NUMBER:
-      if (jv.kind != JsonKind::NUMBER) {
-        out = refuse(400, ActionCode::WRONG_TYPE);
+    case Control::CONTROL_NUMBER:
+      if (jv.kind != JsonKind::JSON_KIND_NUMBER) {
+        out = refuse(400, ActionCode::ACTION_CODE_WRONG_TYPE);
         out.value = parsed;
       } else if (!double_is_finite(jv.number) || (sample.has_min && jv.number < static_cast<double>(sample.min)) ||
                  (sample.has_max && jv.number > static_cast<double>(sample.max))) {
-        out = refuse(422, ActionCode::OUT_OF_RANGE);
+        out = refuse(422, ActionCode::ACTION_CODE_OUT_OF_RANGE);
         out.value = parsed;
       }
       break;
-    case Control::BUTTON:
+    case Control::CONTROL_BUTTON:
       break;
   }
-  if (out.code == ActionCode::NONE) {
-    out.verdict = Verdict::ACCEPT;
+  if (out.code == ActionCode::ACTION_CODE_NONE) {
+    out.verdict = Verdict::VERDICT_ACCEPT;
     out.http = 202;
-    out.code = ActionCode::QUEUED;
+    out.code = ActionCode::ACTION_CODE_QUEUED;
   }
   return out;
 }
@@ -2183,28 +2197,28 @@ inline ActionOutcome evaluate_typed(const ActionDef &def, const ActionSample &sa
 inline ActionOutcome evaluate_action_json(const ActionDef &def, const ActionSample &sample, bool busy, const char *body,
                                           size_t body_len) {
   if (!detail::action_enabled(def, sample))
-    return detail::refuse(409, ActionCode::DISABLED);
+    return detail::refuse(409, ActionCode::ACTION_CODE_DISABLED);
   if (busy) {
     ActionOutcome o;
-    o.verdict = Verdict::BUSY;
+    o.verdict = Verdict::VERDICT_BUSY;
     o.http = 409;
     return o;
   }
   if (body_len > ACTION_BODY_MAX)
-    return detail::refuse(400, ActionCode::BODY_TOO_LARGE);
+    return detail::refuse(400, ActionCode::ACTION_CODE_BODY_TOO_LARGE);
   detail::JsonValue jv;
   bool empty = false;
   if (!detail::parse_json_body(body == nullptr ? "" : body, body_len, &jv, &empty))
-    return detail::refuse(400, ActionCode::INVALID_BODY);
-  if (def.control == Control::BUTTON) {
+    return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
+  if (def.control == Control::CONTROL_BUTTON) {
     ActionOutcome o;
-    o.verdict = Verdict::ACCEPT;
+    o.verdict = Verdict::VERDICT_ACCEPT;
     o.http = 202;
-    o.code = ActionCode::QUEUED;
+    o.code = ActionCode::ACTION_CODE_QUEUED;
     return o;
   }
-  if (empty || jv.kind == detail::JsonKind::MISSING)
-    return detail::refuse(400, ActionCode::INVALID_BODY);
+  if (empty || jv.kind == detail::JsonKind::JSON_KIND_MISSING)
+    return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
   return detail::evaluate_typed(def, sample, jv);
 }
 
@@ -2214,48 +2228,48 @@ inline ActionOutcome evaluate_action_json(const ActionDef &def, const ActionSamp
 inline ActionOutcome evaluate_action_text(const ActionDef &def, const ActionSample &sample, bool busy, bool has_value,
                                           const char *text, size_t body_len, size_t decoded_len = SIZE_MAX) {
   if (!detail::action_enabled(def, sample))
-    return detail::refuse(409, ActionCode::DISABLED);
+    return detail::refuse(409, ActionCode::ACTION_CODE_DISABLED);
   if (busy) {
     ActionOutcome o;
-    o.verdict = Verdict::BUSY;
+    o.verdict = Verdict::VERDICT_BUSY;
     o.http = 409;
     return o;
   }
   if (body_len > ACTION_BODY_MAX)
-    return detail::refuse(400, ActionCode::BODY_TOO_LARGE);
+    return detail::refuse(400, ActionCode::ACTION_CODE_BODY_TOO_LARGE);
   if (text != nullptr && decoded_len != SIZE_MAX && std::memchr(text, '\0', decoded_len) != nullptr)
-    return detail::refuse(400, ActionCode::INVALID_BODY);
-  if (def.control == Control::BUTTON) {
+    return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
+  if (def.control == Control::CONTROL_BUTTON) {
     ActionOutcome o;
-    o.verdict = Verdict::ACCEPT;
+    o.verdict = Verdict::VERDICT_ACCEPT;
     o.http = 202;
-    o.code = ActionCode::QUEUED;
+    o.code = ActionCode::ACTION_CODE_QUEUED;
     return o;
   }
   if (!has_value || text == nullptr)
-    return detail::refuse(400, ActionCode::INVALID_BODY);
+    return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
   const size_t len = decoded_len == SIZE_MAX ? std::strlen(text) : decoded_len;
   detail::JsonValue jv;
-  jv.kind = detail::JsonKind::TEXT;
+  jv.kind = detail::JsonKind::JSON_KIND_TEXT;
   jv.truncated = len >= ACTION_TEXT_MAX;
   std::memcpy(jv.text, text, len < ACTION_TEXT_MAX - 1 ? len : ACTION_TEXT_MAX - 1);
-  if (def.control == Control::SWITCH) {
+  if (def.control == Control::CONTROL_SWITCH) {
     if (detail::equals_ci(text, len, "true") || detail::equals_ci(text, len, "on") || std::strcmp(text, "1") == 0) {
-      jv.kind = detail::JsonKind::BOOL;
+      jv.kind = detail::JsonKind::JSON_KIND_BOOL;
       jv.boolean = true;
     } else if (detail::equals_ci(text, len, "false") || detail::equals_ci(text, len, "off") ||
                std::strcmp(text, "0") == 0) {
-      jv.kind = detail::JsonKind::BOOL;
+      jv.kind = detail::JsonKind::JSON_KIND_BOOL;
     }
-  } else if (def.control == Control::NUMBER) {
+  } else if (def.control == Control::CONTROL_NUMBER) {
     double n = 0.0;
     if (detail::parse_number_span(text, len, true, &n)) {
-      jv.kind = detail::JsonKind::NUMBER;
+      jv.kind = detail::JsonKind::JSON_KIND_NUMBER;
       jv.number = n;
     } else if (detail::equals_ci(text, len, "nan") || detail::equals_ci(text, len, "inf") ||
                detail::equals_ci(text, len, "+inf") || detail::equals_ci(text, len, "-inf") ||
                detail::equals_ci(text, len, "infinity")) {
-      jv.kind = detail::JsonKind::NUMBER;
+      jv.kind = detail::JsonKind::JSON_KIND_NUMBER;
       jv.number = __builtin_huge_val();  // infinity: refused as out_of_range
     }
   }
@@ -2303,10 +2317,10 @@ inline bool form_value(const char *body, size_t len, char *out, size_t cap) {
 
 /// REDIRECT: while the access point is active, every other GET (captive detection probes) is
 /// answered 302 to the portal's own root (§6.3).
-enum class Route : uint8_t { NONE, PAGE, STATE, ACTION, REDIRECT };
+enum class Route : uint8_t { ROUTE_NONE, ROUTE_PAGE, ROUTE_STATE, ROUTE_ACTION, ROUTE_REDIRECT };
 
 struct RouteMatch {
-  Route route{Route::NONE};
+  Route route{Route::ROUTE_NONE};
   const char *node{nullptr};  ///< ACTION only: points into the request path
   size_t node_len{0};
   const char *key{nullptr};
@@ -2326,13 +2340,13 @@ inline RouteMatch match_route(bool is_post, const char *path, bool has_actions, 
     len++;
   if (!is_post) {
     if (len == 1 && path[0] == '/') {
-      m.route = Route::PAGE;
+      m.route = Route::ROUTE_PAGE;
     } else if (len == 13 && std::memcmp(path, "/api/v1/state", 13) == 0) {
-      m.route = Route::STATE;
+      m.route = Route::ROUTE_STATE;
     } else if (ap_active && (len != 5 || std::memcmp(path, "/wifi", 5) != 0) &&
                (len != 12 || std::memcmp(path, "/config.json", 12) != 0) &&
                (len != 9 || std::memcmp(path, "/wifisave", 9) != 0)) {
-      m.route = Route::REDIRECT;
+      m.route = Route::ROUTE_REDIRECT;
     }
     return m;
   }
@@ -2352,7 +2366,7 @@ inline RouteMatch match_route(bool is_post, const char *path, bool has_actions, 
     if (rest[i] == '/')
       return m;
   }
-  m.route = Route::ACTION;
+  m.route = Route::ROUTE_ACTION;
   m.node = rest;
   m.node_len = slash - 1;
   m.key = rest + slash;

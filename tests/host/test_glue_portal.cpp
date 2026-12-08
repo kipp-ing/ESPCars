@@ -96,7 +96,7 @@ TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
   bool known[8];
   core::Resolved resolved{states, ages, known, 8};
   core::resolve(snap, resolved);
-  CHECK_EQ(states[1], core::State::ABSENT);
+  CHECK_EQ(states[1], core::State::STATE_ABSENT);
   CHECK_EQ(source.outside_loop, 0u);
 }
 
@@ -244,7 +244,7 @@ TEST(portal_b2_form_nul_preserves_busy_result) {
   request.form_value = std::string("run\0suffix", 10);
   r.portal.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("409 Conflict"));
-  CHECK_EQ(r.portal.action_sample().result.state, core::ActionState::RUNNING);
+  CHECK_EQ(r.portal.action_sample().result.state, core::ActionState::ACTION_STATE_RUNNING);
 }
 
 namespace {
@@ -350,13 +350,14 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   request("/api/v1/actions/dev/power", R"({"value":true})");
   CHECK(!sw.state);
   CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
-  check_result(r.portal.action_sample(), core::ActionState::RUNNING, core::ActionCode::QUEUED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_RUNNING, core::ActionCode::ACTION_CODE_QUEUED);
   r.portal.loop();
   CHECK(sw.state);
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 0u);
   CHECK_EQ(button.presses + select.make_calls + number.make_calls, 0u);
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
   CHECK(r.portal.action_sample().result.value.boolean);
   request("/api/v1/actions/dev/power", R"({"value":false})");
   CHECK(sw.state);
@@ -386,7 +387,8 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   CHECK_EQ(number.requested, 2.5f);
   CHECK_EQ(r.portal.action_sample(3).result.value.number, 2.5f);
   for (size_t i = 0; i < 4; i++) {
-    check_result(r.portal.action_sample(i), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+    check_result(r.portal.action_sample(i), core::ActionState::ACTION_STATE_ACCEPTED,
+                 core::ActionCode::ACTION_CODE_APPLIED);
     CHECK(!r.portal.pending(i));
   }
   CHECK_EQ(probes, 5u);  // switch on, switch off, button, select, number
@@ -414,7 +416,8 @@ TEST(portal_s4_busy_preserves_first_command_and_calls_once) {
   r.portal.loop();
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 0u);
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
 }
 
 TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
@@ -431,12 +434,14 @@ TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
     r.portal.loop();
     CHECK_EQ(sw.on_calls, 0u);
     CHECK(r.portal.pending());
-    check_result(r.portal.action_sample(), core::ActionState::RUNNING, core::ActionCode::QUEUED);
+    check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_RUNNING,
+                 core::ActionCode::ACTION_CODE_QUEUED);
   }
   CHECK_EQ(state(r.portal), before);
   r.portal.loop();
   CHECK_EQ(sw.on_calls, 1u);
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
 }
 
 TEST(portal_s4_action_route_requires_digest) {
@@ -552,7 +557,8 @@ TEST(portal_s4_button_ignores_value_as_is) {
     CHECK_EQ(response.req.status, std::string("202 Accepted"));
     r.portal.loop();
     CHECK_EQ(button.presses, ++expected);
-    check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+    check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+                 core::ActionCode::ACTION_CODE_APPLIED);
   }
   AsyncWebServerRequest form;
   form.req.method = HTTP_POST;
@@ -578,12 +584,14 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
   r.portal.sample_();
   const auto refused = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":3})");
   CHECK_EQ(refused.req.status, std::string("409 Conflict"));
-  check_result(r.portal.action_sample(), core::ActionState::REFUSED, core::ActionCode::DISABLED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_REFUSED,
+               core::ActionCode::ACTION_CODE_DISABLED);
   CHECK(r.portal.pending());  // the queued call survives the recorded refusal
   r.portal.loop();
   CHECK_EQ(number.perform_calls, 1u);
   CHECK_EQ(number.requested, 2.5f);
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
 }
 
 TEST(portal_s4_actions_without_auth_are_reachable_as_is) {
@@ -671,7 +679,8 @@ TEST(portal_s4_post_response_matches_next_snapshot) {
     CHECK(state(r.portal).find(head + "250" + tail) != std::string::npos);
   }
   r.portal.loop();
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
   CHECK(r.portal.action_sample().result.value.boolean);
 }
 
@@ -686,7 +695,8 @@ TEST(portal_s4_entity_ignored_call_still_reports_applied_as_is) {
   r.portal.loop();
   CHECK_EQ(number.perform_calls, 1u);
   CHECK_EQ(number.state, 1.0f);
-  check_result(r.portal.action_sample(), core::ActionState::ACCEPTED, core::ActionCode::APPLIED);
+  check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
+               core::ActionCode::ACTION_CODE_APPLIED);
   CHECK_EQ(r.portal.action_sample().result.value.number, 2.5f);
 }
 
