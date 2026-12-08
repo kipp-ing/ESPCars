@@ -7,7 +7,9 @@ using namespace esphome;
 
 namespace {
 void reply(ccp::CcpHub &hub, const can_gateway::GatewayPort &port, uint8_t code = 0) {
-  const uint8_t data[]{0xFF, code, port.sent.back().data[1], 1, 2, 3, 4, 5};
+  // A GET_DAQ_SIZE reply carries one ODT and first PID 0 in bytes 3-4, which the DAQ samples use.
+  const uint8_t pid = port.sent.back().data[0] == ccp::GET_DAQ_SIZE ? 0 : 2;
+  const uint8_t data[]{0xFF, code, port.sent.back().data[1], 1, pid, 3, 4, 5};
   hub.on_frame({0x701, data, 8, false, false});
 }
 

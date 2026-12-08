@@ -175,6 +175,15 @@ def _final_validate(config: ConfigType) -> ConfigType:
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
+def _register_receive_id(hub: cg.MockObj, hub_id: core.ID, can_id: int) -> None:
+    """Emit one pre-setup registration per hub and CAN ID, whichever source names it."""
+    registered = core.CORE.data.setdefault(DOMAIN, {}).setdefault(str(hub_id), set())
+    if can_id in registered:
+        return
+    registered.add(can_id)
+    cg.add(hub.register_receive_id(can_id))
+
+
 async def to_code(config: ConfigType) -> None:
     port = await cg.get_variable(config[CONF_CAN_GATEWAY_ID])
     var = cg.new_Pvariable(config[CONF_ID], port)
@@ -185,9 +194,8 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_command_id(config[CONF_COMMAND_ID]))
     cg.add(var.set_response_id(config[CONF_RESPONSE_ID]))
     # Gateway observation IDs freeze during setup; register in generated main first.
-    cg.add(var.register_receive_id(config[CONF_RESPONSE_ID]))
-    for dto_id in config[CONF_DAQ_IDS]:
-        cg.add(var.register_receive_id(dto_id))
+    for dto_id in (config[CONF_RESPONSE_ID], *config[CONF_DAQ_IDS]):
+        _register_receive_id(var, config[CONF_ID], dto_id)
     cg.add(var.set_station_address(config[CONF_STATION_ADDRESS]))
     cg.add(
         var.set_byte_order(
@@ -251,7 +259,12 @@ async def to_code(config: ConfigType) -> None:
 
 
 _HUB = {cv.Required(CONF_ID): cv.use_id(CcpHub)}
-_BYTES = cv.templatable(cv.ensure_list(cv.hex_uint8_t))
+_WRITE_BYTES = cv.templatable(
+    cv.All(
+        cv.ensure_list(cv.hex_uint8_t),
+        cv.Length(min=1, msg="ccp.write_memory data must contain at least 1 byte"),
+    )
+)
 
 
 def _U8(default: Any = None) -> Callable[[Any], Any]:
@@ -412,7 +425,8 @@ async def ccp_upload(
     args: TemplateArgsType,
 ) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpUploadAction)
-    cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint8)))
+    # Wide lambda type: the runtime range check sees 261, not 261 narrowed to 5.
+    cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint32)))
     return var
 
 
@@ -436,7 +450,7 @@ async def ccp_short_upload(
     args: TemplateArgsType,
 ) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpShortUploadAction)
-    cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint8)))
+    cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint32)))
     cg.add(var.set_ext(await cg.templatable(config[CONF_EXT], args, cg.uint8)))
     cg.add(var.set_address(await cg.templatable(config[CONF_ADDRESS], args, cg.uint32)))
     return var
@@ -512,7 +526,7 @@ async def ccp_read_memory(
     var = await _action(config, action_id, template_arg, CcpReadMemoryAction)
     cg.add(var.set_ext(await cg.templatable(config[CONF_EXT], args, cg.uint8)))
     cg.add(var.set_address(await cg.templatable(config[CONF_ADDRESS], args, cg.uint32)))
-    cg.add(var.set_length(await cg.templatable(config[CONF_LENGTH], args, cg.uint16)))
+    cg.add(var.set_length(await cg.templatable(config[CONF_LENGTH], args, cg.uint32)))
     return var
 
 
@@ -524,7 +538,7 @@ async def ccp_read_memory(
             **_HUB,
             cv.Required(CONF_EXT): _U8(),
             cv.Required(CONF_ADDRESS): _U32(),
-            cv.Required(CONF_DATA): _BYTES,
+            cv.Required(CONF_DATA): _WRITE_BYTES,
         }
     ),
     synchronous=True,
@@ -583,7 +597,7 @@ async def ccp_daq_read(
     var = await _action(config, action_id, template_arg, CcpDaqReadAction)
     if not cg.is_template(config[CONF_DTO_ID]):
         parent = await cg.get_variable(config[CONF_ID])
-        cg.add(parent.register_receive_id(config[CONF_DTO_ID]))
+        _register_receive_id(parent, config[CONF_ID], config[CONF_DTO_ID])
     for field in config[CONF_FIELDS]:
         cg.add(var.add_field(field[CONF_SIZE], field[CONF_EXT], field[CONF_ADDRESS]))
     cg.add(var.set_list(await cg.templatable(config[CONF_LIST], args, cg.uint8)))
