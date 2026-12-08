@@ -556,7 +556,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
 - **D1 (TX safety, #155).** `linbus.update_response` on an ID without a `responses:` entry creates
   one in a free slot (`linbus/lin_communication.cpp:357-372`), so a responder or commander starts
   answering an ID the config never declared. The user guide's action table says it publishes "for an
-  id already known to this instance" (`docs/linbus-user-guide.md:342`); §3.3 of the same guide says
+  id already known to this instance" (`docs/linbus-user-guide.md:343`); §3.3 of the same guide says
   it creates one (`docs/linbus-user-guide.md:147-148`); ARCHITECTURE row (c) agrees with the code.
   Neither the action schema nor the runtime checks the mode (`linbus/__init__.py:524-537`). Affects
   LIN-TX-6, LIN-V18.
@@ -590,7 +590,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   (`linbus/lin_communication.cpp:545-548`, `:581-592`). A test ID that already has a shorter user
   response, or an explicit length, keeps that length for framing (`linbus/lin_protocol_handler.cpp:327-334`):
   the commander finalizes the test frame early, fails its checksum and never passes that case.
-  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:248-250`) and
+  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:249-251`) and
   does not mention this case. `linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is`
   reproduces this through production decoding: two full laps with a stale derived or explicit
   payload length of 1 or 2 for ID 0 yield two checksum errors, no stored ID 0 frame and PASS false;

@@ -167,7 +167,7 @@ void LinBusComponent::loop() {
       this->self_test_pass_sensor_->publish_state(this->lin_comm_->self_test_passed());
 
     // "Window" values are counts since the last rollover (esp_timer clock, in lin_process()), not a full 10 s:
-    // this log runs on the loop clock and drifts. Bus Load/Error Rate: last completed window; rest lifetime.
+    // this log runs on the loop clock and drifts. Bus Load/Error Rate: last completed window; Unique IDs lifetime.
     ESP_LOGI(TAG, "=== LIN Bus Statistics (10s window | lifetime) ===");
     ESP_LOGI(TAG, "Commander Requests: %" PRIu32 " | %" PRIu32, stats.commander_requests_sent,
              stats.commander_requests_total);

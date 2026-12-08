@@ -221,9 +221,10 @@ Every counter is printed twice: `window | lifetime`. Despite the `10s window`
 label, the window number is **not** a completed 10 s window. It is the count
 since the statistics last rolled over. The rollover and this log run on two
 independent 10 s timers: the rollover on the `esp_timer` clock inside the
-component's loop housekeeping, the log on the loop clock. Their phase drifts,
-so one block's window numbers may cover almost nothing (a rollover just ran)
-and the next up to a full 10 s. The same holds for `Bus Bytes (window)`.
+component's loop housekeeping, the log on the loop clock. The offset between
+them is set at boot and creeps slowly, so a block's window can cover anything
+from almost nothing to a full 10 s, and on a long-running node it can sit near
+0 for a long time while traffic flows. The same holds for `Bus Bytes (window)`.
 `Bus Load` and `Error Rate` are different: they are computed at the rollover
 over the last **completed** window.
 
@@ -364,7 +365,7 @@ and generated code are identical. Specifying both keys is an error.
 | `pid_errors` | parity errors on the id/PID byte |
 | `framing_errors` | UART framing/parity/overflow errors |
 | `collisions` | a self-transmitted byte didn't echo back as sent — a competing publisher answered the same id |
-| `no_responses` | commander only: every slot with a valid PID this instance observes that closed with nothing decodable (0–1 bytes) — usually the slave stayed silent on a header this instance sent; on a bus with a second commander, that commander's unanswered headers count too; a response this node failed to write counts as `send_failures` instead |
+| `no_responses` | commander only: every valid-PID slot this instance observes that closed on bus silence or a UART break with 0–1 bytes (a slot cut short by a UART framing, parity or overflow error counts only as `framing_errors`) — usually the slave stayed silent on a header this instance sent; on a bus with a second commander, that commander's unanswered headers count too; a response this node failed to write counts as `send_failures` instead |
 | `frames_coalesced` | `on_frame:` update-count jumps by more than one — the automation is missing intermediate frames |
 | `send_failures` | header or response TX errors; a failed response counts no answer and queues no echo expectation |
 | `bus_load` | `%`, observed headers (3 byte equivalents) plus finalized response bytes including checksum, counting local echo once (assumes 8N1) |
@@ -419,7 +420,7 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `checksum_errors` climbing | a real defect — both checksum modes failed for that frame; check wiring/termination and bus load |
 | `collisions` climbing | another node is answering the same id — check for a duplicate responder `responses:` entry, on this board or another |
 | `frames_coalesced` climbing | `on_frame:` automations (or the main loop) can't keep up with frame arrival — do less work per automation, or read the id via `sensor:`/manual polling instead |
-| `no_responses` climbing | the commander polls an id nobody answers, or the slave misses headers — check the slave's `responses:` entry and its LIN wake/CS line; on a noisy bus a small rate is the receiver doing its job |
+| `no_responses` climbing | the commander polls an id nobody answers, the slave misses headers, or a second commander on the bus sends headers nobody answers — check the slave's `responses:` entry and its LIN wake/CS line; on a noisy bus a small rate is the receiver doing its job |
 | `send_failures` climbing | genuine commander TX errors — bus wiring, termination, or a segment with no responder |
 | `self_test_pass` never goes true | needs `mode: commander` **and** a real transceiver looped back with a pull-up — it is not a software-only check |
 | a commander's request count stops climbing on a board that also runs `can_gateway` | check the CAN side first — a bus-off CAN segment can flood the TWAI driver with error events fast enough to stall the LIN commander's own task (§4) |

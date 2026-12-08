@@ -53,14 +53,14 @@ struct LinRespondData {
 };
 // A free response slot has data_length == 0; its ID may be any valid value, including 0.
 
-// LIN Statistics structure (10-second rolling window)
+// LIN Statistics structure (fixed, non-overlapping windows of at least 10 s; *_total fields are lifetime)
 struct LinStatistics {
   // Windowed counters (reset every 10 s; feed the per-second rate fields below)
   uint32_t commander_requests_sent;
   uint32_t id_requests_answered;
   uint32_t data_bytes_received;
   uint32_t frames_received;  // accepted (checksum-valid) frames this window (N6)
-  uint32_t unique_ids_seen;
+  uint32_t unique_ids_seen;  // lifetime despite this block: only reset_statistics() clears it, not the rollover
 
   // Windowed error counters — one per distinct fault class (N6 root-cause taxonomy)
   uint32_t commander_send_failures;
@@ -257,7 +257,7 @@ class LinProtocolHandler {
   void merge_pending_statistics_() const;  // caller holds data_mutex_
   mutable LinStatistics statistics_{};
   mutable LinStatistics statistics_snapshot_{};
-  uint8_t unique_id_tracker_[256];  // Bitmap to track unique IDs seen in current window
+  uint8_t unique_id_tracker_[256];  // Bitmap of IDs seen since reset_statistics() (lifetime, not per window)
 
   bool lock_data_(TickType_t timeout = portMAX_DELAY) const;
   void unlock_data_() const;

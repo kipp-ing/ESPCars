@@ -37,9 +37,10 @@ sensor:
 - **pid_errors** (*Optional*, sensor): Identifier parity errors.
 - **framing_errors** (*Optional*, sensor): UART framing, parity or overflow errors.
 - **collisions** (*Optional*, sensor): Transmit echo mismatches.
-- **no_responses** (*Optional*, sensor): Commander only: observed header slots that closed without a decodable
-  response. Normally these are headers this instance sent; with a second commander on the bus, its unanswered
-  headers count too.
+- **no_responses** (*Optional*, sensor): Commander only: observed valid-PID slots that closed on bus silence or a
+  UART break with 0–1 bytes. A slot cut short by a UART framing, parity or overflow error counts only as
+  `framing_errors`. Normally these are headers this instance sent; with a second commander on the bus, its
+  unanswered headers count too.
 - **frames_coalesced** (*Optional*, sensor): Frame updates skipped between automation deliveries.
 - **send_failures** (*Optional*, sensor): Header or response transmission failures.
 - **bus_load** (*Optional*, sensor): Estimated utilization from observed headers and response bytes, including
