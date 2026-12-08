@@ -97,46 +97,49 @@ bool reference_form_value(const char *body, size_t len, size_t cap, std::string 
 void check_outcome(const ActionDef &def, const ActionSample &sample, bool busy, size_t body_len,
                    const ActionOutcome &o) {
   FUZZ_CHECK(std::memchr(o.value.text, '\0', ACTION_TEXT_MAX) != nullptr);
-  const bool enabled = def.control == Control::SWITCH || def.control == Control::BUTTON || sample.enabled;
+  const bool enabled =
+      def.control == Control::CONTROL_SWITCH || def.control == Control::CONTROL_BUTTON || sample.enabled;
   if (!enabled) {
-    FUZZ_CHECK(o.verdict == Verdict::REFUSE && o.http == 409 && o.code == ActionCode::DISABLED);
+    FUZZ_CHECK(o.verdict == Verdict::VERDICT_REFUSE && o.http == 409 && o.code == ActionCode::ACTION_CODE_DISABLED);
     return;
   }
   if (busy) {
     FUZZ_HIT(portal_busy);
-    FUZZ_CHECK(o.verdict == Verdict::BUSY && o.http == 409);
+    FUZZ_CHECK(o.verdict == Verdict::VERDICT_BUSY && o.http == 409);
     return;
   }
-  FUZZ_CHECK(o.verdict != Verdict::BUSY);
+  FUZZ_CHECK(o.verdict != Verdict::VERDICT_BUSY);
   if (body_len > ACTION_BODY_MAX) {
     FUZZ_HIT(portal_too_large);
-    FUZZ_CHECK(o.verdict == Verdict::REFUSE && o.http == 400 && o.code == ActionCode::BODY_TOO_LARGE);
+    FUZZ_CHECK(o.verdict == Verdict::VERDICT_REFUSE && o.http == 400 &&
+               o.code == ActionCode::ACTION_CODE_BODY_TOO_LARGE);
     return;
   }
-  if (o.verdict == Verdict::REFUSE) {
+  if (o.verdict == Verdict::VERDICT_REFUSE) {
     FUZZ_CHECK(o.http == 400 || o.http == 409 || o.http == 422);
-    FUZZ_CHECK(o.code != ActionCode::NONE && o.code != ActionCode::QUEUED && o.code != ActionCode::APPLIED);
+    FUZZ_CHECK(o.code != ActionCode::ACTION_CODE_NONE && o.code != ActionCode::ACTION_CODE_QUEUED &&
+               o.code != ActionCode::ACTION_CODE_APPLIED);
     return;
   }
-  FUZZ_CHECK(o.verdict == Verdict::ACCEPT && o.http == 202 && o.code == ActionCode::QUEUED);
+  FUZZ_CHECK(o.verdict == Verdict::VERDICT_ACCEPT && o.http == 202 && o.code == ActionCode::ACTION_CODE_QUEUED);
   switch (def.control) {
-    case Control::SWITCH:
-      FUZZ_CHECK(o.value.kind == ValueKind::BOOL);
+    case Control::CONTROL_SWITCH:
+      FUZZ_CHECK(o.value.kind == ValueKind::VALUE_KIND_BOOL);
       break;
-    case Control::SELECT: {
-      FUZZ_CHECK(o.value.kind == ValueKind::TEXT);
+    case Control::CONTROL_SELECT: {
+      FUZZ_CHECK(o.value.kind == ValueKind::VALUE_KIND_TEXT);
       bool known = false;
       for (uint16_t i = 0; i < def.option_count; i++)
         known = known || std::strcmp(def.options[i], o.value.text) == 0;
       FUZZ_CHECK(known);
       break;
     }
-    case Control::NUMBER:
-      FUZZ_CHECK(o.value.kind == ValueKind::NUMBER && std::isfinite(o.value.number));
+    case Control::CONTROL_NUMBER:
+      FUZZ_CHECK(o.value.kind == ValueKind::VALUE_KIND_NUMBER && std::isfinite(o.value.number));
       FUZZ_CHECK(!sample.has_min || o.value.number >= sample.min);
       FUZZ_CHECK(!sample.has_max || o.value.number <= sample.max);
       break;
-    case Control::BUTTON:
+    case Control::CONTROL_BUTTON:
       break;
   }
 }
@@ -145,7 +148,7 @@ void check_route(bool is_post, const char *path, bool has_actions, bool ap_activ
   const RouteMatch m = match_route(is_post, path, has_actions, ap_active);
   const size_t len = std::strcspn(path, "?");
   switch (m.route) {
-    case Route::ACTION: {
+    case Route::ROUTE_ACTION: {
       FUZZ_HIT(portal_route_action);
       static const char PREFIX[] = "/api/v1/actions/";
       const size_t plen = sizeof(PREFIX) - 1;
@@ -156,23 +159,23 @@ void check_route(bool is_post, const char *path, bool has_actions, bool ap_activ
       FUZZ_CHECK(std::memchr(m.key, '/', m.key_len) == nullptr);
       break;
     }
-    case Route::PAGE:
+    case Route::ROUTE_PAGE:
       FUZZ_HIT(portal_route_get);
       FUZZ_CHECK(!is_post && len == 1 && path[0] == '/');
       break;
-    case Route::STATE:
+    case Route::ROUTE_STATE:
       FUZZ_HIT(portal_route_get);
       FUZZ_CHECK(!is_post && len == 13 && std::memcmp(path, "/api/v1/state", 13) == 0);
       break;
-    case Route::REDIRECT:
+    case Route::ROUTE_REDIRECT:
       FUZZ_HIT(portal_route_get);
       FUZZ_CHECK(!is_post && ap_active);
       break;
-    case Route::NONE:
+    case Route::ROUTE_NONE:
       FUZZ_CHECK(m.node == nullptr && m.key == nullptr);
       break;
   }
-  if (m.route != Route::ACTION)
+  if (m.route != Route::ROUTE_ACTION)
     FUZZ_CHECK(m.node == nullptr && m.node_len == 0 && m.key == nullptr && m.key_len == 0);
 }
 
@@ -217,8 +220,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   def.label = "k";
   def.control = static_cast<Control>(cfg & 0x03);
   def.decimals = 2;
-  def.options = def.control == Control::SELECT ? OPTS : nullptr;
-  def.option_count = def.control == Control::SELECT ? 3 : 0;
+  def.options = def.control == Control::CONTROL_SELECT ? OPTS : nullptr;
+  def.option_count = def.control == Control::CONTROL_SELECT ? 3 : 0;
   ActionSample sample;
   sample.enabled = (cfg & 0x04) != 0;
   sample.has_value = true;
@@ -253,7 +256,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const ActionOutcome jo =
       evaluate_action_json(def, sample, busy, reinterpret_cast<const char *>(json.get()), oversized ? declared : held);
   check_outcome(def, sample, busy, oversized ? declared : held, jo);
-  if (jo.verdict == Verdict::ACCEPT)
+  if (jo.verdict == Verdict::VERDICT_ACCEPT)
     FUZZ_HIT(portal_json_accept);
   else
     FUZZ_HIT(portal_json_refuse);
@@ -268,7 +271,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const size_t decoded_len = (cfg & 0x80) ? SIZE_MAX : len;
   const ActionOutcome to = evaluate_action_text(def, sample, busy, has_value, ctext, declared, decoded_len);
   check_outcome(def, sample, busy, declared, to);
-  if (to.verdict == Verdict::ACCEPT)
+  if (to.verdict == Verdict::VERDICT_ACCEPT)
     FUZZ_HIT(portal_text_accept);
   else
     FUZZ_HIT(portal_text_refuse);
