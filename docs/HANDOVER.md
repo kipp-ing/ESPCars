@@ -1,12 +1,13 @@
-# Handover — bench state
+# Handover — focus and bench state
 
-This file holds only the bench state a fresh session needs before touching the
-rig. Everything else has a home of its own:
+This file holds the current focus (§0) and the bench state a fresh session needs
+before touching the rig. Everything else has a home of its own:
 
 - **Open work** is in [GitHub issues](https://github.com/kipp-ing/ESPCars/issues),
   labelled per component and `bench-pending` where a bench run is owed.
-- **The plan** is [`PLAN-robustness.md`](PLAN-robustness.md), including the
-  bench contract with esp_timing (one shared rig, per-board lock).
+- **The bench contract with esp_timing** (one shared rig, per-board lock) is in
+  [`PLAN-robustness.md`](PLAN-robustness.md). That push is closed as the focus since
+  2026-12-08; its open packages remain issues.
 - **The binding cast, topology and gate contract** is
   [`../tests/hil/HIL.md`](../tests/hil/HIL.md); this page is its summary.
 
@@ -14,16 +15,93 @@ Closed milestones are deleted, not archived. Git history keeps them: this file
 at `0ace418` has the old work queue and the 2026-07 `can_gateway` findings
 ledger, and the retired three-C6 ring's configs and measurements are there too.
 
-## 1. State (2026-12-07)
+## 0. Next session: optimize the drivers with esp_timing, one at a time
 
-- **Rig v2 is green.** The baseline Jan accepted on 2026-12-06 is **8.3 laps/s** at
-  125 kbit/s with zero errors and LIN within the 10 % fault budget. That is below the
-  retired firmware's rate; the explanation is deferred
-  ([#89](https://github.com/kipp-ing/ESPCars/issues/89)). The last gate ran on
-  2026-12-07 at the A5 head (#165, cb2c88c): `verify.py --seconds 45 --min-laps 75`
-  was ALL GREEN at about 8.9 laps/s, LIN 2.5 % / 2.4 % lost, with Cyan's rail at 11.89 V.
-  The A5 switch-off check also passed: Yellow stayed silent on both segments while
-  its transmit switch was off, and it kept receiving.
+Decided by Jan on 2026-12-08. **This repo optimizes ESPCars only.** esp_timing is a
+separate repo and a black-box measuring tool here: we use what it offers to make our
+drivers better, we never develop it, and tool friction goes to the esp_timing session
+as an exact error message ([#96](https://github.com/kipp-ing/ESPCars/issues/96)).
+Before any tooling work, name the driver it improves and when; without an answer, skip it.
+
+**Order, one driver at a time, with the next driver starting only after the previous one merges:**
+
+1. `can_gateway`: the hot path of every lap. Its rate (8.3 laps/s) is below the retired
+   firmware's, and the reason is still open
+   ([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
+2. `linbus`
+3. `isotp`
+4. `ccp`
+5. `uds`
+6. `portal`
+7. `sd_logger` last: no SD-capable board is on the rig (§1).
+
+**Loop per driver**, kept lean, with the review depth matched to the risk:
+
+1. **Baseline:**
+   - Run esp_timing's routine ladder on the driver's ring board under one
+     `bench_lock.py run` session (crib below), and record `verify.py` laps/s.
+   - Raw captures stay outside the repo; PR bodies quote only the numbers and the
+     esp_timing SHA.
+2. Pick the **one largest cost** in the component profile, and open or name its issue.
+3. Make one change, with host tests (`make -C tests/host`, compile).
+   - Review by one reviewer; a TX path or a changed default needs two.
+4. Re-measure with the same commands. Merge only with `verify.py` exit 0 and the measured delta in the PR.
+5. Repeat while the profile still shows a clear cost, then move to the next driver.
+
+**esp_timing, as used today** (pin `045522a6`; esp_timing names any newer pin in #96):
+
+- ESPCars keeps its own read-only clone at `~/.local/state/kipp-bench/esp_timing-ro`.
+  It is detached at the pin and set up with its `sh scripts/setup-bench.sh`. Never
+  commit there, and never touch the esp_timing dev checkout.
+- The routine ladder is three `profile` runs: `--untraced`, then
+  `--component C --aggregate --lean --baseline <untraced dir>`, then
+  `--component C --lean`. Every run also takes `--board <MAC>` (Purple also
+  `--port <CP2102 port>`), `--esphome 'sh <clone>/scripts/esphome.sh'` (an absolute
+  path, because esp_timing splits it without a shell) and a new `--out` dir outside
+  the repo.
+- esp_timing honours our lock. Run it inside `bench_lock.py run`, which exports
+  `BENCH_LOCK_TOKEN`. While an `esp_timing/…` entry is held, every board refuses.
+- esp_timing writes `<yaml stem>.untraced.yaml` / `<yaml stem>.profile.yaml` beside
+  the YAML. Delete them, or move them out of the repo, after each run.
+- After a timing run, reflash the ring (`script/hil/flash.sh`) before `verify.py`.
+- Known limits: IRAM callbacks are not instrumented (TWAI RX ISR → forward latency
+  waits on esp_timing REQ-5, [#121](https://github.com/kipp-ing/ESPCars/issues/121)).
+  Heap and stack per phase come with esp_timing REQ-3
+  ([#118](https://github.com/kipp-ing/ESPCars/issues/118)), which is in progress there.
+
+**Left from the robustness push** (tracking: [#196](https://github.com/kipp-ing/ESPCars/issues/196),
+decisions N1–N46 for Jan to review):
+
+- **Reviewed and verified, waiting only on the bench `verify.py`:**
+  - [#222](https://github.com/kipp-ing/ESPCars/pull/222) linbus
+  - [#224](https://github.com/kipp-ing/ESPCars/pull/224) ccp
+  - [#225](https://github.com/kipp-ing/ESPCars/pull/225) isotp: also owes the CF-spacing check from #142
+  - [#223](https://github.com/kipp-ing/ESPCars/pull/223) can_gateway: merge last, because it conflicts
+    with #224 and #225
+- [#230](https://github.com/kipp-ing/ESPCars/pull/230) (`timing.py` wrapper) is a **paused draft**. The plain
+  esp_timing command above replaces it. Take it up again only if a driver measurement needs it.
+- The TX-safety bugs need Jan's approval per issue:
+  - can_gateway: #169, #157, #161, #167
+  - ccp: #181
+  - uds: #190, #191
+  - portal: #187, #188
+  - sd_logger: #193
+
+## 1. State (2026-12-08)
+
+- **The bench is blocked: no 12 V.** On 2026-12-08 at 07:45 the gate on main
+  `6e7cdda` failed at `rail`: Cyan read 2.55 V and Purple 4.36 V.
+  - Cyan's console shows the FUSB302 alive (`usb_pd: ev=fusb.id id=0x81`) and then
+    `ev=vbus on=false`. The rear USB-C PD source delivers no VBUS at all; a lost
+    contract would still show 5 V.
+  - Restore the source first, then rerun the crib below. No CAN reading was taken,
+    and no wiring verdict was given.
+  - The ring boards are on the quiet selftest images.
+- **The last green gate** ran on 2026-12-07 at the A5 head (#165, cb2c88c):
+  `verify.py --seconds 45 --min-laps 75` was ALL GREEN at about 8.9 laps/s, LIN
+  2.5 % / 2.4 % lost, with Cyan's rail at 11.89 V.
+  - The accepted baseline (2026-12-06) is **8.3 laps/s** at 125 kbit/s, with zero
+    errors and LIN within the 10 % fault budget.
 - **Opening a bench console reboots the board**
   ([#164](https://github.com/kipp-ing/ESPCars/issues/164)). It shows as
   `rst:0x15` on the C5/C6 and as `POWERON_RESET` on Purple. A bench step that depends
