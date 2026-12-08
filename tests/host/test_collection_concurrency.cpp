@@ -784,7 +784,7 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
     std::atomic<bool> stop{false};
     std::atomic<uint32_t> adds{0};
     std::atomic<uint32_t> discards{0};
-    std::atomic<uint32_t> mutations{0};      ///< adds + discards, bumped under the lock: the walker's change detector
+    std::atomic<uint32_t> mutations{0};  ///< adds + discards after the seed, bumped under the lock: the change detector
     std::atomic<uint32_t> walks_started{0};  ///< the walker's progress: the writer's pacing clock
   };
   /// The number of walks, unchanged since before #201: ~0.2 s idle under ASan, a few seconds on a
@@ -898,7 +898,7 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
     // The seed above; a walk before it would list nothing.
     const auto deadline = std::chrono::steady_clock::now() + RENDEZVOUS_DEADLINE;
     while (!rig.adds.load(std::memory_order_relaxed) && stalled == 0) {
-      if (std::chrono::steady_clock::now() > deadline)
+      if (std::chrono::steady_clock::now() > deadline && !rig.adds.load(std::memory_order_relaxed))
         stalled++;
       std::this_thread::yield();
     }
@@ -943,7 +943,10 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
         forced_waits++;
         const auto deadline = std::chrono::steady_clock::now() + RENDEZVOUS_DEADLINE;
         while (rig.mutations.load(std::memory_order_relaxed) == mutations_before && stalled == 0) {
-          if (std::chrono::steady_clock::now() > deadline)
+          // Re-check after reading the clock: a walker that was itself paused past the deadline
+          // must not report a stall the writer did not cause.
+          if (std::chrono::steady_clock::now() > deadline &&
+              rig.mutations.load(std::memory_order_relaxed) == mutations_before)
             stalled++;
           std::this_thread::yield();
         }
