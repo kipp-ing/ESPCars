@@ -291,7 +291,12 @@ refusing to transmit at all):
   nothing is read without one being declared somewhere.
 
 If the catalog or selected ECU cannot be resolved at setup, the hub fails closed:
-entities become unavailable and every on-demand action is refused through `on_error`.
+entities become unavailable, the component is marked failed, and every on-demand
+action is refused without transmission. While the CAN port is up, the refusal fires
+`on_error` at once, inside the action. While the port is down, the port check refuses
+first and defers its `on_error` to the hub's `loop()`, which ESPHome never runs for a
+failed component, so that refusal is never reported: the action only returns false
+and logs at DEBUG.
 Requests must fit both the component's 32-byte request buffer and ISO-TP's
 `max_message_size`. Known catalog and static raw requests are checked during
 configuration; runtime capacity refusals report one error and drop the request
@@ -303,7 +308,15 @@ or later errors without allocating per error. Group names remain in the log.
 
 P2 starts when ISO-TP reports the complete request sent, after segmentation and
 CAN backpressure. Communication failures set a component warning; the next
-accepted positive response clears it. Existing retry backoff is unchanged.
+accepted positive response clears it. A busy NRC (`0x21`, `0x22`) is not
+retried specially: it fails the request with `on_error` "negative response",
+like any NRC without a rule of its own, and a polled group backs off as below.
+
+A polled group that fails is retried twice its `update_interval` after the
+failure, doubling on each further failure, capped at 60 s; a success restores the plain interval.
+Because of the cap, a group with an `update_interval` above 60 s is retried after
+60 s while it fails, so a failing ECU is asked more often than a healthy one. With
+an `update_interval` between 30 s and 60 s the retry comes later than the interval.
 
 Each hub supports at most 255 distinct polled groups and 65535 entity bindings.
 Finite `update_interval` values must be at most 2147483647 ms (below 2^31 ms for

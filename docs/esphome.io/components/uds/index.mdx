@@ -81,6 +81,8 @@ across `delay:` and subsequent errors; the log includes the group name.
 `"CAN port down"` reports each request in flight or queued when the port goes down or the can_gateway transmit
 switch turns off; `"CAN port down; request refused, no transmission"` reports each action refused in either state,
 asynchronously from the next loop pass. The log line names the actual cause, such as `transmit switched off`.
+A hub whose catalog or ECU failed at setup is not looped, so it never reports that refusal; with the port up it
+reports `"catalog or ECU unavailable; request refused, no transmission"` inside the action itself.
 Polling pauses and polled entities become unavailable. Polling resumes by itself after recovery;
 dropped and refused actions are never replayed.
 

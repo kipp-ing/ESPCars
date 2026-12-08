@@ -20,8 +20,8 @@
 /// forever, and because in-flight is global (one request at a time) that stops polling *every*
 /// group, not just the silent one — one unplugged ECU, and every entity quietly stops updating.
 /// So next() arms a P2 deadline as it hands out a slot, and poll() converts its expiry into the
-/// ordinary failure path. The obligation is discharged by the code that owns the state rather
-/// than documented for the caller to remember.
+/// ordinary failure path. The uds glue calls poll() only after isotp's on_sent() and re-arms there
+/// (arm_deadline()); until then only isotp's own transmit timers bound the slot (#178).
 ///
 /// The deadline is one scalar on the scheduler, not a field in PollEntry: one-in-flight means at
 /// most one deadline is ever live, so per-entry storage would spend 4 bytes an entry on something
@@ -130,11 +130,11 @@ class GroupScheduler {
   /// multiplexing) or nothing is due. A linear scan on purpose: the table is tens of entries and
   /// the scan is unmeasurable next to a CAN frame (design §5).
   ///
-  /// `p2_ms` is the ECU's response deadline from the catalog. It is armed here, at selection,
-  /// rather than after transmission, so no caller mistake can leave a slot in flight with no
-  /// deadline — the wedge described at the top of this file. The pessimism is one or two loop
-  /// iterations against a P2 of hundreds of milliseconds; arm_deadline() re-arms from the true
-  /// end of transmission for a caller that wants ISO 14229's exact origin.
+  /// `p2_ms` is the ECU's response deadline from the catalog. It is armed here, at selection, so a
+  /// caller that calls poll() every pass never leaves a slot in flight with no deadline. The uds
+  /// glue does not: it calls poll() only once isotp reports the request sent (on_sent()), and
+  /// re-arms there with arm_deadline(), so this deadline is ignored until then. While isotp is
+  /// still sending, only isotp's own transmit timers bound the slot (#178).
   int16_t next(uint32_t now_ms, uint32_t p2_ms) {
     if (this->in_flight_ != SCHED_NONE)
       return SCHED_NONE;

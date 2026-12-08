@@ -51,7 +51,7 @@ inline uint8_t build_request(const Catalog &cat, const GroupView &g, uint8_t *ou
 enum class NrcClass : uint8_t {
   NRC_CLASS_NONE = 0,     ///< not a negative response
   NRC_CLASS_PENDING,      ///< 0x78 — extend the deadline to the catalog's p2_ext_ms, keep waiting
-  NRC_CLASS_BUSY,         ///< 0x21, 0x22 — busy / conditions not correct: back off, retry, not an error
+  NRC_CLASS_BUSY,         ///< 0x21, 0x22 — busy / conditions not correct: a failure, handled like OTHER
   NRC_CLASS_UNSUPPORTED,  ///< 0x31 — permanent: mark the group unsupported, stop polling it, log once
   NRC_CLASS_DENIED,       ///< 0x33, 0x35 — security: unsupported unless a session/security step is configured
   NRC_CLASS_OTHER,        ///< anything else: count, back off
@@ -99,11 +99,11 @@ struct ResponseCheck {
 
 /// How many request bytes after the SID a positive response echoes back, per service.
 ///
-/// The design names only the SID 0x22 case (`resp[1..2] == req[1..2]`); the local-identifier
-/// reads echo their one-byte identifier and 0x19 echoes its sub-function. For everything else
-/// the echo length is 0 — the SID check alone then guards those responses, which is the honest
-/// floor: inventing echo rules for services we never poll would reject real ECUs. Reported as
-/// under-specified for non-0x22 services.
+/// The design's table (§4): 0x22 echoes its two DID bytes, the local-identifier reads echo their
+/// one-byte identifier and 0x19 echoes its sub-function. For everything else, including the
+/// SAFE_READ SIDs 0x03/0x07/0x17, the echo length is 0 — the SID check alone then guards those
+/// responses, which is the honest floor: inventing echo rules for services we never poll would
+/// reject real ECUs. Capped at `req_len - 1`, the bytes the request actually has.
 inline uint8_t echo_len(uint8_t sid, uint8_t req_len) {
   uint8_t n = 0;
   switch (sid) {
