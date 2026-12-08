@@ -47,13 +47,15 @@ def test_libfuzzer_job_blocks_and_is_required():
     assert fuzz["name"] == "Fuzz"
     assert not fuzz.get("continue-on-error", False)
     assert "fuzz" in jobs["required-checks"]["needs"]
+    # A skipped job reads as a pass to required-checks, so the job must never be conditional.
+    assert "if" not in fuzz
     for step in fuzz["steps"]:
         assert not step.get("continue-on-error", False), step.get("name")
     runs = "\n".join(s.get("run", "") for s in fuzz["steps"])
     assert "libclang-rt-dev" in runs
     assert re.search(r"make -C tests/host fuzz FUZZ_TIME=60\b", runs)
     upload = next(s for s in fuzz["steps"] if "upload-artifact" in s.get("uses", ""))
-    assert upload["if"] == "${{ !cancelled() }}"
+    assert upload["if"] == "${{ always() }}"
     assert "tests/host/build-fuzz/artifacts/" in upload["with"]["path"]
 
 
@@ -124,6 +126,8 @@ def test_libfuzzer_job_is_bounded_and_reports_its_make_status():
     assert "#211" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     recipe = _recipe((HOST / "Makefile").read_text(encoding="utf-8"), "fuzz-run")
     assert "-timeout=25" in recipe
+    # The job blocks only because fuzz-run exits nonzero after any failed target.
+    assert "exit $$failed" in recipe
 
 
 def test_private_data_scan_reads_the_fuzz_tree_as_bytes(tmp_path):

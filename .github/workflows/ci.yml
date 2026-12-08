@@ -172,7 +172,8 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload crash artifacts
-        if: ${{ !cancelled() }}
+        # always(): a run killed by timeout-minutes is the one whose fuzz.log matters most.
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts
