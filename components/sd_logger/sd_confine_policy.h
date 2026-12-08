@@ -48,10 +48,10 @@ inline bool confine_volume_fits(uint64_t volume_bytes, uint64_t confine_bytes) {
 }
 
 enum class CapacitySelfTestVerdict : uint8_t {
-  PASS,
-  READ_ERROR,
-  TARGET_CHANGED,
-  TARGET_ECHOED_PRIMER,
+  CAPACITY_SELF_TEST_VERDICT_PASS,
+  CAPACITY_SELF_TEST_VERDICT_READ_ERROR,
+  CAPACITY_SELF_TEST_VERDICT_TARGET_CHANGED,
+  CAPACITY_SELF_TEST_VERDICT_TARGET_ECHOED_PRIMER,
 };
 
 /// Decide the four-read counterfeit test. The caller reads A, T, B, T in
@@ -63,12 +63,12 @@ inline CapacitySelfTestVerdict capacity_self_test_verdict(bool reads_ok, const u
                                                           const uint8_t *target_second, size_t sector_bytes) {
   if (!reads_ok || primer_a == nullptr || target_first == nullptr || primer_b == nullptr || target_second == nullptr ||
       sector_bytes == 0)
-    return CapacitySelfTestVerdict::READ_ERROR;
+    return CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_READ_ERROR;
   if (std::memcmp(target_first, target_second, sector_bytes) != 0)
-    return CapacitySelfTestVerdict::TARGET_CHANGED;
+    return CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_CHANGED;
   if (std::memcmp(target_first, primer_a, sector_bytes) == 0 || std::memcmp(target_second, primer_b, sector_bytes) == 0)
-    return CapacitySelfTestVerdict::TARGET_ECHOED_PRIMER;
-  return CapacitySelfTestVerdict::PASS;
+    return CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_ECHOED_PRIMER;
+  return CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_PASS;
 }
 
 }  // namespace esphome::sd_logger

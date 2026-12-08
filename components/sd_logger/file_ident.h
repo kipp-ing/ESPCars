@@ -19,7 +19,7 @@ namespace esphome::sd_logger {
 
 /// Hex digits of the ELF SHA-256 the line carries. 64 bits: enough to tell any two builds apart. The
 /// boot log's `ELF file SHA256` line shows a shorter prefix of the same digest (9 digits by default).
-static const size_t SD_LOG_IDENT_ELF_CHARS = 16;
+static constexpr size_t SD_LOG_IDENT_ELF_CHARS = 16;
 
 /// What `#ident` states. Captured once (MAC, build, ELF, config hash, project in `setup()`; the CID
 /// at mount), so writing the line costs no lookups. Every string is borrowed: the node name and the
@@ -45,7 +45,7 @@ static_assert(sizeof(FileIdent::mac) == 6, "#ident's mac is a MAC-48");
 
 namespace ident_detail {
 
-static const char LOWER_HEX[] = "0123456789abcdef";
+static constexpr char LOWER_HEX[] = "0123456789abcdef";
 
 /// Exactly `digits` lowercase hex digits, zero-padded: these are names (MAC, CID, hashes), spelled
 /// the way the tools that print them elsewhere spell them.

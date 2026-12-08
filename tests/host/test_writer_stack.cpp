@@ -74,40 +74,40 @@ TEST(classify_stack_headroom_every_pinned_boundary) {
   //   low/ok edge at WARN_FREE_BYTES == 2048 (2047 LOW, 2048 OK)
   // plus 0 (must be CRITICAL, never OK — a reading that hasn't happened yet is not "fine") and
   // UINT32_MAX (the top of the type, must be OK).
-  CHECK_EQ_MSG(classify_stack_headroom(0), StackHeadroom::CRITICAL, "free=0");
-  CHECK_EQ_MSG(classify_stack_headroom(1023), StackHeadroom::CRITICAL, "free=1023");
-  CHECK_EQ_MSG(classify_stack_headroom(1024), StackHeadroom::LOW, "free=1024");
-  CHECK_EQ_MSG(classify_stack_headroom(2047), StackHeadroom::LOW, "free=2047");
-  CHECK_EQ_MSG(classify_stack_headroom(2048), StackHeadroom::OK, "free=2048");
-  CHECK_EQ_MSG(classify_stack_headroom(0xFFFFFFFFu), StackHeadroom::OK, "free=UINT32_MAX");
+  CHECK_EQ_MSG(classify_stack_headroom(0), StackHeadroom::STACK_HEADROOM_CRITICAL, "free=0");
+  CHECK_EQ_MSG(classify_stack_headroom(1023), StackHeadroom::STACK_HEADROOM_CRITICAL, "free=1023");
+  CHECK_EQ_MSG(classify_stack_headroom(1024), StackHeadroom::STACK_HEADROOM_LOW, "free=1024");
+  CHECK_EQ_MSG(classify_stack_headroom(2047), StackHeadroom::STACK_HEADROOM_LOW, "free=2047");
+  CHECK_EQ_MSG(classify_stack_headroom(2048), StackHeadroom::STACK_HEADROOM_OK, "free=2048");
+  CHECK_EQ_MSG(classify_stack_headroom(0xFFFFFFFFu), StackHeadroom::STACK_HEADROOM_OK, "free=UINT32_MAX");
 }
 
 TEST(classify_stack_headroom_midrange_is_not_a_lookup_table) {
   // Not in the contract's boundary list, but cheap and worth having: an implementation that
   // special-cases exactly {0, 1023, 1024, 2047, 2048} and gets everything else wrong would still
   // pass the boundary test above. These sit clear of every edge on purpose.
-  CHECK_EQ_MSG(classify_stack_headroom(1), StackHeadroom::CRITICAL, "free=1");
-  CHECK_EQ_MSG(classify_stack_headroom(500), StackHeadroom::CRITICAL, "free=500");
-  CHECK_EQ_MSG(classify_stack_headroom(1500), StackHeadroom::LOW, "free=1500");
-  CHECK_EQ_MSG(classify_stack_headroom(4096), StackHeadroom::OK, "free=4096");
-  CHECK_EQ_MSG(classify_stack_headroom(8192), StackHeadroom::OK, "free=8192");
+  CHECK_EQ_MSG(classify_stack_headroom(1), StackHeadroom::STACK_HEADROOM_CRITICAL, "free=1");
+  CHECK_EQ_MSG(classify_stack_headroom(500), StackHeadroom::STACK_HEADROOM_CRITICAL, "free=500");
+  CHECK_EQ_MSG(classify_stack_headroom(1500), StackHeadroom::STACK_HEADROOM_LOW, "free=1500");
+  CHECK_EQ_MSG(classify_stack_headroom(4096), StackHeadroom::STACK_HEADROOM_OK, "free=4096");
+  CHECK_EQ_MSG(classify_stack_headroom(8192), StackHeadroom::STACK_HEADROOM_OK, "free=8192");
 }
 
 TEST(classify_stack_headroom_enum_values_are_stable) {
   // The header pins OK=0, LOW=1, CRITICAL=2 explicitly (not just "some three-way enum"). Anything
   // that logs or serialises the numeric value — and StackHeadroom is uint8_t-backed specifically
   // so it CAN be — depends on these not moving under a refactor that reorders the enumerators.
-  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::OK), 0u);
-  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::LOW), 1u);
-  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::CRITICAL), 2u);
+  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::STACK_HEADROOM_OK), 0u);
+  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::STACK_HEADROOM_LOW), 1u);
+  CHECK_EQ(static_cast<uint8_t>(StackHeadroom::STACK_HEADROOM_CRITICAL), 2u);
 }
 
 // ------------------------------------------------------------------------------ stack_headroom_str()
 
 TEST(stack_headroom_str_all_named_values) {
-  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::OK), "ok") == 0);
-  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::LOW), "low") == 0);
-  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::CRITICAL), "critical") == 0);
+  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::STACK_HEADROOM_OK), "ok") == 0);
+  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::STACK_HEADROOM_LOW), "low") == 0);
+  CHECK(std::strcmp(stack_headroom_str(StackHeadroom::STACK_HEADROOM_CRITICAL), "critical") == 0);
 }
 
 TEST(stack_headroom_str_out_of_range_value_falls_back_to_ok) {

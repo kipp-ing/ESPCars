@@ -151,7 +151,7 @@ Each entry of `chunks`, transcribed from `FakeDevice.index_entries()` (L358–37
 
 | key | JSON type | source in `collection_policy.h` | required? |
 |---|---|---|---|
-| `name` | string | `format_chunk_name(out, seq, ChunkState::SEALED)` → `L0000431.LOG` | **yes** — an entry without a usable `name` is dropped and reported |
+| `name` | string | `format_chunk_name(out, seq, ChunkState::CHUNK_STATE_SEALED)` → `L0000431.LOG` | **yes** — an entry without a usable `name` is dropped and reported |
 | `seq` | number (uint32) | `ChunkEntry::seq` | no — `null`/absent falls back to the digits in `name` |
 | `bytes` | number (uint32) | `ChunkEntry::bytes` — **32-bit and saturating** since the 2026-07-28 edit; `chunk_bytes()` clamps at `0xFFFFFFFF` rather than truncating | no — but see §2.6, omitting it degrades three behaviours |
 | `first_t_us` | number (uint64) | **does not exist** — see §11.1 | no — only affects `sdlog_collect.py index` display |
@@ -177,12 +177,12 @@ over-reporting a stranger's size is the deliberate direction (see the
 /// is not servable at any point and CONFIRMED chunks are not listed again.
 bool is_servable(uint32_t seq) const {
   const ChunkEntry *entry = this->find(seq);
-  return entry != nullptr && entry->state == ChunkState::SEALED;
+  return entry != nullptr && entry->state == ChunkState::CHUNK_STATE_SEALED;
 }
 ```
 
 The handler walks `at(0)…at(count()-1)` and emits an entry for every
-`ChunkState::SEALED`. `at()` returns entries in **insertion order, not seq
+`ChunkState::CHUNK_STATE_SEALED`. `at()` returns entries in **insertion order, not seq
 order** — that is fine and deliberate:
 
 > `"""Insertion order, deliberately not sorted: the collector owns the`
@@ -307,9 +307,9 @@ if data is None or name in dev.confirmed:
 
 | index state for `seq` | status | pinned by |
 |---|---|---|
-| `ChunkState::OPEN` | **409** | `test_the_fake_device_never_lists_the_open_file_and_409s_it`, `test_a_409_on_the_open_file_does_not_stop_the_run` |
-| `ChunkState::SEALED` | 200 or 206 | the happy path |
-| `ChunkState::CONFIRMED` | **404** | `test_the_fake_device_confirms_idempotently_and_can_refuse` (after a confirm, GET → 404) |
+| `ChunkState::CHUNK_STATE_OPEN` | **409** | `test_the_fake_device_never_lists_the_open_file_and_409s_it`, `test_a_409_on_the_open_file_does_not_stop_the_run` |
+| `ChunkState::CHUNK_STATE_SEALED` | 200 or 206 | the happy path |
+| `ChunkState::CHUNK_STATE_CONFIRMED` | **404** | `test_the_fake_device_confirms_idempotently_and_can_refuse` (after a confirm, GET → 404) |
 | not tracked (never existed, discarded by retention, index was full) | **404** | — |
 | name unparseable | **404** | — |
 | SEALED but `open()`/`read()` on the card fails | **500** (retryable) — *chosen, not modelled by the fake* | see §11.6 |
@@ -501,9 +501,9 @@ OPEN, then the injected status, then existence.
 
 | index state for `seq` | `CollectionPolicy::confirm(seq)` returns | status | pinned by |
 |---|---|---|---|
-| `ChunkState::OPEN` | `false` | **409** | fake L264–266; `test_confirm_reports_true_only_when_the_device_said_so` uses 409 and asserts `confirm(...) is False` |
-| `ChunkState::SEALED` | `true` → becomes CONFIRMED, writer renames `.LOG`→`.UPL` | **200** | the happy path |
-| `ChunkState::CONFIRMED` (already) | `true`, no-op | **200** | `assert confirm(name).status == 200  # idempotent` |
+| `ChunkState::CHUNK_STATE_OPEN` | `false` | **409** | fake L264–266; `test_confirm_reports_true_only_when_the_device_said_so` uses 409 and asserts `confirm(...) is False` |
+| `ChunkState::CHUNK_STATE_SEALED` | `true` → becomes CONFIRMED, writer renames `.LOG`→`.UPL` | **200** | the happy path |
+| `ChunkState::CHUNK_STATE_CONFIRMED` (already) | `true`, no-op | **200** | `assert confirm(name).status == 200  # idempotent` |
 | not tracked | `false` | **404** — *chosen, not modelled* | see §11.5 |
 | name unparseable | — | **404** | fake: `{"error": "no such chunk"}` |
 
@@ -517,9 +517,9 @@ from the filesystem.** `CollectionPolicy::confirm()` already encodes this:
 bool confirm(uint32_t seq) {
   ChunkEntry *entry = this->find_mut_(seq);
   if (entry == nullptr) return false;
-  if (entry->state == ChunkState::CONFIRMED) return true;   // idempotent
-  if (entry->state != ChunkState::SEALED) return false;      // OPEN
-  entry->state = ChunkState::CONFIRMED;
+  if (entry->state == ChunkState::CHUNK_STATE_CONFIRMED) return true;   // idempotent
+  if (entry->state != ChunkState::CHUNK_STATE_SEALED) return false;      // OPEN
+  entry->state = ChunkState::CHUNK_STATE_CONFIRMED;
   return true;
 }
 ```
@@ -827,7 +827,7 @@ Also note `next_victim()`'s deliberate refusal to spend a SEALED chunk while a
 CONFIRMED one is merely busy:
 
 ```cpp
-if (this->oldest_(ChunkState::CONFIRMED, /*skip_serving=*/false) != nullptr)
+if (this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/false) != nullptr)
   return nullptr;  // the free list is not empty, only busy — wait for it rather than lose data.
 ```
 

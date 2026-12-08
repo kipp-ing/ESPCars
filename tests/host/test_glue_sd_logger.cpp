@@ -441,7 +441,7 @@ class SdLogger {
     return open_next_ok;
   }
   bool open_next_ok = true;
-  void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::RETRY_RECOVERY);
+  void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
   void drop_unflushed_gap_();
   static void writer_trampoline(void *) {}
   static void monitor_trampoline(void *) {}
@@ -738,11 +738,11 @@ TEST(sdc1_raw_transfer_cancels_before_next_card_read) {
 TEST(sdc2_old_generation_cannot_confirm_replacement_card) {
   reset_fakes();
   SdLogger log;
-  log.collection_.add(7, 512, ChunkState::SEALED);
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
   log.queue.values.push_back({7, 0});
   log.mount_generation_ = 1;
   log.drain_confirms_();
-  CHECK(log.collection_.find(7)->state == ChunkState::SEALED);
+  CHECK(log.collection_.find(7)->state == ChunkState::CHUNK_STATE_SEALED);
   CHECK(log.queue.values.empty());
 }
 TEST(sdc10_tap_queues_expire_while_unmounted) {
@@ -1085,18 +1085,18 @@ TEST(sdl_w4_close_orders_flush_sync_close_seal) {
   for (const char *reason : {"rotate", "clean", "emergency"}) {
     reset_fakes();
     SdLogger log;
-    log.collection_.add(0, 0, ChunkState::OPEN);
+    log.collection_.add(0, 0, ChunkState::CHUNK_STATE_OPEN);
     bool sync_saw_open = false, close_saw_open = false;
     sync_hook = [&] {
-      sync_saw_open = log.collection_.find(0)->state == ChunkState::OPEN;
+      sync_saw_open = log.collection_.find(0)->state == ChunkState::CHUNK_STATE_OPEN;
       CHECK(written_bytes.find(std::string(",") + reason + "\n") != std::string::npos);
       CHECK_EQ(log.block_.pending(), 0u);
     };
-    close_hook = [&] { close_saw_open = log.collection_.find(0)->state == ChunkState::OPEN; };
+    close_hook = [&] { close_saw_open = log.collection_.find(0)->state == ChunkState::CHUNK_STATE_OPEN; };
     CHECK(log.close_file_(reason));
     CHECK(sync_saw_open && close_saw_open);
     CHECK(events == std::vector<std::string>({"clock", "write", "fsync", "close"}));
-    CHECK_EQ(log.collection_.find(0)->state, ChunkState::SEALED);
+    CHECK_EQ(log.collection_.find(0)->state, ChunkState::CHUNK_STATE_SEALED);
     CHECK_EQ(log.collection_.find(0)->bytes, written_bytes.size());
     CHECK_EQ(log.fd_, -1);
   }
@@ -1108,14 +1108,14 @@ TEST(sdl_w4_sync_failure_never_seals) {
     reset_fakes();
     SdLogger log;
     log.recovery_.configure(1000, 30000, 0);
-    log.collection_.add(0, 0, ChunkState::OPEN);
+    log.collection_.add(0, 0, ChunkState::CHUNK_STATE_OPEN);
     fsync_result = -1;
     // The chunk must still be OPEN when the failing fsync runs: enter_failed_() clears the index
     // afterwards, so the end state alone cannot tell "never sealed" from "sealed, then cleared".
     bool sync_saw_open = false;
     sync_hook = [&] {
       const ChunkEntry *entry = log.collection_.find(0);
-      sync_saw_open = entry != nullptr && entry->state == ChunkState::OPEN;
+      sync_saw_open = entry != nullptr && entry->state == ChunkState::CHUNK_STATE_OPEN;
     };
     if (closing)
       CHECK(!log.close_file_("clean"));
@@ -1138,8 +1138,8 @@ TEST(sdl_w6_failure_accounts_before_reset_and_arms_ladder) {
   log.unflushed_records_.commit_record(100);
   log.unflushed_records_.commit_record(300);
   log.write_lost_ = 5;
-  log.collection_.add(0, 300, ChunkState::OPEN);
-  log.collection_.add(7, 512, ChunkState::SEALED);
+  log.collection_.add(0, 300, ChunkState::CHUNK_STATE_OPEN);
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
   log.enter_failed_("injected");
   CHECK(!log.mounted_);
   CHECK_EQ(log.fd_, -1);
@@ -1161,7 +1161,7 @@ TEST(sdl_w7_no_bus_traffic_stops_configured_recovery) {
   reset_fakes();
   SdLogger log;
   log.recovery_.configure(1000, 30000, 0);
-  log.enter_failed_("write", WriteFailureAction::STOP_NO_BUS_TRAFFIC);
+  log.enter_failed_("write", WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
   CHECK(log.write_recovery_stopped_);
   CHECK(!log.recovery_.due(100000));
   CHECK(!log.recovery_.armed());
@@ -1216,7 +1216,7 @@ TEST(sdl_w11_recovery_never_formats_and_power_requires_both) {
         CHECK(sleeps.empty());
       }
       log.recovery_.note_attempt(3000);
-      log.reset_result.outcome = CardResetOutcome::ABORTED;
+      log.reset_result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_ABORTED;
       events.clear();
       CHECK(!log.try_recover_());
       CHECK(log.reset_budgets == std::vector<uint32_t>{2000});
@@ -1352,7 +1352,7 @@ TEST(sdl_w19_emergency_orders_gate_drain_unmount_power) {
     log.texts[0] = TextRecord{};
     log.port.rx.push(can_gateway::TapRecord{});
     log.port.tx.push(can_gateway::TapRecord{});
-    log.collection_.add(0, 0, ChunkState::OPEN);
+    log.collection_.add(0, 0, ChunkState::CHUNK_STATE_OPEN);
     log.fd_ = file ? 10 : -1;
     log.dying_ = true;
     write_hook = [&] {
@@ -1394,7 +1394,7 @@ TEST(sdl_w20_dying_blocks_rotation_retention_and_recovery) {
   SdLogger log;
   log.collection_.configure_rotation(1, 1);
   log.collection_.configure(80);
-  log.collection_.add(7, 512, ChunkState::CONFIRMED);
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_CONFIRMED);
   log.file_bytes_ = 1024;
   log.dying_ = true;
   log.maybe_rotate_(2000000);
@@ -1438,16 +1438,16 @@ TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as
   for (int error : {0, ENOENT, EIO}) {
     reset_fakes();
     SdLogger log;
-    log.collection_.add(7, 512, ChunkState::SEALED);
+    log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
     CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
-    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CONFIRMED);
+    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
     CHECK_EQ(log.queue.values.size(), 1u);
     CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
     CHECK_EQ(log.queue.values.size(), 1u);
     rename_result = error == 0 ? 0 : -1;
     rename_error = error;
     log.drain_confirms_();
-    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CONFIRMED);
+    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
     CHECK(!log.collection_.is_serving(7));
     CHECK(log.queue.values.empty());
     CHECK_EQ(rename_from, std::string("sdlog-host-missing/L0000007.LOG"));
@@ -1456,10 +1456,10 @@ TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as
   }
   reset_fakes();
   SdLogger log;
-  log.collection_.add(3, 0, ChunkState::OPEN);
+  log.collection_.add(3, 0, ChunkState::CHUNK_STATE_OPEN);
   CHECK(log.collection_confirm(3) == SdLogger::ConfirmResult::CONFIRM_RESULT_IS_OPEN);
   CHECK(log.queue.values.empty());
-  CHECK_EQ(log.collection_.find(3)->state, ChunkState::OPEN);
+  CHECK_EQ(log.collection_.find(3)->state, ChunkState::CHUNK_STATE_OPEN);
 }
 
 TEST(sdl_col7_gap_restatement_depends_on_written_bytes) {
@@ -1515,29 +1515,29 @@ TEST(sdl_col8_backpressure_threshold_and_sleep_budget) {
 TEST(sdl_col9_production_gate_refuses_after_unmount) {
   reset_fakes();
   SdLogger log;
-  log.collection_.add(7, 512, ChunkState::SEALED);
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
   uint32_t bytes = 0;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   CHECK(log.collection_begin_serve(7, &bytes, &state));
   CHECK_EQ(bytes, 512u);
-  CHECK_EQ(state, ChunkState::SEALED);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_SEALED);
   // Only a SEALED chunk not already being served is granted.
   CHECK(!log.collection_begin_serve(7, &bytes, &state));
   CHECK_EQ(log.transfers_in_flight_.load(), 1u);
-  log.collection_.add(8, 512, ChunkState::CONFIRMED);
-  log.collection_.add(9, 0, ChunkState::OPEN);
+  log.collection_.add(8, 512, ChunkState::CHUNK_STATE_CONFIRMED);
+  log.collection_.add(9, 0, ChunkState::CHUNK_STATE_OPEN);
   CHECK(!log.collection_begin_serve(8, &bytes, &state));
-  CHECK_EQ(state, ChunkState::CONFIRMED);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK(!log.collection_begin_serve(9, &bytes, &state));
-  CHECK_EQ(state, ChunkState::OPEN);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_OPEN);
   CHECK_EQ(log.transfers_in_flight_.load(), 1u);
   // Reader releases before unmount; an entry is restored afterwards to make the gate check nonvacuous.
   log.collection_.clear_serving(7);
   log.transfers_in_flight_ = 0;
   log.unmount_card_();
-  log.collection_.add(7, 512, ChunkState::SEALED);
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
   CHECK(!log.collection_begin_serve(7, &bytes, &state));
-  CHECK_EQ(state, ChunkState::NONE);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_NONE);
   CHECK_EQ(log.transfers_in_flight_.load(), 0u);
 }
 
@@ -1638,7 +1638,7 @@ static void check_rotation_seals_and_opens_successor(uint32_t max_bytes, uint32_
   SdLogger log;
   log.recovery_.configure(1000, 30000, 0);
   log.seq_ = 42;
-  log.collection_.add(42, 0, ChunkState::OPEN);
+  log.collection_.add(42, 0, ChunkState::CHUNK_STATE_OPEN);
   log.collection_.configure_rotation(max_bytes, max_seconds);
   log.file_opened_us_ = 1000;
   const uint64_t bound_us = static_cast<uint64_t>(max_seconds) * 1000000ull;
@@ -1650,7 +1650,7 @@ static void check_rotation_seals_and_opens_successor(uint32_t max_bytes, uint32_
     log.file_bytes_ = max_bytes;
   const uint32_t bytes_before = log.file_bytes_;
   bool close_saw_open = false;
-  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::OPEN; };
+  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::CHUNK_STATE_OPEN; };
   log.maybe_rotate_(max_seconds ? 1000 + bound_us : 1000);
   CHECK(close_saw_open);
   CHECK(events == std::vector<std::string>({"clock", "write", "fsync", "close", "open_next"}));
@@ -1660,7 +1660,7 @@ static void check_rotation_seals_and_opens_successor(uint32_t max_bytes, uint32_
   CHECK(close_at != std::string::npos && rotate_at < close_at);
   CHECK(written_bytes.find(",L0000043.LOG\n", rotate_at) < close_at);
   CHECK(written_bytes.find(",rotate\n", close_at) != std::string::npos);
-  CHECK_EQ(log.collection_.find(42)->state, ChunkState::SEALED);
+  CHECK_EQ(log.collection_.find(42)->state, ChunkState::CHUNK_STATE_SEALED);
   CHECK_EQ(log.collection_.find(42)->bytes, bytes_before + written_bytes.size());
   CHECK_EQ(log.seq_.load(), 43u);
   CHECK_EQ(log.reopens, 1);
@@ -1680,12 +1680,12 @@ TEST(sdl_w6_rotation_successor_open_failure_enters_failed) {
   SdLogger log;
   log.recovery_.configure(1000, 30000, 0);
   log.seq_ = 42;
-  log.collection_.add(42, 0, ChunkState::OPEN);
+  log.collection_.add(42, 0, ChunkState::CHUNK_STATE_OPEN);
   log.collection_.configure_rotation(4096, 0);
   log.file_bytes_ = 4096;
   log.open_next_ok = false;
   bool close_saw_open = false;
-  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::OPEN; };
+  close_hook = [&] { close_saw_open = log.collection_.find(42)->state == ChunkState::CHUNK_STATE_OPEN; };
   log.maybe_rotate_(0);
   CHECK(close_saw_open);
   CHECK(written_bytes.find(",rotate\n") != std::string::npos);

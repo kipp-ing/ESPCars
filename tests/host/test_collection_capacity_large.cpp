@@ -56,7 +56,7 @@ TEST(collection_large_capacity_widens_the_wrap_window_with_it) {
   policy.configure(90);
   const uint32_t first = SD_LOG_SEQ_MODULUS - CAP / 2;
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add((first + i) % SD_LOG_SEQ_MODULUS, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add((first + i) % SD_LOG_SEQ_MODULUS, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.full());
 
   uint32_t oldest = SEQ_NONE;
@@ -72,12 +72,12 @@ TEST(collection_large_capacity_fills_and_refuses_at_its_own_bound) {
   CollectionPolicy policy;
   policy.configure(80);
   for (uint32_t i = 0; i + 1 < CAP; i++) {
-    CHECK_MSG(policy.add(i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(!policy.full(), std::to_string(i));
   }
-  CHECK(policy.add(CAP - 1, 1, ChunkState::SEALED));
+  CHECK(policy.add(CAP - 1, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.full());
   CHECK_EQ(policy.count(), CAP);
-  CHECK(!policy.add(CAP, 1, ChunkState::SEALED));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK_EQ(policy.count(), CAP);
 }

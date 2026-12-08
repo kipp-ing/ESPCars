@@ -114,16 +114,17 @@ bool reference_chunk_name(const char *text) {
 
 void check_chunk_name(const char *text) {
   uint32_t seq = 0xDEADBEEF;
-  ChunkState state = ChunkState::OPEN;
+  ChunkState state = ChunkState::CHUNK_STATE_OPEN;
   const bool ok = parse_chunk_name(text, &seq, &state);
   FUZZ_CHECK(ok == reference_chunk_name(text));
   if (!ok) {
     FUZZ_HIT(coll_name_rejected);
-    FUZZ_CHECK(seq == 0xDEADBEEF && state == ChunkState::OPEN);
+    FUZZ_CHECK(seq == 0xDEADBEEF && state == ChunkState::CHUNK_STATE_OPEN);
     return;
   }
   FUZZ_HIT(coll_name_ok);
-  FUZZ_CHECK(seq < 10000000u && (state == ChunkState::SEALED || state == ChunkState::CONFIRMED));
+  FUZZ_CHECK(seq < 10000000u &&
+             (state == ChunkState::CHUNK_STATE_SEALED || state == ChunkState::CHUNK_STATE_CONFIRMED));
   auto name = fuzz::exact_buffer(SD_LOG_NAME_LEN);
   format_chunk_name(reinterpret_cast<char *>(name.get()), seq, state);
   FUZZ_CHECK(std::strcmp(reinterpret_cast<char *>(name.get()), text) == 0);
@@ -134,14 +135,15 @@ void check_format(uint32_t seq, ChunkState state) {
   char *out = reinterpret_cast<char *>(name.get());
   format_chunk_name(out, seq, state);
   uint32_t back = 0;
-  ChunkState back_state = ChunkState::NONE;
+  ChunkState back_state = ChunkState::CHUNK_STATE_NONE;
   const bool ok = parse_chunk_name(out, &back, &back_state);
-  if (state == ChunkState::NONE) {
+  if (state == ChunkState::CHUNK_STATE_NONE) {
     FUZZ_CHECK(out[0] == '\0' && !ok);
     return;
   }
   FUZZ_CHECK(ok && back == seq % 10000000u);
-  FUZZ_CHECK(back_state == (state == ChunkState::CONFIRMED ? ChunkState::CONFIRMED : ChunkState::SEALED));
+  FUZZ_CHECK(back_state == (state == ChunkState::CHUNK_STATE_CONFIRMED ? ChunkState::CHUNK_STATE_CONFIRMED
+                                                                       : ChunkState::CHUNK_STATE_SEALED));
 }
 
 /// Reference for decode_chunk_name: percent-decode up to '?'/'#', then the 8.3 chunk-name rule.

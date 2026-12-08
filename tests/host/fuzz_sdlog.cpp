@@ -94,8 +94,8 @@ ClockPoint sentinel_point() {
   ClockPoint p;
   p.t_us = 0xA5A5A5A5A5A5A5A5ull;
   p.utc_us = 0x5A5A5A5A5A5A5A5Aull;
-  p.basis = ClockBasis::DRIFT;
-  p.src = ClockSrc::BUILD;
+  p.basis = ClockBasis::CLOCK_BASIS_DRIFT;
+  p.src = ClockSrc::CLOCK_SRC_BUILD;
   p.has_detail = true;
   p.detail = 77;
   return p;
@@ -133,15 +133,15 @@ bool ref_meta_stamp(const std::string &line, size_t head, uint64_t *t) {
 
 bool writer_legal(const ClockPoint &p) {
   switch (p.src) {
-    case ClockSrc::SYNC:
-    case ClockSrc::WARM:
-      return p.basis == ClockBasis::UTC && !p.has_detail;
-    case ClockSrc::SLEEP:
-      return p.basis == ClockBasis::DRIFT;
-    case ClockSrc::CARD:
-      return p.basis == ClockBasis::EST && p.has_detail;
-    case ClockSrc::BUILD:
-      return p.basis == ClockBasis::EST && !p.has_detail;
+    case ClockSrc::CLOCK_SRC_SYNC:
+    case ClockSrc::CLOCK_SRC_WARM:
+      return p.basis == ClockBasis::CLOCK_BASIS_UTC && !p.has_detail;
+    case ClockSrc::CLOCK_SRC_SLEEP:
+      return p.basis == ClockBasis::CLOCK_BASIS_DRIFT;
+    case ClockSrc::CLOCK_SRC_CARD:
+      return p.basis == ClockBasis::CLOCK_BASIS_EST && p.has_detail;
+    case ClockSrc::CLOCK_SRC_BUILD:
+      return p.basis == ClockBasis::CLOCK_BASIS_EST && !p.has_detail;
     default:
       return false;
   }
@@ -172,7 +172,7 @@ void check_line(const std::string &line) {
   if (parse_utc_line(s, n, &p)) {
     FUZZ_HIT(sdlog_utc_line_ok);
     any = true;
-    FUZZ_CHECK(p.basis == ClockBasis::UTC && p.src == ClockSrc::SYNC && !p.has_detail);
+    FUZZ_CHECK(p.basis == ClockBasis::CLOCK_BASIS_UTC && p.src == ClockSrc::CLOCK_SRC_SYNC && !p.has_detail);
     const size_t m = format_utc(out, sizeof(out), p.t_us, p.utc_us);
     FUZZ_CHECK(m >= 2 && out[m - 1] == '\n' && m - 1 <= n);
     ClockPoint q = sentinel_point();
@@ -202,10 +202,10 @@ struct TornResult {
 };
 
 TornResult torn_reference(const std::string &f, uint64_t ws) {
-  TornResult r{TailKind::TORN, 0, ws + f.size(), 0};
+  TornResult r{TailKind::TAIL_KIND_TORN, 0, ws + f.size(), 0};
   const size_t last = f.rfind('\n');
   if (last == std::string::npos) {
-    r.kind = ws == 0 ? TailKind::TORN : TailKind::NO_CUT;
+    r.kind = ws == 0 ? TailKind::TAIL_KIND_TORN : TailKind::TAIL_KIND_NO_CUT;
     return r;
   }
   r.cut = ws + last + 1;
@@ -228,7 +228,7 @@ TornResult torn_reference(const std::string &f, uint64_t ws) {
       r.stamp = t;
     }
   }
-  r.kind = !known ? TailKind::NO_CUT : closed ? TailKind::CLOSED : TailKind::TORN;
+  r.kind = !known ? TailKind::TAIL_KIND_NO_CUT : closed ? TailKind::TAIL_KIND_CLOSED : TailKind::TAIL_KIND_TORN;
   return r;
 }
 
@@ -312,15 +312,15 @@ void run_scanners(const std::string &f, uint64_t ws, bool clock_mid, uint8_t chu
   FUZZ_CHECK(tw.stamp() == ref.stamp);
   TornTailScanner failed = tw;
   failed.read_failed();
-  FUZZ_CHECK(failed.kind() == TailKind::READ_ERR);
+  FUZZ_CHECK(failed.kind() == TailKind::TAIL_KIND_READ_ERR);
   switch (tw.kind()) {
-    case TailKind::TORN:
+    case TailKind::TAIL_KIND_TORN:
       FUZZ_HIT(sdlog_torn);
       break;
-    case TailKind::CLOSED:
+    case TailKind::TAIL_KIND_CLOSED:
       FUZZ_HIT(sdlog_closed);
       break;
-    case TailKind::NO_CUT:
+    case TailKind::TAIL_KIND_NO_CUT:
       FUZZ_HIT(sdlog_no_cut);
       break;
     default:
@@ -399,16 +399,17 @@ void run_formatted(fuzz::Reader &r, uint8_t chunk_seed) {
         clock = ClockPoint{};
         clock.t_us = t;
         clock.utc_us = utc;
-        clock.basis = ClockBasis::UTC;
-        clock.src = ClockSrc::SYNC;
+        clock.basis = ClockBasis::CLOCK_BASIS_UTC;
+        clock.src = ClockSrc::CLOCK_SRC_SYNC;
         max_t = t;
         break;
       }
       case 2: {
-        static const ClockBasis BASES[] = {ClockBasis::UTC,   ClockBasis::UTC, ClockBasis::DRIFT,
-                                           ClockBasis::DRIFT, ClockBasis::EST, ClockBasis::EST};
-        static const ClockSrc SRCS[] = {ClockSrc::SYNC,  ClockSrc::WARM, ClockSrc::SLEEP,
-                                        ClockSrc::SLEEP, ClockSrc::CARD, ClockSrc::BUILD};
+        static const ClockBasis BASES[] = {ClockBasis::CLOCK_BASIS_UTC,   ClockBasis::CLOCK_BASIS_UTC,
+                                           ClockBasis::CLOCK_BASIS_DRIFT, ClockBasis::CLOCK_BASIS_DRIFT,
+                                           ClockBasis::CLOCK_BASIS_EST,   ClockBasis::CLOCK_BASIS_EST};
+        static const ClockSrc SRCS[] = {ClockSrc::CLOCK_SRC_SYNC,  ClockSrc::CLOCK_SRC_WARM, ClockSrc::CLOCK_SRC_SLEEP,
+                                        ClockSrc::CLOCK_SRC_SLEEP, ClockSrc::CLOCK_SRC_CARD, ClockSrc::CLOCK_SRC_BUILD};
         const uint8_t k = r.u8() % 6;
         ClockPoint p;
         p.t_us = t;
@@ -485,7 +486,7 @@ void run_formatted(fuzz::Reader &r, uint8_t chunk_seed) {
   ClockPoint got_clock;
   run_scanners(f, 0, false, chunk_seed, &torn, &clock_ok, &got_clock);
   FUZZ_HIT(sdlog_formatted);
-  FUZZ_CHECK(torn.kind == (last_close ? TailKind::CLOSED : TailKind::TORN));
+  FUZZ_CHECK(torn.kind == (last_close ? TailKind::TAIL_KIND_CLOSED : TailKind::TAIL_KIND_TORN));
   FUZZ_CHECK(torn.cut == body);
   FUZZ_CHECK(torn.stamp == stamp);
   FUZZ_CHECK(clock_ok == clock.valid());
