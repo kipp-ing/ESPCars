@@ -76,7 +76,7 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
 
 1. **Targets, agreed with Jan in chat.** "Robust and fast" needs numbers to be
    checkable. Proposed axes:
-   - RX ISR and forward cost (p50/p99, from esp_timing REQ-5 stamps);
+   - RX ISR → forward latency (p50/p99, from the REQ-5 endpoints);
    - zero heap allocation at runtime;
    - stack headroom per task;
    - drops and sheds under load;
@@ -114,9 +114,9 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
 - **esp_timing is the timing reference** (Jan, 2026-12-08). A scope or other hardware
   measurement is planned only after esp_timing explicitly declines a question (a
   REQ in #96).
-- **Pin.** The read-only clone is pinned at `045522a6`. REQ-3 is newer: pin the latest
-  esp_timing origin main whose subject is "add-memory-gauge 4.1/5.1: S3, C6, C5 memory
-  cells PASS".
+- **Pin.** The read-only clone is pinned at `045522a6`. Re-pin it to the latest esp_timing
+  origin main whose subject is "add-latency-endpoints 4.1/5.1: S3, C6, C5 latency cells
+  PASS". That commit includes REQ-3 and REQ-5.
 - **Routine ladder.** Three `profile` runs:
   1. `--untraced`;
   2. `--component C --aggregate --lean --baseline <untraced dir>`;
@@ -136,11 +136,20 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
   - The gate policy breaches at min_free −1024 B, largest −2048 B and stack −128 B.
     Exit codes: 4 breach, 5 not comparable, 3 end row missing.
   - Classic ESP32 is compile-only on esp_timing's side. Report the first Purple run in #96.
-- **REQ-5 (IRAM-safe stamps in the TWAI RX ISR and at forward,
-  [#121](https://github.com/kipp-ing/ESPCars/issues/121))** is in progress at
-  esp_timing. `can_gateway`'s ISR path cannot be timed without it. If it is not ready,
-  start with the task-side costs (loop, inject, statistics, the rewrite writers) and the
-  memory gauge.
+- **Latency endpoints (REQ-5, done, [#121](https://github.com/kipp-ing/ESPCars/issues/121)).**
+  This is how the TWAI RX ISR → forward path gets timed.
+  - Under `#ifdef ESPT_LATENCY`, call
+    `esphome::loop_metrics::latency_start(0, key)` in the RX ISR (IRAM-safe: no flash,
+    lock or alloc) and `latency_end(0, key)` in the forward path. Use a sequence
+    counter as the key.
+  - Run `profile <yaml> --untraced --latency rx_to_forward [--memory-tasks …] … --until
+    ESPT_DIAG_END --out <dir>`. Timing, heap and stack come in one run.
+  - It writes `<dir>/latency.json` with count, min/p50/p99/max µs, lost, unmatched and
+    hook_ns. The percentiles are bucket upper edges, at most 12.5 % high. On the C6/C5
+    the clock is the cycle counter; on Purple (classic ESP32) it is esp_timer at 1 µs.
+  - The hook costs about 0.8 µs per pair on the C6. Subtract it, or report it next to
+    every number.
+  - Report the first Cyan and Purple runs in #96.
 - **REQ-7 (wire-to-wire observer) is parked.** Jan doesn't need an end-to-end latency.
 - **Run esp_timing inside `bench_lock.py run`.** It honours our lock (`BENCH_LOCK_TOKEN`).
 - **Clean up and reflash after each run.** Delete the `<stem>.untraced.yaml` /
