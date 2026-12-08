@@ -244,7 +244,7 @@ would be nothing for `set_patch` to target.
 **Bridging needs two ports on a chip with two on-chip TWAI controllers**
 (C6, P4 — §5); declaring `routes:` on a chip with only one controller fails at `esphome config` (§7), and
 so does any config on the ESP32-C5 unless it sets the bench-only
-`allow_unverified_hal: true` (§5, with its stale-frame risk). `tests/components/
+`allow_unverified_hal: true` (§5, with its stale-frame risk; never on a vehicle bus). `tests/components/
 can_gateway/common_bridge.yaml` is the minimal always-on two-port bridge —
 deliberately stripped of every diagnostic surface (no `statistics:`, no
 decode entity, no switch) to prove the plain forwarding path compiles clean
@@ -412,8 +412,11 @@ The firmware logs the same transition on its own:
 [I][can_gateway:XXX]: Port 0: recovered
 ```
 
-A port whose *forwarding* is shed for any reason — the transmit switch
-turned off (§6), the destination's bus-off, or a full TX queue — keeps
+A port whose *forwarding* stops for any reason — **shed** before forwarding was
+attempted (the transmit switch turned off (§6), the destination's bus-off, no free
+route TX slot), or refused late by the destination's full TX queue, which is not
+shed (`docs/sd_logger-user-guide.md` §3.4; the no-free-slot shed and the late
+refusal both count in `tx_full`) — keeps
 observing, tapping and counting the whole time; only the forward itself
 stops. (A port in bus-off of its own receives nothing, so it has nothing to
 forward; there is no separate gate for it.) That was Issue #1 (`docs/CONVENTIONS.md`'s "known
@@ -573,7 +576,7 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `bit_rate` | required, `10kbps`–`1000kbps` |
 | `listen_only` | default `false` — never transmits, including `can_gateway.send`/cyclic; mutually exclusive with `self_test` |
 | `tx_queue_depth` | default `8`, `1`–`64` |
-| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds `max_frames_per_loop` (V23) |
+| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds and defaults `max_frames_per_loop` (V23) |
 | `log_tap` | default `false` — arms the `sd_logger` native tap ring (§3.8) |
 | `log_tap_tx` | default `false` — also taps this port's own transmissions that completed successfully, into a separate TX ring; requires `log_tap: true`; records only, never transmits |
 | `max_frames_per_loop` | defaults to `observe_queue_depth`; cannot exceed it |
@@ -761,7 +764,7 @@ and the log.
 | a decode sensor never publishes | check the frame is actually ≥ `offset+length`/`bit_offset+bit_length` bytes — a too-short frame is skipped, not zero-filled; confirm with a `last_frame` text sensor or `on_frame:` sniffer first |
 | `Port N stats: ... err_events` climbing but `bus_err` staying flat | expected — `err_events` counts every raw controller error flag including benign arbitration loss on a bus this port transmits into; `bus_err` (genuine TEC/REC movement) is the one to actually watch |
 | `Port N: bus-off, starting recovery` repeating roughly every 3.2 s | the backoff has escalated to its cap — the bus has not stayed healthy for the 10 s needed to reset it; fix the underlying fault rather than the retry cadence |
-| a route's `disabled`/`bus_off`/`tx_full` counter climbs while the *source* port's `observed`/`bus_load` keep moving | expected since the 2026-07-25 Issue #1 fix — only the forward is shed, observation/diagnostics on the source stay live; look at the destination port |
+| a route's `disabled`/`bus_off`/`tx_full` counter climbs while the *source* port's `observed`/`bus_load` keep moving | expected since the 2026-07-25 Issue #1 fix — only the forward stops (shed, or refused late), observation/diagnostics on the source stay live; look at the destination port |
 | `Port N ID table full: M frames untracked` | more distinct IDs crossed the port than `id_timings_max` tracks — raise it, no frames were dropped from the bus itself |
 | cyclic sends measure slower than their configured `interval:` | the ~16 ms main-loop floor (Issue #2, open) — plan aggregate cyclic throughput against the loop period, use more IDs rather than one very fast one |
 | `dump_config` shows `Hardware filter offload: NO` even though I only route on a couple of IDs | expected whenever the port also has a decode/diagnostic/observe consumer — those need every frame in software, so the hardware filter stays open |

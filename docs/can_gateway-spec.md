@@ -812,21 +812,21 @@ every byte its signal touches. Neither updates the entity's change or throttle s
 of the next byte. All forms are ≤ 32 bits.
 *Acceptance:* the published vectors in the host tests hold for each form. A byte-aligned Motorola
 bit-form field equals the byte form.
-*Source:* `components/can_gateway/gateway_core.h:1025-1057`, `:1076-1121`;
+*Source:* `components/can_gateway/gateway_core.h:1041-1073`, `:1092-1137`;
 `components/can_gateway/can_gateway.cpp:1157-1163`
 
 **CG-DEC-5** — The numeric decode sensor shall publish the raw integer: sign-extended at the
 signal width when `signed: true`, unsigned otherwise. Engineering scaling is left to ESPHome
 `filters:`.
 *Acceptance:* an 8-bit signed raw 0xFF publishes -1. Unsigned, it publishes 255.
-*Source:* `components/can_gateway/can_gateway.cpp:1185-1187`; `components/can_gateway/gateway_core.h:1169-1178`
+*Source:* `components/can_gateway/can_gateway.cpp:1185-1187`; `components/can_gateway/gateway_core.h:1185-1194`
 
 **CG-DEC-6** — With `sna` set, a raw value equal to the marker (`all_ones` = all ones at the
 signal's width, or the explicit raw value) shall publish NaN. The test runs on the raw value,
 before sign extension and before filters. Without `sna`, every raw value is a reading.
 *Acceptance:* a 10-bit field at 1023 with `all_ones` → NaN. 1022 → 1022. Signed 8-bit 0xFF with
 `all_ones` → NaN, not -1.
-*Source:* `components/can_gateway/can_gateway.cpp:1177-1184`; `components/can_gateway/gateway_core.h:1183-1214`
+*Source:* `components/can_gateway/can_gateway.cpp:1177-1184`; `components/can_gateway/gateway_core.h:1199-1230`
 
 **CG-DEC-7** — Without sensor filters, a decode entity shall publish only when its raw value (or
 bit state) changes. With filters configured, it shall publish every accepted frame. A non-zero
@@ -1007,7 +1007,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-ISR-2 | `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-3 | `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-4 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_statistics_only_receives`, `gateway_route_less_snapshot_only_receives`, `gateway_route_less_observe_only_receives`, `gateway_route_less_log_tap_only_receives`, `gateway_route_less_hook_only_receives`, `gateway_route_less_without_consumers_discards`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/can_gateway/test_isr_hook.py::test_hook_arms_a_route_less_port` | covered |
-| CG-ISR-5 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`; the six `gateway_route_less_*` cases above | covered (hook order, pre-patch taps and early-gate SHED flags) |
+| CG-ISR-5 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`; the six `gateway_route_less_*` cases above | partial: hook order, pre-patch taps and early-gate SHED flags. **GAP (host)**: the absence of SHED on filtered, late tx_full and route-less records; see CG-LOG-2's GAP. |
 | CG-ISR-6 | `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | covered |
 | CG-ISR-7 | `tests/host/test_rules.cpp: patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_normalizes_data_dlc_but_preserves_rtr_dlc`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_refusal_filter_and_failed_retrieve_release_slot`, `gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_and_inject_share_destination_admission_limit`, `gateway_forward_full_destination_keeps_rx_consumers` | covered |
 | CG-ISR-8 | `tests/host/gateway_hal_test.inc: v2_untracked_completion_refuses_release_and_counts` [glue_gateway_hal_v2], `hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release` [both glue_gateway_hal_v1/v2]; `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_forward.cpp: gateway_tx_done_taps_success_only` | covered |
@@ -1142,12 +1142,12 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
 
 - **D1 (TX safety, #157).** `inject`'s task gate passes in an ISR that preempted the loop task
   (`can_gateway/can_gateway.cpp:275-276`), and the driver accepts ISR callers (`:757`). The user
-  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:636`); the code does not
+  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:639`); the code does not
   block them, and the ISR hook (CG-ISR-10) runs in exactly that context. Affects CG-GATE-6, CG-ISR-10.
 - **D2 (TX safety, #161).** `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`): an
   admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
   guide says only that up to `tx_queue_depth` frames "may still go out"
-  (`docs/can_gateway-user-guide.md:686-687`), not that they retry without bound. Affects CG-TX-10.
+  (`docs/can_gateway-user-guide.md:689-690`), not that they retry without bound. Affects CG-TX-10.
 - **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
   (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
   (`can_gateway/gateway_core.h:34-36`). If the loop first sees `WARNING` or `PASSIVE` after a

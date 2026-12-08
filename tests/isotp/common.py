@@ -1,6 +1,6 @@
 """Shared helpers for isotp config-validation tests.
 
-Mirrors ``tests/component_tests/can_gateway/common.py``: the same ESP32-C6 / IDF
+Mirrors ``tests/can_gateway/common.py``: the same ESP32-C6 / IDF
 core setup, a ``validate()`` that runs the component's ``CONFIG_SCHEMA`` (imported
 late, after the core is set up), and a minimal valid base config that individual
 tests copy and mutate.

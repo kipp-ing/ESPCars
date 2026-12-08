@@ -834,7 +834,7 @@ def test_extract_can_select_one_segment(tmp_path: Path, capsys) -> None:
 
 
 def test_extract_can_select_shed_frames(tmp_path: Path, capsys) -> None:
-    """The Issue #1 hunt: a frame that was on the wire and was not forwarded."""
+    """The Issue #1 hunt: a frame dropped before forwarding was attempted."""
     path = write_log(tmp_path, HEADER + RECORDS + ["#close,@1,clean"])
     sdlog.main(["extract", str(path), "--type", "C", "--shed", "--no-header"])
     assert capsys.readouterr().out.splitlines() == [

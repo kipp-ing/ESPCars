@@ -43,8 +43,9 @@ can_gateway:
     set `true` for passive observation.
   - **tx_queue_depth** (*Optional*, int): Transmit queue slots, 1–64. Defaults to `8`.
   - **observe_queue_depth** (*Optional*, int): Observation ring slots, 4–128. Defaults to `32`.
-  - **max_frames_per_loop** (*Optional*, int): Per-loop observation drain cap, 1–128, no larger than the ring.
-    Defaults to `observe_queue_depth`.
+    Set per port, but every observing port's ring is sized to the largest value across all ports.
+  - **max_frames_per_loop** (*Optional*, int): Per-loop observation drain cap, 1–128, no larger than
+    this port's `observe_queue_depth`. Defaults to `observe_queue_depth`.
   - **log_tap** (*Optional*, boolean): Enable the raw receive tap for [SD Logger](/components/sd_logger/).
     Defaults to `false`.
   - **log_tap_tx** (*Optional*, boolean): Also capture successful own transmissions; requires `log_tap: true`.

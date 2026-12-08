@@ -378,7 +378,7 @@ class GatewayPort {
   /// like release_slot_(): it dissolves into its ISR callers, so it needs no
   /// flash symbol of its own and the forwarding fast path keeps the straight
   /// line it had when this block was written out inline.
-  /// `shed` marks a frame that was on this port's wire but was not forwarded.
+  /// `shed` marks a frame dropped before forwarding was attempted (early gate).
   /// It is a compile-time constant at every call site and this function is
   /// always_inline, so the forwarding fast path folds it away to nothing.
   CAN_GATEWAY_CORE_INLINE void run_rx_taps_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc, const uint8_t *data,
