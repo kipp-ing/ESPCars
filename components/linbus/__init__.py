@@ -81,6 +81,7 @@ CONF_LINBUS_ID = "linbus_id"
 # length; the decoder finalizes the frame after length+1 bytes (payload + checksum). 0 is not a
 # valid LIN frame and doubles as the C++ "unknown length" sentinel, so it is rejected here.
 CHECKSUM_ENUM = {"classic": False, "enhanced": True}
+RESPONSE_DEFAULT_CHECKSUM = "enhanced"
 
 # Mode constants
 MODE_COMMANDER = "commander"
@@ -163,9 +164,9 @@ RESPONSE_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_LIN_ID): cv.int_range(min=0, max=63),
         cv.Required(CONF_DATA): cv.All([cv.hex_uint8_t], cv.Length(min=0, max=8)),
-        cv.Optional(CONF_CHECKSUM, default="enhanced"): cv.enum(
-            CHECKSUM_ENUM, lower=True
-        ),
+        # Absent means RESPONSE_DEFAULT_CHECKSUM, applied in codegen, so a checksum
+        # conflict can say that the response's value is the default.
+        cv.Optional(CONF_CHECKSUM): cv.enum(CHECKSUM_ENUM, lower=True),
     }
 )
 
@@ -259,20 +260,32 @@ def _validate_lengths(config: ConfigType) -> ConfigType:
 
 
 def _validate_checksums(config: ConfigType) -> ConfigType:
-    # Setup applies the RX hints in config order, so of two different checksum
-    # declarations for one ID the later would silently win. Identical repeats agree.
-    checksums = {}
-    for key in (CONF_SCHEDULE, CONF_RX_IDS, CONF_ON_FRAME):
+    # Setup applies each response's checksum as the RX mode first, then the hints in
+    # order, so the later of two different declarations would silently win: they must
+    # agree. 0x3C/0x3D are exempt: the wire is always classic (calculate_checksum).
+    declared = {}
+
+    def declare(lin_id: int, checksum: str, statement: str, path: list) -> None:
+        first = declared.setdefault(lin_id, (checksum, statement))
+        if first[0] != checksum and lin_id not in (0x3C, 0x3D):
+            raise cv.Invalid(
+                f"conflicting checksum declarations for LIN ID {lin_id}: "
+                f"{first[1]}, {statement}",
+                path=path,
+            )
+
+    for index, item in enumerate(config.get(CONF_RESPONSES, [])):
+        checksum = str(item.get(CONF_CHECKSUM, RESPONSE_DEFAULT_CHECKSUM))
+        default = "" if CONF_CHECKSUM in item else " by default"
+        statement = f"{CONF_RESPONSES}[{index}] declares {checksum}{default}"
+        declare(item[CONF_LIN_ID], checksum, statement, [CONF_RESPONSES, index])
+    for key in (CONF_RX_IDS, CONF_ON_FRAME):
         for index, item in enumerate(config.get(key, [])):
-            if CONF_CHECKSUM not in item:
-                continue
-            lin_id, checksum = item[CONF_LIN_ID], str(item[CONF_CHECKSUM])
-            first = checksums.setdefault(lin_id, (f"{key}[{index}]", checksum))
-            if first[1] != checksum:
-                raise cv.Invalid(
-                    f"conflicting checksum declarations for LIN ID {lin_id}: "
-                    f"{first[0]} declares {first[1]}, {key}[{index}] declares {checksum}",
-                    path=[key, index, CONF_CHECKSUM],
+            if CONF_CHECKSUM in item:
+                checksum = str(item[CONF_CHECKSUM])
+                statement = f"{key}[{index}] declares {checksum}"
+                declare(
+                    item[CONF_LIN_ID], checksum, statement, [key, index, CONF_CHECKSUM]
                 )
     return config
 
@@ -377,8 +390,10 @@ def _pin_identities(config: ConfigType) -> dict[tuple[tuple[str, str], ...], str
     return result
 
 
-def _run_self_test_actions(node: Any) -> Iterator[ConfigType]:
-    """Yield every validated ``linbus.run_self_test`` action config, at any nesting depth.
+def _run_self_test_actions(
+    node: Any, path: list[str | int]
+) -> Iterator[tuple[list[str | int], ConfigType]]:
+    """Yield (path, config) of every validated ``linbus.run_self_test`` action, at any depth.
 
     Actions have no final-validate hook of their own, and the gate they need is the
     mode of the instance they target, so each instance looks for them instead.
@@ -386,11 +401,11 @@ def _run_self_test_actions(node: Any) -> Iterator[ConfigType]:
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "linbus.run_self_test" and isinstance(value, dict):
-                yield value
-            yield from _run_self_test_actions(value)
+                yield [*path, key], value
+            yield from _run_self_test_actions(value, [*path, key])
     elif isinstance(node, list):
-        for item in node:
-            yield from _run_self_test_actions(item)
+        for index, item in enumerate(node):
+            yield from _run_self_test_actions(item, [*path, index])
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
@@ -466,11 +481,13 @@ def _final_validate(config: ConfigType) -> ConfigType:
     # The self_test key is gated in _validate_mode_config; the action needs the
     # full config to find its target. Off commander it could only be a silent no-op.
     if config[CONF_MODE] != MODE_COMMANDER:
-        for action in _run_self_test_actions(full_config):
+        for path, action in _run_self_test_actions(full_config, []):
             if action.get(CONF_ID) == my_id:
+                # ROOT_CONFIG_PATH makes the path absolute, so the error lands on the action.
                 raise cv.Invalid(
                     f"linbus.run_self_test targets linbus '{my_id}' in mode: "
-                    f"{config[CONF_MODE]}; the self-test requires mode: commander"
+                    f"{config[CONF_MODE]}; the self-test requires mode: commander",
+                    path=[cv.ROOT_CONFIG_PATH, *path],
                 )
 
     return config
@@ -530,7 +547,11 @@ async def to_code(config: ConfigType) -> None:
         for resp in config[CONF_RESPONSES]:
             cg.add(
                 var.add_response(
-                    resp[CONF_LIN_ID], resp[CONF_DATA], resp[CONF_CHECKSUM]
+                    resp[CONF_LIN_ID],
+                    resp[CONF_DATA],
+                    CHECKSUM_ENUM[
+                        str(resp.get(CONF_CHECKSUM, RESPONSE_DEFAULT_CHECKSUM))
+                    ],
                 )
             )
 

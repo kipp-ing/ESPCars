@@ -133,7 +133,7 @@ after PASS until stopped.
 *Acceptance:* with either table lacking room for the cases it does not already hold, the tables are
 byte-identical before and after start and no test header or answer is sent; with room, every case
 transmits until `enable: false`.
-*Source:* `linbus/__init__.py:219`, `:380-393`, `:466-474`; `linbus/lin_communication.cpp:480-488`, `:526-608`, `:610-634`; `linbus/linbus.cpp:73-75`, `:92-93`.
+*Source:* `linbus/__init__.py:220`, `:393-408`, `:481-491`; `linbus/lin_communication.cpp:480-488`, `:526-608`, `:610-634`; `linbus/linbus.cpp:73-75`, `:92-93`.
 *Rationale:* the self-test sends diagnostic IDs `0x3C`/`0x3D` on whatever bus is attached (row (d)).
 
 **LIN-TX-8** Stopping the self-test shall, under the table mutex, restore the schedule, responses and
@@ -163,7 +163,7 @@ Cross-check with [ARCHITECTURE.md §TX gate matrix, LIN](ARCHITECTURE.md#lin):
 | (a) commander headers | LIN-TX-3, LIN-TX-4 | yes; the row's cites match the code |
 | (b) response publishing | LIN-TX-5 | yes; the row omits that a commander answers foreign headers and that a failed write counts a send failure |
 | (c) `linbus.update_response` | LIN-TX-6 | yes (D1) |
-| (d) self-test | LIN-TX-7, LIN-TX-8 | yes; the config gates are `linbus/__init__.py:219` (`self_test:`) and `:466-474` (`linbus.run_self_test`), the runtime gate `linbus/lin_communication.cpp:481` |
+| (d) self-test | LIN-TX-7, LIN-TX-8 | yes; the config gates are `linbus/__init__.py:220` (`self_test:`) and `:481-491` (`linbus.run_self_test`), the runtime gate `linbus/lin_communication.cpp:481` |
 | "`mode: listener` transmits nothing" | LIN-TX-2 | yes |
 | not in the matrix | LIN-TX-9, LIN-TX-10 | transceiver enable and the TX pin before the UART owns it are not frame paths (D8) |
 
@@ -206,8 +206,8 @@ right after a break event still decodes the following `0x55`.
 mode, else the mode of this node's response entry for the ID, else enhanced) and then in the other;
 a match in the other mode accepts the frame and counts one fallback; no match counts one checksum
 error and drops the frame. Declared RX modes are set at setup from `responses:` first, then from
-`rx_ids:`/`on_frame:` hints, so a hint's `checksum` overrides the response's mode for RX; hints for
-one ID cannot disagree (LIN-V20).
+`rx_ids:`/`on_frame:` hints; a response's checksum (explicit or the default `enhanced`) and the hints
+for one ID must agree (LIN-V20), so neither overrides the other.
 *Acceptance:* a classic frame on an ID declared enhanced is accepted with `checksum_fallback` +1;
 a frame failing both modes is never stored; `0x3C`/`0x3D` frames are checked classic in both passes.
 *Source:* `linbus/lin_protocol_handler.cpp:114-148`; `linbus/linbus.cpp:57-70`.
@@ -393,7 +393,7 @@ independently.
 
 ## 7. Configuration rules (LIN-V)
 
-**ID convention.** The code cites one rule number: `V5` (`components/linbus/__init__.py:174`), kept
+**ID convention.** The code cites one rule number: `V5` (`components/linbus/__init__.py:175`), kept
 as **LIN-V5**. No test cites a V number. V1–V4 are unassigned. Uncited rules are numbered from
 LIN-V6 on, each *(new ID, uncited in code)*. All paths are repo-relative. All rules are enforced at
 `esphome config` time (`CONFIG_SCHEMA`, action schemas or `FINAL_VALIDATE_SCHEMA`); a rejected config
@@ -401,72 +401,73 @@ produces no firmware.
 
 **LIN-V5** — Each `rx_ids` entry shall carry `length`, `checksum` or both.
 *Acceptance:* `{lin_id: 4}` alone is rejected with "needs at least one of".
-*Source:* `components/linbus/__init__.py:173-193`
+*Source:* `components/linbus/__init__.py:174-194`
 
 **LIN-V6** — The component shall validate only on ESP32 with ESP-IDF. *(new ID, uncited in code)*
 *Acceptance:* ESP8266 and ESP32-Arduino are rejected.
-*Source:* `components/linbus/__init__.py:282-283`
+*Source:* `components/linbus/__init__.py:295-296`
 
 **LIN-V7** — `mode` shall be `commander` (default), `responder` or `listener`, case-insensitive;
 `master` and `slave` shall be accepted for one release cycle with one deprecation warning and
 generate code identical to `commander` and `responder`. *(new ID, uncited in code)*
 *Acceptance:* `slave` and `responder` produce equal validated configs and equal C++; errors name only
 the canonical values.
-*Source:* `components/linbus/__init__.py:91-111`, `:298`
+*Source:* `components/linbus/__init__.py:92-112`, `:311`
 
 **LIN-V8** — `schedule:`, `self_test: true` and every `linbus.run_self_test` action aimed at the
 instance shall require `mode: commander`; `responses:` shall be rejected with `mode: listener`.
 *(new ID, uncited in code)*
 *Acceptance:* each of these on the wrong mode is rejected; a `linbus.run_self_test` aimed at a
-responder or listener, with either `enable` and at any nesting depth, is rejected in final validation
-with a message naming the instance and its mode; one aimed at a commander validates and does not
+responder or listener, with either `enable` and at any nesting depth (a button's `if:`, a `script:`,
+an `interval:`'s `repeat:`), is rejected in final validation with a message naming the instance and
+its mode and an error path to the action; one aimed at a commander validates and does not
 taint a listener beside it; `responses:` on a responder validates.
-*Source:* `components/linbus/__init__.py:212-221`, `:380-393`, `:466-474`
+*Source:* `components/linbus/__init__.py:213-222`, `:393-408`, `:481-491`
 
 **LIN-V9** — `schedule` and `responses` shall hold at most 16 entries and `rx_ids` at most 32, each
 list with unique `lin_id`, every `lin_id` in 0–63. *(new ID, uncited in code)*
 *Acceptance:* a 17th schedule entry, a duplicate `lin_id` in one list and `lin_id: 64` are rejected.
-*Source:* `components/linbus/__init__.py:154-209`, `:299-313`
+*Source:* `components/linbus/__init__.py:155-210`, `:312-326`
 
 **LIN-V10** — A `schedule` `interval` shall be at least 1 ms. *(new ID, uncited in code)*
 *Acceptance:* `interval: 0ms` is rejected with "at least 1ms"; `500us` is rejected with
 "Maximum precision is milliseconds".
-*Source:* `components/linbus/__init__.py:144-150`
+*Source:* `components/linbus/__init__.py:145-151`
 
 **LIN-V11** — `length` shall be 1–8 wherever it appears and response `data` 0–8 bytes; explicit
 lengths for one ID across `schedule`, `rx_ids` and `on_frame` shall agree, and a non-empty response
 shall match the explicit length of its ID. *(new ID, uncited in code)*
 *Acceptance:* `length: 0`, conflicting hints, and a 2-byte response against `length: 4` are rejected;
 matching ones validate.
-*Source:* `components/linbus/__init__.py:154-170`, `:188`, `:242-258`, `:319`
+*Source:* `components/linbus/__init__.py:155-171`, `:189`, `:243-259`, `:332`
 
 **LIN-V12** — `baud_rate` shall be 1000–20000, default 19200. *(new ID, uncited in code)*
 *Acceptance:* 999 and 20001 are rejected.
-*Source:* `components/linbus/__init__.py:294-296`
+*Source:* `components/linbus/__init__.py:307-309`
 
 **LIN-V13** — `uart_port` shall be `UART_NUM_0`/`1`/`2` (default `UART_NUM_1`), and `UART_NUM_2` only
 on variants with a third HP UART (ESP32, S3, P4, C61, S31). *(new ID, uncited in code)*
 *Acceptance:* `UART_NUM_2` is rejected on C2/C3/C5/C6/S2/H2/H4/H21 and accepted on the five above;
 codegen emits the chosen enum.
-*Source:* `components/linbus/__init__.py:115-141`, `:297`, `:499`
+*Source:* `components/linbus/__init__.py:116-142`, `:310`, `:516`
 
 **LIN-V14** — `uart_port` shall not be the logger's hardware UART (logger baud > 0), not a port the
 stock `uart` allocator assigns (sequential, skipping the logger's), and not another linbus instance's
 port; the error names the other owner. *(new ID, uncited in code)*
 *Acceptance:* each clash is rejected from either instance; USB-serial-JTAG or a logger at baud 0
 frees its UART.
-*Source:* `components/linbus/__init__.py:396-455`
+*Source:* `components/linbus/__init__.py:411-470`
 
 **LIN-V15** — No GPIO shall serve two linbus instances in any combination of `tx_pin`, `rx_pin` and
 `cs_pin`, comparing pin identity (number plus expander) and ignoring drive options. *(new ID, uncited in code)*
 *Acceptance:* the error names the other instance's role and points at this instance's key; absent
 `cs_pin`s never collide.
-*Source:* `components/linbus/__init__.py:342-377`, `:457-464`
+*Source:* `components/linbus/__init__.py:355-390`, `:472-479`
 
 **LIN-V16** — `tx_pin` and `rx_pin` shall be internal, non-inverted ESP32 GPIOs; `cs_pin` may be any
 output pin, inverted or on an expander. *(new ID, uncited in code)*
 *Acceptance:* an inverted or expander TX/RX pin is rejected; an inverted expander `cs_pin` validates.
-*Source:* `components/linbus/__init__.py:224-239`, `:287-293`
+*Source:* `components/linbus/__init__.py:225-240`, `:300-306`
 
 **LIN-V17** — The sensor platform shall publish counters as `TOTAL_INCREASING` with 0 decimals and
 `bus_load`/`error_rate` as `MEASUREMENT` in %; `master_requests` shall be a one-cycle alias of
@@ -478,23 +479,28 @@ output pin, inverted or on an expander. *(new ID, uncited in code)*
 of 0–8 bytes; `linbus.run_self_test` a templatable `enable` defaulting to `true`; the
 `update_response` schema does not check the instance's mode (as-is, see D1), while a
 `run_self_test` on a non-commander fails final validation (LIN-V8). *(new ID, uncited in code)*
-*Acceptance:* both action schemas validate against a listener instance; nine data bytes are rejected.
-*Source:* `components/linbus/__init__.py:570-633`
+*Acceptance:* both action schemas, on their own, validate against a listener instance (final
+validation then rejects the `run_self_test` there, LIN-V8); nine data bytes are rejected.
+*Source:* `components/linbus/__init__.py:591-654`
 
 **LIN-V19** — Codegen shall map an optional `checksum` to −1 (absent), 0 (`classic`) or 1
 (`enhanced`) for every RX hint, and pass a `schedule` `length` as a hint with no checksum.
 *(new ID, uncited in code)*
 *Acceptance:* `rx_ids: [{lin_id: 16, checksum: classic}]` emits `add_rx_hint(16, 0, 0)`.
-*Source:* `components/linbus/__init__.py:510-555`
-*Rationale:* treating the enum object as truthy shipped classic declarations as enhanced (comment `:506-509`).
+*Source:* `components/linbus/__init__.py:527-576`
+*Rationale:* treating the enum object as truthy shipped classic declarations as enhanced (comment `:523-526`).
 
-**LIN-V20** — Explicit `checksum` declarations for one ID across the `schedule:`, `rx_ids:` and
-`on_frame:` hints (only the last two take a `checksum`) shall agree; identical repeats validate. A
-response's own `checksum` is not compared. *(new ID, uncited in code)*
+**LIN-V20** — Every checksum declared for one ID shall agree: each `rx_ids:` and `on_frame:`
+`checksum`, and the checksum a `responses:` entry transmits with (its explicit `checksum`, else the
+default `enhanced`); identical repeats validate. The diagnostic IDs 0x3C and 0x3D are exempt, because
+their checksum is always classic on the wire. *(new ID, uncited in code)*
 *Acceptance:* `rx_ids` `classic` and `on_frame` `enhanced` for ID 16 are rejected with a message
 naming both declarations (`rx_ids[0] declares classic, on_frame[0] declares enhanced`), as are two
-`on_frame` triggers that disagree; repeated identical declarations validate.
-*Source:* `components/linbus/__init__.py:261-277`, `:332`
+`on_frame` triggers that disagree and a response that disagrees with a hint, explicitly or by default
+(`responses[0] declares enhanced by default, on_frame[0] declares classic`); repeated identical
+declarations and a response whose explicit or default checksum matches its hints validate, as do
+disagreeing declarations for 0x3C/0x3D.
+*Source:* `components/linbus/__init__.py:262-290`, `:345`; the 0x3C/0x3D exemption `linbus/lin_protocol_handler.cpp:278-279`; the default `:84`, `:167-169`, `:545-556`
 
 ## 8. Traceability
 
@@ -561,7 +567,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-V17 | `tests/linbus/test_modes.py::test_request_sensor_alias_normalizes_and_warns`, `::test_request_sensor_alias_rejects_both_keys`, `::test_request_sensor_alias_generates_identical_code`; `tests/linbus/test_spec.py: test_sensor_metadata` | covered |
 | LIN-V18 | `tests/linbus/test_spec.py: test_actions_accept_listener_and_enforce_bounds` | covered |
 | LIN-V19 | `tests/linbus/test_spec.py: test_rx_hint_codegen_tristate`; `tests/linbus/test_spec.py: test_rx_checksum_only_codegen` | covered |
-| LIN-V20 | `tests/linbus/test_spec.py: test_conflicting_checksum_declarations_rejected`, `test_identical_checksum_declarations_and_other_ids_stay_valid` | covered |
+| LIN-V20 | `tests/linbus/test_spec.py: test_conflicting_checksum_declarations_rejected`, `test_response_checksum_conflicting_with_a_hint_rejected`, `test_identical_checksum_declarations_and_other_ids_stay_valid`, `test_response_checksum_codegen_defaults_to_enhanced` | covered |
 
 ## 9. Divergences and open questions
 
@@ -575,9 +581,9 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
 - **D1 (TX safety, #155).** `linbus.update_response` on an ID without a `responses:` entry creates
   one in a free slot (`linbus/lin_communication.cpp:357-372`), so a responder or commander starts
   answering an ID the config never declared. The user guide's action table says it publishes "for an
-  id already known to this instance" (`docs/linbus-user-guide.md:348`); §3.3 of the same guide says
-  it creates one (`docs/linbus-user-guide.md:150-151`); ARCHITECTURE row (c) agrees with the code.
-  Neither the action schema nor the runtime checks the mode (`linbus/__init__.py:570-583`). Affects
+  id already known to this instance" (`docs/linbus-user-guide.md:349`); §3.3 of the same guide says
+  it creates one (`docs/linbus-user-guide.md:151-152`); ARCHITECTURE row (c) agrees with the code.
+  Neither the action schema nor the runtime checks the mode (`linbus/__init__.py:591-604`). Affects
   LIN-TX-6, LIN-V18.
 - **D7 (TX safety, #122).** The header comment says fault paths "never wait for the table mutex"
   (`linbus/lin_protocol_handler.h:246-249`). Checksum errors are counted in `on_data` under a
@@ -599,7 +605,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   (`linbus/lin_communication.cpp:545-548`, `:581-592`). A test ID that already has a shorter user
   response, or an explicit length, keeps that length for framing (`linbus/lin_protocol_handler.cpp:330-337`):
   the commander finalizes the test frame early, fails its checksum and never passes that case.
-  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:254-256`) and
+  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:255-257`) and
   does not mention this case. `linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is`
   reproduces this through production decoding: two full laps with a stale derived or explicit
   payload length of 1 or 2 for ID 0 yield two checksum errors, no stored ID 0 frame and PASS false;

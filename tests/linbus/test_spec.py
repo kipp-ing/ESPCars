@@ -159,6 +159,8 @@ def test_sensor_metadata(set_core_config, key, unit, decimals):
 
 
 def test_actions_accept_listener_and_enforce_bounds(set_core_config):
+    # Schema level only: final validation rejects a run_self_test aimed at a
+    # listener (LIN-V8, tests/linbus/test_modes.py).
     setup_esp32(set_core_config)
     assert validate(instance(LIN0, mode="listener"))
     update = automation.ACTION_REGISTRY["linbus.update_response"].schema
@@ -197,6 +199,30 @@ def test_rx_hint_codegen_tristate(set_core_config, key, checksum, mode):
     generated = CORE.cpp_global_section + CORE.cpp_main_section
     assert f"lin0->add_rx_hint(16, 2, {mode});" in generated
     assert "lin0->add_rx_hint(17, 3, -1);" in generated
+
+
+@pytest.mark.parametrize(
+    "checksum,enhanced", [(None, "true"), ("classic", "false"), ("enhanced", "true")]
+)
+def test_response_checksum_codegen_defaults_to_enhanced(
+    set_core_config, checksum, enhanced
+):
+    """The schema leaves an omitted response checksum out; codegen applies enhanced."""
+    from esphome.components.linbus import to_code
+
+    setup_esp32(set_core_config)
+    response = {"lin_id": 16, "data": [1, 2]}
+    if checksum is not None:
+        response["checksum"] = checksum
+    config = validate(instance(LIN0, responses=[response]))
+    assert ("checksum" in config["responses"][0]) == (checksum is not None)
+    for pin in ("tx_pin", "rx_pin", "cs_pin"):
+        config[pin]["id"].id = f"lin0_{pin}"
+    CORE.component_ids.add("lin0")
+    CORE.add_job(to_code, config)
+    CORE.flush_tasks()
+    generated = CORE.cpp_global_section + CORE.cpp_main_section
+    assert f"lin0->add_response(16, {{0x01, 0x02}}, {enhanced});" in generated
 
 
 def test_rx_checksum_only_codegen(set_core_config):
@@ -364,6 +390,37 @@ def test_conflicting_checksum_declarations_rejected(set_core_config, first, seco
     assert f"{second}[{second_index}] declares enhanced" in message
 
 
+@pytest.mark.parametrize(
+    "response,hint,statement",
+    [
+        # The pair this test once accepted: a response and a hint disagree.
+        ({"checksum": "enhanced"}, "classic", "responses[0] declares enhanced,"),
+        ({"checksum": "classic"}, "enhanced", "responses[0] declares classic,"),
+        # No checksum on the response: it transmits the default enhanced.
+        ({}, "classic", "responses[0] declares enhanced by default,"),
+    ],
+)
+@pytest.mark.parametrize("key", ["rx_ids", "on_frame"])
+def test_response_checksum_conflicting_with_a_hint_rejected(
+    set_core_config, key, response, hint, statement
+):
+    """Setup applies the response's checksum as the RX mode, then the hint (#175 D10)."""
+    setup_esp32(set_core_config)
+    with pytest.raises(cv.Invalid) as err:
+        validate(
+            instance(
+                LIN0,
+                responses=[{"lin_id": 16, "data": [1, 2], **response}],
+                **{key: [_hint(key, hint)]},
+            )
+        )
+    message = str(err.value)
+    assert "conflicting checksum declarations for LIN ID 16" in message
+    assert statement in message
+    assert f"{key}[0] declares {hint}" in message
+    assert err.value.path == [key, 0, "checksum"]
+
+
 def test_identical_checksum_declarations_and_other_ids_stay_valid(set_core_config):
     setup_esp32(set_core_config)
     assert validate(
@@ -376,8 +433,19 @@ def test_identical_checksum_declarations_and_other_ids_stay_valid(set_core_confi
                 {"lin_id": 16, "then": []},
                 _hint("on_frame", "classic"),
                 _hint("on_frame", "classic", 17) | {"checksum": "enhanced"},
+                _hint("on_frame", "enhanced", 18),
+                _hint("on_frame", "classic", 0x3D),
+                _hint("on_frame", "enhanced", 0x3C),
             ],
-            # A response's own checksum mode is not a hint and is not compared.
-            responses=[{"lin_id": 16, "data": [1, 2], "checksum": "enhanced"}],
+            # A response's checksum is a declaration too: explicit or default, it
+            # must match the hints for its ID.
+            responses=[
+                {"lin_id": 16, "data": [1, 2], "checksum": "classic"},
+                {"lin_id": 18, "data": [3]},
+                {"lin_id": 19, "data": [4], "checksum": "classic"},
+                # 0x3C/0x3D always go classic on the wire, so their declarations
+                # cannot disagree in effect and are not compared.
+                {"lin_id": 0x3D, "data": [5]},
+            ],
         )
     )

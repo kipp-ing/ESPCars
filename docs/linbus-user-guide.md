@@ -112,10 +112,11 @@ resetting back down, so a rediscovered id after an LRU eviction still fires. Eve
 same ID receives that update; coalescing is counted once per ID, rather than once per handler.
 Only checksum-valid frames ever reach this stage; there is no
 checksum-valid/invalid flag exposed to the automation because an invalid one
-never gets this far. Every `checksum` declared for one id across `rx_ids:` and
-`on_frame:` must be the same: two different ones are a config error that names
-both entries. A declared `checksum` takes precedence over that id's
-`responses:` checksum for receiving.
+never gets this far. Every checksum declared for one id must be the same: each
+`checksum` in `rx_ids:` and `on_frame:`, and the one that id's `responses:` entry
+transmits with (its `checksum`, or `enhanced` when it has none). Two different ones
+are a config error that names both entries, so they must agree; neither overrides the other.
+The diagnostic ids `0x3C`/`0x3D` are exempt, because they always use classic on the wire.
 
 ### 3.3 Answer as a responder
 
@@ -328,7 +329,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 |---|---|
 | `lin_id` | required, `0`–`63` |
 | `data` | required, `0`–`8` hex bytes |
-| `checksum` | default `enhanced`; `classic` or `enhanced` — diagnostic ids `0x3C`/`0x3D` always use classic regardless of this setting, per the LIN spec |
+| `checksum` | default `enhanced`; `classic` or `enhanced` — diagnostic ids `0x3C`/`0x3D` always use classic regardless of this setting, per the LIN spec; must match any `checksum` in `rx_ids:`/`on_frame:` for the same id |
 
 ### `rx_ids:` / `on_frame:` entries
 
@@ -417,8 +418,8 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `linbus schedule is only valid with mode: commander` | `schedule:` set on a `responder`/`listener` instance |
 | `linbus responses are not valid with mode: listener` | `responses:` set on a `listener` instance |
 | `linbus self_test requires mode: commander` | `self_test: true` on a `responder`/`listener` instance |
-| `linbus.run_self_test targets linbus '<id>' in mode: <mode>; the self-test requires mode: commander` | a `linbus.run_self_test` action, anywhere in the config, aimed at a `responder`/`listener` instance |
-| `conflicting checksum declarations for LIN ID N: <key>[i] declares …, <key>[j] declares …` | `rx_ids:`/`on_frame:` entries for the same id disagree on `checksum` — make them equal or drop one |
+| `linbus.run_self_test targets linbus '<id>' in mode: <mode>; the self-test requires mode: commander` | a `linbus.run_self_test` action, anywhere in the config, aimed at a `responder`/`listener` instance; the error is shown at the action |
+| `conflicting checksum declarations for LIN ID N: <key>[i] declares …, <key>[j] declares …` | `responses:`/`rx_ids:`/`on_frame:` entries for the same id disagree on `checksum` — make them equal or drop one; `responses[i] declares enhanced by default` means that response has no `checksum` and transmits the default `enhanced` |
 | `each rx_ids entry needs at least one of 'length' or 'checksum'` | a bare `rx_ids:` entry with only `lin_id` |
 | `duplicate lin_id N in <schedule/responses/rx_ids>` | the same id declared twice in one list |
 | `interval must be at least 1ms` | a `schedule:` entry's `interval` rounded to 0 |
