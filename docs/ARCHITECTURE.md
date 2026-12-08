@@ -22,8 +22,8 @@ Each edge is a hard dependency unless it says otherwise.
 | uds | isotp | `uds/__init__.py:80` `DEPENDENCIES`, `uds/uds.h:25` include |
 | isotp | can_gateway | `isotp/__init__.py:33` `DEPENDENCIES`, `isotp/isotp.h:6` include |
 | ccp | can_gateway | `ccp/__init__.py:33` `DEPENDENCIES`, `ccp/ccp.h:12` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
-| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:75-87`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:26`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:68`). |
-| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:673`) |
+| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:75-87`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:27-30`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:68`). |
+| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:674`) |
 | portal | ESPHome entities only | `portal/__init__.py:54-56` (`network`, `web_server_base`, entity platforms) |
 | linbus | — | standalone: `DEPENDENCIES = ["esp32"]` (`linbus/__init__.py:32-33`) |
 
@@ -70,9 +70,9 @@ As-is violations, one line each:
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion | `can_gateway/can_gateway.h:330-333` |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:100-103` |
-| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:650` |
+| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
-| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:599`, again `:1481` |
+| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:600`, again `:1481` |
 | collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:319` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | every `loop()`, the observe drain, all automations | esphome `components/esp32/core.cpp:42` |
@@ -149,10 +149,10 @@ rule (target); the line below it is the as-is state.
 | TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:191`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:63`) |
 | TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:942`); used `can_gateway/can_gateway.cpp:185` | range only |
 | UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:388-401`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
-| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:984-999`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1090-1101`); `interface: software` stays valid |
-| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:633`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1102-1115`) |
+| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
+| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
-| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:673` | — |
+| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
 
 ## TX gate matrix
 
@@ -224,9 +224,9 @@ bus.
 | Task | Priority | Evidence |
 |---|---|---|
 | `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:100-103`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
-| `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:650` |
+| `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:623` |
-| `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:599`, `:1481` |
+| `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:600`, `:1481` |
 | collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:317-319` |
 | portal / `web_server_base` httpd | IDF default, not set by us | — |
 | ESPHome `loopTask` | `ESPHOME_LOOP_TASK_PRIORITY` = 1 (mirrors esphome, not set by us) | esphome `components/esp32/core.cpp:42` |
@@ -236,7 +236,7 @@ The relation LIN > VCC > tap > writer > httpd > loop is held by `static_assert`s
 for the namespace, so either component works alone in an explicit `external_components` list;
 `tests/ci_custom/test_task_priorities.py` guards the copies and that every task creation uses a constant.
 
-**Setup order.** sd_logger (`SdLogger::SETUP_PRIORITY` = `setup_priority::DATA`, `sd_logger/sd_logger.h:142`)
+**Setup order.** sd_logger (`SdLogger::SETUP_PRIORITY` = `setup_priority::DATA`, `sd_logger/sd_logger.h:145`)
 must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:719`), because
-can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:164`). `sd_logger/sd_logger.h:961` asserts this for
+can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:164`). `sd_logger/sd_logger.h:964` asserts this for
 the defaults; a YAML `setup_priority:` override is not checked.

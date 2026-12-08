@@ -1960,26 +1960,23 @@ def test_v26_the_full_card_half_validates_together(set_core_config) -> None:
     assert _run_final_validate(config, wifi=None) is config
 
 
-# ------------------------------------------------- the M6 codegen seam (deferred)
+# ------------------------------------------------------- the codegen seam
 
 
 def test_m6_keys_are_wired_into_codegen_exactly_when_the_setters_exist(
     set_core_config,
 ) -> None:
-    """`max_file_seconds:` and `collection:` validate but generate nothing yet.
+    """`max_file_seconds:` and `collection:` reach codegen exactly when their setters exist.
 
-    This round is schema and validation only: the C++ setters do not exist, and
-    emitting calls to them would break `esphome compile` for everyone. So
-    `tests/components/sd_logger/common.yaml` carries both keys and the firmware ignores
-    them — acceptable while it is true on *both* sides, and invisible the moment it
-    is not. A build that accepts `retention_percent: 80` and never arms retention
-    looks exactly like one that does.
+    Both keys are applied at runtime through `SdLogger::set_max_file_seconds()` and
+    `SdLogger::set_collection()`, which `to_code()` calls. A build that accepts
+    `retention_percent: 80` and never arms retention looks exactly like one that
+    does, so nothing else would notice the two sides drifting apart.
 
-    So this asserts the two sides agree rather than asserting today's answer: it
-    passes now (neither side has them), passes once the runtime lands and `to_code`
-    is wired, and fails only in the state nobody else would notice — a declared
-    setter that is never called. Comment lines in `to_code()` do not count as a
-    call, which is what makes the TODO block there honest instead of load-bearing.
+    So this asserts the two sides agree for each setter: declared in `sd_logger.h`
+    if and only if `to_code()` calls it. It fails in the state nobody else would
+    notice — a declared setter that is never called, or a call to a setter that no
+    longer exists. Comment lines in `to_code()` do not count as a call.
     """
     import inspect
     from pathlib import Path
@@ -1998,11 +1995,10 @@ def test_m6_keys_are_wired_into_codegen_exactly_when_the_setters_exist(
         called = any(setter in line for line in body)
         assert declared == called, (
             f"SdLogger::{setter}() is declared={declared} in sd_logger.h but "
-            f"called={called} from sd_logger's to_code(). The M6 keys are wired "
-            f"into codegen exactly when the runtime setters exist: if the setter "
-            f"just landed, uncomment the matching call in the TODO(M6) block in "
-            f"components/sd_logger/__init__.py, because the config key is "
-            f"otherwise accepted and silently ignored."
+            f"called={called} from sd_logger's to_code(). The keys are wired "
+            f"into codegen exactly when the runtime setters exist: call a declared "
+            f"setter from to_code() in components/sd_logger/__init__.py, because "
+            f"the config key is otherwise accepted and silently ignored."
         )
 
 

@@ -286,7 +286,8 @@ def _max_file_seconds_milliseconds(value: Any) -> float:
       a trap.
 
     Milliseconds rather than seconds is what lets the caller separate "outside the
-    bounds" from "finer than a second"; both used to collapse into the range error.
+    bounds" from "finer than a second", so each gets its own error instead of both
+    reading as the range error.
     """
     number = None
     if isinstance(value, (int, float)):
@@ -1075,10 +1076,10 @@ def _final_validate(config: ConfigType) -> ConfigType:
     # ESPHome disables CONFIG_VFS_SUPPORT_DIR by default (esp32/__init__.py: it
     # saves ~0.5 KB and core ESPHome never enumerates directories). With it off,
     # opendir() is compiled out and returns nullptr *without setting errno*, so
-    # scan_next_seq_() silently restarted at sequence 0 on every boot and the
-    # writer then walked the whole existing file set one fopen at a time,
-    # dropping every record produced during the walk. Measured on the bench:
-    # 201 693 records lost across a 397-file walk, and it grows every boot.
+    # scan_next_seq_() would silently restart at sequence 0 on every boot and the
+    # writer would then walk the whole existing file set one fopen at a time,
+    # dropping every record produced during the walk — a loss that grows with
+    # the file set, every boot.
     require_vfs_dir()
 
     full_config = fv.full_config.get()
@@ -1221,7 +1222,7 @@ async def to_code(config: ConfigType) -> None:
         # external component and must build without core edits.
         cg.add_define("SD_LOG_MAX_CHUNKS", collection[CONF_MAX_CHUNKS])
         if collection[CONF_SERVE]:
-            # M6 Phase B: the private esp_http_server that serves SEALED chunks
+            # The private esp_http_server that serves SEALED chunks
             # and takes the confirm (design §5). Gated by its own define so
             # `serve: false` links none of it — not the handlers, not the index
             # mutex, not the confirm queue — which is the shape the bench soaks

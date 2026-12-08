@@ -41,16 +41,16 @@ namespace esphome::sd_logger {
 
 ESPHOME_LOG_TAG(TAG, "sd_logger.collect");
 
-static const char *const ROUTE_INDEX = "/sdlog/index";
-static const char *const ROUTE_STATUS = "/sdlog/status";
-static const char *const ROUTE_FSDEBUG = "/sdlog/fsdebug*";
-static const char *const ROUTE_RAW = "/sdlog/raw";
-static const char *const ROUTE_CHAIN = "/sdlog/chain";
-static const char *const ROUTE_SPI_TRACE = "/sdlog/spitrace";
-static const char *const STATUS_BAD_REQUEST = "400"
-                                              " Bad Request";
-static const char *const PREFIX_CHUNK = "/sdlog/f/";
-static const char *const PREFIX_DONE = "/sdlog/done/";
+static constexpr const char *ROUTE_INDEX = "/sdlog/index";
+static constexpr const char *ROUTE_STATUS = "/sdlog/status";
+static constexpr const char *ROUTE_FSDEBUG = "/sdlog/fsdebug*";
+static constexpr const char *ROUTE_RAW = "/sdlog/raw";
+static constexpr const char *ROUTE_CHAIN = "/sdlog/chain";
+static constexpr const char *ROUTE_SPI_TRACE = "/sdlog/spitrace";
+static constexpr const char *STATUS_BAD_REQUEST = "400"
+                                                  " Bad Request";
+static constexpr const char *PREFIX_CHUNK = "/sdlog/f/";
+static constexpr const char *PREFIX_DONE = "/sdlog/done/";
 
 namespace {
 
@@ -167,7 +167,7 @@ esp_err_t reply_json(httpd_req_t *req, const char *status, const char *body) {
 /// any non-416 4xx as fatal for the chunk, while a missing 206 merely costs it a restart.
 /// **Untested against the client, which cannot reach this path.**
 bool parse_range(const char *header, uint32_t *start_out, uint32_t *end_out, bool *has_end_out) {
-  static const char PREFIX[] = "bytes=";
+  static constexpr char PREFIX[] = "bytes=";
   while (*header == ' ')
     header++;
   if (std::strncmp(header, PREFIX, sizeof(PREFIX) - 1) != 0)
