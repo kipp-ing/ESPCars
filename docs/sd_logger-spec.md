@@ -501,12 +501,17 @@ eras apart on a card that holds both, without sniffing.
   > across byte boundaries against a per-nibble lookup), it complicates every
   > reader, and a payload you can read by eye is worth 4 bytes on a bench log.
 
-  > **`dlc` is gone**: it was always `len(data)/2`. The one thing that costs is an
-  > **RTR frame's requested length, which v2 does not preserve** — a remote frame
-  > has no payload for its width to be read off. Deliberate: RTR is not used on
-  > these buses, and a conditional last field would buy a frame type that never
-  > appears a branch on the hot path and a special case in every reader. The `r`
-  > flag stays, so such a frame is still visible as one.
+  > **`dlc` is gone**: it was always `len(data)/2`, and that holds for an RTR
+  > frame too. A remote frame has no payload, but its requested length survives:
+  > the tap keeps the frame's DLC and leaves the bytes zero
+  > (`can_gateway/can_gateway.h:459`, `TapRecord::data` zero-initialised), and the
+  > writer emits `len` bytes (`sd_logger/tap_translate.h:58`,
+  > `sd_logger/log_format.h:552`). So an RTR line is the `r` flag plus *n* `00`
+  > bytes, and *n* is the requested length. A reader must not treat those bytes as
+  > data. An RTR frame this device injects has DLC 0 and logs no bytes
+  > (`can_gateway/can_gateway.cpp:325`). Corrected in
+  > [#226](https://github.com/kipp-ing/ESPCars/issues/226); before #171 the bytes
+  > were stale receive-buffer contents instead of zeros.
 
 - **F1b — Flag letters**, from the `REC_FLAG_*` bits already in `log_record.h`
   (the 20-byte RAM record does not change): `x` extended (bit0), `r` rtr (bit1),
