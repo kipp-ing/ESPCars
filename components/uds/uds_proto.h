@@ -49,28 +49,28 @@ inline uint8_t build_request(const Catalog &cat, const GroupView &g, uint8_t *ou
 /// the correct reaction differs — 0x31 in particular: polling a DID this ECU does not implement
 /// forever is how a diagnostic client makes itself a nuisance on a bus.
 enum class NrcClass : uint8_t {
-  NONE = 0,     ///< not a negative response
-  PENDING,      ///< 0x78 — extend the deadline to the catalog's p2_ext_ms, keep waiting
-  BUSY,         ///< 0x21, 0x22 — busy / conditions not correct: back off, retry, not an error
-  UNSUPPORTED,  ///< 0x31 — permanent: mark the group unsupported, stop polling it, log once
-  DENIED,       ///< 0x33, 0x35 — security: unsupported unless a session/security step is configured
-  OTHER,        ///< anything else: count, back off
+  NRC_CLASS_NONE = 0,     ///< not a negative response
+  NRC_CLASS_PENDING,      ///< 0x78 — extend the deadline to the catalog's p2_ext_ms, keep waiting
+  NRC_CLASS_BUSY,         ///< 0x21, 0x22 — busy / conditions not correct: back off, retry, not an error
+  NRC_CLASS_UNSUPPORTED,  ///< 0x31 — permanent: mark the group unsupported, stop polling it, log once
+  NRC_CLASS_DENIED,       ///< 0x33, 0x35 — security: unsupported unless a session/security step is configured
+  NRC_CLASS_OTHER,        ///< anything else: count, back off
 };
 
 inline NrcClass classify_nrc(uint8_t nrc) {
   switch (nrc) {
     case 0x78:
-      return NrcClass::PENDING;
+      return NrcClass::NRC_CLASS_PENDING;
     case 0x21:
     case 0x22:
-      return NrcClass::BUSY;
+      return NrcClass::NRC_CLASS_BUSY;
     case 0x31:
-      return NrcClass::UNSUPPORTED;
+      return NrcClass::NRC_CLASS_UNSUPPORTED;
     case 0x33:
     case 0x35:
-      return NrcClass::DENIED;
+      return NrcClass::NRC_CLASS_DENIED;
     default:
-      return NrcClass::OTHER;
+      return NrcClass::NRC_CLASS_OTHER;
   }
 }
 
@@ -79,22 +79,22 @@ inline NrcClass classify_nrc(uint8_t nrc) {
 // -------------------------------------------------------------------------------------------
 
 enum class RespVerdict : uint8_t {
-  ACCEPT,     ///< positive, echo verified, at least resp_min_len — every field is covered
-  PARTIAL,    ///< positive, echo verified, but shorter than resp_min_len. **A success, not an
-              ///< error**: the covered fields decode and the uncovered ones are skipped and
-              ///< counted. See the note on resp_min_len below.
-  NOT_OURS,   ///< wrong SID or mismatched identifier echo: a stale or foreign answer. Keep waiting
-              ///< for ours; on a shared bus this is not a theoretical concern.
-  TOO_SHORT,  ///< fewer than `1 + echo_len` bytes, so the SID and its echo cannot be checked. The
-              ///< only length that genuinely rejects a response — below it there is nothing to
-              ///< verify it against, so it can neither be trusted nor be proven foreign.
-  NEGATIVE,   ///< `7F <our SID> <NRC>` — nrc / nrc_class carry the reaction
+  RESP_VERDICT_ACCEPT,     ///< positive, echo verified, at least resp_min_len — every field is covered
+  RESP_VERDICT_PARTIAL,    ///< positive, echo verified, but shorter than resp_min_len. **A success, not an
+                           ///< error**: the covered fields decode and the uncovered ones are skipped and
+                           ///< counted. See the note on resp_min_len below.
+  RESP_VERDICT_NOT_OURS,   ///< wrong SID or mismatched identifier echo: a stale or foreign answer. Keep waiting
+                           ///< for ours; on a shared bus this is not a theoretical concern.
+  RESP_VERDICT_TOO_SHORT,  ///< fewer than `1 + echo_len` bytes, so the SID and its echo cannot be checked. The
+                           ///< only length that genuinely rejects a response — below it there is nothing to
+                           ///< verify it against, so it can neither be trusted nor be proven foreign.
+  RESP_VERDICT_NEGATIVE,   ///< `7F <our SID> <NRC>` — nrc / nrc_class carry the reaction
 };
 
 struct ResponseCheck {
   RespVerdict verdict;
-  NrcClass nrc_class;  ///< NONE unless verdict == NEGATIVE
-  uint8_t nrc;         ///< raw NRC byte when verdict == NEGATIVE, else 0
+  NrcClass nrc_class;  ///< NRC_CLASS_NONE unless verdict == RESP_VERDICT_NEGATIVE
+  uint8_t nrc;         ///< raw NRC byte when verdict == RESP_VERDICT_NEGATIVE, else 0
 };
 
 /// How many request bytes after the SID a positive response echoes back, per service.
@@ -132,7 +132,7 @@ inline uint8_t echo_len(uint8_t sid, uint8_t req_len) {
 ///
 /// **`resp_min_len` is a fast-path hint, not a fourth condition.** At or above it every field of
 /// the group is covered, so the decode loop needs no per-field bounds arithmetic; below it the
-/// verdict is PARTIAL and the caller decodes what is covered. Treating it as a gate was a defect
+/// verdict is RESP_VERDICT_PARTIAL and the caller decodes what is covered. Treating it as a gate was a defect
 /// in the format document, and not a hypothetical one: a real factory database can declare more
 /// array elements than a particular unit actually has wired, so a healthy ECU's response can fall
 /// short of `resp_min_len` legitimately. As a gate that rejects the whole response, every element
@@ -141,41 +141,41 @@ inline uint8_t echo_len(uint8_t sid, uint8_t req_len) {
 /// is ordinary, not malformed.
 ///
 /// `resp_min_len` comes from the group record; pass 0 for a raw exchange with no field claims,
-/// which then never yields PARTIAL.
+/// which then never yields RESP_VERDICT_PARTIAL.
 inline ResponseCheck classify_response(const uint8_t *req, size_t req_len, const uint8_t *resp, size_t resp_len,
                                        uint16_t resp_min_len) {
-  ResponseCheck r{RespVerdict::NOT_OURS, NrcClass::NONE, 0};
+  ResponseCheck r{RespVerdict::RESP_VERDICT_NOT_OURS, NrcClass::NRC_CLASS_NONE, 0};
   if (req == nullptr || req_len == 0 || resp == nullptr || resp_len == 0)
     return r;
   const uint8_t sid = req[0];
   if (resp[0] == UDS_NEGATIVE_SID) {
-    // `7F <SID> <NRC>`. A 7F echoing a different SID answers someone else's request (NOT_OURS); a
-    // 7F too short to carry its NRC is unreadable as a response at all (TOO_SHORT).
+    // `7F <SID> <NRC>`. A 7F echoing a different SID answers someone else's request (RESP_VERDICT_NOT_OURS); a
+    // 7F too short to carry its NRC is unreadable as a response at all (RESP_VERDICT_TOO_SHORT).
     if (resp_len < 3) {
-      r.verdict = RespVerdict::TOO_SHORT;
+      r.verdict = RespVerdict::RESP_VERDICT_TOO_SHORT;
       return r;
     }
     if (resp[1] != sid)
       return r;
-    r.verdict = RespVerdict::NEGATIVE;
+    r.verdict = RespVerdict::RESP_VERDICT_NEGATIVE;
     r.nrc = resp[2];
     r.nrc_class = classify_nrc(resp[2]);
     return r;
   }
   // The SID is checkable from one byte, so it is judged first: a runt frame carrying somebody
-  // else's service is provably NOT_OURS, and reporting it as TOO_SHORT would throw that away.
+  // else's service is provably RESP_VERDICT_NOT_OURS, and reporting it as RESP_VERDICT_TOO_SHORT would throw that away.
   if (resp[0] != static_cast<uint8_t>(sid + UDS_POSITIVE_OFFSET))
     return r;
   const uint8_t n = echo_len(sid, req_len > 255 ? 255 : static_cast<uint8_t>(req_len));
   if (resp_len < static_cast<size_t>(1) + n) {
     // Our SID, but too short to carry the echo — so it cannot be verified as the answer to *this*
     // request, and a stale answer to the previous one would be indistinguishable.
-    r.verdict = RespVerdict::TOO_SHORT;
+    r.verdict = RespVerdict::RESP_VERDICT_TOO_SHORT;
     return r;
   }
   if (n != 0 && std::memcmp(resp + 1, req + 1, n) != 0)
     return r;  // right SID, wrong identifier — the stale answer
-  r.verdict = resp_len < resp_min_len ? RespVerdict::PARTIAL : RespVerdict::ACCEPT;
+  r.verdict = resp_len < resp_min_len ? RespVerdict::RESP_VERDICT_PARTIAL : RespVerdict::RESP_VERDICT_ACCEPT;
   return r;
 }
 

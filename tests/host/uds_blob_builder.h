@@ -124,7 +124,7 @@ class BlobBuilder {
     append_u16(ecus_, e.p2_ext_ms);
     append_u16(ecus_, e.group_first);
     append_u16(ecus_, e.group_count);
-    add_name(e.name, esphome::uds::NameKind::ECU, idx);
+    add_name(e.name, esphome::uds::NameKind::NAME_KIND_ECU, idx);
     return idx;
   }
 
@@ -158,7 +158,7 @@ class BlobBuilder {
     append_u16(groups_, g.field_count);
     append_u16(groups_, g.did);
     append_u16(groups_, g.resp_min_len);
-    add_name(g.name, esphome::uds::NameKind::GROUP, idx);
+    add_name(g.name, esphome::uds::NameKind::NAME_KIND_GROUP, idx);
     return idx;
   }
 
@@ -187,7 +187,7 @@ class BlobBuilder {
     fields_.push_back(f.repeat_count);
     append_u16(fields_, f.repeat_stride);
     append_u16(fields_, f.group_index);
-    add_name(f.name, esphome::uds::NameKind::FIELD, idx);
+    add_name(f.name, esphome::uds::NameKind::NAME_KIND_FIELD, idx);
     return idx;
   }
 

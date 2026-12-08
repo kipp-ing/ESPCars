@@ -113,7 +113,7 @@ TEST(uds_fixture_names_resolve_and_decode) {
   CHECK(cat.open(blob.data(), blob.size()));
 
   uint32_t idx = 0;
-  CHECK(cat.find("DT_Mini_Voltage_Maximum_Cell", NameKind::FIELD, &idx));
+  CHECK(cat.find("DT_Mini_Voltage_Maximum_Cell", NameKind::NAME_KIND_FIELD, &idx));
   FieldView f;
   CHECK(cat.field(idx, &f));
   CHECK_EQ(static_cast<int>(f.bit_pos), 24);  // first payload byte, header included (§5)
@@ -141,7 +141,7 @@ TEST(uds_fixture_group_is_addressable_by_name) {
   Catalog cat;
   CHECK(cat.open(blob.data(), blob.size()));
   uint32_t gi = 0;
-  CHECK(cat.find("DT_Mini_Voltage", NameKind::GROUP, &gi));
+  CHECK(cat.find("DT_Mini_Voltage", NameKind::NAME_KIND_GROUP, &gi));
   GroupView g;
   CHECK(cat.group(gi, &g));
   CHECK_EQ(static_cast<int>(g.did), 0x0101);

@@ -434,7 +434,7 @@ TEST(uds_hub_pending_before_sent_hook_keeps_extended_deadline) {
 }
 
 TEST(uds_hub_foreign_answer_does_not_extend_deadline) {
-  // UDS-RX-3: a NOT_OURS answer leaves P2 running from on_sent, for the scheduler's deadline
+  // UDS-RX-3: a RESP_VERDICT_NOT_OURS answer leaves P2 running from on_sent, for the scheduler's deadline
   // (poll) and the hub's own one (on-demand, raw) alike.
   for (unsigned kind : {0u, 1u, 2u}) {
     Rig r;
@@ -1194,7 +1194,7 @@ TEST(uds_hub_guarded_execute_has_no_session_as_is) {
   Catalog cat;
   CHECK(cat.open(r.blob.data(), r.blob.size()));
   uint32_t gi = 0;
-  CHECK(cat.find(GUARDED, NameKind::GROUP, &gi));
+  CHECK(cat.find(GUARDED, NameKind::NAME_KIND_GROUP, &gi));
   GroupView group;
   CHECK(cat.group(gi, &group));
   CHECK((group.flags & GROUP_FLAG_NEEDS_SESSION) != 0);
@@ -1592,13 +1592,10 @@ TEST(uds_hub_logs_name_each_hub_and_dump_found_state) {
 }
 
 TEST(uds_diagnostics_publish_only_changed_counters) {
-  class Diagnostics : public UdsDiagnostics {
-   public:
-    void attach(UdsHub *hub) { this->parent_ = hub; }
-  } diagnostics;
+  UdsDiagnostics diagnostics;
   MiniRig r;
   r.hub.setup();
-  diagnostics.attach(&r.hub);
+  diagnostics.set_parent(&r.hub);
   sensor::Sensor sensors[9];
   diagnostics.set_requests_sent_sensor(&sensors[0]);
   diagnostics.set_responses_accepted_sensor(&sensors[1]);

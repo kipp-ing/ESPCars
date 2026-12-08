@@ -30,12 +30,13 @@ U13  one hub per isotp instance (`set_consumer()` takes one consumer), and hubs 
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 import difflib
 import logging
 from pathlib import Path
 import re
 import struct
-from typing import Any
 
 from esphome import automation, core
 import esphome.codegen as cg
@@ -69,6 +70,7 @@ from esphome.const import (
 )
 from esphome.core import CORE, ID
 import esphome.final_validate as fv
+from esphome.types import ConfigType, TemplateArgsType
 
 from . import catalog as dcat
 
@@ -147,10 +149,22 @@ _SIZE_RE = re.compile(r"^\s*(\d+)\s*([A-Za-z]*)\s*$")
 # transport check), and the 50 KB production catalog costs a few milliseconds to parse. Keyed on
 # mtime and size so an edited catalog is never served from the cache.
 
-_catalog_cache: dict[tuple[str, int, int], tuple[dcat.Catalog, int, int]] = {}
+
+@dataclass
+class _UdsData:
+    catalog_cache: dict[tuple[str, int, int], tuple[dcat.Catalog, int, int]] = field(
+        default_factory=dict
+    )
+    partitions: set[str] = field(default_factory=set)
 
 
-def load_catalog(path: Path) -> tuple[dcat.Catalog, int, int]:
+def _get_data() -> _UdsData:
+    if DOMAIN not in CORE.data:
+        CORE.data[DOMAIN] = _UdsData()
+    return CORE.data[DOMAIN]
+
+
+def load_catalog(path: Path | str) -> tuple[dcat.Catalog, int, int]:
     """Return (catalog, crc32, blob size) for a `.dcat` file, or raise cv.Invalid (U2)."""
     resolved = Path(path)
     try:
@@ -158,8 +172,9 @@ def load_catalog(path: Path) -> tuple[dcat.Catalog, int, int]:
     except OSError as exc:
         raise cv.Invalid(f"cannot read catalog {resolved}: {exc}") from exc
     key = (str(resolved), stat.st_mtime_ns, stat.st_size)
-    if key in _catalog_cache:
-        return _catalog_cache[key]
+    cache = _get_data().catalog_cache
+    if key in cache:
+        return cache[key]
     blob = resolved.read_bytes()
     try:
         cat = dcat.read_catalog(blob)
@@ -172,7 +187,7 @@ def load_catalog(path: Path) -> tuple[dcat.Catalog, int, int]:
     # value rather than recomputing, so what codegen emits is exactly what `verify` reported.
     (crc,) = struct.unpack_from("<I", blob, 0x10)
     result = (cat, crc, len(blob))
-    _catalog_cache[key] = result
+    cache[key] = result
     return result
 
 
@@ -273,7 +288,7 @@ def resolve_field(
     return group, found
 
 
-def hub_config_of(uds_id: ID) -> dict[str, Any]:
+def hub_config_of(uds_id: ID) -> ConfigType:
     """The `uds:` block an entity or action points at, from the full config."""
     blocks = fv.full_config.get().get("uds") or []
     if not isinstance(blocks, list):
@@ -286,7 +301,7 @@ def hub_config_of(uds_id: ID) -> dict[str, Any]:
     raise cv.Invalid(f"no 'uds:' block with id {uds_id}")
 
 
-def catalog_of(hub: dict[str, Any]) -> tuple[dcat.Catalog, dcat.Ecu]:
+def catalog_of(hub: ConfigType) -> tuple[dcat.Catalog, dcat.Ecu]:
     cat, _crc, _size = load_catalog(hub[CONF_CATALOG][CONF_FILE])
     return cat, _ecu_of(cat, hub.get(CONF_ECU))
 
@@ -347,7 +362,7 @@ def _service_ref(value: object) -> str | int:
     return text
 
 
-def _validate_catalog(config):
+def _validate_catalog(config: ConfigType) -> ConfigType:
     """U1/U2/U3: one source, a valid blob, and a partition that can hold it."""
     has_partition = CONF_PARTITION in config
     if has_partition == config[CONF_EMBED]:
@@ -421,7 +436,9 @@ CONFIG_SCHEMA = cv.All(
 # --- final validation ------------------------------------------------------------------------
 
 
-def bound_entity_configs(full_config, hub_id: ID):
+def bound_entity_configs(
+    full_config: ConfigType, hub_id: ID
+) -> Iterator[tuple[str, ConfigType]]:
     """Every `platform: uds` sensor/text_sensor entry bound to one hub.
 
     The hub has to enumerate its own entities twice: once at final validation, to know the largest
@@ -438,7 +455,7 @@ def bound_entity_configs(full_config, hub_id: ID):
             yield domain, entry
 
 
-def _find_isotp_config(isotp_id: ID) -> dict[str, Any] | None:
+def _find_isotp_config(isotp_id: ID) -> ConfigType | None:
     blocks = fv.full_config.get().get("isotp") or []
     if not isinstance(blocks, list):
         blocks = [blocks]
@@ -448,7 +465,9 @@ def _find_isotp_config(isotp_id: ID) -> dict[str, Any] | None:
     return None
 
 
-def _check_transport(config, ecu: dcat.Ecu, groups: list[dcat.Group]) -> None:
+def _check_transport(
+    config: ConfigType, ecu: dcat.Ecu, groups: list[dcat.Group]
+) -> None:
     """U12 — design §3.1. The catalog knows how long a response gets; isotp owns the buffer.
 
     The failure this prevents is quiet: a real multi-block response against a too-small
@@ -509,7 +528,7 @@ def _check_transport(config, ecu: dcat.Ecu, groups: list[dcat.Group]) -> None:
 
 
 def _check_request_capacity(
-    config: dict[str, Any], size: int, capacity: int, name: str
+    config: ConfigType, size: int, capacity: int, name: str
 ) -> None:
     if size > capacity:
         raise cv.Invalid(
@@ -519,7 +538,7 @@ def _check_request_capacity(
         )
 
 
-def _check_polled_group(config: dict[str, Any], group: dcat.Group) -> None:
+def _check_polled_group(config: ConfigType, group: dcat.Group) -> None:
     if binding_interval(config) != 0 and not group.safe_read:
         raise cv.Invalid(
             f"polling accepts SAFE_READ groups only; group {group.name!r} uses service "
@@ -529,7 +548,7 @@ def _check_polled_group(config: dict[str, Any], group: dcat.Group) -> None:
         )
 
 
-def _check_siblings(config) -> None:
+def _check_siblings(config: ConfigType) -> None:
     """U13: one hub per transport, and one size per shared catalog partition."""
     blocks = fv.full_config.get().get("uds") or []
     if not isinstance(blocks, list):
@@ -560,7 +579,7 @@ def _check_siblings(config) -> None:
             )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     _cat, ecu = catalog_of(config)
     groups: dict[str, dcat.Group] = {}
     polled: set[str] = set()
@@ -657,7 +676,7 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 # --- codegen ---------------------------------------------------------------------------------
 
 
-def _emit_blob(config_id: ID, blob: bytes):
+def _emit_blob(config_id: ID, blob: bytes) -> cg.MockObj:
     """The `embed: true` source: a flash-resident `const uint8_t[]` in the generated code.
 
     Sixteen bytes per line rather than one expression per byte: an ArrayInitializer of a few
@@ -674,7 +693,7 @@ def _emit_blob(config_id: ID, blob: bytes):
     return cg.static_const_array(arr_id, cg.ArrayInitializer(*lines, multiline=True))
 
 
-def _sizes(config) -> tuple[int, int, int]:
+def _sizes(config: ConfigType) -> tuple[int, int, int]:
     """(bindings, text slots, poll slots) for one hub, from the entities that reference it.
 
     Counted here rather than accumulated during platform codegen because the arrays have to be
@@ -700,7 +719,7 @@ def _sizes(config) -> tuple[int, int, int]:
     return bindings, texts, len(polled)
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     isotp = await cg.get_variable(config[CONF_ISOTP_ID])
     bindings, texts, polled = _sizes(config)
     var = cg.new_Pvariable(config[CONF_ID], isotp)
@@ -730,9 +749,9 @@ async def to_code(config):
         # no IDF subsystem claims it, so nothing mounts or formats it behind our back. Offsets are
         # auto-placed by gen_esp32part.py, which is why the flasher reads them back from
         # partition-table.bin instead of assuming (design §7).
-        if name not in CORE.data.setdefault("uds", {}).setdefault("partitions", set()):
+        if name not in _get_data().partitions:
             add_partition(name, "data", 0x06, size)
-            CORE.data["uds"]["partitions"].add(name)
+            _get_data().partitions.add(name)
         cg.add(var.set_catalog_partition(name))
 
     if (ecu := config.get(CONF_ECU)) is not None:
@@ -762,7 +781,7 @@ BINDING_SCHEMA = cv.Schema(
 )
 
 
-def binding_final_validate(config, *, want_text: bool):
+def binding_final_validate(config: ConfigType, *, want_text: bool) -> ConfigType:
     """U5-U9 for one bound entity, plus the unit the catalog owns.
 
     Runs here rather than in the platform schema because `field:` can only be resolved against the
@@ -834,7 +853,7 @@ def binding_final_validate(config, *, want_text: bool):
     return config
 
 
-def polling_interval(value):
+def polling_interval(value: object) -> core.TimePeriodMilliseconds:
     """Validate UDS's modular scheduler horizon while preserving explicit `never`."""
     interval = cv.update_interval(value)
     ms = interval.total_milliseconds
@@ -846,13 +865,15 @@ def polling_interval(value):
     return interval
 
 
-def binding_interval(config) -> int:
+def binding_interval(config: ConfigType) -> int:
     """`update_interval: never` means "read on demand only" (design §5), which the runtime spells 0."""
     ms = config[CONF_UPDATE_INTERVAL].total_milliseconds
     return 0 if ms >= SCHEDULER_DONT_RUN else ms
 
 
-async def register_binding(config, entity, *, adder: str):
+async def register_binding(
+    config: ConfigType, entity: cg.MockObj, *, adder: str
+) -> None:
     hub = await cg.get_variable(config[CONF_UDS_ID])
     cg.add(
         getattr(hub, adder)(
@@ -875,7 +896,7 @@ _GROUP_ACTION_SCHEMA = cv.Schema(
 )
 
 
-def _hub_config_from_core(uds_id: ID) -> dict[str, Any]:
+def _hub_config_from_core(uds_id: ID) -> ConfigType:
     """The hub's config during codegen, where `fv.full_config` is no longer set.
 
     `CORE.config` is the validated config, so this is the same dict final validation saw — which is
@@ -890,7 +911,9 @@ def _hub_config_from_core(uds_id: ID) -> dict[str, Any]:
     raise core.EsphomeError(f"no 'uds:' block with id {uds_id}")
 
 
-async def _group_action_to_code(config, action_id, template_arg):
+async def _group_action_to_code(
+    config: ConfigType, action_id: ID, template_arg: cg.TemplateArguments
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     _cat, ecu = catalog_of(_hub_config_from_core(config[CONF_ID]))
@@ -901,14 +924,24 @@ async def _group_action_to_code(config, action_id, template_arg):
 @automation.register_action(
     ACTION_READ, UdsReadAction, _GROUP_ACTION_SCHEMA, synchronous=True
 )
-async def uds_read_to_code(config, action_id, template_arg, args):
+async def uds_read_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _group_action_to_code(config, action_id, template_arg)
 
 
 @automation.register_action(
     ACTION_EXECUTE, UdsExecuteAction, _GROUP_ACTION_SCHEMA, synchronous=True
 )
-async def uds_execute_to_code(config, action_id, template_arg, args):
+async def uds_execute_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _group_action_to_code(config, action_id, template_arg)
 
 
@@ -925,7 +958,12 @@ RAW_ACTION_SCHEMA = cv.Schema(
 @automation.register_action(
     ACTION_RAW, UdsRawAction, RAW_ACTION_SCHEMA, synchronous=True
 )
-async def uds_raw_to_code(config, action_id, template_arg, args):
+async def uds_raw_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     data = config[CONF_DATA]
@@ -948,7 +986,12 @@ SET_ENABLED_SCHEMA = cv.Schema(
 @automation.register_action(
     "uds.set_enabled", UdsSetEnabledAction, SET_ENABLED_SCHEMA, synchronous=True
 )
-async def uds_set_enabled_to_code(config, action_id, template_arg, args):
+async def uds_set_enabled_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     templ = await cg.templatable(config[CONF_ENABLED], args, bool)

@@ -203,7 +203,7 @@ A response is accepted only when **all** of these hold, in order:
    length that rejects.
 
 `resp_min_len` is **not** a fourth condition. A response at or above it needs no
-per-field bounds checks; below it the response is `PARTIAL` — the covered fields
+per-field bounds checks; below it the response is `RESP_VERDICT_PARTIAL` — the covered fields
 decode, the uncovered ones are skipped and counted, and it still counts as a
 success. Rejecting short responses wholesale would make every array element
 past what a given ECU has wired unavailable against a healthy battery, because
@@ -369,10 +369,10 @@ implemented together; the freestanding core below them is already fixed
   or request-capacity refusal reports an error and suspends that poll instead;
   then publish at most `PUBLISH_PER_LOOP` dirty bindings (§4.1).
 - `on_message()` (the `IsoTpConsumer` hook, called inside can_gateway's drain):
-  `classify_response()`, then per verdict — `ACCEPT` decodes every binding of the
-  in-flight group into its value slot and marks it dirty; `NEGATIVE` with
-  `PENDING` calls `extend_deadline()`; `UNSUPPORTED` calls `suspend()`; `BUSY` and
-  `OTHER` call `on_failure()`; `NOT_OURS` and `TOO_SHORT` are counted and
+  `classify_response()`, then per verdict — `RESP_VERDICT_ACCEPT` decodes every binding of the
+  in-flight group into its value slot and marks it dirty; `RESP_VERDICT_NEGATIVE` with
+  `NRC_CLASS_PENDING` calls `extend_deadline()`; `NRC_CLASS_UNSUPPORTED` calls `suspend()`; `NRC_CLASS_BUSY` and
+  `NRC_CLASS_OTHER` call `on_failure()`; `RESP_VERDICT_NOT_OURS` and `RESP_VERDICT_TOO_SHORT` are counted and
   ignored, never allowed to complete the in-flight request.
 - `on_error(IsoTpError)` routes to the same `on_failure()`.
 

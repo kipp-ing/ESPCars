@@ -1,5 +1,9 @@
 #include "uds.h"
 
+#include <cinttypes>
+#include <cmath>
+#include <cstring>
+
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -166,7 +170,7 @@ bool UdsHub::resolve_ecu_() {
     return false;
   uint32_t index = 0;
   if (this->ecu_name_ != nullptr) {
-    if (!this->catalog_.find(this->ecu_name_, NameKind::ECU, &index)) {
+    if (!this->catalog_.find(this->ecu_name_, NameKind::NAME_KIND_ECU, &index)) {
       this->catalog_error_ = "the configured 'ecu:' name is not in this catalog";
       return false;
     }
@@ -187,7 +191,7 @@ bool UdsHub::resolve_ecu_() {
 bool UdsHub::find_group_(const char *name, uint16_t *out) const {
   uint32_t gi = 0;
   if (!this->ecu_valid_ ||
-      !this->catalog_.find(name, NameKind::GROUP, &gi, this->ecu_.group_first, this->ecu_.group_count))
+      !this->catalog_.find(name, NameKind::NAME_KIND_GROUP, &gi, this->ecu_.group_first, this->ecu_.group_count))
     return false;
   *out = static_cast<uint16_t>(gi);
   return true;
@@ -309,14 +313,14 @@ void UdsHub::loop() {
     // flow-control block (~8 CFs ≈ P2 at that pacing) and blamed the ECU: the bench measured
     // exactly that on 2026-07-30, against the rig and a real battery alike, and the completed
     // answers then landed as foreign_responses on a freed slot.
-    if (this->in_flight_ != InFlight::NONE && this->isotp_->receiving()) {
-      if (this->in_flight_ == InFlight::POLLED) {
+    if (this->in_flight_ != InFlight::IN_FLIGHT_NONE && this->isotp_->receiving()) {
+      if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
         this->sched_.extend_deadline(now, this->p2_ms_);
       } else {
         this->own_deadline_ms_ = now + this->p2_ms_;
       }
     }
-    if (this->response_waiting_ && this->in_flight_ == InFlight::POLLED) {
+    if (this->response_waiting_ && this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
       // The scheduler owns this deadline, and it is the only signal a silent ECU gives: isotp's
       // N_Bs/N_Cr timers run only during a transfer, so total silence yields no IsoTpError at all.
       const SchedTimeout to = this->sched_.poll(now);
@@ -328,7 +332,7 @@ void UdsHub::loop() {
           this->publish_group_unavailable_(gi);
         this->report_group_error_(gi, "response timeout", 0);
       }
-    } else if (this->response_waiting_ && this->in_flight_ != InFlight::NONE &&
+    } else if (this->response_waiting_ && this->in_flight_ != InFlight::IN_FLIGHT_NONE &&
                sched_time_reached(now, this->own_deadline_ms_)) {
       const uint16_t gi = this->in_flight_group_;
       this->timeouts_++;
@@ -336,7 +340,7 @@ void UdsHub::loop() {
       this->report_group_error_(gi, "response timeout (on demand)", 0);
     }
 
-    if (this->in_flight_ == InFlight::NONE && this->enabled_)
+    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_)
       this->issue_next_(now);
   }
   // Runs even for an inert hub: that is how the entities of a catalog that failed to open, or of a
@@ -348,16 +352,16 @@ void UdsHub::issue_next_(uint32_t now) {
   // An operator's explicit action outranks the poller. Retry only transient backpressure.
   if (this->raw_pending_len_ != 0) {
     const SendResult result = this->send_request_(this->raw_pending_, this->raw_pending_len_, 0xFFFF, true);
-    if (result == SendResult::BUSY)
+    if (result == SendResult::SEND_RESULT_BUSY)
       return;
-    if (result == SendResult::UNSENDABLE) {
+    if (result == SendResult::SEND_RESULT_UNSENDABLE) {
       this->raw_pending_len_ = 0;
       return;
     }
     std::memcpy(this->req_, this->raw_pending_, this->raw_pending_len_);
     this->req_len_ = this->raw_pending_len_;
     this->raw_pending_len_ = 0;
-    this->in_flight_ = InFlight::RAW;
+    this->in_flight_ = InFlight::IN_FLIGHT_RAW;
     this->in_flight_group_ = 0xFFFF;
     this->in_flight_resp_min_ = 0;
     this->response_waiting_ = false;
@@ -368,13 +372,13 @@ void UdsHub::issue_next_(uint32_t now) {
   if (this->ondemand_count_ != 0) {
     const uint16_t gi = this->ondemand_[this->ondemand_head_];
     const SendResult result = this->send_group_(gi, this->ondemand_active_[this->ondemand_head_]);
-    if (result == SendResult::BUSY)
+    if (result == SendResult::SEND_RESULT_BUSY)
       return;  // the identical request is re-offered next iteration
     this->ondemand_head_ = static_cast<uint8_t>((this->ondemand_head_ + 1) % UDS_ONDEMAND_QUEUE);
     this->ondemand_count_--;
-    if (result == SendResult::UNSENDABLE)
+    if (result == SendResult::SEND_RESULT_UNSENDABLE)
       return;  // dropped: retrying would log once per loop and never succeed
-    this->in_flight_ = InFlight::ONDEMAND;
+    this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
     this->response_waiting_ = false;
     return;
   }
@@ -384,14 +388,14 @@ void UdsHub::issue_next_(uint32_t now) {
     return;
   const uint16_t gi = this->sched_.entry(static_cast<uint8_t>(slot)).group_index;
   const SendResult result = this->send_group_(gi);
-  if (result == SendResult::BUSY) {
+  if (result == SendResult::SEND_RESULT_BUSY) {
     // Release the slot without judging it: isotp refuses while another transfer is in flight, and
     // that is backpressure, not an answer the ECU failed to give. on_failure() here would apply a
     // doubling backoff and an unavailability count to a request that was never asked.
     this->sched_.cancel_in_flight();
     return;
   }
-  if (result == SendResult::UNSENDABLE) {
+  if (result == SendResult::SEND_RESULT_UNSENDABLE) {
     // Suspend rather than back off: the request bytes will not become assemblable, so this is the
     // same "stop asking" case as NRC 0x31, and it keeps the warning to one line for the run.
     this->sched_.suspend(static_cast<uint8_t>(slot));
@@ -400,7 +404,7 @@ void UdsHub::issue_next_(uint32_t now) {
     return;
   }
   this->response_waiting_ = false;
-  this->in_flight_ = InFlight::POLLED;
+  this->in_flight_ = InFlight::IN_FLIGHT_POLLED;
   this->in_flight_slot_ = static_cast<uint8_t>(slot);
 }
 
@@ -416,7 +420,7 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
   // The only call to ISO-TP send: enforce permissions against the flashed catalog and check
   // transport capacity for polling, queued actions and raw requests alike.
   if (!this->check_ready_())
-    return SendResult::UNSENDABLE;
+    return SendResult::SEND_RESULT_UNSENDABLE;
   const char *reason = nullptr;
   if (group_index != 0xFFFF) {
     GroupView g;
@@ -434,9 +438,9 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
   if (reason != nullptr) {
     this->status_set_warning();
     this->report_group_error_(group_index, reason, 0);
-    return SendResult::UNSENDABLE;
+    return SendResult::SEND_RESULT_UNSENDABLE;
   }
-  return this->isotp_->send(data, len) ? SendResult::SENT : SendResult::BUSY;
+  return this->isotp_->send(data, len) ? SendResult::SEND_RESULT_SENT : SendResult::SEND_RESULT_BUSY;
 }
 
 UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) {
@@ -444,7 +448,7 @@ UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) 
   if (!this->catalog_.group(group_index, &g)) {
     this->status_set_warning();
     this->report_error_("group index outside catalog; request refused, no transmission", 0);
-    return SendResult::UNSENDABLE;
+    return SendResult::SEND_RESULT_UNSENDABLE;
   }
   const uint8_t n = build_request(this->catalog_, g, this->req_, sizeof(this->req_));
   if (n == 0) {
@@ -452,10 +456,10 @@ UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) 
     // compiler bug that response validation would otherwise judge with the wrong SID.
     this->status_set_warning();
     this->report_group_error_(group_index, "request cannot be assembled; request refused, no transmission", 0);
-    return SendResult::UNSENDABLE;
+    return SendResult::SEND_RESULT_UNSENDABLE;
   }
   const SendResult result = this->send_request_(this->req_, n, group_index, allow_active);
-  if (result != SendResult::SENT) {
+  if (result != SendResult::SEND_RESULT_SENT) {
     this->req_len_ = 0;  // nothing on the wire, so nothing may be matched against these bytes
     return result;
   }
@@ -464,15 +468,15 @@ UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) 
   this->in_flight_resp_min_ = g.resp_min_len;
   this->pending_streak_ = 0;
   this->requests_sent_++;
-  return SendResult::SENT;
+  return SendResult::SEND_RESULT_SENT;
 }
 
 void UdsHub::on_sent() {
-  if (this->in_flight_ == InFlight::NONE || this->response_waiting_)
+  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE || this->response_waiting_)
     return;
   const uint32_t now = millis();
   this->response_waiting_ = true;
-  if (this->in_flight_ == InFlight::POLLED) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
     this->sched_.arm_deadline(now, this->p2_ms_);
   } else {
     this->own_deadline_ms_ = now + this->p2_ms_;
@@ -480,7 +484,7 @@ void UdsHub::on_sent() {
 }
 
 void UdsHub::finish_in_flight_() {
-  this->in_flight_ = InFlight::NONE;
+  this->in_flight_ = InFlight::IN_FLIGHT_NONE;
   this->response_waiting_ = false;
   this->req_len_ = 0;
   this->pending_streak_ = 0;
@@ -491,55 +495,55 @@ void UdsHub::finish_in_flight_() {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::on_message(const isotp::MessageView &msg) {
-  if (this->in_flight_ == InFlight::NONE || this->req_len_ == 0) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE || this->req_len_ == 0) {
     this->foreign_responses_++;
     return;
   }
   const uint32_t now = millis();
   const ResponseCheck rc = classify_response(this->req_, this->req_len_, msg.data, msg.size, this->in_flight_resp_min_);
   switch (rc.verdict) {
-    case RespVerdict::NOT_OURS:
+    case RespVerdict::RESP_VERDICT_NOT_OURS:
       // A stale answer to the previous request, or another tester's. Counted and ignored — it must
       // never complete the request we are actually waiting for.
       this->foreign_responses_++;
       return;
-    case RespVerdict::TOO_SHORT:
+    case RespVerdict::RESP_VERDICT_TOO_SHORT:
       // Too short to check the SID echo against, so it cannot complete the request either. The
       // deadline still runs, and a real answer may yet arrive.
       this->short_responses_++;
       return;
-    case RespVerdict::NEGATIVE:
+    case RespVerdict::RESP_VERDICT_NEGATIVE:
       this->negative_responses_++;
       this->last_nrc_ = rc.nrc;
       this->handle_negative_(rc, now);
       return;
-    case RespVerdict::PARTIAL:
-    case RespVerdict::ACCEPT:
+    case RespVerdict::RESP_VERDICT_PARTIAL:
+    case RespVerdict::RESP_VERDICT_ACCEPT:
       break;
   }
 
-  // PARTIAL is a success. An ECU answering with fewer array elements than its database declares is
+  // RESP_VERDICT_PARTIAL is a success. An ECU answering with fewer array elements than its database declares is
   // ordinary — a real factory database can model more elements than a particular unit has wired —
   // so the covered fields decode, the uncovered ones are skipped and counted, and the group's
   // failure streak resets exactly as it would for a full response.
-  const bool partial = rc.verdict == RespVerdict::PARTIAL;
+  const bool partial = rc.verdict == RespVerdict::RESP_VERDICT_PARTIAL;
   this->responses_accepted_++;
   this->status_clear_warning();
   if (partial)
     this->partial_responses_++;
-  if (this->in_flight_ == InFlight::RAW) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_RAW) {
     ESP_LOGD(TAG, "%s: raw response accepted, %u bytes", this->log_name_, msg.size);
   } else {
     this->decode_group_(this->in_flight_group_, msg.data, msg.size, partial);
   }
-  if (this->in_flight_ == InFlight::POLLED)
+  if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED)
     this->sched_.on_success(this->in_flight_slot_, now);
   this->finish_in_flight_();
 }
 
 void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
   switch (rc.nrc_class) {
-    case NrcClass::PENDING:
+    case NrcClass::NRC_CLASS_PENDING:
       // 0x78: correctly received, response pending. Extend and keep waiting — but bounded, or an
       // ECU that answers nothing else holds the single in-flight slot and stops every group.
       if (++this->pending_streak_ > UDS_MAX_PENDING) {
@@ -547,19 +551,19 @@ void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
         return;
       }
       this->response_waiting_ = true;
-      if (this->in_flight_ == InFlight::POLLED) {
+      if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
         this->sched_.extend_deadline(now, this->p2_ext_ms_);
       } else {
         this->own_deadline_ms_ = now + this->p2_ext_ms_;
       }
       return;
-    case NrcClass::UNSUPPORTED:
-    case NrcClass::DENIED:
+    case NrcClass::NRC_CLASS_UNSUPPORTED:
+    case NrcClass::NRC_CLASS_DENIED:
       // Permanent. Polling a DID this ECU does not implement forever is how a diagnostic client
       // makes itself a nuisance on a bus (design §4).
       this->suspend_in_flight_(rc.nrc);
       return;
-    default:  // BUSY, OTHER
+    default:  // NRC_CLASS_BUSY, NRC_CLASS_OTHER
       this->fail_in_flight_(now, "negative response", rc.nrc);
       return;
   }
@@ -567,7 +571,7 @@ void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
 
 void UdsHub::fail_in_flight_(uint32_t now, const char *what, uint8_t nrc) {
   const uint16_t gi = this->in_flight_group_;
-  if (this->in_flight_ == InFlight::POLLED) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
     if (this->sched_.on_failure(this->in_flight_slot_, now))
       this->publish_group_unavailable_(gi);
   }
@@ -579,7 +583,7 @@ void UdsHub::suspend_in_flight_(uint8_t nrc) {
   const uint16_t gi = this->in_flight_group_;
   GroupView g;
   const char *name = this->catalog_.group(gi, &g) ? g.name : "?";
-  if (this->in_flight_ == InFlight::POLLED) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
     this->sched_.suspend(this->in_flight_slot_);
     this->groups_suspended_++;
     ESP_LOGW(TAG, "%s: group '%s' answered NRC 0x%02X — permanently unsupported, no longer polled", this->log_name_,
@@ -593,9 +597,9 @@ void UdsHub::suspend_in_flight_(uint8_t nrc) {
 }
 
 void UdsHub::abort_port_down_() {
-  if (this->in_flight_ == InFlight::NONE)
+  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
     return;
-  if (this->in_flight_ == InFlight::POLLED)
+  if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED)
     this->sched_.cancel_in_flight();
   this->finish_in_flight_();
   this->status_set_warning();
@@ -620,7 +624,7 @@ void UdsHub::on_error(isotp::IsoTpError error) {
     this->abort_port_down_();
     return;
   }
-  if (this->in_flight_ == InFlight::NONE)
+  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
     return;  // a transport failure on someone else's transfer; isotp already logged it
   this->fail_in_flight_(millis(), "transport error", 0);
 }
