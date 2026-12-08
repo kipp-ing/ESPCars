@@ -18,6 +18,8 @@
 #   make -C tests/host SAN=       build without sanitizers
 #   make -C tests/host tsan       build and run everything with TSan in build-tsan (FILTER works)
 #   make -C tests/host bench      run the hot-path microbenchmarks (bench.cpp)
+#   make -C tests/host coverage   report-only clang coverage in build-cov (no sanitizers)
+#   script/coverage_py.sh         report-only Python coverage in coverage/python
 #   make -C tests/host clean
 #
 # No CMake, no external test framework: the harness is harness.h, one header.
@@ -32,6 +34,14 @@ OPT      ?= -O1 -g
 # would see exit 0 on a real finding.
 SAN      ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
 FILTER   ?=
+COVERAGE_FLAGS ?=
+ifeq ($(shell uname -s),Darwin)
+LLVM_PROFDATA ?= xcrun llvm-profdata
+LLVM_COV ?= xcrun llvm-cov
+else
+LLVM_PROFDATA ?= llvm-profdata
+LLVM_COV ?= llvm-cov
+endif
 .DEFAULT_GOAL := all
 
 CORE_DIR := ../../components/can_gateway
@@ -73,9 +83,9 @@ OBJS     := $(CORE_OBJS) $(GLUE_OBJS) $(LINBUS_OBJS) $(LINBUS_RUNTIME_OBJS)
 DEPS     := $(OBJS:.o=.d)
 BINS     := $(BIN) $(GLUE_BINS)
 
-CXXFLAGS := $(CXXSTD) $(WARN) $(OPT) $(SAN) -pthread -MMD -MP -I. -I$(BUILD) -I$(CORE_DIR) \
+CXXFLAGS := $(CXXSTD) $(WARN) $(OPT) $(SAN) $(COVERAGE_FLAGS) -pthread -MMD -MP -I. -I$(BUILD) -I$(CORE_DIR) \
             -I$(LOGGER_DIR) -I$(UDS_DIR) -I$(ISOTP_DIR) -I$(CCP_DIR) -I$(PORTAL_DIR) -DSD_LOGGER_HOST_TEST
-LDFLAGS  := $(SAN) -pthread
+LDFLAGS  := $(SAN) $(COVERAGE_FLAGS) -pthread
 
 # Exercise the filter-enabled decoder branch with protected entity filter storage.
 $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINARY_SENSOR_FILTER -DUSE_TEXT_SENSOR_FILTER
@@ -83,7 +93,7 @@ $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINAR
 # Execute the real UdsHub glue against a controlled ESPHome/transport boundary.
 $(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR
 
-.PHONY: all test compile tsan bench lockcheck gluecheck clean
+.PHONY: all test compile tsan coverage coverage-run bench lockcheck gluecheck clean
 all: test
 
 # Keep TSan objects and generated runtime headers separate from ASan+UBSan.
@@ -91,6 +101,16 @@ all: test
 tsan:
 	@$(MAKE) BUILD=build-tsan SAN=-fsanitize=thread \
 	  TSAN_OPTIONS="$(TSAN_OPTIONS):halt_on_error=1:exitcode=66" test
+
+# Reuse the complete binary graph, including each isolated glue executable.
+# GNU make's built-in CXX=c++ is unsuitable on Linux (usually GCC); an explicit
+# CXX from the environment/command line is honored and must be a matching clang.
+coverage:
+	@$(MAKE) BUILD=build-cov CXX="$(if $(filter default undefined,$(origin CXX)),clang++,$(CXX))" \
+	  SAN= OPT="-O0 -g" COVERAGE_FLAGS="-fprofile-instr-generate -fcoverage-mapping" coverage-run
+
+coverage-run: compile
+	@python3 coverage_report.py --build "$(BUILD)" --llvm-profdata "$(LLVM_PROFDATA)" --llvm-cov "$(LLVM_COV)" $(BINS)
 
 # Harness exit 2 means no match; tolerate it only with an explicit filter,
 # and only when at least one binary matches. Preserve every other failure.
@@ -117,7 +137,7 @@ compile: lockcheck gluecheck $(BINS)
 # headers, whose fakes can be inline rather than under a *_stubs directory.
 gluecheck: $(CORE_OBJS)
 	@awk '\
-	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
+	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport(_ccp|_isotp)?_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
 	    printf "%s:%d: %s\n", FILENAME, FNR, $$0; bad = 1; \
 	  } \
 	  END { exit bad ? 1 : 0 }' $(CORE_OBJS:.o=.d) || { \

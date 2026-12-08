@@ -6,6 +6,8 @@ __pycache__/
 .pytest_cache/
 tests/host/build/
 tests/host/build-tsan/
+tests/host/build-cov/
+coverage/
 secrets.yaml
 .DS_Store
 .claude/worktrees/

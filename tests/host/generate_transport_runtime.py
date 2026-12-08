@@ -23,10 +23,15 @@ def generate() -> None:
         header = (folder / f"{name}.h").read_text()
         # Keep the real automation classes so payload size conversions are exercised too.
         source = (folder / f"{name}.cpp").read_text()
-        parts.extend(
+        # LLVM coverage uses physical files (not #line). Separate extracts let
+        # the report attribute CCP and ISO-TP to their respective components.
+        extracted = "\n".join(
             re.sub(r'^#include "[^"\n]+"\n', "", text, flags=re.MULTILINE)
             for text in (header, source)
         )
+        name = f"transport_{name}_runtime.h"
+        (output.parent / name).write_text(extracted)
+        parts.append(f'#include "{name}"')
     output.write_text("\n".join(parts))
     # Exercise callback context through the production gateway observe drain.
     source = (root / "components/can_gateway/can_gateway.cpp").read_text()

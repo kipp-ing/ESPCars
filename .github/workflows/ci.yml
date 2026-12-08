@@ -61,6 +61,44 @@ jobs:
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Build and run host tests with ThreadSanitizer
         run: make -C tests/host tsan
+  coverage:
+    name: Coverage (report-only)
+    runs-on: ubuntu-latest
+    # Independent of Required checks; test/tool failures stay visible here.
+    # No coverage percentage threshold is enforced.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - name: Install matching clang and LLVM tools
+        run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - name: Host C++ coverage
+        run: make -C tests/host coverage
+      - name: Python coverage
+        if: ${{ !cancelled() }}
+        run: PYTHON=python script/coverage_py.sh
+      - name: Summarize coverage
+        if: ${{ !cancelled() }}
+        run: python script/coverage_summary.py | tee coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: |
+            tests/host/build-cov/coverage.lcov
+            tests/host/build-cov/report.txt
+            tests/host/build-cov/html/
+            tests/host/build-cov/*.h
+            tests/host/build-cov/*.inc
+            coverage/python/coverage.xml
+            coverage/python/html/
+            coverage/summary.md
+          if-no-files-found: error
 
   compile:
     name: Compile ${{ matrix.config }}

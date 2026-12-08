@@ -1,5 +1,6 @@
 esphome==2026.11.0
 pytest==9.1.1
+pytest-cov==7.1.0
 pyyaml==6.0.3
 cantools==44.2.1
 aiohttp==3.14.5
