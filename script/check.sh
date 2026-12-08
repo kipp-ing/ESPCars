@@ -32,6 +32,11 @@ echo "== pytest =="
 echo "== host tests =="
 make -C tests/host
 
+# Every fuzz target replays its seed corpus, then a fixed-seed mutation run under
+# ASan+UBSan (Q3, #129). CI's host-tests job runs the same command, blocking.
+echo "== fuzz smoke =="
+make -C tests/host fuzz-smoke
+
 echo "== clang-format =="
 # Share pre-commit's full C/C++ scope and byte-exact exclusions.
 "$PY" script/lint_report.py --only clang-format --summary

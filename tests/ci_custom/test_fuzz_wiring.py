@@ -72,6 +72,7 @@ def test_every_target_has_a_small_seed_corpus():
         "isotp",
         "lin",
         "portal",
+        "sdlog",
         "uds_catalog",
         "uds_response",
     } <= set(targets)

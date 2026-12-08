@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -508,6 +509,137 @@ void collection_seeds() {
   write_seed("collection", "format_seq_wraps", collection_case(0x04, 0xFFFFFFFFu, ""));
 }
 
+// ------------------------------------------------------------------------------------------
+// sdlog (Q3-8): fuzz_sdlog.cpp layout. Raw files are hand-written synthetic log text in the
+// spec's line shapes (docs/sd_logger-spec.md: #sdlog / #clock / #utc / #drop / #gap / #close),
+// with fictional values; boundary lines sit one byte either side of the scanner limits (the
+// 48-byte TornTailScanner head, the 512-byte ClockTailScanner line). Boot sectors are built
+// field by field.
+// ------------------------------------------------------------------------------------------
+
+Bytes sdlog_raw(uint8_t flags, uint16_t ws_minus_1, const std::string &text) {
+  Bytes s{flags, 0x5D, static_cast<uint8_t>(ws_minus_1), static_cast<uint8_t>(ws_minus_1 >> 8)};
+  s.insert(s.end(), text.begin(), text.end());
+  return s;
+}
+
+/// A '#' line of exactly `len` bytes (no terminator) whose stamp field `stamp` ends at its second
+/// comma, at offset `comma2`: `#ppp…,<stamp>,qqq…`.
+std::string sdlog_padded_meta(size_t len, size_t comma2, const char *stamp) {
+  std::string line = "#";
+  line.resize(comma2 - std::strlen(stamp) - 1, 'p');
+  line += std::string(",") + stamp + ",";
+  line.resize(len, 'q');
+  return line;
+}
+
+/// fuzz_sdlog's take_t: a length byte (0..8), then that many bytes, most significant first.
+void sdlog_t(Bytes &s, uint64_t v) {
+  uint8_t k = 0;
+  while (k < 8 && (v >> (8 * k)) != 0)
+    k++;
+  s.push_back(k);
+  for (uint8_t i = k; i > 0; i--)
+    s.push_back(static_cast<uint8_t>(v >> (8 * (i - 1))));
+}
+
+void sdlog_le(Bytes &s, uint32_t v, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    s.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+
+/// One formatted-mode line: its op byte and its stamp.
+void sdlog_op(Bytes &s, uint8_t op, uint64_t t) {
+  s.push_back(op);
+  sdlog_t(s, t);
+}
+
+void put_le(Bytes &b, size_t at, uint32_t v, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    b[at + i] = static_cast<uint8_t>(v >> (8 * i));
+}
+
+Bytes sdlog_bpb(uint8_t flags, uint8_t error_size, uint32_t volume_lba, uint16_t bps, uint8_t spc, uint16_t reserved,
+                uint8_t fats, uint16_t root_entries, uint32_t fat_sectors, uint32_t root_cluster, bool signature) {
+  Bytes s{static_cast<uint8_t>(0x03 | flags), error_size};
+  Bytes v(4);
+  put_le(v, 0, volume_lba, 4);
+  append(s, v);
+  Bytes boot(512, 0);
+  boot[0] = 0xEB;
+  boot[1] = 0x58;
+  boot[2] = 0x90;
+  put_le(boot, 11, bps, 2);
+  boot[13] = spc;
+  put_le(boot, 14, reserved, 2);
+  boot[16] = fats;
+  put_le(boot, 17, root_entries, 2);
+  put_le(boot, 36, fat_sectors, 4);
+  put_le(boot, 44, root_cluster, 4);
+  if (signature) {
+    boot[510] = 0x55;
+    boot[511] = 0xAA;
+  }
+  append(s, boot);
+  return s;
+}
+
+void sdlog_seeds() {
+  const std::string head = "#sdlog,3,7,@1F4,2026.12.0\n#clock,@3E8,17E0B5C4D2A1F000,utc,sync\n";
+  write_seed("sdlog", "raw_closed", sdlog_raw(0x00, 0, head + "3E8,R,0,123,8,0102030405060708\n#close,@7D0,clean\n"));
+  write_seed(
+      "sdlog", "raw_torn_nul_tail",
+      sdlog_raw(0x00, 0, head + "#drop,@5DC,frames:can0,3,9\n10,R,0,123,8,01020304\n12,R,0,12" + std::string(6, '\0')));
+  write_seed("sdlog", "raw_mid_file",
+             sdlog_raw(0x0C, 999, "al line\n#gap,@20,1,4096,5,5\n#rotate,@30,L0000008.LOG\n1,t"));
+  write_seed("sdlog", "raw_mid_one_newline", sdlog_raw(0x0C, 4095, "only the partial first line\n#close,@40,cle"));
+  write_seed("sdlog", "raw_mid_no_newline", sdlog_raw(0x1C, 0xFFFF, "no line boundary at all"));
+  write_seed("sdlog", "raw_head_boundary",
+             sdlog_raw(0x00, 0,
+                       sdlog_padded_meta(49, 47, "@ABCDEF012") + "\n" + sdlog_padded_meta(49, 48, "@FFFFFFFFFF") +
+                           "\n" + sdlog_padded_meta(48, 40, "@123") + "\n"));
+  write_seed("sdlog", "raw_clock_lines",
+             sdlog_raw(0x00, 0,
+                       "#clock,@1,2,est,card,42\n#clock,@0001,02,drift,sleep\n#clock,@A,B,drift,sleep,3600\n"
+                       "#clock,@1,2,utc,card,3\n#clock,@1,2,est,build\n#clock,@a,2,utc,sync\n"
+                       "#clock,@1,2,est,card\n#utc,1F,2E\n#utc,@1,2\n#clock,@FFFFFFFFFFFFFFFF,0,utc,warm\n"
+                       "#drop,@,frames,1,1\n#gap,@10000000000000000,1,1,1,1\n"));
+  std::string max_line = sdlog_padded_meta(512, 20, "@FF");
+  std::string over_line = sdlog_padded_meta(513, 20, "@FFF");
+  write_seed("sdlog", "raw_line_limit", sdlog_raw(0x00, 0, "#utc,10,20\n" + max_line + "\n" + over_line + "\n"));
+  write_seed("sdlog", "raw_header_restarts",
+             sdlog_raw(0x00, 0, head + "#close,@50,rotate\n#sdlog,3,8,@5,2026.12.0\n#drop,@6,frames,1,1\n"));
+  // Formatted: 9 lines, one of each op (header, utc, clock, text, drop, gap, rotate, close,
+  // origin), then a torn record tail; then 3 lines with a `#close` forced last.
+  Bytes f{0x02, 0x11, 9};
+  sdlog_op(f, 0, 0x1F4), sdlog_le(f, 7, 2), f.push_back(0);                                          // #sdlog, seq 7
+  sdlog_op(f, 1, 0x3E8), sdlog_t(f, 0x17E0B5C4D2A1F000ull);                                          // #utc
+  sdlog_op(f, 2, 0x3E9), f.push_back(4), sdlog_t(f, 0x17E0B5C4D2A1F3E9ull), sdlog_le(f, 42, 4);      // card
+  sdlog_op(f, 3, 0x3EA), append(f, {5, 'h', 'i', '\n', '!', ','}), f.push_back(3);                   // text
+  sdlog_op(f, 4, 0x400), f.push_back(1), sdlog_le(f, 3, 2), sdlog_le(f, 9, 4);                       // #drop
+  sdlog_op(f, 5, 0x500), sdlog_le(f, 1, 2), sdlog_t(f, 4096), sdlog_le(f, 6, 4), sdlog_le(f, 6, 4);  // #gap
+  sdlog_op(f, 6, 0x600), sdlog_le(f, 8, 4);                                                          // #rotate
+  sdlog_op(f, 7, 0x700), f.push_back(1);                                                             // #close
+  sdlog_op(f, 8, 0x800);                                                                             // #origin
+  append(f, {'1', 'F', ',', 'R', ',', '0', '\n', '2'});
+  write_seed("sdlog", "fmt_every_op", f);
+  f = Bytes{0x02, 0x22, 0x20 | 3};
+  sdlog_op(f, 1, 0x10), sdlog_t(f, 0x20);                                        // #utc
+  sdlog_op(f, 2, 0x30), f.push_back(3), sdlog_t(f, 0x40), sdlog_le(f, 3600, 4);  // sleep
+  sdlog_op(f, 4, 0x50), f.push_back(0), sdlog_le(f, 1, 2), sdlog_le(f, 1, 4);    // #drop
+  sdlog_t(f, 0x60), f.push_back(3);                                              // the forced #close: no op byte
+  write_seed("sdlog", "fmt_close_last", f);
+  write_seed("sdlog", "fmt_tail_only", Bytes{0x02, 0x33, 0x00, '1', '2', ',', 'R', 0x00, 0x00});
+  // Boot sectors: a FAT32/512 volume, root cluster 1 (one below the bound), 4 KiB sectors, a FAT that wraps the 32-bit
+  // LBA, a missing signature with no error room, a root directory entry count (FAT16).
+  write_seed("sdlog", "bpb_fat32", sdlog_bpb(0x00, 64, 2048, 512, 8, 32, 2, 0, 1000, 2, true));
+  write_seed("sdlog", "bpb_root_cluster_1", sdlog_bpb(0x00, 96, 0, 512, 64, 1, 1, 0, 1, 1, true));
+  write_seed("sdlog", "bpb_4k_sectors", sdlog_bpb(0x00, 40, 8192, 4096, 1, 32, 2, 0, 100, 2, true));
+  write_seed("sdlog", "bpb_lba_wraps", sdlog_bpb(0x00, 1, 0xFFFFFF00u, 512, 128, 0xFFFF, 255, 0, 0xFFFFFFFFu, 2, true));
+  write_seed("sdlog", "bpb_no_signature", sdlog_bpb(0x00, 0, 63, 512, 8, 32, 2, 0, 1000, 2, false));
+  write_seed("sdlog", "bpb_fat16", sdlog_bpb(0x04, 12, 63, 512, 3, 1, 2, 512, 200, 2, false));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -523,6 +655,7 @@ int main(int argc, char **argv) {
   ccp_seeds();
   portal_seeds();
   collection_seeds();
+  sdlog_seeds();
   std::printf("wrote %d seeds under %s\n", g_written, g_root.c_str());
   return 0;
 }

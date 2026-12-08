@@ -48,6 +48,9 @@ script/check.sh                                      # pytest + clang-format + c
 make -C tests/host                                   # host C++ tests (~10 s)
 make -C tests/host tsan                              # all host binaries with TSan in build-tsan; FILTER works
 make -C tests/host coverage                          # report-only clang line coverage: tests/host/build-cov/
+make -C tests/host fuzz-smoke                        # every fuzz target, seed corpus + seeded mutations (~20 s cold, ~4 s warm)
+make -C tests/host fuzz CXX=clang++                  # libFuzzer (CXX defaults to clang++), FUZZ_TIME=60 s per target; Linux only
+make -C tests/host fuzz-seeds                        # regenerate tests/host/fuzz/corpus/ from fuzz/gen_seeds.cpp
 script/coverage_py.sh                                # report-only pytest line coverage: coverage/python/
 .venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
@@ -90,6 +93,72 @@ The independent CI job **Coverage (report-only)** publishes both totals and a
 per-component line table in its summary, and uploads reports as an artifact.
 It fails for broken tooling or failed tests, never for a coverage percentage,
 and is deliberately absent from `Required checks`' dependencies.
+
+## Fuzzing
+
+Every parser of bus, network or card input has a fuzz target (Q3, #129):
+`tests/host/fuzz_<name>.cpp`, built twice from the same source.
+
+- `fuzz-smoke` links each target with `fuzz_driver.cpp` under the host compiler
+  and ASan+UBSan, replays `fuzz/corpus/<name>/`, then runs `FUZZ_ITERATIONS`
+  (100 000) fixed-seed mutations. Deterministic and blocking: `script/check.sh`
+  and CI's host-tests job run it. It fails on any sanitizer report, any
+  `FUZZ_CHECK`, and any `FUZZ_COUNTER` the run never reached. Run it whenever a
+  parser below, a target, or a seed changes.
+- `fuzz` is coverage-guided libFuzzer (`-fsanitize=fuzzer`). Apple clang ships no
+  libFuzzer, so it runs on Linux clang with the runtime installed
+  (`apt-get install clang libclang-rt-dev`). CI's **Fuzz (report-only)** job runs
+  it for 60 s per target and uploads crash artifacts; it stays out of
+  `Required checks` until it has run with zero findings.
+- One target by hand, from `tests/host`:
+  `./build-fuzz-smoke/fuzz_<name> --iterations N --seed S --artifact-dir D fuzz/corpus/<name>`;
+  `--iterations 0 <file>` replays one reproducer. Create `D` first.
+
+| Target | Entry points |
+|---|---|
+| `lin` | `LinProtocolHandler::receive_decode`, break/timeout/frame-error events |
+| `isotp` | `RxTransfer::on_frame` + `poll`; `TxTransfer` round trip |
+| `uds_response` | `classify_response`, `field_covered`, `extract_raw_bits/ascii/hexdump` |
+| `uds_catalog` | `Catalog::open` (raw and CRC-fixed), accessors, `find()` |
+| `ccp` | `decode_dto`, `daq_anchor_matches`, `CcpHub::on_frame` |
+| `portal` | `form_value`, `evaluate_action_text/json`, `match_route`, `parse_after` |
+| `collection` | `parse_range`, `decode_chunk_name`, `parse_chunk_name`, `parse_raw_sector_query`, `parse_chain_page_query` |
+| `sdlog` | `TornTailScanner`, `ClockTailScanner`, `parse_clock_line`, `parse_utc_line`, `parse_meta_stamp`, `parse_raw_fat32_bpb` |
+
+Two seeded or exhaustive tests sit next to them. `test_uds_catalog.cpp`'s
+`uds_catalog_truncation_fuzz_every_length` cuts a valid blob at every length and
+requires each prefix to be refused, so `uds_catalog` covers contents, not length.
+`tests/sd_logger/test_sdlog_fuzz.py` is the Python reader's half of `sdlog`: a
+seeded `random.Random` mutation of the synthetic reader fixtures through
+`StreamReader(estimates=True)` and `parse_file`, where only `ReadError` may
+escape the first and nothing the second.
+
+**Adding a target.** One `fuzz_<name>.cpp` that defines only
+`LLVMFuzzerTestOneInput` (no `main`, no `harness.h`) and includes
+`fuzz_common.h`. Document the input layout and invariants in its header comment;
+check each invariant with `FUZZ_CHECK`; declare at least one `FUZZ_COUNTER` that
+proves the parser was reached; hand the parser `fuzz::exact_copy` slices, never a
+`std::vector`; reset global and stub state per input. The Makefile wildcard picks
+the file up; per-target flags, stubs and generated headers go next to the other
+`fuzz_*.o` lines and mirror the matching `test_glue_*` lines. Fuzz objects never
+join `CORE_OBJS`, so `gluecheck` and default `make` stay as they are. A helper
+extracted from an anonymous namespace goes into a generated extract that
+`tests/host/coverage_report.py` classifies as production (`sd_logger_<x>.inc`,
+`gateway_<x>.inc` or a listed name); any other name fails `make coverage` with
+"Unclassified generated extract". Seeds: a `<name>_seeds()` section in
+`fuzz/gen_seeds.cpp`, synthetic only, 1-20 files of at most 4 KiB, then
+`make -C tests/host fuzz-seeds` and commit them (it never deletes a renamed
+seed). Add the name to `tests/ci_custom/test_fuzz_wiring.py`. Prove once that the
+target bites: plant a bug in a scratch copy (`*_DIR=` override, or the generated
+extract) and watch it fail.
+
+**Crash triage.** A finding in production code is never fixed silently in the
+same change. Copy the reproducer (the driver prints its path, under
+`build-fuzz-smoke/artifacts/<name>/`) to `tests/host/fuzz/crashes/<name>/`, which
+neither run replays, and open an issue with file:line and the cause. A Python
+reader finding stays as a strict `xfail` carrying the reproducer bytes (see
+`KNOWN_FINDINGS` in `test_sdlog_fuzz.py`). A wrong harness invariant is not a
+finding: fix the harness.
 
 ## Definition of done — every change
 

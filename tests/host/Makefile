@@ -316,6 +316,10 @@ $(BUILD)/fuzz_ccp.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime
 # Q3-7: collection_server.cpp's HTTP parsers, extracted with the sd_logger runtime (as glue_sd_logger).
 $(BUILD)/fuzz_collection.o: $(BUILD)/sd_logger_runtime.stamp
 
+# Q3-8: card reading — the tail scanners and clock-line parsers (pure headers) and
+# sd_logger.cpp's raw FAT32 BPB parser, extracted into sd_logger_fat_bpb.inc.
+$(BUILD)/fuzz_sdlog.o: $(BUILD)/sd_logger_runtime.stamp
+
 # Seed corpora are generated from the repo's own encoders and fixtures, then checked in; this
 # rewrites them byte-identically unless the generator changed. No sanitizers: it is a tool.
 FUZZ_SEED_GEN := $(BUILD)/fuzz_gen_seeds
