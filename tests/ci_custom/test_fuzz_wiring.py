@@ -1,9 +1,10 @@
 """Wiring of the host fuzz targets (Q3, #129) into the Makefile, the corpus tree and CI.
 
 fuzz-smoke is the blocking gate and must stay inside a Required-checks job. The libFuzzer
-job was report-only until it had run with zero findings; since #211 it blocks too, so it
-must be required and must not swallow its own failure. Every target needs a seed corpus,
-or the smoke driver has nothing to mutate.
+job was report-only until it had run with zero findings; #211 made it block every PR, and
+since 2026-12-08 (Jan) it runs nightly and on demand instead, outside Required checks. It
+must still not swallow its own failure, so a finding turns the scheduled run red. Every
+target needs a seed corpus, or the smoke driver has nothing to mutate.
 """
 
 from pathlib import Path
@@ -41,14 +42,22 @@ def test_fuzz_smoke_blocks_inside_a_required_job():
     assert "if" not in steps[0]
 
 
-def test_libfuzzer_job_blocks_and_is_required():
+def test_libfuzzer_job_runs_nightly_and_fails_loudly():
     jobs = _jobs()
     fuzz = jobs["fuzz"]
     assert fuzz["name"] == "Fuzz"
     assert not fuzz.get("continue-on-error", False)
-    assert "fuzz" in jobs["required-checks"]["needs"]
-    # A skipped job reads as a pass to required-checks, so the job must never be conditional.
-    assert "if" not in fuzz
+    # Nightly, not per PR: a skipped need would read as a pass, so it is not required.
+    assert "fuzz" not in jobs["required-checks"]["needs"]
+    assert fuzz["if"] == (
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    # PyYAML reads the bare `on:` key as boolean True.
+    assert workflow[True]["schedule"] == [{"cron": "17 2 * * *"}]
+    assert "workflow_dispatch" in workflow[True]
     for step in fuzz["steps"]:
         assert not step.get("continue-on-error", False), step.get("name")
     runs = "\n".join(s.get("run", "") for s in fuzz["steps"])
@@ -118,7 +127,7 @@ def test_libfuzzer_job_is_bounded_and_reports_its_make_status():
         s for s in fuzz["steps"] if "GITHUB_STEP_SUMMARY" in s.get("run", "")
     )
     # A broken build must never read as an empty "no findings" table, and a failing run
-    # (now blocking) must still get its summary.
+    # (a red nightly run) must still get its summary.
     assert "pipefail" in run["run"]
     assert summary["if"] == "${{ !cancelled() }}"
     assert f"steps.{run['id']}.outcome" in summary["run"]

@@ -4,13 +4,58 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly on main: libFuzzer and coverage run only here and on workflow_dispatch.
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The event keeps a push to main from cancelling the nightly run, and vice versa.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Train-PR model (docs/CONVENTIONS.md "CI and main"): a component PR into
+  # train/<wave> and a docs-only PR get the fast jobs; the train PR into main,
+  # every other PR into main, and every push, schedule or dispatch get all of them.
+  changes:
+    name: Select CI tier
+    runs-on: ubuntu-latest
+    outputs:
+      full_ci: ${{ steps.tier.outputs.full_ci }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # On a PR: the merge commit and its first parent, the base-branch tip.
+          fetch-depth: 2
+      - id: tier
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          full=true
+          reason="not a pull request"
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$BASE_REF" != main ]; then
+              full=false
+              reason="PR into $BASE_REF; the train PR into main runs the full CI"
+            else
+              # A failing diff must fail the job, never read as "docs only".
+              files=$(git diff --name-only HEAD^1 HEAD)
+              code=$(printf '%s\n' "$files" | grep -Ev '^docs/|\.md$' || true)
+              if [ -n "$code" ]; then
+                reason="PR into main changes code"
+              else
+                full=false
+                reason="docs-only PR into main (docs/**, *.md)"
+              fi
+            fi
+          fi
+          echo "full_ci=$full" >> "$GITHUB_OUTPUT"
+          echo "CI tier: full=$full ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
+
   validate:
     name: Schema tests + config validation
     runs-on: ubuntu-latest
@@ -57,6 +102,8 @@ jobs:
 
   host-tsan:
     name: Host unit tests (ThreadSanitizer)
+    needs: changes
+    if: needs.changes.outputs.full_ci == 'true'
     runs-on: ubuntu-latest
     # Blocking: zero TSan findings when it was added (Q2, #128).
     steps:
@@ -70,6 +117,8 @@ jobs:
         run: make -C tests/host tsan
   coverage:
     name: Coverage (report-only)
+    # Nightly and on demand only (Jan, 2026-12-08).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Independent of Required checks; test/tool failures stay visible here.
     # No coverage percentage threshold is enforced.
@@ -113,11 +162,15 @@ jobs:
 
   fuzz:
     name: Fuzz
+    # Nightly and on demand only (Jan, 2026-12-08), so no longer in Required checks; #211
+    # had made it blocking per PR after five consecutive main runs without findings. A
+    # finding shows as a red scheduled run on main. The deterministic fuzz-smoke in
+    # host-tests stays blocking on every PR.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # Coverage-guided libFuzzer over the same targets as fuzz-smoke, 60 s each. Blocking via
-    # Required checks' needs since #211 (PLAN-robustness Phase 5: report-only until zero
-    # findings; five consecutive main runs had none). Findings arrive as the fuzz-artifacts
-    # upload; triage them into tests/host/fuzz/crashes/<target>/ + an issue.
+    # Coverage-guided libFuzzer over the same targets as fuzz-smoke, 60 s each. Findings
+    # arrive as the fuzz-artifacts upload; triage them into tests/host/fuzz/crashes/<target>/
+    # + an issue.
     # 8 targets x 60 s plus the build; a hung input is cut by -timeout=25 in the Makefile.
     timeout-minutes: 30
     steps:
@@ -184,6 +237,9 @@ jobs:
 
   component-targets:
     name: Discover compile and clang-tidy targets
+    # Gates the compile matrix, clang-tidy and size-delta behind the full tier.
+    needs: changes
+    if: needs.changes.outputs.full_ci == 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
@@ -256,6 +312,41 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  # The bench ring images, built as script/hil/flash.sh builds them (esphome run =
+  # this compile + upload). Not clang-tidy targets: those are tests/components fixtures.
+  hil-images:
+    name: Compile bench image ${{ matrix.config }}
+    needs: [changes, validate]
+    if: needs.changes.outputs.full_ci == 'true'
+    runs-on: ubuntu-latest
+    env:
+      ESPHOME_ESP_IDF_PREFIX: ~/.esphome-idf
+      ESPHOME_IDF_DEFAULT_TARGETS: all
+    strategy:
+      fail-fast: false
+      matrix:
+        # ring-cyan.yaml cannot build here: cyan_power.yaml pulls usb_pd from a local path (#95).
+        config: [tests/hil/ring-yellow.yaml, tests/hil/ring-purple.yaml]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - name: Cache toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.esphome-idf
+          key: toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
+      - name: Compile
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: python -m esphome compile "$CONFIG"
+
   clang-format:
     name: C++ formatting
     runs-on: ubuntu-latest
@@ -304,8 +395,8 @@ jobs:
 
   clang-tidy:
     name: clang-tidy
-    if: always()
-    needs: compile
+    if: always() && needs.changes.outputs.full_ci == 'true'
+    needs: [changes, compile]
     runs-on: ubuntu-latest
     steps:
       # Stable check name; each compile matrix leg runs its own strict analysis.
@@ -314,8 +405,8 @@ jobs:
 
   size-delta:
     name: RAM and flash delta (report-only)
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: compile
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.full_ci == 'true' }}
+    needs: [changes, compile]
     runs-on: ubuntu-latest
     # Size changes are informational and never block a PR.
     continue-on-error: true
@@ -395,12 +486,14 @@ jobs:
   required-checks:
     name: Required checks
     if: always()
-    needs: [validate, host-tests, host-tsan, fuzz, component-targets, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
+    needs: [changes, validate, host-tests, host-tsan, component-targets, compile, hil-images, clang-format, upstream-lint, clang-tidy, ha-integration]
     runs-on: ubuntu-latest
     steps:
       # One stable context for branch protection to require, instead of
       # pinning to every individual compile-matrix leg by name — a build
       # fixture can be renamed or added without touching the ruleset.
+      # A job the tier skipped reads as passed; only failure or cancellation fails.
+      # fuzz and coverage are nightly and never listed here.
       - name: All required jobs passed
         run: |
           if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" || "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
