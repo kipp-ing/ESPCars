@@ -44,6 +44,7 @@ from esphome.components.can_gateway import (
     find_port_config,
     walk_actions,
 )
+from esphome.components.const import CONF_ENABLED
 from esphome.components.esp32 import add_partition
 from esphome.components.isotp import (
     CONF_BLOCK_SIZE,
@@ -58,6 +59,8 @@ from esphome.const import (
     CONF_DATA,
     CONF_FILE,
     CONF_ID,
+    CONF_ON_ERROR,
+    CONF_ON_VALUE,
     CONF_PLATFORM,
     CONF_SERVICE,
     CONF_SIZE,
@@ -93,11 +96,8 @@ CONF_EMBED = "embed"
 CONF_ECU = "ecu"
 CONF_FIELD = "field"
 CONF_ELEMENT = "element"
-CONF_ENABLED = "enabled"
 CONF_MAX_CONSECUTIVE_FAILURES = "max_consecutive_failures"
 CONF_ALLOW_ACTIVE_SERVICES = "allow_active_services"
-CONF_ON_VALUE = "on_value"
-CONF_ON_ERROR = "on_error"
 
 # Resolution results written back into the config by FINAL_VALIDATE_SCHEMA, where the catalog and
 # the referenced hub are both reachable. `inherit_property_from` sets a precedent for mutating the

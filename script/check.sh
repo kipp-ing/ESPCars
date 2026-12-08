@@ -48,6 +48,20 @@ fi
 echo "== esphome config =="
 "$PY" script/test_build_components.py config > /dev/null
 
+# Only an unavailable download with no cache can skip locally. Invalid scripts,
+# setup errors, dump failures and new findings block; CI has no skip preflight.
+echo "== upstream language-schema dump =="
+if "$PY" script/check_language_schema.py --prepare-script; then
+  "$PY" script/check_language_schema.py
+else
+  status=$?
+  if [ "$status" -eq 75 ]; then
+    echo "SKIP language-schema: upstream script unavailable (no verified cache and download failed; see reason above)"
+  else
+    exit "$status"
+  fi
+fi
+
 # All clean source/configuration hooks block locally and in CI.
 # clang-tidy analyzes available local builds and skips missing/stale targets.
 # The dedicated CI clang-tidy job requires all builds with --strict.

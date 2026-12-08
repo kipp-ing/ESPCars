@@ -49,6 +49,8 @@ make -C tests/host                                   # host C++ tests (~10 s)
 make -C tests/host tsan                              # all host binaries with TSan in build-tsan; FILTER works
 .venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
+.venv/bin/python script/ci_custom.py --list-checks    # active custom checks and count
+.venv/bin/python script/check_language_schema.py      # pinned upstream dump in a temporary tree
 .venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always
 .venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml   # minutes, run when C++ changed
 ```
@@ -152,7 +154,28 @@ When in doubt, call it bench-pending.
   pin and automation options are covered by links to their upstream references.
   Deprecated aliases count. Key names in examples/comments alone do not count.
   Missing/unknown keys, missing platform pages and stale owner rules fail.
-- Only no-commit-to-branch remains advisory in `check.sh` and CI: the commit-time
+- The language-schema gate (`script/check_language_schema.py`) copies installed
+  ESPHome and overlays this tree's components in a temporary directory, then runs
+  the checksum-verified upstream dumper from the pinned tag unchanged. Exceptions,
+  missing component dumps or missing hub/platform CONFIG_SCHEMA entries fail.
+  Q4 tolerates four known omitted CONFIG_SCHEMA entries: can_gateway's sensor,
+  binary_sensor and text_sensor platforms, and uds.sensor. They use function
+  dispatchers that upstream does not extract (cg#10 in #135, uds#10 in #133).
+  Only those `KNOWN_FINDINGS` are tolerated; new findings and setup/dump failures
+  block `check.sh` and CI's validate job. `--report-only` is a compatibility
+  alias for the same policy. A disappeared known finding fails with exit 1 and
+  requires removal from `KNOWN_FINDINGS`, so it cannot hide a later regression.
+  The verified upstream script is cached in `.cache/language-schema/`, keyed by
+  tag and SHA256 and checked again on every use. The cache is used before the
+  network. Offline, an explicit copy can also be supplied with
+  `--upstream-script <copy-of-script/build_language_schema.py-from-the-pinned-tag>`
+  or `ESPCARS_UPSTREAM_SCHEMA_SCRIPT` (the option takes precedence).
+  `check.sh` uses `--prepare-script` to acquire the script first: only exit 75
+  (no cache and download unavailable) prints a SKIP reason and continues.
+  Normal invocation, including CI, always fails in that situation; invalid
+  checksums, version mismatches and dump failures never skip.
+  An ESPHome pin bump must re-read that script and update `SCRIPT_HASHES` too.
+- The no-commit-to-branch hook also remains advisory in `check.sh` and CI: the commit-time
   hook rejects `main`, including legitimate post-merge CI runs on that branch.
 - Merge with a merge commit, as the history does.
 - If PRs stop getting runs: this repo got its first run ever only from a manual

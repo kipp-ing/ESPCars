@@ -33,6 +33,27 @@ CASES = [
     ),
     ("conf-matches", PYTHON, 'CONF_FOO = "bar"\n', PYTHON, 'CONF_FOO = "foo"\n'),
     (
+        "conf-from-const-py",
+        PYTHON,
+        'CONF_ID = "id"\n',
+        PYTHON,
+        "from esphome.const import CONF_ID\n",
+    ),
+    (
+        "unit-from-const-py",
+        PYTHON,
+        'UNIT_SECOND = "s"\n',
+        PYTHON,
+        "from esphome.const import UNIT_SECOND\n",
+    ),
+    (
+        "test-package-key-matches-bus",
+        "tests/components/demo/test.esp32-idf.yaml",
+        "packages:\n  uart: !include ../../test_build_components/common/uart_115200/esp32-idf.yaml\n",
+        "tests/components/demo/test.esp32-idf.yaml",
+        "packages:\n  uart_115200: !include ../../test_build_components/common/uart_115200/esp32-idf.yaml\n",
+    ),
+    (
         "constant-is-plain-string",
         PYTHON,
         'CONF_FOO = "f" + "oo"\n',
