@@ -13,7 +13,7 @@ tests/host/build-fuzz/
 # Reproducers the fuzz driver writes when replayed without --artifact-dir
 tests/host/crash-*
 tests/host/timeout-*
-crash-*
+/crash-*
 /coverage/
 secrets.yaml
 .DS_Store
