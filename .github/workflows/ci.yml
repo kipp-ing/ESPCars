@@ -50,6 +50,10 @@ jobs:
       # Builds with ASan+UBSan and -fno-sanitize-recover, so a finding cannot exit 0.
       - name: Build and run host tests
         run: make -C tests/host
+      # Blocking: every fuzz target replays its seed corpus, then a fixed-seed mutation
+      # loop under the same ASan+UBSan flags; zero findings when it was added (Q3, #129).
+      - name: Fuzz smoke (seed corpora + deterministic mutations)
+        run: make -C tests/host fuzz-smoke
 
   host-tsan:
     name: Host unit tests (ThreadSanitizer)
@@ -106,6 +110,55 @@ jobs:
             coverage/python/html/
             coverage/summary.md
           if-no-files-found: error
+
+  fuzz:
+    name: Fuzz (report-only)
+    runs-on: ubuntu-latest
+    # Coverage-guided libFuzzer over the same targets as fuzz-smoke, 60 s each. Report-only
+    # (PLAN-robustness Phase 5) and deliberately absent from Required checks' needs: it
+    # becomes blocking once it has run with zero findings (#TODO-Q3). Findings arrive as the
+    # fuzz-artifacts upload; triage them into tests/host/fuzz/crashes/<target>/ + an issue.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      # libFuzzer's runtime (libclang_rt.fuzzer*.a) is in libclang-rt-<N>-dev, which clang
+      # only Recommends; libclang-rt-dev (llvm-defaults) pins it to the default clang's version.
+      # https://llvm.org/docs/LibFuzzer.html
+      # https://packages.ubuntu.com/resolute/libclang-rt-dev
+      - name: Install clang with the libFuzzer runtime
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-rt-dev
+      - name: Run libFuzzer targets
+        shell: bash
+        run: |
+          set -o pipefail
+          make -C tests/host fuzz FUZZ_TIME=60 2>&1 | tee fuzz.log
+      - name: Summarize fuzzing
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          {
+            echo "### Fuzz (report-only)"
+            echo
+            echo "| target | executions | crash artifacts |"
+            echo "| --- | --- | --- |"
+            for dir in tests/host/build-fuzz/artifacts/*/; do
+              [ -d "$dir" ] || continue
+              name=$(basename "$dir")
+              runs=$(awk -v t="== build-fuzz/fuzz_$name (" \
+                'index($0, t) == 1 { on = 1; next } /^== / { on = 0 }
+                 on && /stat::number_of_executed_units/ { print $2 }' fuzz.log)
+              echo "| $name | ${runs:-?} | $(find "$dir" -type f | wc -l | tr -d " ") |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload crash artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: |
+            tests/host/build-fuzz/artifacts/
+            fuzz.log
+          if-no-files-found: warn
 
   compile:
     name: Compile ${{ matrix.config }}

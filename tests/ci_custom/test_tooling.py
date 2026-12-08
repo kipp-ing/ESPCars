@@ -93,6 +93,8 @@ def test_hook_revisions_match_shared_pins():
         "tests/uds/fixtures/mini.dcat",
         "tests/uds/fixtures/mini.manifest.json",
         "tests/sd_logger/fixtures/mini.dbc",
+        "tests/host/fuzz/corpus/lin/uart_break_events",
+        "tests/host/fuzz/crashes/lin/crash-0123456789abcdef",
         "tests/portal/fixtures/envelopes/basic.json",
         "tests/portal/page/healthy.json",
         "components/portal/index.html",
