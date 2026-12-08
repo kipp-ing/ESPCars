@@ -2,6 +2,17 @@
 testpaths = ["tests"]
 norecursedirs = ["tests/components"]
 
+# Only activated by script/coverage_py.sh; default pytest/check.sh stays unchanged.
+[tool.coverage.run]
+source = ["components", "script"]
+relative_files = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+include_namespace_packages = true
+precision = 2
+fail_under = 0
+
 # Adapted from esphome/esphome dev @ 03eebae7b6e4cc81058f36a00a7f8c0c98eba341.
 [tool.ruff]
 required-version = ">=0.5.0"

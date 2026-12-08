@@ -5,8 +5,9 @@ the hub declarations and every runtime method are copied verbatim, never reimple
 """
 
 from pathlib import Path
-import re
 import sys
+
+from coverage_mapping import MappedText, write_mapped
 
 
 def generate() -> None:
@@ -20,22 +21,32 @@ def generate() -> None:
     ]
     for name in ("ccp", "isotp"):
         folder = root / "components" / name
-        header = (folder / f"{name}.h").read_text()
+        header = MappedText.read(folder / f"{name}.h")
         # Keep the real automation classes so payload size conversions are exercised too.
-        source = (folder / f"{name}.cpp").read_text()
-        parts.extend(
-            re.sub(r'^#include "[^"\n]+"\n', "", text, flags=re.MULTILINE)
+        source = MappedText.read(folder / f"{name}.cpp")
+        # LLVM coverage uses physical files (not #line). Separate extracts let
+        # the report attribute CCP and ISO-TP to their respective components.
+        extracted = MappedText("\n").join(
+            MappedText().join(
+                line
+                for line in text.splitlines(keepends=True)
+                if not line.startswith('#include "')
+            )
             for text in (header, source)
         )
-    output.write_text("\n".join(parts))
+        name = f"transport_{name}_runtime.h"
+        write_mapped(output.parent / name, extracted)
+        parts.append(f'#include "{name}"')
+    write_mapped(output, "\n".join(parts))
     # Exercise callback context through the production gateway observe drain.
-    source = (root / "components/can_gateway/can_gateway.cpp").read_text()
+    source = MappedText.read(root / "components/can_gateway/can_gateway.cpp")
     marker = "void GatewayPort::drain_observations_() {"
     if source.count(marker) != 1:
         raise ValueError("Expected one production observation drain")
-    method = source.split(marker, 1)[1].split("\n}", 1)[0]
-    (output.parent / "transport_observe_drain.inc").write_text(
-        marker + method + "\n}\n"
+    begin = source.index(marker)
+    end = source.index("\n}", begin) + 2
+    write_mapped(
+        output.parent / "transport_observe_drain.inc", source[begin:end] + "\n"
     )
 
 

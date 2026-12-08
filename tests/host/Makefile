@@ -18,6 +18,8 @@
 #   make -C tests/host SAN=       build without sanitizers
 #   make -C tests/host tsan       build and run everything with TSan in build-tsan (FILTER works)
 #   make -C tests/host bench      run the hot-path microbenchmarks (bench.cpp)
+#   make -C tests/host coverage   report-only clang coverage in build-cov (no sanitizers)
+#   script/coverage_py.sh         report-only Python coverage in coverage/python
 #   make -C tests/host clean
 #
 # No CMake, no external test framework: the harness is harness.h, one header.
@@ -32,6 +34,14 @@ OPT      ?= -O1 -g
 # would see exit 0 on a real finding.
 SAN      ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
 FILTER   ?=
+COVERAGE_FLAGS ?=
+ifeq ($(shell uname -s),Darwin)
+LLVM_PROFDATA ?= xcrun llvm-profdata
+LLVM_COV ?= xcrun llvm-cov
+else
+LLVM_PROFDATA ?= llvm-profdata
+LLVM_COV ?= llvm-cov
+endif
 .DEFAULT_GOAL := all
 
 CORE_DIR := ../../components/can_gateway
@@ -73,9 +83,9 @@ OBJS     := $(CORE_OBJS) $(GLUE_OBJS) $(LINBUS_OBJS) $(LINBUS_RUNTIME_OBJS)
 DEPS     := $(OBJS:.o=.d)
 BINS     := $(BIN) $(GLUE_BINS)
 
-CXXFLAGS := $(CXXSTD) $(WARN) $(OPT) $(SAN) -pthread -MMD -MP -I. -I$(BUILD) -I$(CORE_DIR) \
+CXXFLAGS := $(CXXSTD) $(WARN) $(OPT) $(SAN) $(COVERAGE_FLAGS) -pthread -MMD -MP -I. -I$(BUILD) -I$(CORE_DIR) \
             -I$(LOGGER_DIR) -I$(UDS_DIR) -I$(ISOTP_DIR) -I$(CCP_DIR) -I$(PORTAL_DIR) -DSD_LOGGER_HOST_TEST
-LDFLAGS  := $(SAN) -pthread
+LDFLAGS  := $(SAN) $(COVERAGE_FLAGS) -pthread
 
 # Exercise the filter-enabled decoder branch with protected entity filter storage.
 $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINARY_SENSOR_FILTER -DUSE_TEXT_SENSOR_FILTER
@@ -83,7 +93,7 @@ $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINAR
 # Execute the real UdsHub glue against a controlled ESPHome/transport boundary.
 $(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR
 
-.PHONY: all test compile tsan bench lockcheck gluecheck clean
+.PHONY: all test compile tsan coverage coverage-run bench lockcheck gluecheck clean
 all: test
 
 # Keep TSan objects and generated runtime headers separate from ASan+UBSan.
@@ -92,6 +102,16 @@ all: test
 tsan:
 	@$(MAKE) BUILD=build-tsan SAN=-fsanitize=thread \
 	  TSAN_OPTIONS="$(TSAN_OPTIONS):halt_on_error=1:exitcode=66" test
+
+# Reuse the complete binary graph, including each isolated glue executable.
+# GNU make's built-in CXX=c++ is unsuitable on Linux (usually GCC); an explicit
+# CXX from the environment/command line is honored and must be a matching clang.
+coverage:
+	@$(MAKE) BUILD=build-cov CXX="$(if $(filter default undefined,$(origin CXX)),clang++,$(CXX))" \
+	  SAN= OPT="-O0 -g" COVERAGE_FLAGS="-fprofile-instr-generate -fcoverage-mapping" coverage-run
+
+coverage-run: compile
+	@python3 coverage_report.py --build "$(BUILD)" --llvm-profdata "$(LLVM_PROFDATA)" --llvm-cov "$(LLVM_COV)" $(BINS)
 
 # Harness exit 2 means no match; tolerate it only with an explicit filter,
 # and only when at least one binary matches. Preserve every other failure.
@@ -119,7 +139,7 @@ compile: lockcheck gluecheck $(BINS)
 # Match generated headers by basename so any build dir (build, build-tsan) is covered.
 gluecheck: $(CORE_OBJS)
 	@awk '\
-	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
+	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport(_ccp|_isotp)?_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
 	    printf "%s:%d: %s\n", FILENAME, FNR, $$0; bad = 1; \
 	  } \
 	  END { exit bad ? 1 : 0 }' $(CORE_OBJS:.o=.d) || { \
@@ -185,44 +205,26 @@ $(BUILD)/%.o: %.cpp | $(GEN) $(RUNTIME_GEN)
 
 $(BUILD)/test_glue_portal.o $(BUILD)/test_glue_portal_no_ap.o $(BUILD)/test_glue_portal_no_auth.o: $(BUILD)/portal_runtime.h
 
-$(BUILD)/portal_runtime.h: generate_portal_runtime.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
+$(BUILD)/portal_runtime.h: generate_portal_runtime.py coverage_mapping.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
 	@python3 generate_portal_runtime.py "$(BUILD)"
 
-$(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o: $(BUILD)/transport_runtime.h
+$(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
 
 $(BUILD)/test_glue_ccp_spec.o: $(BUILD)/transport_observe_drain.inc
 
-$(BUILD)/transport_observe_drain.inc: $(BUILD)/transport_runtime.h
+$(BUILD)/transport_observe_drain.inc $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h: $(BUILD)/transport_runtime.h
 	@test -f $@ || python3 generate_transport_runtime.py "$(BUILD)"
 
-$(BUILD)/transport_runtime.h: generate_transport_runtime.py $(CCP_DIR)/ccp.h $(CCP_DIR)/ccp.cpp $(CORE_DIR)/can_gateway.cpp $(ISOTP_DIR)/isotp.h $(ISOTP_DIR)/isotp.cpp | $(BUILD)
+$(BUILD)/transport_runtime.h: generate_transport_runtime.py coverage_mapping.py $(CCP_DIR)/ccp.h $(CCP_DIR)/ccp.cpp $(CORE_DIR)/can_gateway.cpp $(ISOTP_DIR)/isotp.h $(ISOTP_DIR)/isotp.cpp | $(BUILD)
 	@python3 generate_transport_runtime.py "$(BUILD)"
 
-$(GEN): $(CORE_DIR)/can_gateway.h | $(BUILD)
+$(GEN): extract_rule_patch.py coverage_mapping.py $(CORE_DIR)/can_gateway.h | $(BUILD)
 	@echo "  GEN   $@"
-	@{ \
-	  echo '// GENERATED by tests/host/Makefile — do not edit, do not commit.'; \
-	  echo '// RulePatch extracted verbatim from components/can_gateway/can_gateway.h,'; \
-	  echo '// which cannot be included on the host (ESPHome + ESP-IDF headers).'; \
-	  echo '#pragma once'; \
-	  echo '#include "gateway_core.h"'; \
-	  echo 'namespace esphome::can_gateway {'; \
-	  echo 'class GatewayRoute;  // friend target; never defined on the host'; \
-	  awk '/^class RulePatch[ ]*[{]/ { p = 1 } p { print } p && /^[}];/ { exit }' $<; \
-	  echo '}  // namespace esphome::can_gateway'; \
-	} > $@
-	@grep -q 'void set_can_id' $@ || { \
-	  echo "ERROR: could not extract RulePatch from $<." >&2; \
-	  echo "       The class no longer starts with a line 'class RulePatch {' or no longer" >&2; \
-	  echo "       ends with a line '};' at column 0. Fix the awk rule in tests/host/Makefile" >&2; \
-	  echo "       rather than dropping the RulePatch cases." >&2; \
-	  rm -f $@; exit 1; }
-	@grep -q 'void set_byte' $@ || { \
-	  echo "ERROR: extracted RulePatch is missing set_byte; see $<." >&2; rm -f $@; exit 1; }
+	@python3 extract_rule_patch.py "$@"
 
 $(BUILD)/test_glue_gateway_diagnostics.o $(BUILD)/test_glue_gateway_statistics.o $(BUILD)/test_glue_gateway_hal_v1.o $(BUILD)/test_glue_gateway_hal_v2.o $(BUILD)/test_glue_gateway_decode.o $(BUILD)/test_glue_gateway_port.o $(BUILD)/test_glue_gateway_rx.o $(BUILD)/test_glue_gateway_switch.o $(BUILD)/test_glue_gateway_frame_data.o $(BUILD)/test_glue_gateway_forward.o $(BUILD)/test_glue_gateway_senders.o: $(RUNTIME_GEN)
 
-$(RUNTIME_GEN): extract_gateway_runtime.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
+$(RUNTIME_GEN): extract_gateway_runtime.py coverage_mapping.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
 	@echo "  GEN   gateway runtime (repository code only)"
 	@python3 extract_gateway_runtime.py "$(BUILD)"
 	@touch $@
@@ -251,11 +253,11 @@ $(BUILD):
 $(OBJS): | $(BUILD)
 
 clean:
-	@rm -rf $(BUILD) build-tsan
+	@rm -rf $(BUILD) build-tsan build-cov
 
 -include $(DEPS)
 
-$(BUILD)/sd_logger_runtime.stamp: extract_sd_logger_runtime.py $(LOGGER_DIR)/sd_logger.cpp $(LOGGER_DIR)/sd_logger.h $(LOGGER_DIR)/collection_server.cpp $(LOGGER_DIR)/collection_server.h | $(BUILD)
+$(BUILD)/sd_logger_runtime.stamp: extract_sd_logger_runtime.py coverage_mapping.py $(LOGGER_DIR)/sd_logger.cpp $(LOGGER_DIR)/sd_logger.h $(LOGGER_DIR)/collection_server.cpp $(LOGGER_DIR)/collection_server.h | $(BUILD)
 	python3 extract_sd_logger_runtime.py "$(BUILD)"
 	@touch $@
 

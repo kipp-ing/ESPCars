@@ -4,10 +4,12 @@ from pathlib import Path
 import re
 import sys
 
+from coverage_mapping import MappedText, write_mapped
+
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tests/host/build"
-HEADER = (ROOT / "components/can_gateway/can_gateway.h").read_text()
-SOURCE = (ROOT / "components/can_gateway/can_gateway.cpp").read_text()
+HEADER = MappedText.read(ROOT / "components/can_gateway/can_gateway.h")
+SOURCE = MappedText.read(ROOT / "components/can_gateway/can_gateway.cpp")
 
 
 def extract(text: str, start: str, end: str) -> str:
@@ -28,10 +30,11 @@ for filename, marker in (
     ("gateway_inject_action.inc", "template<typename... Ts>\nclass InjectAction :"),
     ("gateway_data_payload.inc", "template<typename... Ts> class DataPayload {"),
 ):
-    (BUILD / filename).write_text(extract(HEADER, marker, r"^};"))
+    write_mapped(BUILD / filename, extract(HEADER, marker, r"^};"))
 
-(BUILD / "gateway_mark_observed.inc").write_text(
-    extract(HEADER, "  void mark_observed() {", r"\}")
+write_mapped(
+    BUILD / "gateway_mark_observed.inc",
+    extract(HEADER, "  void mark_observed() {", r"\}"),
 )
 
 for name, signature in (
@@ -41,14 +44,15 @@ for name, signature in (
     ("run_rx_taps_", "void run_rx_taps_(uint32_t can_id,"),
 ):
     marker = f"  CAN_GATEWAY_CORE_INLINE {signature}"
-    (BUILD / f"gateway_{name}.inc").write_text(extract(HEADER, marker, r"^  }"))
+    write_mapped(BUILD / f"gateway_{name}.inc", extract(HEADER, marker, r"^  }"))
 
-(BUILD / "gateway_route_less.inc").write_text(
+write_mapped(
+    BUILD / "gateway_route_less.inc",
     extract(
         SOURCE,
         "  GatewayRoute *route = this->route_out_;",
         r"(?=^  // These three gates)",
-    )
+    ),
 )
 
 for name, marker in (
@@ -69,15 +73,15 @@ for name, marker in (
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),
     ("decode_text", "void CanGatewayDecodeTextSensor::on_frame("),
 ):
-    (BUILD / f"gateway_{name}.inc").write_text(extract(SOURCE, marker, r"^}"))
+    write_mapped(BUILD / f"gateway_{name}.inc", extract(SOURCE, marker, r"^}"))
 
 for name in (
     "CanGatewayDecodeSensor",
     "CanGatewayDecodeBinarySensor",
     "CanGatewayDecodeTextSensor",
 ):
-    (BUILD / f"gateway_{name}.inc").write_text(
-        extract(HEADER, f"class {name} :", r"^};")
+    write_mapped(
+        BUILD / f"gateway_{name}.inc", extract(HEADER, f"class {name} :", r"^};")
     )
 
 # Registration methods may be inline or out-of-line; exercise their production
@@ -96,31 +100,36 @@ for name, signature in (
         method = extract(SOURCE, f"void GatewayPort::{name}(", r"^}").replace(
             "GatewayPort::", "", 1
         )
-    (BUILD / f"gateway_{name}.inc").write_text(method)
+    write_mapped(BUILD / f"gateway_{name}.inc", method)
 
-(BUILD / "gateway_observation_state.inc").write_text(
-    extract(HEADER, "  std::vector<FrameSubscriber> subscribers_;", r"(?=^#endif)")
+write_mapped(
+    BUILD / "gateway_observation_state.inc",
+    extract(HEADER, "  std::vector<FrameSubscriber> subscribers_;", r"(?=^#endif)"),
 )
 for name in ("build_observation_", "drain_observations_"):
-    (BUILD / f"gateway_{name}.inc").write_text(
-        extract(SOURCE, f"void GatewayPort::{name}(", r"^}")
+    write_mapped(
+        BUILD / f"gateway_{name}.inc",
+        extract(SOURCE, f"void GatewayPort::{name}(", r"^}"),
     )
-(BUILD / "gateway_consumer.inc").write_text(
+write_mapped(
+    BUILD / "gateway_consumer.inc",
     extract(HEADER, "class CanGatewayFrameConsumer {", r"^};")
-    + extract(HEADER, "inline void can_gateway_consumer_trampoline(", r"^}")
+    + extract(HEADER, "inline void can_gateway_consumer_trampoline(", r"^}"),
 )
 
 # Compile production health/TX accessors alongside setup/inject in the port harness.
-(BUILD / "gateway_health.inc").write_text(
-    extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))")
+write_mapped(
+    BUILD / "gateway_health.inc",
+    extract(HEADER, "  PortHealth health() const {", r"(?=^  uint8_t index\(\))"),
 )
 
 # S1 diagnostics fixture compiles the complete repository-owned entity/port
 # declarations so setters, counter accessors and observation flags stay real.
-(BUILD / "gateway_diagnostics_declarations.inc").write_text(
+write_mapped(
+    BUILD / "gateway_diagnostics_declarations.inc",
     extract(
         HEADER, "struct TxSlot {", r"(?=^template<typename\.\.\. Ts> class DataPayload)"
-    )
+    ),
 )
 
 for name, marker in (
@@ -132,7 +141,8 @@ for name, marker in (
     ("log_id_step", "void GatewayPort::log_id_timings_step_()"),
     ("gateway_loop", "void CanGateway::loop()"),
 ):
-    (BUILD / f"gateway_{name}.inc").write_text(extract(SOURCE, marker, r"^}"))
-(BUILD / "gateway_setup_priority.inc").write_text(
-    extract(HEADER, "  static constexpr float SETUP_PRIORITY =", r";")
+    write_mapped(BUILD / f"gateway_{name}.inc", extract(SOURCE, marker, r"^}"))
+write_mapped(
+    BUILD / "gateway_setup_priority.inc",
+    extract(HEADER, "  static constexpr float SETUP_PRIORITY =", r";"),
 )
