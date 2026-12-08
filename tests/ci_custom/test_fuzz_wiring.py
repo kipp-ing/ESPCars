@@ -1,0 +1,148 @@
+"""Wiring of the host fuzz targets (Q3, #129) into the Makefile, the corpus tree and CI.
+
+fuzz-smoke is the blocking gate and must stay inside a Required-checks job; the libFuzzer
+job is report-only until it has run with zero findings, so it must neither block nor be
+required. Every target needs a seed corpus, or the smoke driver has nothing to mutate.
+"""
+
+from pathlib import Path
+import re
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = ROOT / "tests/host"
+
+
+def _jobs():
+    return yaml.safe_load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )["jobs"]
+
+
+def _targets():
+    return sorted(
+        p.stem.removeprefix("fuzz_")
+        for p in HOST.glob("fuzz_*.cpp")
+        if p.name != "fuzz_driver.cpp"
+    )
+
+
+def test_fuzz_smoke_blocks_inside_a_required_job():
+    jobs = _jobs()
+    host = jobs["host-tests"]
+    assert not host.get("continue-on-error", False)
+    assert "host-tests" in jobs["required-checks"]["needs"]
+    steps = [s for s in host["steps"] if "fuzz-smoke" in s.get("run", "")]
+    assert len(steps) == 1
+    assert steps[0]["run"].strip() == "make -C tests/host fuzz-smoke"
+    assert not steps[0].get("continue-on-error", False)
+    assert "if" not in steps[0]
+
+
+def test_libfuzzer_job_is_report_only_and_not_required():
+    jobs = _jobs()
+    fuzz = jobs["fuzz"]
+    assert fuzz["name"] == "Fuzz (report-only)"
+    assert fuzz["continue-on-error"] is True
+    assert "fuzz" not in jobs["required-checks"]["needs"]
+    runs = "\n".join(s.get("run", "") for s in fuzz["steps"])
+    assert "libclang-rt-dev" in runs
+    assert re.search(r"make -C tests/host fuzz FUZZ_TIME=60\b", runs)
+    upload = next(s for s in fuzz["steps"] if "upload-artifact" in s.get("uses", ""))
+    assert upload["if"] == "${{ !cancelled() }}"
+    assert "tests/host/build-fuzz/artifacts/" in upload["with"]["path"]
+
+
+def test_fuzz_targets_stay_out_of_the_default_test_run():
+    makefile = (HOST / "Makefile").read_text(encoding="utf-8")
+    test_rule = re.search(r"^test: (.*)$", makefile, re.MULTILINE)
+    assert test_rule is not None
+    assert "FUZZ" not in test_rule.group(1)
+    # test_*.cpp is the default suite's glob; a target named fuzz_* can never join it.
+    assert "$(wildcard test_*.cpp)" in makefile
+    assert "$(filter-out fuzz_driver.cpp,$(sort $(wildcard fuzz_*.cpp)))" in makefile
+
+
+def test_every_target_has_a_small_seed_corpus():
+    targets = _targets()
+    assert {
+        "ccp",
+        "collection",
+        "isotp",
+        "lin",
+        "portal",
+        "sdlog",
+        "uds_catalog",
+        "uds_response",
+    } <= set(targets)
+    for name in targets:
+        corpus = HOST / "fuzz/corpus" / name
+        seeds = [p for p in corpus.iterdir() if p.is_file()] if corpus.is_dir() else []
+        assert 1 <= len(seeds) <= 20, f"{name}: {len(seeds)} seeds"
+        for seed in seeds:
+            assert seed.stat().st_size <= 4096, seed
+
+
+def test_known_crashes_are_never_replayed_by_the_blocking_run():
+    makefile = (HOST / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.split("fuzz-smoke-run:", 1)[1].split("\n\n", 1)[0]
+    assert "fuzz/corpus/$$name" in recipe
+    assert "crashes" not in recipe
+
+
+def _recipe(makefile: str, target: str) -> str:
+    return makefile.split(f"\n{target}:", 1)[1].split("\n\n", 1)[0]
+
+
+def test_fuzz_smoke_refuses_zero_iterations_and_a_stale_corpus():
+    recipe = _recipe((HOST / "Makefile").read_text(encoding="utf-8"), "fuzz-smoke-run")
+    # FUZZ_ITERATIONS=0 (or a typo) would skip the mutation loop and the reach check.
+    assert re.search(r'case "\$\(FUZZ_ITERATIONS\)" in .*\|0\|', recipe)
+    # The checked-in corpus must be exactly what gen_seeds.cpp writes: nothing hand-edited,
+    # stale or private (check_no_private_data.py scans gen_seeds.cpp as source).
+    assert "$(FUZZ_SEED_GEN) $(BUILD)/corpus-check" in recipe
+    assert "diff -r fuzz/corpus $(BUILD)/corpus-check" in recipe
+
+
+def test_libfuzzer_job_is_bounded_and_reports_its_make_status():
+    fuzz = _jobs()["fuzz"]
+    assert fuzz["timeout-minutes"] == 30
+    run = next(s for s in fuzz["steps"] if "FUZZ_TIME=60" in s.get("run", ""))
+    summary = next(
+        s for s in fuzz["steps"] if "GITHUB_STEP_SUMMARY" in s.get("run", "")
+    )
+    # A broken build must never read as an empty "no findings" table.
+    assert f"steps.{run['id']}.outcome" in summary["run"]
+    assert "^FAILED: " in summary["run"]
+    assert "#211" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    recipe = _recipe((HOST / "Makefile").read_text(encoding="utf-8"), "fuzz-run")
+    assert "-timeout=25" in recipe
+
+
+def test_private_data_scan_reads_the_fuzz_tree_as_bytes(tmp_path):
+    from script import check_no_private_data as gate
+
+    # Spliced so this file never holds the marker as one run of characters (see the gate).
+    marker = ("fort" + "two").encode()
+    blob = b"\x00\xff\xfe" + marker + b"\x80\x01"
+    hits = {}
+    for rel in (
+        "tests/host/fuzz/corpus/demo/seed",
+        "tests/host/fuzz/crashes/demo/crash-1234",
+        "tests/host/other/blob",  # outside the fuzz tree and no text suffix: not read
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True)
+        path.write_bytes(blob)
+        hits[rel] = gate.scan([path], root=tmp_path)
+    assert len(hits["tests/host/fuzz/corpus/demo/seed"]) == 1
+    assert len(hits["tests/host/fuzz/crashes/demo/crash-1234"]) == 1
+    assert hits["tests/host/other/blob"] == []
+    # Every checked-in seed is in the gate's file list and read as bytes.
+    tracked = {p.relative_to(ROOT) for p in gate.tracked_files()}
+    seeds = [p for p in (HOST / "fuzz/corpus").rglob("*") if p.is_file()]
+    assert seeds
+    for seed in seeds:
+        rel = seed.relative_to(ROOT)
+        assert rel in tracked and gate.scan_as_bytes(rel), rel

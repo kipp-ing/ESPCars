@@ -19,6 +19,9 @@
 #   make -C tests/host tsan       build and run everything with TSan in build-tsan (FILTER works)
 #   make -C tests/host bench      run the hot-path microbenchmarks (bench.cpp)
 #   make -C tests/host coverage   report-only clang coverage in build-cov (no sanitizers)
+#   make -C tests/host fuzz-smoke replay seed corpora + seeded mutations, ASan+UBSan, build-fuzz-smoke
+#   make -C tests/host fuzz       libFuzzer, clang only (CI report-only), build-fuzz; FUZZ_TIME=60 per target
+#   make -C tests/host fuzz-seeds regenerate the synthetic seed corpora under fuzz/corpus/
 #   script/coverage_py.sh         report-only Python coverage in coverage/python
 #   make -C tests/host clean
 #
@@ -93,7 +96,8 @@ $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINAR
 # Execute the real UdsHub glue against a controlled ESPHome/transport boundary.
 $(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR
 
-.PHONY: all test compile tsan coverage coverage-run bench lockcheck gluecheck clean
+.PHONY: all test compile tsan coverage coverage-run bench lockcheck gluecheck clean \
+        fuzz-smoke fuzz-smoke-run fuzz fuzz-run fuzz-seeds
 all: test
 
 # Keep TSan objects and generated runtime headers separate from ASan+UBSan.
@@ -247,13 +251,103 @@ $(BENCH_BIN): bench.cpp $(CORE_DIR)/gateway_core.h $(LOGGER_DIR)/log_format.h $(
 	@echo "  CXX   bench.cpp ($(BENCH_OPT), no sanitizers)"
 	@$(CXX) $(BENCH_FLAGS) bench.cpp -o $@
 
+# Fuzz targets (Q3, #129). One fuzz_<name>.cpp per parser of untrusted input; each defines
+# only LLVMFuzzerTestOneInput and is linked two ways from the same sources:
+#   fuzz-smoke  with fuzz_driver.cpp under the default compiler and ASan+UBSan: replays
+#               fuzz/corpus/<name>/, then FUZZ_ITERATIONS seeded mutations (FUZZ_SEED). Fully
+#               deterministic and blocking in CI. Fails on any sanitizer report, any FUZZ_CHECK,
+#               and any FUZZ_COUNTER the target never reached.
+#   fuzz        with libFuzzer (-fsanitize=fuzzer; Apple clang has none, so CI/Linux only), each
+#               target FUZZ_TIME seconds from its corpus. New inputs go to $(BUILD)/corpus/<name>,
+#               crashes to $(BUILD)/artifacts/<name>/. Report-only in CI until it has zero findings.
+# Known production findings keep their reproducer in fuzz/crashes/<name>/; that directory is
+# never replayed by either target, so the blocking run stays green until the fix lands.
+# Adding a target: fuzz_<name>.cpp + fuzz/corpus/<name>/ (the wildcard picks both up), plus any
+# per-object flags/link objects below, mirroring the matching test_glue_* lines.
+FUZZ_SRCS := $(filter-out fuzz_driver.cpp,$(sort $(wildcard fuzz_*.cpp)))
+FUZZ_BINS := $(FUZZ_SRCS:%.cpp=$(BUILD)/%)
+FUZZ_OBJS := $(FUZZ_SRCS:%.cpp=$(BUILD)/%.o) $(BUILD)/fuzz_driver.o
+FUZZ_MAIN ?= $(BUILD)/fuzz_driver.o
+FUZZ_ITERATIONS ?= 100000
+FUZZ_SEED ?= 1
+FUZZ_TIME ?= 60
+FUZZ_SEED_GEN := $(BUILD)/fuzz_gen_seeds
+FUZZ_SAN := -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined
+
+fuzz-smoke:
+	@$(MAKE) BUILD=build-fuzz-smoke fuzz-smoke-run
+
+# FUZZ_ITERATIONS must be a positive integer here: 0 would replay the seeds only and switch off
+# the "counter never reached" check, so a typo would pass having fuzzed nothing. The committed
+# corpus must equal the generator's output (no hand-edited or stale seed, nothing private).
+fuzz-smoke-run: $(FUZZ_BINS) $(FUZZ_SEED_GEN)
+	@case "$(FUZZ_ITERATIONS)" in ''|*[!0-9]*|0|0*) \
+	  echo "fuzz-smoke: FUZZ_ITERATIONS must be a positive integer, got '$(FUZZ_ITERATIONS)'" >&2; exit 2;; esac
+	@rm -rf $(BUILD)/corpus-check && ./$(FUZZ_SEED_GEN) $(BUILD)/corpus-check >/dev/null && \
+	  diff -r fuzz/corpus $(BUILD)/corpus-check >/dev/null || { \
+	  echo "fuzz-smoke: fuzz/corpus differs from 'make fuzz-seeds' output (stale, extra or edited seed):" >&2; \
+	  diff -rq fuzz/corpus $(BUILD)/corpus-check >&2; exit 1; }
+	@failed=0; \
+	for bin in $(FUZZ_BINS); do \
+	  name=$${bin##*/fuzz_}; mkdir -p $(BUILD)/artifacts/$$name; \
+	  ./$$bin --iterations $(FUZZ_ITERATIONS) --seed $(FUZZ_SEED) --artifact-dir $(BUILD)/artifacts/$$name \
+	    fuzz/corpus/$$name || { echo "FAILED: $$bin" >&2; failed=1; }; \
+	done; \
+	exit $$failed
+
+# Same CXX rule as coverage: GNU make's default c++ is usually GCC on Linux, which has no libFuzzer.
+fuzz:
+	@$(MAKE) BUILD=build-fuzz CXX="$(if $(filter default undefined,$(origin CXX)),clang++,$(CXX))" \
+	  SAN="$(FUZZ_SAN)" FUZZ_MAIN= fuzz-run
+
+fuzz-run: $(FUZZ_BINS)
+	@failed=0; \
+	for bin in $(FUZZ_BINS); do \
+	  name=$${bin##*/fuzz_}; mkdir -p $(BUILD)/corpus/$$name $(BUILD)/artifacts/$$name; \
+	  echo "== $$bin ($(FUZZ_TIME) s) =="; \
+	  ./$$bin -max_total_time=$(FUZZ_TIME) -timeout=25 -print_final_stats=1 -artifact_prefix=$(BUILD)/artifacts/$$name/ \
+	    $(BUILD)/corpus/$$name fuzz/corpus/$$name || { echo "FAILED: $$bin" >&2; failed=1; }; \
+	done; \
+	exit $$failed
+
+$(FUZZ_BINS): $(BUILD)/fuzz_%: $(BUILD)/fuzz_%.o $(FUZZ_MAIN) Makefile
+	@echo "  LD    $@"
+	@$(CXX) $(filter %.o,$^) $(LDFLAGS) -o $@
+
+$(FUZZ_OBJS): | $(BUILD)
+
+# Q3-1: the LIN decoder through the same fixture and stubs as glue_linbus_runtime.
+$(BUILD)/fuzz_lin.o: CXXFLAGS += -Ilinbus_stubs -I$(LINBUS_DIR)
+$(BUILD)/fuzz_lin: $(LINBUS_OBJS) $(LINBUS_RUNTIME_OBJS)
+
+# Q3-5: CcpHub through the ccp_s3 fixture's generated runtime extract (as test_glue_ccp_spec).
+$(BUILD)/fuzz_ccp.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
+
+# Q3-7: collection_server.cpp's HTTP parsers, extracted with the sd_logger runtime (as glue_sd_logger).
+$(BUILD)/fuzz_collection.o: $(BUILD)/sd_logger_runtime.stamp
+
+# Q3-8: card reading — the tail scanners and clock-line parsers (pure headers) and
+# sd_logger.cpp's raw FAT32 BPB parser, extracted into sd_logger_fat_bpb.inc.
+$(BUILD)/fuzz_sdlog.o: $(BUILD)/sd_logger_runtime.stamp
+
+# Seed corpora are generated from the repo's own encoders and fixtures, then checked in; this
+# rewrites them byte-identically unless the generator changed. No sanitizers: it is a tool.
+fuzz-seeds: $(FUZZ_SEED_GEN)
+	@./$(FUZZ_SEED_GEN) fuzz/corpus
+
+$(FUZZ_SEED_GEN): fuzz/gen_seeds.cpp uds_blob_builder.h Makefile | $(BUILD)
+	@echo "  CXX   fuzz/gen_seeds.cpp"
+	@$(CXX) $(CXXSTD) $(WARN) -O1 -I. -I$(UDS_DIR) -I$(ISOTP_DIR) fuzz/gen_seeds.cpp -o $@
+
+-include $(FUZZ_OBJS:.o=.d)
+
 $(BUILD):
 	@mkdir -p $(BUILD)
 
 $(OBJS): | $(BUILD)
 
 clean:
-	@rm -rf $(BUILD) build-tsan build-cov
+	@rm -rf $(BUILD) build-tsan build-cov build-fuzz-smoke build-fuzz
 
 -include $(DEPS)
 
