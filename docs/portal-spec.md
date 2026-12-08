@@ -506,9 +506,12 @@ request text is refused with result `value: null`, so no response echoes a split
 - `age_ms`: ms since this result was set.
 - `value`: the requested value as parsed (`null` for a button or an unparseable body).
 
-`accepted` means the entity took the command on the main loop. It is not a claim about what
-the commanded device did; the entity's own state shows in `value` of the action entry and in
-any bound values.
+`accepted` means the portal made the entity call (`turn_on()`/`turn_off()`, `press()` or
+`perform()`) on the main loop. Those calls return nothing, so it is not a claim that the entity took
+the command: a call the entity itself rejects (for example a number value that ESPHome's
+`NumberCall::perform()` refuses) is still `accepted`, and so is an action whose entity pointer is
+null, where no call is made. Nor is it a claim about what the commanded device did; the entity's own
+state shows in `value` of the action entry and in any bound values.
 
 ### 5.6 Validator contract (`script/portal_schema.py`)
 
@@ -549,10 +552,15 @@ handlers on `web_server_base` (e.g. `captive_portal`) or to the server's 404.
 
 | route | method | login | responses |
 |---|---|---|---|
-| `/` | GET | never | 200 `text/html; charset=utf-8`, `Content-Encoding: gzip`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSP as before |
-| `/api/v1/state` | GET | never | 200 chunked JSON (`Cache-Control: no-store`), 204, 400, 404, 503 per §6.1 |
+| `/` | GET | never | 200 `text/html; charset=utf-8`, `Content-Encoding: gzip`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSP as before; 403 (origin, below) |
+| `/api/v1/state` | GET | never | 200 chunked JSON (`Cache-Control: no-store`), 204, 400, 404, 503 per §6.1; 403 (origin, below) |
 | `/api/v1/actions/<node>/<key>` | POST | only when `auth:` is set | §6.2; route not claimed when the build has no action |
-| AP-only routes | GET | never | §6.3 |
+| AP-only routes | GET | never | §6.3; 403 (origin, below) |
+
+Every route the portal claims, GET or POST, first passes `web_server_base`'s origin policy (its
+allowlist, `allow any`, or same-host): a request whose `Origin` header the policy rejects gets `403`
+before the portal dispatches it, whatever `auth:` says. A request without an `Origin` header passes
+(PTL-ACT-5).
 
 No GET route ever answers 401, whatever `auth:` says. With `auth:` set, a POST without valid
 credentials gets `401` with
@@ -599,8 +607,13 @@ Body over 256 bytes -> refused `body_too_large`.
 | body too large | 400 | `refused` / `body_too_large` | result JSON |
 | number outside [min, max] or non-finite | 422 | `refused` / `out_of_range` | result JSON |
 | select value not an option | 422 | `refused` / `unknown_option` | result JSON |
-| valid | 202 | `running` / `queued`, then `accepted` / `applied` on the next main-loop pass | result JSON |
+| valid | 202 | `running` / `queued`, then `accepted` / `applied` on a later main-loop pass (see Execution) | result JSON |
 | the portal's lock not obtained within 200 ms | 503 | no | empty |
+
+The rows apply in this order: origin (403), then credentials (401), then the route (404), then the
+lock (503), then the evaluation rows from "action disabled" down (PTL-ACT-9). So with `auth:` set, a
+POST without valid credentials to an unknown node or key gets `401`, not `404`; it gets `404` only
+once its credentials pass.
 
 Rejected by `web_server_idf` **before** the portal sees the request, so never recorded and
 not the portal's to change: a POST without a `Content-Length` header -> `411` (for a button
@@ -615,7 +628,13 @@ Result JSON: `{"seq": <seq after recording>, "node": "<id>", "key": "<key>", "re
 Execution: the httpd task validates and enqueues (one pending slot per action, guarded by the
 mutex); `loop()` performs `turn_on()/turn_off()`, `press()`, `make_call().set_option().perform()`,
 `make_call().set_value().perform()` and records `accepted`. **No entity method is called on
-the httpd task.**
+the httpd task.** `loop()` reads each slot with a zero-wait try of the mutex and, if the httpd task
+holds it, stops and leaves this and the remaining actions to a later pass, so a queued call can slip
+one or more main-loop passes under contention; it is never dropped or repeated. If a select or
+number loses its entity state while its slot is pending, the action is disabled, and a further POST
+records `refused` / `disabled` over the `running` result (disabled is checked before busy) while the
+slot stays set: a later pass still makes the queued call and records `accepted` / `applied`. This
+needs a slipped pass and a state loss in between, so it is rare.
 
 Shutdown: `web_server_base` keeps serving until the restart, so the portal must not destroy
 anything the httpd task uses (mutex, buffers) in `on_shutdown()`/`teardown()`. A request that
@@ -793,7 +812,7 @@ Tier legend: **py** pytest (schema/codegen/asset/tool), **host** `make -C tests/
 | PS-M3-04 | Request parsing per §6.2 (JSON and form, each control, type errors, range, options, size) yields the right outcome code; refusals record `refused` with the right `why.code`; busy is not recorded | host |
 | PS-M3-05 | Fingerprint/seq advances on action value, enabled or result change and not on `result.age_ms` alone; `?after=<old seq>` returns a body after a POST | host, bench |
 | PS-M3-06 | On a board: switch round-trip — POST `{"value":true}` -> 202 `running`; a following state shows `accepted`/`applied` and `value: true`; POST false reverts; same for one select or number | bench |
-| PS-M3-07 | On a board: unknown node/key 404; with `auth:` a POST without credentials 401 and `seq` unchanged; out-of-range 422 recorded as refused | bench |
+| PS-M3-07 | On a board: unknown node/key 404 (with `auth:`, sent with valid credentials; without them it is 401, §6.2 order); with `auth:` a POST without credentials 401 and `seq` unchanged; out-of-range 422 recorded as refused | bench |
 | PS-M3-08 | Page renders toggle, button, dropdown, number input, the result chip and the envelope's `links`; sends JSON via `fetch`; never requests credentials for GET (static checks; optional `node` smoke test skips without node) | py |
 | PS-M3-09 | No entity control call on the httpd task; pending slots and results guarded by the mutex | rev |
 | PS-M3-10 | Page repaint hold and local clocks per §7 (core `holdsRepaint`/`advanceClocks` under node; on a board a toggle shows its result chip without moving the focus, uptime and chip ages keep counting) | py, bench |
@@ -923,13 +942,14 @@ runs; the TX gates of the reached rows are loop-only.
 pending and the action stays enabled, a further POST to it shall answer `409 {"error":"busy"}`
 without touching the slot or the recorded `running` result, and `run_actions_` shall clear the slot under the mutex after the call
 (waiting without timeout for the record, so the call is never repeated). `run_actions_` uses a
-zero-wait mutex try and leaves the remaining actions to the next pass on contention (as-is, see D9).
+zero-wait mutex try and leaves the remaining actions to a later pass on contention, so a queued call
+can slip one or more passes (§6.2 Execution).
 *Acceptance:* two POSTs before one `loop()` → 202 then 409, result stays `running`, one entity call.
 *Source:* `portal/portal.cpp:391-417`, `:766-779`; `portal/portal_core.h:2187-2192`, `:2218-2223`.
 
 **PTL-ACT-5** Every request the portal claims, GET or POST, shall pass `web_server_base`'s origin
 policy (its allowlist, `allow any`, or same-host) before dispatch: a rejected origin gets `403`, a
-WARN `no action dispatched`, and its body chunks never reach `handleBody` (as-is, see D6).
+WARN `no action dispatched`, and its body chunks never reach `handleBody`.
 *Acceptance:* under each of the three policies a foreign `Origin` yields 403 with no dispatch and no
 buffered body; no `Origin` or an allowed one is dispatched.
 *Source:* `portal/portal.cpp:17-35`, `:217-218`; esphome `components/web_server_base/web_server_base.cpp:78-87`.
@@ -937,9 +957,9 @@ buffered body; no `Origin` or an allowed one is dispatched.
 **PTL-ACT-6** With `auth:` the action route shall require a Digest response that `web_server_idf`
 accepts (as-is, see D14) before anything else in `serve_action_`: a POST without one gets `401` with a fresh
 `WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce, opaque`, an empty body, and no
-record, no `seq` change, no slot (as-is, see D7: also for an unknown node/key). Without `auth:` the
-route shall take no credentials; codegen shall log one warning `actions are reachable without a
-login` when actions exist. GET routes never check credentials.
+record, no `seq` change, no slot, also for an unknown node/key (credentials are checked before
+the route, §6.2). Without `auth:` the route shall take no credentials; codegen shall log one
+warning `actions are reachable without a login` when actions exist. GET routes never check credentials.
 *Acceptance:* with `auth:`, POST without credentials → 401 and `seq` unchanged; with credentials →
 202; without `auth:` → 202 and exactly one warning at codegen.
 *Source:* `portal/portal.cpp:593-632`, `:720-723`; `portal/__init__.py:1352-1360`; esphome 2026.11.0
@@ -949,7 +969,8 @@ unauthenticated default and D14 for what the Digest check does not cover (replay
 body).
 
 **PTL-ACT-7** A POST whose `<node>/<key>` names no declared action shall get `404` with an empty
-body and no record; a path with a `/` inside the node part or an empty part shall not be claimed.
+body and no record, with `auth:` only once its credentials pass (PTL-ACT-6, §6.2 order); a path
+with a `/` inside the node part or an empty part shall not be claimed.
 *Acceptance:* `/api/v1/actions/nope/x` and `/api/v1/actions/<node>/nope` → 404, tree unchanged;
 `/api/v1/actions/dev/key/extra`, `/api/v1/actions//key`, `/api/v1/actions/dev/` are not claimed.
 *Source:* `portal/portal.cpp:725-745`; `portal/portal_core.h:2343-2360`.
@@ -991,7 +1012,7 @@ with `NaN` state is disabled.
 (state, code, parsed value, time) under the mutex, advance `seq` per the fingerprint, and be
 answered with `{"seq","node","key","result"}` (`age_ms` 0, `Cache-Control: no-store`); 401, 404 and
 503 (PTL-ACT-6, -7, -8) are not evaluated and record nothing; `run_actions_` shall record
-`accepted`/`applied` after the entity call whether or not the entity acted on it (as-is, see D8).
+`accepted`/`applied` after the entity call whether or not the entity acted on it.
 *Acceptance:* the response `seq` equals the next state's `seq` and its `age_ms` is 0 while the next
 state reports the result's age since it was recorded; after `loop()` the result is
 `accepted`/`applied` with the requested value.
@@ -1221,15 +1242,15 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-ACT-1 | `tests/portal/test_schema.py::test_zero_entity_keys_is_rejected`, `::test_two_entity_keys_is_rejected`, `::test_each_control_type_is_accepted`; `tests/portal/test_config_full.py::test_action_bound_to_a_missing_entity_is_rejected`, `::test_action_bound_to_the_wrong_domain_is_rejected`; `tests/portal/test_codegen.py::test_actions_storage_follows_declared_actions`; `tests/host/test_portal_actions.cpp: actions_ps_m3_02_post_route_is_not_claimed_without_actions` | covered |
 | PTL-ACT-2 | `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (switch `true`/`false`, button, select, number: one matching stub call with the parsed value after `loop()`, no other entity touched) | covered |
 | PTL-ACT-3 | `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler` (scans `handleRequest`/`handleBody`/`canHandle`, `serve_action_` and the other request-side helpers, asserts each was found, and bans `perform_action_(`/`run_actions_(` there; resolves D12); `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (POST from a second thread → 202, entity unchanged and result `running`/`queued`; `loop()` → each of the four controls' calls runs on the loop thread while a helper thread can take the mutex, result `accepted`/`applied`) | covered |
-| PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (as-is reproduction of D9, not acceptance), `portal_s4_disable_while_pending_overwrites_running_as_is` (as-is reproduction of D9, not acceptance) | covered |
-| PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body` (parametrized over the three policies; the probe request carries no method, so the verdict holds for GET and POST alike, see D6) | covered |
-| PTL-ACT-6 | `tests/portal/test_codegen.py::test_actions_without_auth_generate_with_one_warning`, `::test_actions_with_auth_generate_without_that_warning`, `::test_no_actions_no_warning`, `::test_auth_emits_both_webserver_auth_defines`; `tests/host/test_glue_portal.cpp: portal_s4_action_route_requires_digest` (stub `authenticate()` false → 401, fresh Digest `WWW-Authenticate` per refusal, empty body, state and `seq` unchanged, no slot; with credentials → 202; GET never asks), `portal_s4_auth_precedes_unknown_route_as_is` (as-is reproduction of D7, not acceptance), `portal_s4_actions_without_auth_are_reachable_as_is` (as-is reproduction of D10 with auth compiled in but not configured, not acceptance), `portal_s4_digest_replay_is_not_detected_by_the_portal_as_is` (as-is reproduction of D14 on the portal side, not acceptance); `tests/host/test_glue_portal_no_auth.cpp: portal_s4_build_without_auth_support_reaches_actions_as_is` (as-is reproduction of D10 in a build without `USE_WEBSERVER_AUTH`, not acceptance) | partial. **GAP (bench)**: real Digest round trip (PS-M2-09, #143) and a replayed `Authorization` header against `web_server_idf` (D14). |
+| PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (a contended `loop()` defers the call to a later pass, §6.2 Execution), `portal_s4_disable_while_pending_overwrites_running_as_is` (a disable while pending records `refused`/`disabled` over `running` and the queued call still runs, §6.2 Execution) | covered |
+| PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body` (parametrized over the three policies; the probe request carries no method, so the verdict holds for GET and POST alike, §6) | covered |
+| PTL-ACT-6 | `tests/portal/test_codegen.py::test_actions_without_auth_generate_with_one_warning`, `::test_actions_with_auth_generate_without_that_warning`, `::test_no_actions_no_warning`, `::test_auth_emits_both_webserver_auth_defines`; `tests/host/test_glue_portal.cpp: portal_s4_action_route_requires_digest` (stub `authenticate()` false → 401, fresh Digest `WWW-Authenticate` per refusal, empty body, state and `seq` unchanged, no slot; with credentials → 202; GET never asks), `portal_s4_auth_precedes_unknown_route_as_is` (with `auth:`, an unknown route without credentials → 401, not 404, §6.2 order), `portal_s4_actions_without_auth_are_reachable_as_is` (as-is reproduction of D10 with auth compiled in but not configured, not acceptance), `portal_s4_digest_replay_is_not_detected_by_the_portal_as_is` (as-is reproduction of D14 on the portal side, not acceptance); `tests/host/test_glue_portal_no_auth.cpp: portal_s4_build_without_auth_support_reaches_actions_as_is` (as-is reproduction of D10 in a build without `USE_WEBSERVER_AUTH`, not acceptance) | partial. **GAP (bench)**: real Digest round trip (PS-M2-09, #143) and a replayed `Authorization` header against `web_server_idf` (D14). |
 | PTL-ACT-7 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_malformed_action_paths_are_not_claimed`; `tests/host/test_glue_portal.cpp: portal_s4_unknown_actions_leave_tree_and_sequence_unchanged` | covered |
 | PTL-ACT-8 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` (static); `tests/host/test_glue_portal.cpp: portal_s4_mutex_timeout_records_nothing` (mutex held by another thread: POST waits 200 ms → 503, empty body, no slot, state unchanged) | covered |
 | PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample`; `tests/host/test_glue_portal.cpp: portal_s4_button_ignores_value_as_is` (as-is reproduction of D13, not acceptance) | covered |
 | PTL-ACT-10 | `tests/host/test_portal_review_b2.cpp: portal_b2_json_nul_cannot_alias_key_or_select_option`, `portal_b2_oversized_utf8_request_does_not_echo_a_partial_character`, `portal_b2_form_decoder_rejects_nul_and_overflow_without_a_prefix`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` | covered |
 | PTL-ACT-11 | `tests/host/test_glue_portal.cpp: portal_b2_dynamic_select_overflow_is_disabled_without_partial_utf8`, `portal_b2_select_exact_byte_capacity_preserved`, `portal_b2_dynamic_select_state_overflow_is_unavailable`, `portal_s4_number_nan_is_disabled_with_reason`; `tests/host/test_portal_actions.cpp: actions_ps_m3_03_select_and_number_without_state_are_disabled_entity_unavailable`, `actions_ps_m3_03_switch_and_button_are_always_enabled` | covered |
-| PTL-ACT-12 | `tests/host/test_portal_actions.cpp: actions_ps_m3_03_result_is_emitted_per_5_5`, `actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` (result JSON carries the code), `portal_s4_post_response_matches_next_snapshot` (exact `{"seq","node","key","result"}` with `age_ms` 0 and `no-store` for a refused and an accepted POST, `seq` equal to the next snapshot's, the snapshot's `age_ms` 250 after the stub clock advanced 250 ms, `accepted`/`applied` after `loop()`), `portal_s4_entity_ignored_call_still_reports_applied_as_is` (as-is reproduction of D8, not acceptance) | covered. The response's `result.age_ms = 0` (`portal/portal.cpp:797`) is defensive: the stored result never carries an age (it is computed on copy-out, `:475`), so deleting that line changes no output and no test can see it. |
+| PTL-ACT-12 | `tests/host/test_portal_actions.cpp: actions_ps_m3_03_result_is_emitted_per_5_5`, `actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` (result JSON carries the code), `portal_s4_post_response_matches_next_snapshot` (exact `{"seq","node","key","result"}` with `age_ms` 0 and `no-store` for a refused and an accepted POST, `seq` equal to the next snapshot's, the snapshot's `age_ms` 250 after the stub clock advanced 250 ms, `accepted`/`applied` after `loop()`), `portal_s4_entity_ignored_call_still_reports_applied_as_is` (`accepted`/`applied` although the entity ignored the call, §5.5) | covered. The response's `result.age_ms = 0` (`portal/portal.cpp:797`) is defensive: the stored result never carries an age (it is computed on copy-out, `:475`), so deleting that line changes no output and no test can see it. |
 | PTL-ACT-13 | `tests/portal/test_daumen.py::test_ui_hints_json_shape`, `::test_codegen_injects_hints_into_a_web_asset_with_the_token` (hints reach the page); `tests/portal/test_codegen.py::test_action_calls_ignore_page_only_hints` | covered |
 | PTL-ACT-14 | `tests/portal/test_daumen.py::test_before_accepts_and_types_select_number_switch`, `::test_before_rejections`, `::test_before_on_itself_is_rejected`, `::test_unknown_ref_error_lists_the_valid_ones`, `::test_before_select_value_must_be_an_option`, `::test_before_number_value_must_be_in_range`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PTL-ACT-15 | `tests/portal/test_page_actions.py::test_failed_prerequisite_aborts_main_action_with_visible_error` (parametrized over nine failure scenarios incl. `late`, `refused`, `timeout`), `::test_prerequisites_complete_in_order_before_main_action` | covered |
@@ -1321,39 +1342,13 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 
 ### 12.9 Divergences and open questions
 
-D1–D4 are the decided items of §10. Decided 2026-12-07 for this section: D14 is fixed in [#187](https://github.com/kipp-ing/ESPCars/issues/187); D10 (require `auth:` for actions) and D13 (refuse a valued button body) in [#188](https://github.com/kipp-ing/ESPCars/issues/188); D5–D9 are doc fixes in [#189](https://github.com/kipp-ing/ESPCars/issues/189). Related open issues, referenced and not re-filed:
+D1–D4 are the decided items of §10. Decided 2026-12-07 for this section: D14 is fixed in [#187](https://github.com/kipp-ing/ESPCars/issues/187); D10 (require `auth:` for actions) and D13 (refuse a valued button body) in [#188](https://github.com/kipp-ing/ESPCars/issues/188); D5–D9 were doc fixes, closed in [#189](https://github.com/kipp-ing/ESPCars/issues/189): the docs now state the code's behavior, and the items are removed. Related open issues, referenced and not re-filed:
 [#83](https://github.com/kipp-ing/ESPCars/issues/83) (board run v1.5),
 [#137](https://github.com/kipp-ing/ESPCars/issues/137) (open ESPHome-review rows),
 [#143](https://github.com/kipp-ing/ESPCars/issues/143) (merged review fixes awaiting bench),
 [#64](https://github.com/kipp-ing/ESPCars/issues/64) (heap in the runtime path; `ActionBinding::options`
 is a `std::vector`, `portal/portal.h:153`).
 
-- **D5 (TX safety, doc).** [ARCHITECTURE.md §Indirect TX paths](ARCHITECTURE.md#indirect-tx-paths)
-  names only "the portal's action switches and buttons (`portal/portal.h:96-99`)", but the portal
-  also drives `select` and `number` entities (`portal/portal.h:101-106`, `portal/portal.cpp:440-450`),
-  whose `perform()` runs their own set actions and `on_value` automations and can reach the same TX
-  rows. Affects PTL-ACT-2.
-- **D6.** §6 lists GET responses without 403, and the origin row sits only in the §6.2 action table,
-  but the origin guard wraps the whole handler, so a GET of `/`, `/api/v1/state` or an AP redirect
-  with a disallowed `Origin` header gets 403 (`portal/portal.cpp:17-28`, `:218`). The
-  [ESPHome page](esphome.io/components/portal.mdx) (lines 29-30) agrees with the code. Affects PTL-ACT-5.
-- **D7.** The §6.2 table lists "unknown node or key → 404" and "credentials missing → 401" without
-  an order; the code checks credentials first (`portal/portal.cpp:722-723` before `:725-745`), so with
-  `auth:` an unknown route without credentials answers 401, not 404. PS-M3-07 expects both on a board.
-  Affects PTL-ACT-6, PTL-ACT-7.
-- **D8.** §5.5 says `accepted` "means the entity took the command on the main loop"; the code records
-  `accepted`/`applied` after calling `turn_on`/`press`/`perform()`, which return nothing, so a call the
-  entity itself rejects (for example a number call ESPHome refuses) or a null entity pointer
-  (skipped, `portal/portal.cpp:425`, `:436`, `:442`, `:448`) is still `accepted`
-  (`portal/portal.cpp:403-415`). Affects PTL-ACT-12.
-- **D9.** §6.2 says `accepted`/`applied` follows "on the next main-loop pass"; `run_actions_` uses a
-  zero-wait mutex try and returns on contention (`portal/portal.cpp:394-395`), so an action can slip
-  one or more passes while the httpd task holds the mutex. While the slot stays pending, a
-  `sample_()` that disables the select/number (entity state lost) lets the next POST record
-  `refused`/`disabled` over the `running` result, because disabled is checked before busy
-  (`portal/portal_core.h:2185-2192`, `portal/portal.cpp:785-793`); the slot stays set, and the next
-  `run_actions_` still makes the queued call and records `accepted`/`applied`. Rare: it needs a
-  deferred `run_actions_` and a state loss in between. Affects PTL-ACT-4.
 - **D10 (TX safety).** Without `auth:` every declared action is reachable by any client on the network
   that passes the origin policy, and a request without an `Origin` header (`curl`) always passes; this
   is only a codegen warning (`portal/__init__.py:1352-1357`), by decision §10 D2. No config rule stops

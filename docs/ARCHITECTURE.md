@@ -214,8 +214,13 @@ Three facts follow from the table:
 
 ### Indirect TX paths
 
-The portal's action switches and buttons (`portal/portal.h:96-99`), the Home Assistant API and
-on-device automations only reach the action rows above. They carry exactly those rows' gates.
+The portal's action switches, buttons, selects and numbers (`portal/portal.h:96-106`), the Home
+Assistant API and on-device automations only reach the action rows above. They carry exactly those
+rows' gates. A select or number action calls `make_call().set_option(…).perform()` or
+`make_call().set_value(…).perform()` (`portal/portal.cpp:444-455`), which hands the value to the
+entity's `control()`; a template select or number runs its `set_action` there and, when it publishes
+the new state, its `on_value` automations, so a select or number action can reach the same rows as a
+switch or button action.
 The portal can flip the gateway switch, which gates every CAN TX row except (a) and (n). sd_logger never transmits on a
 bus.
 

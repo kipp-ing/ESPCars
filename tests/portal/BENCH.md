@@ -15,7 +15,7 @@ Before flashing record the running image; restore it afterwards. Schema check of
 | switch round trip | `curl --digest -u $U -H 'Content-Type: application/json' -d '{"value":true}' http://$H/api/v1/actions/vehicle.logger/logging`, then state, then `false` | value true then false (M3-06) |
 | select / number | `-d '{"value":"run"}'` on `vehicle.device/mode`; `-d '{"value":12}'` on `vehicle.device/interval` | accepted |
 | refusals | `{"value":99}` on interval -> 422 out_of_range; `{"value":"x"}` on mode -> 422 unknown_option; `{"value":"x"}` on logging -> 400 wrong_type; `-d 'junk'` with JSON type -> 400 invalid_body | recorded as refused in the tree (M3-07) |
-| 404 | `.../actions/nope/x` and `.../actions/vehicle.logger/nope` | 404 |
+| 404 | `curl -si --digest -u $U -X POST -d '' .../actions/nope/x` and `.../actions/vehicle.logger/nope` | 404 with credentials; without them 401, because credentials are checked before the route (M3-07) |
 | 411 | `curl -si --digest -u $U -X POST http://$H/api/v1/actions/vehicle.device/restart` (no `-d`) | 411 from web_server_idf, nothing recorded |
 | form >1 KiB | `-d "value=$(head -c 1500 /dev/zero \| tr '\0' a)"` | 400 from web_server_idf, nothing recorded |
 | curl form default | `-d '{"value":true}'` without the JSON header | 400 invalid_body (form body); `-d 'value=true'` works |
