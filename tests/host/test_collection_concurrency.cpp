@@ -50,7 +50,7 @@ static const uint64_t CHUNK = 4ull * 1024 * 1024;
 /// silently failed could not be mistaken for chunk 0.
 static const uint32_t NO_SEQ = 0xFFFFFFFFu;
 
-volatile uint32_t g_spin_sink = 0;
+thread_local volatile uint32_t g_spin_sink = 0;  // per thread: a shared sink is a data race (TSan)
 
 /// A short busy delay standing in for card I/O or a socket write.
 ///

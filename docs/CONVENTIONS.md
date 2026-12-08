@@ -46,6 +46,7 @@ changed in the move.
 script/check.sh                                      # pytest + clang-format + config
 .venv/bin/python -m pytest tests/ -q                 # fast (<1s), run always
 make -C tests/host                                   # host C++ tests (~10 s)
+make -C tests/host tsan                              # all host binaries with TSan in build-tsan; FILTER works
 .venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
 .venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always

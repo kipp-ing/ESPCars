@@ -16,6 +16,7 @@
 #   make -C tests/host            build and run everything
 #   make -C tests/host FILTER=x   run only cases whose name contains x
 #   make -C tests/host SAN=       build without sanitizers
+#   make -C tests/host tsan       build and run everything with TSan in build-tsan (FILTER works)
 #   make -C tests/host bench      run the hot-path microbenchmarks (bench.cpp)
 #   make -C tests/host clean
 #
@@ -82,8 +83,14 @@ $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINAR
 # Execute the real UdsHub glue against a controlled ESPHome/transport boundary.
 $(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR
 
-.PHONY: all test compile bench lockcheck gluecheck clean
+.PHONY: all test compile tsan bench lockcheck gluecheck clean
 all: test
+
+# Keep TSan objects and generated runtime headers separate from ASan+UBSan.
+# Append mandatory options last so caller options cannot turn findings into success.
+tsan:
+	@$(MAKE) BUILD=build-tsan SAN=-fsanitize=thread \
+	  TSAN_OPTIONS="$(TSAN_OPTIONS):halt_on_error=1:exitcode=66" test
 
 # Harness exit 2 means no match; tolerate it only with an explicit filter,
 # and only when at least one binary matches. Preserve every other failure.
@@ -110,7 +117,7 @@ compile: lockcheck gluecheck $(BINS)
 # headers, whose fakes can be inline rather than under a *_stubs directory.
 gluecheck: $(CORE_OBJS)
 	@awk '\
-	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|build/(transport_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
+	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
 	    printf "%s:%d: %s\n", FILENAME, FNR, $$0; bad = 1; \
 	  } \
 	  END { exit bad ? 1 : 0 }' $(CORE_OBJS:.o=.d) || { \
@@ -177,17 +184,17 @@ $(BUILD)/%.o: %.cpp | $(GEN) $(RUNTIME_GEN)
 $(BUILD)/test_glue_portal.o $(BUILD)/test_glue_portal_no_ap.o $(BUILD)/test_glue_portal_no_auth.o: $(BUILD)/portal_runtime.h
 
 $(BUILD)/portal_runtime.h: generate_portal_runtime.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
-	@python3 generate_portal_runtime.py
+	@python3 generate_portal_runtime.py "$(BUILD)"
 
 $(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o: $(BUILD)/transport_runtime.h
 
 $(BUILD)/test_glue_ccp_spec.o: $(BUILD)/transport_observe_drain.inc
 
 $(BUILD)/transport_observe_drain.inc: $(BUILD)/transport_runtime.h
-	@test -f $@ || python3 generate_transport_runtime.py
+	@test -f $@ || python3 generate_transport_runtime.py "$(BUILD)"
 
 $(BUILD)/transport_runtime.h: generate_transport_runtime.py $(CCP_DIR)/ccp.h $(CCP_DIR)/ccp.cpp $(CORE_DIR)/can_gateway.cpp $(ISOTP_DIR)/isotp.h $(ISOTP_DIR)/isotp.cpp | $(BUILD)
-	@python3 generate_transport_runtime.py
+	@python3 generate_transport_runtime.py "$(BUILD)"
 
 $(GEN): $(CORE_DIR)/can_gateway.h | $(BUILD)
 	@echo "  GEN   $@"
@@ -215,7 +222,7 @@ $(BUILD)/test_glue_gateway_diagnostics.o $(BUILD)/test_glue_gateway_statistics.o
 
 $(RUNTIME_GEN): extract_gateway_runtime.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
 	@echo "  GEN   gateway runtime (repository code only)"
-	@python3 extract_gateway_runtime.py
+	@python3 extract_gateway_runtime.py "$(BUILD)"
 	@touch $@
 
 # Microbenchmarks. A separate binary with separate flags, on purpose:
@@ -247,7 +254,7 @@ clean:
 -include $(DEPS)
 
 $(BUILD)/sd_logger_runtime.stamp: extract_sd_logger_runtime.py $(LOGGER_DIR)/sd_logger.cpp $(LOGGER_DIR)/sd_logger.h $(LOGGER_DIR)/collection_server.cpp $(LOGGER_DIR)/collection_server.h | $(BUILD)
-	python3 extract_sd_logger_runtime.py
+	python3 extract_sd_logger_runtime.py "$(BUILD)"
 	@touch $@
 
 $(BUILD)/test_glue_sd_logger.o: $(BUILD)/sd_logger_runtime.stamp
