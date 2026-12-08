@@ -118,6 +118,43 @@ parts.append(
 )
 server = MappedText.read(ROOT / "components/sd_logger/collection_server.cpp")
 parts.append(function("void CollectionServer::backpressure_()", server))
+# The collection server's untrusted-input parsers (anonymous namespace there) and the URI
+# prefixes they are called with, for fuzz_collection.
+write_mapped(
+    BUILD / "sd_logger_collection_http.inc",
+    MappedText("\n").join(
+        [
+            next(line for line in server.splitlines() if f" {name} =" in line)
+            for name in ("PREFIX_CHUNK", "PREFIX_DONE")
+        ]
+        + [
+            function(marker, server)
+            for marker in (
+                "int hex_value(",
+                "bool decode_chunk_name(",
+                "bool parse_range(",
+            )
+        ]
+    ),
+)
+# The raw FAT32 boot-sector parsers (anonymous namespace there) and the geometry struct they
+# fill, for fuzz_sdlog.
+geometry = SOURCE.index("struct RawFat32Geometry {")
+write_mapped(
+    BUILD / "sd_logger_fat_bpb.inc",
+    MappedText("\n").join(
+        [SOURCE[geometry : SOURCE.index("\n};\n", geometry) + 3] + "\n"]
+        + [
+            function(marker)
+            for marker in (
+                "uint16_t read_le16(",
+                "uint32_t read_le32(",
+                "bool fat_bpb_cluster_bytes(",
+                "bool parse_raw_fat32_bpb(",
+            )
+        ]
+    ),
+)
 constants = []
 for source, names in (
     (

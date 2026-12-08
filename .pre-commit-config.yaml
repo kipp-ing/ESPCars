@@ -12,6 +12,7 @@ exclude: |
     \.agents/skills/(code-review|silent-failure-review|component-codegen|config-validation|component-tests|embedded-memory|automations|breaking-changes)/.*|
     tests/uds/fixtures/.*|
     tests/sd_logger/fixtures/.*|
+    tests/host/fuzz/(corpus|crashes)/.*|
     tests/portal/fixtures/envelopes/.*|
     tests/portal/page/[^/]+\.json|
     components/portal/index\.html|

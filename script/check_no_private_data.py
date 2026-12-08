@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail if any tracked or non-ignored new file names a real vehicle, a real bench's diagnostic
 data, or a sibling private repo by path (docs/CONVENTIONS.md's data-hygiene
-rule).
+rule). Text files are read by suffix; the fuzz corpus and crash reproducers
+(BYTE_SCANNED_DIRS) are read as raw bytes whatever their name.
 
 Generic, textbook or fictional diagnostic examples are fine — a DID, a tester
 address, a field name. What is never allowed in this repo's history is
@@ -110,6 +111,51 @@ TEXT_SUFFIXES = {
 }
 
 
+# Trees scanned whatever their extension: fuzz seeds and crash reproducers have none and are
+# raw bytes, yet a reproducer copied from a CI artifact can carry text from anywhere. Read as
+# bytes and decoded as Latin-1 (every byte maps to one character), so an ASCII marker is found
+# even between non-UTF-8 bytes, and a binary file is never skipped.
+BYTE_SCANNED_DIRS = ("tests/host/fuzz/corpus/", "tests/host/fuzz/crashes/")
+
+
+def scan_as_bytes(rel: Path) -> bool:
+    """Whether `rel` (repo-relative) is read as raw bytes regardless of its suffix."""
+    return rel.as_posix().startswith(BYTE_SCANNED_DIRS)
+
+
+def file_text(path: Path, rel: Path) -> str | None:
+    """The text to scan, or None for a file this gate does not read."""
+    if scan_as_bytes(rel):
+        try:
+            return path.read_bytes().decode("latin-1")
+        except OSError:
+            return None
+    if path.suffix.lower() not in TEXT_SUFFIXES:
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        return None
+
+
+def scan(paths: list[Path], root: Path | None = None) -> list[str]:
+    """Violations in `paths`, each reported as `rel:line: reason`; `root` defaults to REPO_ROOT."""
+    root = REPO_ROOT if root is None else root
+    violations: list[str] = []
+    for path in paths:
+        if path == SELF or not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        text = file_text(path, rel)
+        if text is None:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for pattern, reason in PATTERNS:
+                if pattern.search(line):
+                    violations.append(f"{rel}:{lineno}: {reason}\n    {line.strip()}")
+    return violations
+
+
 def tracked_files() -> list[Path]:
     """Include new documentation before it is staged, matching the lint gate scope."""
     out = subprocess.run(
@@ -123,24 +169,8 @@ def tracked_files() -> list[Path]:
 
 
 def main() -> int:
-    violations: list[str] = []
-    for path in tracked_files():
-        if path == SELF:
-            continue
-        if path.suffix.lower() not in TEXT_SUFFIXES:
-            continue
-        if not path.is_file():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            continue
-        rel = path.relative_to(REPO_ROOT)
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            for pattern, reason in PATTERNS:
-                if pattern.search(line):
-                    violations.append(f"{rel}:{lineno}: {reason}\n    {line.strip()}")
-
+    files = tracked_files()
+    violations = scan(files)
     if violations:
         print(
             "Real/private diagnostic data found in repository files (docs/CONVENTIONS.md):\n"
@@ -152,7 +182,7 @@ def main() -> int:
         )
         return 1
 
-    print(f"OK: no private-data markers in {len(tracked_files())} repository files.")
+    print(f"OK: no private-data markers in {len(files)} repository files.")
     return 0
 
 

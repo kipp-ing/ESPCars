@@ -8,6 +8,12 @@ __pycache__/
 tests/host/build/
 tests/host/build-tsan/
 tests/host/build-cov/
+tests/host/build-fuzz-smoke/
+tests/host/build-fuzz/
+# Reproducers the fuzz driver writes when replayed without --artifact-dir
+tests/host/crash-*
+tests/host/timeout-*
+/crash-*
 /coverage/
 secrets.yaml
 .DS_Store
