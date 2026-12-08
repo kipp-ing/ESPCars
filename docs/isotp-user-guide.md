@@ -18,6 +18,18 @@ The next valid transfer starts with a cleared receive error.
 `max_message_size`. Static lists and UTF-8 strings are checked during configuration;
 lambda payloads are checked at their full length at runtime before any transmission.
 
+The C++ consumer's `on_sent()` and `messages_sent` are updated in the same loop
+pass that accepts the final frame, including frame 8 of the pass. Acceptance by
+`inject` does not mean the frame has been acknowledged on the wire. A send queued
+from `on_sent()` starts transmitting on the next pass.
+
+A port-down or transmit-switch-off edge clears the outgoing transfer, including
+any DONE or FAILED outcome still awaiting delivery, and reports `PORT_DOWN` once
+for that transfer. Recovery delivers no stale success or original failure and
+allows a fresh send before the first recovered loop pass. A refused outgoing
+frame's stall timer is cleared on abort and on a new send, so a recovery error
+callback can send an SF or FF without inheriting that timer.
+
 A refused flow-control frame is retried only while it belongs to the current
 transfer. Completion, failure, timeout or a replacement SF/FF cancels it; receive
 timeout is checked before retrying. Refused overflow notifications retain their

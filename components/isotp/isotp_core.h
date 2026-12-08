@@ -304,6 +304,7 @@ class TxTransfer {
   }
 
   bool is_busy() const { return this->state_ != State::STATE_IDLE; }
+  bool is_complete() const { return this->state_ == State::STATE_DONE; }
   IsoTpError error() const { return this->error_; }
 
   /// Start sending. Returns false when a transfer is already in flight (ISO-TP has no
@@ -316,6 +317,7 @@ class TxTransfer {
     this->sent_ = 0;
     this->sequence_ = 0;
     this->block_remaining_ = 0;
+    this->pending_ = Pending::PENDING_NONE;
     this->error_ = IsoTpError::NONE;
     this->state_ = State::STATE_SEND_FIRST;
     this->timer_start_ = now_ms;
@@ -324,8 +326,9 @@ class TxTransfer {
   }
 
   bool abort(IsoTpError error) {
-    if (this->state_ != State::STATE_SEND_FIRST && this->state_ != State::STATE_WAIT_FC &&
-        this->state_ != State::STATE_SEND_CF)
+    this->pending_ = Pending::PENDING_NONE;
+    // A down edge supersedes even an outcome that poll() has not delivered yet.
+    if (this->state_ == State::STATE_IDLE)
       return false;
     this->error_ = error;
     this->state_ = State::STATE_IDLE;
@@ -337,6 +340,7 @@ class TxTransfer {
       this->error_ = IsoTpError::ABORTED;
       this->state_ = State::STATE_IDLE;
     }
+    this->pending_ = Pending::PENDING_NONE;
   }
 
   /// Produces at most one frame per call; `now_us` is a fresh micros() taken just before the frame
