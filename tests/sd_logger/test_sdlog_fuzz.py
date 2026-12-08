@@ -143,15 +143,7 @@ ALLOWED_FROM_PARSE_FILE: tuple[type[BaseException], ...] = ()
 # Real escapes the fuzz has found, keyed by (exception type, sdlog.py function,
 # the raising source line), each with a minimal reproducer. Not fixed here (Q3 is
 # test-only); see test_known_finding_still_reproduces.
-KNOWN_FINDINGS: dict[tuple[str, str, str], list[bytes]] = {
-    # script/sdlog.py:1112 — the `#sdlog` version guard is `str.isdigit()`, which
-    # also accepts non-ASCII digits and over-long decimals that `int()` refuses,
-    # so a ValueError escapes StreamReader instead of a ReadError.
-    ("ValueError", "__iter__", "int(fields[1])"): [
-        b"#sdlog,\xb2,7,@1,2026.7.0\nC1,@1,1A2,00\n",
-        b"#sdlog," + b"9" * 4301 + b",7,@1,2026.7.0\nC1,@1,1A2,00\n",
-    ],
-}
+KNOWN_FINDINGS: dict[tuple[str, str, str], list[bytes]] = {}
 
 
 def _mutate_bytes(rng: random.Random, data: bytearray) -> None:
@@ -288,12 +280,24 @@ def test_mutated_card_files_fail_only_by_contract(tmp_path: Path, base: str) -> 
 @pytest.mark.xfail(
     strict=True,
     raises=ValueError,
-    reason="known finding: script/sdlog.py:1112 lets ValueError out of StreamReader",
+    reason="known finding: ValueError escapes StreamReader",
 )
 def test_known_finding_still_reproduces(tmp_path: Path, repro: bytes) -> None:
     path = tmp_path / "L0000007.LOG"
     path.write_bytes(repro)
     with contextlib.suppress(sdlog.ReadError):
+        _read_stream(path)
+    sdlog.parse_file(path)
+
+
+@pytest.mark.parametrize(
+    "version", [b"\xb2", b"9" * 4301], ids=["non-ascii", "overlong"]
+)
+def test_invalid_version_raises_read_error(tmp_path: Path, version: bytes) -> None:
+    """#206: both former strict-xfail reproducers now obey the reader contract."""
+    path = tmp_path / "L0000007.LOG"
+    path.write_bytes(b"#sdlog," + version + b",7,@1,2026.7.0\nC1,@1,1A2,00\n")
+    with pytest.raises(sdlog.ReadError, match="write format"):
         _read_stream(path)
     sdlog.parse_file(path)
 

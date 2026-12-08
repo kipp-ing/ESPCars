@@ -192,6 +192,9 @@ script/sdlog.py extract L0000012.LOG --type C --label C1     # one interface as 
 script/sdlog.py extract L0000012.LOG --type C --shed         # every shed frame: dropped before forwarding was attempted
 ```
 
+`extract` refuses corrupt or unsupported `#sdlog` version fields with a reader
+error, including non-ASCII digits and decimals too long for integer conversion.
+
 A **shed** frame (`s` flag) is one the gateway dropped before it attempted
 to forward it: the transmit switch was off, the destination port was in
 bus-off, or no route TX slot was free. It is not every frame that failed to
@@ -418,12 +421,21 @@ even though individual tags may use any value from 0 to 255.
 | `in_band_reset` | default `true`; talks a card that hung mid-write out of it (stop token, then CMD0) without touching power — the step that actually addresses "wedged after a reset mid-write" |
 | `busy_timeout` / `max_busy_timeout` | default `2s` / `10s`; how long one in-band reset attempt waits for the card to release the bus, doubling up to the max on further attempts |
 
+A remount alone does not clear a mid-write wedge; the in-band reset does.
+`power_cycle: true` adds a power drop on top and is rejected without `card_power_pin`.
+
 ### `vcc_monitor:` (the close-file emergency)
 
 Detects the 12 V rail sagging and attempts a clean file close before power
 is gone. Best-effort — it needs hold-up energy on the board to mean
 anything; the real crash-safety guarantee is `sync_interval` (Layer A),
 this is a bonus (Layer B).
+
+The writer first fsyncs bytes already in the file, then drains record and text
+rings within one 50 ms budget starting before that sync. Remaining queued entries
+stay in RAM when time runs out. It then writes the close marker and performs the
+final flush and fsync. The budget is checked between entries; a card operation
+already in flight can overrun it, so it is not a deadline for the whole close.
 
 | key | meaning |
 |---|---|

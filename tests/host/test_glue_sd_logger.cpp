@@ -1074,8 +1074,8 @@ TEST(sdl_w2_writer_sync_cadence) {
       log.dying_ = true;
   };
   log.writer_loop_();
-  // Five cadence syncs and the one closing sync, each through the real sync/close bodies.
-  CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 6);
+  // Five cadence syncs, then the shutdown's initial protection sync and final close sync.
+  CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 7);
   CHECK_EQ(log.records_written_.load(), 501u);
   CHECK_EQ(log.last_sync_ms_, 10000u);
   CHECK(log.writer_stopped_);
@@ -1571,22 +1571,83 @@ TEST(sdl_w20_dying_refuses_latched_idle_probe) {
   CHECK(!SdSpiState::idle_bit_override);
 }
 
-TEST(sdl_w19_emergency_drains_the_whole_ring_without_a_time_bound_as_is) {
-  // D11: as-is; a fix must invert this assertion, do not delete
+TEST(sdl_w19_emergency_syncs_before_a_bounded_ring_drain) {
+  // Inverted D11 reproduction: one slow write must leave a tail, after an initial fsync.
+  for (bool text_only : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    uint32_t pushed = 0;
+    if (text_only) {
+      log.text_head_ = 3;
+      pushed = 3;
+    } else {
+      while (log.push_record(LogRecord{}))
+        pushed++;
+      log.text_head_ = 3;
+    }
+    CHECK(pushed >= 3u);
+    // Force the first drained record to write a sector batch.
+    log.block_.commit(log.block_.room() - 1);
+    log.file_bytes_ = log.block_.pending();
+    log.dying_ = true;
+    unsigned syncs = 0;
+    sync_hook = [&] {
+      if (syncs++ == 0) {
+        CHECK_EQ(log.tail_.load(), 0u);
+        CHECK_EQ(log.text_tail_, 0u);
+        CHECK(write_lengths.empty());
+        CHECK(!log.mounted_);
+        CHECK(!log.serving_open_);
+        CHECK(!log.recovery_.enabled());
+      } else {
+        CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+      }
+    };
+    // An in-flight VFS operation can overrun the budget; no next record may start.
+    write_hook = [&] { timer_us += 1000000; };
+    log.emergency_close_();
+    CHECK_EQ(syncs, 2u);
+    CHECK_EQ(log.records_written_.load(), text_only ? 0u : 1u);
+    CHECK_EQ(log.tail_.load(), text_only ? 0u : 1u);
+    CHECK_EQ(log.text_tail_, text_only ? 1u : 0u);
+    CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+    CHECK_EQ(events.front(), std::string("fsync"));
+  }
+  reset_fakes();
+}
+
+TEST(sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget) {
+  // The 50 ms budget includes the first fsync and is shared by both rings.
+  for (uint64_t sync_us : {49999u, 50000u}) {
+    reset_fakes();
+    SdLogger log;
+    CHECK(log.push_record(LogRecord{}));
+    log.text_head_ = 1;
+    log.dying_ = true;
+    sync_hook = [&] { timer_us = sync_us; };
+    log.emergency_close_();
+    CHECK_EQ(log.tail_.load(), sync_us < 50000 ? 1u : 0u);
+    CHECK_EQ(log.text_tail_, sync_us < 50000 ? 1u : 0u);
+    CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+  }
+  reset_fakes();
+}
+
+TEST(sdl_w19_emergency_initial_sync_failure_skips_the_drain) {
   reset_fakes();
   SdLogger log;
-  uint32_t pushed = 0;
-  while (log.push_record(LogRecord{}))
-    pushed++;
-  CHECK(pushed >= 3u);
-  log.fd_ = 10;
+  CHECK(log.push_record(LogRecord{}));
+  log.text_head_ = 1;
   log.dying_ = true;
-  // Every card write costs a full second of hold-up time; the drain still empties the ring.
-  write_hook = [&] { timer_us += 1000000; };
+  fsync_result = -1;
   log.emergency_close_();
-  CHECK_EQ(log.records_written_.load(), pushed);
-  CHECK_EQ(log.tail_.load(), log.head_.load());
-  CHECK(written_bytes.find(",emergency\n") != std::string::npos);
+  CHECK_EQ(log.tail_.load(), 0u);
+  CHECK_EQ(log.text_tail_, 0u);
+  CHECK(write_lengths.empty());
+  CHECK_EQ(sd_glue_test_health::count_logs("fsync failed"), 1u);
+  CHECK(!log.recovery_.enabled());
+  CHECK_EQ(log.fd_, -1);
+  CHECK_EQ(unmounted, 1);
   reset_fakes();
 }
 

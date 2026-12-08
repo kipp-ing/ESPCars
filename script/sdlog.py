@@ -1108,11 +1108,15 @@ class StreamReader:
                 if line.startswith("#"):
                     if line.startswith("#sdlog,"):
                         fields = line.split(",")
-                        version = (
-                            int(fields[1])
-                            if len(fields) > 1 and fields[1].isdigit()
-                            else None
-                        )
+                        try:
+                            version = (
+                                int(fields[1])
+                                if len(fields) > 1 and fields[1].isdigit()
+                                else None
+                            )
+                        except ValueError:
+                            # isdigit() also accepts superscripts; int() also has a size limit.
+                            version = None
                         if version not in SUPPORTED_FORMAT_VERSIONS:
                             raise ReadError(
                                 f"{path.name}: write format v{version}, which this reader does not know"

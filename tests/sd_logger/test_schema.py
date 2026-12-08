@@ -1120,8 +1120,10 @@ def test_v19_power_cycle_defaults_off_without_one(set_core_config) -> None:
 
 def test_v19_power_cycle_true_without_a_pin_rejected(set_core_config) -> None:
     setup_c6(set_core_config)
-    with pytest.raises(cv.Invalid, match="needs 'card_power_pin:'"):
+    with pytest.raises(cv.Invalid, match="needs 'card_power_pin:'") as exc:
         validate(sd_logger(recovery=recovery(power_cycle=True)))
+    assert "a remount alone does not clear it; the in-band reset does" in str(exc.value)
+    assert "power_cycle adds a power drop on top" in str(exc.value)
 
 
 def test_v19_power_cycle_can_be_declined_with_a_pin_present(set_core_config) -> None:

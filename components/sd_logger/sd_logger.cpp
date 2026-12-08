@@ -4071,8 +4071,9 @@ bool SdLogger::teardown() { return this->writer_stopped_.load(std::memory_order_
 void SdLogger::emergency_close_() {
   // Best-effort clean close on a sagging supply — or an orderly one on
   // shutdown, which takes the same path with a different `#close` reason.
-  // Every step is bounded by the VFS timeouts; the hold-up cap (spec §7 H6)
-  // must cover this window.
+  // Sync existing file bytes before spending hold-up on queued records. The drain has a shared
+  // time budget, checked between entries; in-flight VFS calls and the final close can outlast it.
+  // The hold-up cap (spec §7 H6) must cover those card operations too.
   const char *reason = this->close_reason_;
   ESP_LOGW(TAG, "closing log (%s): %" PRIu32 " records, %" PRIu32 " dropped", reason,
            this->records_written_.load(std::memory_order_relaxed), this->dropped_records_.load());
@@ -4108,21 +4109,30 @@ void SdLogger::emergency_close_() {
   this->recovery_.disable();
   this->publish_runtime_status_();
 
-  // Drain every tail into the file — but only if there is one. Reaching here with no file is
+  // Drain a bounded tail into the file — but only if there is one. Reaching here with no file is
   // normal now (a shutdown during a recovery window), and draining then would push the whole ring
   // through the card-drop counter for nothing. write_record_() will not rotate while dying_ is
   // set, so this cannot end up opening a file it has no time to close.
+  constexpr uint64_t DRAIN_BUDGET_US = 50000;
   const uint64_t now64 = static_cast<uint64_t>(esp_timer_get_time());
+  // Do not flush the RAM block first: protect bytes already written since the cadence sync before
+  // risking another card write. A slow sync spends the drain budget, leaving the close next.
+  if (this->file_ok_() && fsync(this->fd_) != 0) {
+    ESP_LOGE(TAG, "fsync failed (errno %d)", errno);
+    this->enter_failed_("fsync");
+  }
   if (this->file_ok_()) {
     // The record ring drains below; the tap rings do not. Their consumer (tap_drain_loop_) stopped
     // feeding the ring when mounted_ went false above, so what reaches the file is everything the
     // drain task got there in time — the few ms of tail still sitting in the tap rings is spent
     // hold-up budget nobody has, and the RX ISR keeps counting it into tap_dropped.
     LogRecord rec;
-    while (this->file_ok_() && this->pop_record_(rec))
+    while (this->file_ok_() && static_cast<uint64_t>(esp_timer_get_time()) - now64 < DRAIN_BUDGET_US &&
+           this->pop_record_(rec))
       this->write_record_(rec, this->record_sample_us_);
     TextRecord text;
-    while (this->file_ok_() && this->pop_text_(text))
+    while (this->file_ok_() && static_cast<uint64_t>(esp_timer_get_time()) - now64 < DRAIN_BUDGET_US &&
+           this->pop_text_(text))
       this->write_text_(text, this->text_sample_us_);
     // Markers before the close line: a run that ended while shedding should say
     // so in the file it ended in, not in the next one.
