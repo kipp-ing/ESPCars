@@ -23,6 +23,22 @@ static constexpr uint8_t UDS_POSITIVE_OFFSET = 0x40;
 // Request assembly
 // -------------------------------------------------------------------------------------------
 
+/// SAFE_READ is valid only for these read service identifiers, even in a separately flashed blob.
+inline bool is_safe_read_sid(uint8_t sid) {
+  switch (sid) {
+    case 0x22:
+    case 0x1A:
+    case 0x21:
+    case 0x19:
+    case 0x03:
+    case 0x07:
+    case 0x17:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /// Copy the group's request bytes into the caller's buffer (isotp's TxTransfer::begin copies
 /// again into its own send buffer, so borrowing the catalog pointer directly would also work —
 /// this exists so the glue never hands flash pointers across component boundaries). Returns the
@@ -53,7 +69,7 @@ enum class NrcClass : uint8_t {
   NRC_CLASS_PENDING,      ///< 0x78 — extend the deadline to the catalog's p2_ext_ms, keep waiting
   NRC_CLASS_BUSY,         ///< 0x21, 0x22 — busy / conditions not correct: a failure, handled like OTHER
   NRC_CLASS_UNSUPPORTED,  ///< 0x31 — permanent: mark the group unsupported, stop polling it, log once
-  NRC_CLASS_DENIED,       ///< 0x33, 0x35 — security: unsupported unless a session/security step is configured
+  NRC_CLASS_DENIED,       ///< 0x33 securityAccessDenied, 0x35 invalidKey — permanent; no session/security step exists
   NRC_CLASS_OTHER,        ///< anything else: count, back off
 };
 

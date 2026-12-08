@@ -264,6 +264,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   SendResult send_group_(uint16_t group_index, bool allow_active = false);
   SendResult send_request_(const uint8_t *data, uint8_t len, uint16_t group_index, bool allow_active);
   bool check_ready_();
+  bool check_group_access_(uint16_t group_index);
   void finish_in_flight_();
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
@@ -317,6 +318,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   bool ecu_valid_{false};
   can_gateway::HealthWatch health_watch_;
   uint32_t pending_refusals_{0};
+  uint32_t pending_not_ready_refusals_{0};
+  uint32_t pending_session_refusals_{0};
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};
 #ifdef USE_ESP32
@@ -478,7 +481,7 @@ template<typename... Ts> class UdsRawAction : public Action<Ts...>, public Paren
 };
 
 /// `uds.set_enabled` — stop or resume polling without a reflash. Disabling does not cancel a
-/// request already on the wire; it stops the next one being issued.
+/// request already on the wire; it drops queued actions and refuses new ones until enabled.
 template<typename... Ts> class UdsSetEnabledAction : public Action<Ts...>, public Parented<UdsHub> {
  public:
   TEMPLATABLE_VALUE(bool, enabled)
