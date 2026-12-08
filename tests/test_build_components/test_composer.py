@@ -13,16 +13,33 @@ from script import clang_tidy as tidy, test_build_components as runner
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_ci_coverage_and_unique_builds():
+def test_ci_coverage_and_unique_builds(capsys):
     jobs = yaml.safe_load(
         (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     )["jobs"]
-    matrix = jobs["compile"]["strategy"]["matrix"]["config"]
+    assert jobs["compile"]["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.component-targets.outputs.matrix) }}"
+    )
+    assert "component-targets" in jobs["compile"]["needs"]
+    assert jobs["component-targets"]["outputs"]["matrix"] == (
+        "${{ steps.targets.outputs.matrix }}"
+    )
+    assert any(
+        step.get("id") == "targets"
+        and "python script/clang_tidy.py --matrix" in step.get("run", "")
+        and "$GITHUB_OUTPUT" in step["run"]
+        for step in jobs["component-targets"]["steps"]
+    )
+    assert tidy.main(["--matrix"]) == 0
+    matrix = [
+        entry["config"] for entry in json.loads(capsys.readouterr().out)["include"]
+    ]
     compiled = runner.list_targets()
     all_targets = runner.list_targets(include_validate=True)
-    assert len(matrix) == 18
-    assert len(compiled) == 19
-    assert len(all_targets) == 22
+    assert len(matrix) == 22
+    assert len(compiled) == 22
+    assert len(all_targets) == 25
+    assert set(compiled) == set(matrix)
     assert set(compiled) == set(matrix) | set(tidy.DEFAULT_TARGETS)
     assert len({runner.node_name(target) for target in all_targets}) == len(all_targets)
     assert len({runner.build_path(target) for target in all_targets}) == len(

@@ -50,6 +50,10 @@ make -C tests/host                                   # host C++ tests (~10 s)
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
 .venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always
 .venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml   # minutes, run when C++ changed
+.venv/bin/python script/clang_tidy.py --list-targets  # every compile fixture, including variants and classic ESP32
+.venv/bin/python script/clang_tidy.py --matrix        # CI compile/tidy target matrix (all blocking)
+.venv/bin/python script/clang_tidy.py --strict        # per-target findings; requires every target build
+.venv/bin/python script/size_delta.py <base-build-dir> <head-build-dir> --label <config>  # static DRAM/IRAM/flash byte deltas
 ```
 
 `make -C tests/host FILTER=<substring>` runs a subset; `SAN=` drops the
@@ -138,11 +142,22 @@ When in doubt, call it bench-pending.
 - Ruff, Ruff format, pyupgrade, yamllint, EOF, trailing-whitespace, ci-custom,
   hook-config and clang-tidy block both `script/check.sh` and CI. Local
   clang-tidy analyzes available builds and skips missing/stale targets; CI's
-  dedicated Required check uses `--strict` and requires all seven builds.
+  compile matrix uses `--strict` on every compile fixture (including variants
+  and classic ESP32). Every target has zero findings and blocks both the local
+  lint runner and CI; the shared report-only exception list is empty.
   Successful runner compile/codegen writes per-target source hashes to
   `.esphome/build/<node>/espcars-build-stamp.json` (already covered by `.gitignore`'s
   `.esphome/` rule), so checkout mtime changes are harmless; unstamped builds use
   the legacy mtime fallback.
+- The report-only `size-delta` job reuses three head ELFs from the compile
+  matrix and builds their merge-base with `main`: can_gateway C6, linbus
+  classic ESP32, and sd_logger C6. Reusing the head avoids three additional
+  compiles; PlatformIO and native IDF/ccache are cached. Its summary gives
+  static DRAM (data/bss/noinit), IRAM (vectors/code/data), and flash bytes with
+  signed deltas; initialized RAM also occupies flash. C6 DRAM and IRAM share
+  SRAM. Runtime heap/stack usage and RTC RAM are excluded. Fixture/compiler changes
+  can affect the totals; this is a fixed-config comparison, not a component-only
+  attribution. Missing builds are reported as unavailable, never as zero.
 - Documentation key coverage (`script/check_docs.py`) and generated ownership
   (`script/build_codeowners.py --check`) also block `check.sh` and the CI lint
   job. The docs checker imports hub/platform schemas and automation registries

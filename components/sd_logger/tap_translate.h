@@ -38,8 +38,7 @@
 
 #include "log_record.h"
 
-namespace esphome {
-namespace sd_logger {
+namespace esphome::sd_logger {
 
 /// Translate one tap record. `source` is the logger's tag for the originating port, not the
 /// gateway's port index. Every field of `out` is written, so an uninitialised LogRecord is fine.
@@ -60,7 +59,6 @@ inline void tap_to_log_record(const can_gateway::TapRecord &tap, uint8_t source,
   std::memcpy(out.data, tap.data, sizeof(out.data));
 }
 
-}  // namespace sd_logger
-}  // namespace esphome
+}  // namespace esphome::sd_logger
 
 #endif  // SD_LOGGER_TAP_TRANSLATE
