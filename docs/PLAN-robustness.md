@@ -253,7 +253,7 @@ and per-caller heap, belongs to the esp_timing session.
 | ID | Issue | Package | Size |
 |---|---|---|---|
 | Q1 | [#127](https://github.com/kipp-ing/ESPCars/issues/127) | Coverage: host C++ (llvm-cov) + pytest-cov, per PR | S–M |
-| Q2 | [#128](https://github.com/kipp-ing/ESPCars/issues/128) | ThreadSanitizer build for the 10 threaded host binaries | S |
+| Q2 | [#128](https://github.com/kipp-ing/ESPCars/issues/128) | ThreadSanitizer build for all 23 host binaries (7 of them start threads) | S |
 | Q3 | [#129](https://github.com/kipp-ing/ESPCars/issues/129) | Fuzz targets for the 8 parsers of bus and network input | M |
 | Q4 | [#130](https://github.com/kipp-ing/ESPCars/issues/130) | ci-custom parity (36 → 48 checks); the schema dumper in CI | S–M |
 | Q5 | [#131](https://github.com/kipp-ing/ESPCars/issues/131) | A RAM/flash delta job per PR; more clang-tidy targets (variants, taponly). `open_drain_tx` dropped: the option does not exist in linbus; the gap report was wrong | S–M |

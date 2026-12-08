@@ -2,9 +2,10 @@
 
 from pathlib import Path
 import re
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "tests/host/build"
+BUILD = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tests/host/build"
 HEADER = (ROOT / "components/can_gateway/can_gateway.h").read_text()
 SOURCE = (ROOT / "components/can_gateway/can_gateway.cpp").read_text()
 

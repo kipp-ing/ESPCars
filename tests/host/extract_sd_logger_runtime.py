@@ -1,11 +1,12 @@
 """Extract repository-owned SD logger glue verbatim for the isolated host binary."""
 
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = (ROOT / "components/sd_logger/sd_logger.cpp").read_text()
 HEADER = (ROOT / "components/sd_logger/sd_logger.h").read_text()
-BUILD = ROOT / "tests/host/build"
+BUILD = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tests/host/build"
 
 
 def function(marker, source=SOURCE):

@@ -6,11 +6,13 @@ the hub declarations and every runtime method are copied verbatim, never reimple
 
 from pathlib import Path
 import re
+import sys
 
 
 def generate() -> None:
     root = Path(__file__).resolve().parents[2]
-    output = root / "tests/host/build/transport_runtime.h"
+    build = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "tests/host/build"
+    output = build / "transport_runtime.h"
     parts = [
         '#include "transport_stubs.h"',
         '#include "ccp_proto.h"',

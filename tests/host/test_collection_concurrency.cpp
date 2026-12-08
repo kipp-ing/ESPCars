@@ -21,8 +21,8 @@
 // its own comment, and each names the one-line mutation that makes it go red, so the next reader can
 // re-verify that it can fail rather than trusting that it once did.
 //
-// Sanitizers: ASan + UBSan, like the rest of this target, and deliberately not TSAN — the same
-// reason test_snapshot.cpp gives. The models therefore *detect* a dangling access (a generation
+// Sanitizers: ASan + UBSan by default; this file also runs under `make -C tests/host tsan`.
+// The models *detect* a dangling access (a generation
 // stamp that moved under the reader) rather than performing one: a real use-after-free would abort
 // the whole binary inside ASan instead of naming the case that failed.
 
@@ -50,7 +50,7 @@ static const uint64_t CHUNK = 4ull * 1024 * 1024;
 /// silently failed could not be mistaken for chunk 0.
 static const uint32_t NO_SEQ = 0xFFFFFFFFu;
 
-volatile uint32_t g_spin_sink = 0;
+thread_local volatile uint32_t g_spin_sink = 0;  // per thread: a shared sink is a data race (TSan)
 
 /// A short busy delay standing in for card I/O or a socket write.
 ///

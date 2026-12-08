@@ -48,6 +48,20 @@ jobs:
       - name: Build and run host tests
         run: make -C tests/host
 
+  host-tsan:
+    name: Host unit tests (ThreadSanitizer)
+    runs-on: ubuntu-latest
+    # Blocking: zero TSan findings when it was added (Q2, #128).
+    steps:
+      - uses: actions/checkout@v4
+      # High ASLR entropy can abort TSan before any test runs:
+      # https://github.com/actions/runner-images/issues/9491
+      # https://github.com/google/sanitizers/issues/1716
+      - name: Set TSan-compatible ASLR entropy
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build and run host tests with ThreadSanitizer
+        run: make -C tests/host tsan
+
   component-targets:
     name: Discover compile and clang-tidy targets
     runs-on: ubuntu-latest
@@ -264,7 +278,7 @@ jobs:
   required-checks:
     name: Required checks
     if: always()
-    needs: [validate, host-tests, component-targets, compile, clang-format, upstream-lint, clang-tidy, size-delta, ha-integration]
+    needs: [validate, host-tests, host-tsan, component-targets, compile, clang-format, upstream-lint, clang-tidy, size-delta, ha-integration]
     runs-on: ubuntu-latest
     steps:
       # One stable context for branch protection to require, instead of
