@@ -915,9 +915,14 @@ void UdsHub::set_enabled(bool enabled) {
     return;
   this->enabled_ = enabled;
   if (!enabled) {
+    // Dropped actions raise no on_error (UDS-TX-10); the WARN is the only trace.
+    const unsigned dropped = this->ondemand_count_ + (this->raw_pending_len_ != 0 ? 1u : 0u);
     this->ondemand_count_ = 0;
     this->ondemand_head_ = 0;
     this->raw_pending_len_ = 0;
+    if (dropped != 0) {
+      ESP_LOGW(TAG, "%s: polling disabled; %u queued action(s) dropped, no transmission", this->log_name_, dropped);
+    }
   }
   ESP_LOGI(TAG, "%s: polling %s", this->log_name_, enabled ? LOG_STR_LITERAL("enabled") : LOG_STR_LITERAL("disabled"));
 }

@@ -268,7 +268,7 @@ so the honest default is "read once, on demand."
 | `uds.read: {id, service}` | no | queue a read of a `SAFE_READ` group once, regardless of the flag |
 | `uds.execute: {id, service}` | **yes** | run a non-read service (session, routine, IO control, …) — rejected at config time without the flag |
 | `uds.raw: {id, data}` | **yes** | send exact request bytes — `data` is a list of hex bytes or a `!lambda` returning `std::vector<uint8_t>` |
-| `uds.set_enabled: {id, enabled}` | no | disable/enable new requests; disable drops queued actions and refuses new ones |
+| `uds.set_enabled: {id, enabled}` | no | disable/enable new requests; disable drops queued actions and refuses new ones — WARN only, no `on_error` |
 
 ## 6. Safety model
 
@@ -291,7 +291,9 @@ refusing to transmit at all):
 - Groups marked as needing a session or security access are refused with `on_error`,
   including `uds.read` and `uds.execute` with active services allowed: no session/security
   step exists. Disabling drops queued read/execute/raw actions and refuses new ones;
-  an in-flight request may finish. Re-enable resumes polling without replay.
+  an in-flight request may finish. Re-enable resumes polling without replay. Neither the
+  drop nor a refusal while disabled raises `on_error`: each logs a WARN only, like an
+  `allow_active_services` or SAFE_READ refusal.
 - Declaring a sensor with an `update_interval` *is* the opt-in for polling —
   nothing is read without one being declared somewhere.
 

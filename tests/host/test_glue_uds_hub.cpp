@@ -630,7 +630,6 @@ TEST(uds_hub_port_down_refuses_actions_and_drops_queue_no_replay) {
   for (int i = 0; i < 20; i++)
     r.tick(2 + i);
   r.tp.health = PortHealth::UP;
-  r.hub.set_enabled(true);
   r.tick(25);
   // Only the scheduled poll leaves; nothing dropped while down is replayed.
   CHECK_EQ(r.tp.sent.size(), 1u);
@@ -859,7 +858,6 @@ TEST(uds_hub_switch_off_pauses_and_drops_queue_no_replay) {
   for (int i = 0; i < 20; i++)
     r.tick(2 + i);
   r.tp.tx_enabled = true;
-  r.hub.set_enabled(true);
   r.tick(25);
   // Only the scheduled poll leaves; nothing dropped while down is replayed.
   CHECK_EQ(r.tp.sent.size(), 1u);
@@ -1155,10 +1153,14 @@ TEST(uds_hub_disabled_drops_and_refuses_actions) {
   CHECK_EQ(r.hub.queued(), 3u);
   r.hub.set_enabled(false);
   CHECK_EQ(r.hub.queued(), 0u);
+  // The drop raises no on_error; one WARN carries the count.
+  CHECK_EQ(uds_level_logs('W', "3 queued action(s) dropped"), 1u);
   CHECK(!r.hub.request_execute(ROUTINE));
   CHECK(!r.hub.request_read(VOLTAGE));
   CHECK(!r.hub.send_raw(raw, sizeof(raw)));
-  r.hub.set_enabled(false);  // Repeated disable keeps the queue empty.
+  CHECK_EQ(uds_level_logs('W', "hub disabled; request refused"), 3u);
+  r.hub.set_enabled(false);  // Repeated disable keeps the queue empty and logs no second drop.
+  CHECK_EQ(uds_level_logs('W', "queued action(s) dropped"), 1u);
   for (uint32_t t = 0; t <= 10000; t += 100)
     r.tick(t);
   CHECK_EQ(r.tp.attempts, 0u);

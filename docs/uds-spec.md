@@ -144,11 +144,13 @@ beyond that shall be refused at the action with a WARN, false and no `on_error`.
 *Source:* `uds/uds.cpp:831-841`, `:904-907`; `uds/uds.h:71`.
 
 **UDS-TX-10** `set_enabled(false)` shall stop all new requests, clear queued read/execute/raw
-actions and refuse new actions while disabled (WARN, false, no queueing), without cancelling the
-request already in flight; re-enabling shall resume polling without replaying dropped actions.
-*Acceptance:* queue all three action kinds, disable, then refuse all three; no attempt for 10 s
-while disabled, only a scheduled poll after re-enable; an in-flight response still decodes.
-*Source:* `uds/uds.cpp:361-362`, `:436-446`, `:913-923`; `uds/uds.h:483-488`.
+actions (one WARN with the dropped count) and refuse new actions while disabled (WARN, false, no
+queueing), neither raising `on_error`, without cancelling the request already in flight; re-enabling
+shall resume polling without replaying dropped actions.
+*Acceptance:* queue all three action kinds, disable (one drop WARN for 3), then refuse all three
+(three WARNs, no `on_error`); no attempt for 10 s while disabled, only a scheduled poll after
+re-enable; an in-flight response still decodes.
+*Source:* `uds/uds.cpp:361-362`, `:436-446`, `:913-928`; `uds/uds.h:483-488`.
 
 **UDS-TX-11** A hub whose catalog does not open or whose ECU does not resolve shall never transmit:
 setup shall publish every binding unavailable and set an error status; it shall remain loopable
@@ -403,13 +405,13 @@ Python reader refuses the blob, the device refuses to build the request (UDS-TX-
 no `ecu:` and not exactly one ECU), shall leave the hub inert per UDS-TX-11, with the reason in the
 setup ERROR and in `dump_config`.
 *Acceptance:* a corrupt embedded blob gives an inert hub with error status, NaN entities and no send attempt.
-*Source:* `uds/uds.cpp:86-99`, `:125-199`, `:929-936`.
+*Source:* `uds/uds.cpp:86-99`, `:125-199`, `:934-941`.
 
 **UDS-CAT-12** A flashed catalog whose CRC differs from the one recorded at `esphome config` shall
 be used if it passes device-side validation (including UDS-TX-2), with one WARN at setup and in `dump_config`; bindings resolve by name, and a name that no
 longer resolves (or an element beyond `repeat_count`) leaves that entity unavailable with one WARN.
 *Acceptance:* a different-CRC catalog opens and polls; a binding to a vanished field publishes NaN.
-*Source:* `uds/uds.cpp:101-118`, `:210-237`, `:945-954`.
+*Source:* `uds/uds.cpp:101-118`, `:210-237`, `:950-959`.
 
 **UDS-CAT-13** The compiler shall refuse a group whose field names cannot be made distinct
 ([§5.1a](uds-catalog-format.md#51a-field-names-are-unique-within-a-group--the-compilers-obligation)).
@@ -490,7 +492,7 @@ no sensor.
 **UDS-STAT-3** `UdsDiagnostics` shall publish each configured counter at its update interval
 (default 60 s) only when the value changed since its last publish.
 *Acceptance:* two updates with unchanged counters publish once.
-*Source:* `uds/uds.cpp:994-1012`; `uds/sensor.py:88-103`.
+*Source:* `uds/uds.cpp:999-1017`; `uds/sensor.py:88-103`.
 
 **UDS-STAT-4** `on_error` shall receive a static reason string (`x.what`, never a formatted buffer)
 and the raw NRC, 0 for timeouts, transport and refusal errors; the group name goes to the log only.
@@ -511,7 +513,7 @@ and the raw NRC, 0 for timeouts, transport and refusal errors; the group name go
 and size, CRC against the config-time value, ECU ids, P2/P2*, polled groups with interval,
 unresolved bindings, partial/uncovered counts, and whether active services are ALLOWED.
 *Acceptance:* an unavailable catalog prints the reason and "This hub sends nothing".
-*Source:* `uds/uds.cpp:929-991`.
+*Source:* `uds/uds.cpp:934-996`.
 
 ## 9. Configuration rules (UDS-V)
 
