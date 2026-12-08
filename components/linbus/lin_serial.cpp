@@ -20,7 +20,7 @@ esp_err_t LinSerial::init() {
     return ESP_ERR_INVALID_STATE;
   }
 
-  uart_config_t uart_config = {.baud_rate = baud_rate_,
+  uart_config_t uart_config = {.baud_rate = this->baud_rate_,
                                .data_bits = UART_DATA_8_BITS,
                                .parity = UART_PARITY_DISABLE,
                                .stop_bits = UART_STOP_BITS_1,
@@ -32,12 +32,12 @@ esp_err_t LinSerial::init() {
                                .source_clk = UART_SCLK_APB};
 #endif
 
-  esp_err_t err = uart_param_config(uart_num_, &uart_config);
+  esp_err_t err = uart_param_config(this->uart_num_, &uart_config);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "uart_param_config failed: %s", esp_err_to_name(err));
     return err;
   }
-  err = uart_set_pin(uart_num_, tx_pin_, rx_pin_, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+  err = uart_set_pin(this->uart_num_, this->tx_pin_, this->rx_pin_, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "uart_set_pin failed: %s", esp_err_to_name(err));
     return err;
@@ -47,39 +47,39 @@ esp_err_t LinSerial::init() {
   const int rx_buf = 512;
   const int tx_buf = 0;
   const int queue_sz = 20;
-  err = uart_driver_install(uart_num_, rx_buf, tx_buf, queue_sz, &uart_queue_, 0);
+  err = uart_driver_install(this->uart_num_, rx_buf, tx_buf, queue_sz, &this->uart_queue_, 0);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "uart_driver_install failed on port %d: %s", uart_num_, esp_err_to_name(err));
+    ESP_LOGE(TAG, "uart_driver_install failed on port %d: %s", this->uart_num_, esp_err_to_name(err));
     return err;
   }
 
   // Faster delivery (1 char timeout + threshold 1)
-  uart_set_rx_full_threshold(uart_num_, 1);
-  uart_set_rx_timeout(uart_num_, 1);
+  uart_set_rx_full_threshold(this->uart_num_, 1);
+  uart_set_rx_timeout(this->uart_num_, 1);
   return ESP_OK;
 }
 
 LinSerial::~LinSerial() {
-  if (uart_queue_) {
-    uart_driver_delete(uart_num_);
-    uart_queue_ = nullptr;
+  if (this->uart_queue_) {
+    uart_driver_delete(this->uart_num_);
+    this->uart_queue_ = nullptr;
   }
 }
 
 bool LinSerial::send_break() {
   // Set baud rate to half speed for the break signal, trusted and works good
-  uint32_t break_baud_rate = baud_rate_ / 2;
-  if (uart_set_baudrate(uart_num_, break_baud_rate) != ESP_OK)
+  uint32_t break_baud_rate = this->baud_rate_ / 2;
+  if (uart_set_baudrate(this->uart_num_, break_baud_rate) != ESP_OK)
     return false;
 
   // Send 0x00 byte to create the break condition
   uint8_t break_byte = 0x00;
-  int written = uart_write_bytes(uart_num_, (const char *) &break_byte, 1);
+  int written = uart_write_bytes(this->uart_num_, (const char *) &break_byte, 1);
   // Bounded wait so a wedged transceiver (bus held dominant) can't hang the main loop -> WDT.
-  esp_err_t wait_err = uart_wait_tx_done(uart_num_, pdMS_TO_TICKS(20));
+  esp_err_t wait_err = uart_wait_tx_done(this->uart_num_, pdMS_TO_TICKS(20));
 
   // Always restore original baud rate, even if the break TX failed.
-  uart_set_baudrate(uart_num_, baud_rate_);
+  uart_set_baudrate(this->uart_num_, this->baud_rate_);
   return written == 1 && wait_err == ESP_OK;
 }
 
@@ -90,15 +90,15 @@ bool LinSerial::available() {
 }
 
 bool LinSerial::read_byte(uint8_t &byte) {
-  int len = uart_read_bytes(uart_num_, &byte, 1, 0);
+  int len = uart_read_bytes(this->uart_num_, &byte, 1, 0);
   return len == 1;
 }
 
 bool LinSerial::write_bytes(const uint8_t *data, size_t len) {
-  int written = uart_write_bytes(uart_num_, (const char *) data, len);
+  int written = uart_write_bytes(this->uart_num_, (const char *) data, len);
   return written == (int) len;
 }
 
-void LinSerial::flush() { uart_flush_input(uart_num_); }
+void LinSerial::flush() { uart_flush_input(this->uart_num_); }
 
 }  // namespace esphome::linbus
