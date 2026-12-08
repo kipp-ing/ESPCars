@@ -88,6 +88,7 @@ all: test
 
 # Keep TSan objects and generated runtime headers separate from ASan+UBSan.
 # Append mandatory options last so caller options cannot turn findings into success.
+# GCC's TSan does not model atomic_thread_fence, so a green run does not verify the seqlock fences in gateway_core.h and sd_diagnostics.h.
 tsan:
 	@$(MAKE) BUILD=build-tsan SAN=-fsanitize=thread \
 	  TSAN_OPTIONS="$(TSAN_OPTIONS):halt_on_error=1:exitcode=66" test
@@ -115,6 +116,7 @@ compile: lockcheck gluecheck $(BINS)
 # Inspect transitive includes, not just direct #includes: a component header can
 # pull in a stub via -Iuds_stubs/-Ilinbus_stubs. Also catch our generated glue
 # headers, whose fakes can be inline rather than under a *_stubs directory.
+# Match generated headers by basename so any build dir (build, build-tsan) is covered.
 gluecheck: $(CORE_OBJS)
 	@awk '\
 	  $$0 ~ "(^|[ /])([^ /]+_)?stubs([/.]|$$)|(^|[ /])(transport_runtime[.]h|portal_runtime[.]h|gateway_[^ /]*[.]inc|sd_logger_[^ /]*[.]inc)" { \
@@ -249,7 +251,7 @@ $(BUILD):
 $(OBJS): | $(BUILD)
 
 clean:
-	@rm -rf $(BUILD)
+	@rm -rf $(BUILD) build-tsan
 
 -include $(DEPS)
 

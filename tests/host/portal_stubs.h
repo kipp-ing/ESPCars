@@ -65,7 +65,8 @@ inline int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout) {
     mutex->lock();
     return pdTRUE;
   }
-  return mutex->try_lock_for(std::chrono::milliseconds(timeout)) ? pdTRUE : 0;
+  // steady_clock waits use pthread_mutex_clocklock, which GCC 13's libtsan does not intercept (false "unlock of an unlocked mutex").
+  return mutex->try_lock_until(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout)) ? pdTRUE : 0;
 }
 inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
   mutex->unlock();
