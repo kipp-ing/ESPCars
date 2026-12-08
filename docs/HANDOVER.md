@@ -69,23 +69,27 @@ Before any tooling work, name the driver it improves and when; without an answer
   Heap and stack per phase come with esp_timing REQ-3
   ([#118](https://github.com/kipp-ing/ESPCars/issues/118)), which is in progress there.
 
-**Left from the robustness push** (tracking: [#196](https://github.com/kipp-ing/ESPCars/issues/196),
-decisions N1–N46 for Jan to review):
+**Left from the robustness push** (tracking: [#196](https://github.com/kipp-ing/ESPCars/issues/196);
+Jan decided E1–E16 on 2026-12-08, which settle the open N items).
 
-- **Reviewed and verified, waiting only on the bench `verify.py`:**
-  - [#222](https://github.com/kipp-ing/ESPCars/pull/222) linbus
-  - [#224](https://github.com/kipp-ing/ESPCars/pull/224) ccp
-  - [#225](https://github.com/kipp-ing/ESPCars/pull/225) isotp: also owes the CF-spacing check from #142
-  - [#223](https://github.com/kipp-ing/ESPCars/pull/223) can_gateway: merge last, because it conflicts
-    with #224 and #225
-- [#230](https://github.com/kipp-ing/ESPCars/pull/230) (`timing.py` wrapper) is a **paused draft**. The plain
-  esp_timing command above replaces it. Take it up again only if a driver measurement needs it.
-- The TX-safety bugs need Jan's approval per issue:
-  - can_gateway: #169, #157, #161, #167
-  - ccp: #181
-  - uds: #190, #191
-  - portal: #187, #188
-  - sd_logger: #193
+**Bench gates run as trains** (Jan, 2026-12-08: budget 15 min per gate, cap 30):
+the ready PRs of a wave are merged in order onto one `train/<wave>` branch, which
+gets one routine gate (crib §4). On green they merge in that order, and main's tree
+must equal the verified tree. Bisect along PR boundaries only when red. No routine
+selftest or settle run: selftest is the diagnosis for a red gate.
+
+- **Wave 1** (`train/w1`): #222 linbus, #224 ccp, #225 isotp, #223 can_gateway, in that
+  order. #225's CF-spacing measurement moves to #142 (H1) and does not block.
+- **Wave 2** (one PR per component, Codex, branched off `train/w1` or main), decisions
+  E1–E16 of 2026-12-08 in #196:
+  - linbus #174 #155 #173 (fixed without the scope run first)
+  - isotp #178
+  - ccp #181 #217 #227 #228
+  - uds #190 #191 #162
+  - portal #187 #188
+  - can_gateway #157 #167 #169 #161 (keep `-1`, docs)
+  - sd_logger #193 #220 #206
+- H1 (#132, #140–#145) is off the critical path: a separate session, no merge waits on it.
 
 ## 1. State (2026-12-08)
 
@@ -153,12 +157,16 @@ token: Cyan.bus0 -> Yellow can_gateway -> segB -> Purple TWAI rx
 ```bash
 .venv/bin/python script/hil/ports.py --json          # passive MAC inventory
 .venv/bin/python script/hil/bench_lock.py status
-.venv/bin/python script/hil/bench_lock.py run --purpose "bench gates" cyan yellow purple -- sh -c '
-  .venv/bin/python script/hil/selftest.py &&
+for b in cyan yellow purple; do .venv/bin/esphome compile tests/hil/ring-$b.yaml & done; wait   # outside the lock
+.venv/bin/python script/hil/bench_lock.py run --purpose "gate" cyan yellow purple -- sh -c '
   script/hil/flash.sh &&
-  .venv/bin/python script/hil/topology.py \
-    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1 &&
   .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+'
+# Diagnosis, only when verify is NOT GREEN (selftest flashes its own images):
+.venv/bin/python script/hil/bench_lock.py run --purpose "diagnose" cyan yellow purple -- sh -c '
+  .venv/bin/python script/hil/selftest.py &&
+  .venv/bin/python script/hil/topology.py \
+    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1
 '
 ```
 
