@@ -78,17 +78,24 @@ gets one routine gate (crib §4). On green they merge in that order, and main's 
 must equal the verified tree. Bisect along PR boundaries only when red. No routine
 selftest or settle run: selftest is the diagnosis for a red gate.
 
-- **Wave 1** (`train/w1`): #222 linbus, #224 ccp, #225 isotp, #223 can_gateway, in that
-  order. #225's CF-spacing measurement moves to #142 (H1) and does not block.
-- **Wave 2** (one PR per component, Codex, branched off `train/w1` or main), decisions
-  E1–E16 of 2026-12-08 in #196:
-  - linbus #174 #155 #173 (fixed without the scope run first)
-  - isotp #178
-  - ccp #181 #217 #227 #228
-  - uds #190 #191 #162
-  - portal #187 #188
-  - can_gateway #157 #167 #169 #161 (keep `-1`, docs)
-  - sd_logger #193 #220 #206
+- **Wave 1: merged 2026-12-08.** #222 linbus, #224 ccp, #225 isotp, #223 can_gateway.
+  The `train/w1` gate was green: 375 laps in 45 s (8.3/s), LIN 3.0 % / 2.0 %. It took
+  76 s under the lock. #225's CF-spacing measurement moved to #142 (H1).
+- **Wave 2: merged 2026-12-08.** #236 linbus, #232 isotp, #238 ccp, #234 uds,
+  #235 portal, #239 can_gateway, #237 sd_logger. They close 19 issues (E1–E16 in #196).
+  The `train/w2` gate was green: 400 laps (8.9/s), LIN 4.2 % / 3.8 %. It took 78 s
+  under the lock plus 152 s cold build outside. Main's tree equals `train/w2`.
+  Still open from it:
+  - #173 scope measurement;
+  - #233 (uds config-time refusal of session groups);
+  - #132 bench check of the can_gateway bus-off WARNING/PASSIVE recovery.
+- Next:
+  - #226 docs (#240);
+  - the fillers #106/#107/#108, #177, #95 (E16), Q6 C rows;
+  - the spec and cite re-pin (E15);
+  - phase 3 driver optimization with esp_timing, can_gateway first. esp_timing
+    REQ-ESPCARS-3 (#118, memory gauge per phase) is ready for it; report the first
+    Purple run in #96.
 - H1 (#132, #140–#145) is off the critical path: a separate session, no merge waits on it.
 
 ## 1. State (2026-12-08)
