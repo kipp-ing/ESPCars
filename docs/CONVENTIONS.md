@@ -162,14 +162,14 @@ When in doubt, call it bench-pending.
   dispatchers that upstream does not extract (cg#10 in #135, uds#10 in #133).
   Only those `KNOWN_FINDINGS` are tolerated; new findings and setup/dump failures
   block `check.sh` and CI's validate job. `--report-only` is a compatibility
-  alias for the same policy. A disappeared known finding prompts removal from
-  the set and does not fail.
+  alias for the same policy. A disappeared known finding fails with exit 1 and
+  requires removal from `KNOWN_FINDINGS`, so it cannot hide a later regression.
   The verified upstream script is cached in `.cache/language-schema/`, keyed by
   tag and SHA256 and checked again on every use. The cache is used before the
   network. Offline, an explicit copy can also be supplied with
   `--upstream-script <copy-of-script/build_language_schema.py-from-the-pinned-tag>`
   or `ESPCARS_UPSTREAM_SCHEMA_SCRIPT` (the option takes precedence).
-  `check.sh` uses `--prepare-script` to acquire the script first: only exit 2
+  `check.sh` uses `--prepare-script` to acquire the script first: only exit 75
   (no cache and download unavailable) prints a SKIP reason and continues.
   Normal invocation, including CI, always fails in that situation; invalid
   checksums, version mismatches and dump failures never skip.

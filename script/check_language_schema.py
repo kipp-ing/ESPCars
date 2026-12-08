@@ -10,9 +10,11 @@ Run: .venv/bin/python script/check_language_schema.py
 For offline use, --upstream-script (or ESPCARS_UPSTREAM_SCHEMA_SCRIPT) accepts a copy of
 https://raw.githubusercontent.com/esphome/esphome/2026.11.0/script/build_language_schema.py
 Verified scripts are cached under .cache/language-schema/ by tag and SHA256.
+The cache is per worktree.
+Any download failure (including HTTP/SSL errors) is unavailable locally; the reason is printed.
 All dumps and copied sources are temporary. Known findings are tolerated;
 --report-only is a compatibility alias for this same policy, never a bypass.
-Setup/dump failures and new findings fail. Bumping the ESPHome pin requires
+Setup/dump failures, new findings and stale known findings fail. Bumping the ESPHome pin requires
 reading the new upstream script and updating its checksum here.
 """
 
@@ -84,6 +86,11 @@ def upstream_script(pin: str, source: Path | None) -> bytes:
                 f"no cached upstream script for ESPHome {pin}; download failed: {error}"
             ) from error
     if hashlib.sha256(content).hexdigest() != expected:
+        if source is None and cache.is_file():
+            raise ValueError(
+                f"Upstream script checksum does not match ESPHome {pin}: "
+                f"cache {cache}; delete it to re-download"
+            )
         raise ValueError(f"Upstream script checksum does not match ESPHome {pin}")
     if not cache.is_file():
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +197,7 @@ def main(argv=None):
     parser.add_argument(
         "--prepare-script",
         action="store_true",
-        help="Prepare verified script only; exit 2 if uncached and download unavailable (check.sh preflight)",
+        help="Prepare verified script only; exit 75 (EX_TEMPFAIL) if uncached and download unavailable (check.sh preflight)",
     )
     args = parser.parse_args(argv)
     started = time.monotonic()
@@ -215,7 +222,7 @@ def main(argv=None):
         )
         for resolved in sorted(resolved_findings):
             print(
-                f"language-schema: NOTE: {resolved} disappeared; "
+                f"language-schema: ERROR: {resolved} disappeared; "
                 f"remove it from KNOWN_FINDINGS ({known[resolved]})"
             )
         print(
@@ -223,7 +230,9 @@ def main(argv=None):
             f"{sum(len(names) - 1 for names in modules.values())} platforms, "
             f"{len(errors)} findings ({time.monotonic() - started:.2f}s)"
         )
-        return int(any(error not in known for error in errors))
+        return int(
+            bool(resolved_findings) or any(error not in known for error in errors)
+        )
     except (
         OSError,
         ValueError,
@@ -235,7 +244,7 @@ def main(argv=None):
             f"language-schema: ERROR: {error} ({time.monotonic() - started:.2f}s)",
             file=sys.stderr,
         )
-        return 2 if args.prepare_script and isinstance(error, ScriptUnavailable) else 1
+        return 75 if args.prepare_script and isinstance(error, ScriptUnavailable) else 1
 
 
 if __name__ == "__main__":

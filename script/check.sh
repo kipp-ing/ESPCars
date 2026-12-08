@@ -55,7 +55,7 @@ if "$PY" script/check_language_schema.py --prepare-script; then
   "$PY" script/check_language_schema.py
 else
   status=$?
-  if [ "$status" -eq 2 ]; then
+  if [ "$status" -eq 75 ]; then
     echo "SKIP language-schema: upstream script unavailable (no verified cache and download failed; see reason above)"
   else
     exit "$status"

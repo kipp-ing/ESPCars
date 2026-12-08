@@ -149,6 +149,9 @@ def test_cli_findings_exit_codes(monkeypatch, capsys, report_only, findings):
     monkeypatch.setattr(gate, "expected_modules", lambda _: {"demo": {"demo"}})
     monkeypatch.setattr(gate, "upstream_script", lambda *args: b"")
     monkeypatch.setattr(gate, "run_dump", lambda *args: findings)
+    monkeypatch.setattr(
+        gate, "KNOWN_FINDINGS", {}
+    )  # no known debt: only `findings` count
     # --report-only is an alias of the known-findings policy: an unknown finding fails either way.
     assert gate.main(["--report-only"] if report_only else []) == int(bool(findings))
     assert f"{len(findings)} findings" in capsys.readouterr().out
