@@ -579,7 +579,7 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
   r.portal.setup();
   r.portal.sample_();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
-  // run_actions_ deferred (§6.2 Execution); the same loop pass's sample_() sees the entity lose its state.
+  // POST after run_actions_ passed the slot (§6.2 Execution); that pass's sample_() sees the state loss.
   number.state = NAN;
   r.portal.sample_();
   const auto refused = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":3})");
