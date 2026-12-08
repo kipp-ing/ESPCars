@@ -27,7 +27,7 @@ Before flashing record the running image; restore it afterwards. Schema check of
 | AP fallback | join the AP, `curl -si http://192.168.4.1/`, `/api/v1/state`, `/wifi`, `/config.json`, `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/zzz` | page, state with `wifi_setup` link, WiFi page, JSON, then 302 `Location: http://192.168.4.1/` x4 (M2-10, M2-12) |
 | page: toggle / dropdown | click the logging toggle, pick a mode | result chip appears without clicking elsewhere, `seq` in the header follows the board (M3-10) |
 | page: clocks | leave the page idle 15 s | `up …` and the chip ages keep counting (M3-10) |
-| no-auth image | a build without `auth:` | state 200; POST 202 without login |
+| no-auth image | a build without actions or `auth:` | state 200; no action POST route; adding an action without auth fails config validation (#188) |
 
 ## Last run: 2026-10-12, ESP32-C6, ESPHome 2026.7.0 (8695e40)
 
@@ -35,3 +35,16 @@ All rows green, the page rows after the fix in 8695e40. httpd stack high-water a
 idle heap of this test image 285-290 KB free, largest block 264 KB. AP fallback checked with a phone: portal,
 captive redirects, Digest prompt on an action, `/wifi`. Note: credentials saved through `/wifi` bring the board
 back over DHCP, not on its `manual_ip` (find it via `<name>.local`); the next image uses its YAML networks again.
+
+## #187 / #188 bench checks
+
+Use only the fictional template controls. Capture one valid `Authorization` header from a successful
+Digest POST, then resend it unchanged, resend it with a different value, and send it to a different
+action route: each must return 401 with no result/sequence change and no entity call. A fresh nonce
+and increasing `nc` must still permit `curl --digest`; an unknown nonce and a nonce older than five
+minutes must return 401. Exercise eviction with eight newer challenges. This is PTL-ACT-6's remaining
+real `web_server_idf` GAP; host stubs do not check MD5.
+
+With fresh authentication per request, button bodies `{"value":false}`, `{"x":1}`, form `value=off`
+and form `x=1` must return 400 `invalid_body` without a press. Empty and `{}` must still press once.
+The orchestrator also runs `verify.py`; these behavior changes remain bench-pending until it passes.

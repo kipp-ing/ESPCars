@@ -19,7 +19,6 @@ flash only.
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import gzip
 import json
-import logging
 import math
 from pathlib import Path
 import re
@@ -73,7 +72,6 @@ DEPENDENCIES = ["network"]
 DOMAIN = "portal"
 AUTO_LOAD = ["web_server_base", "binary_sensor", "sensor", "text_sensor", "socket"]
 
-_LOGGER = logging.getLogger(__name__)
 
 portal_ns = cg.esphome_ns.namespace("portal")
 Portal = portal_ns.class_("Portal", cg.Component)
@@ -1118,6 +1116,11 @@ def _check_tree(config: ConfigType) -> ConfigType:
         if node_id in seen:
             raise cv.Invalid(f"node id {node_id!r} is reserved or duplicated")
         seen.add(node_id)
+    if CONF_AUTH not in config and any(node.get(CONF_ACTIONS) for _, node in nodes):
+        raise cv.Invalid(
+            "portal: actions require authentication; add 'auth:' with nonempty 'username:' "
+            "and 'password:' under 'portal:', or remove all 'actions:' entries"
+        )
     _validate_owns(config)
     _resolve_submodule_positions(config)
     _check_ui_refs(config)
@@ -1379,11 +1382,6 @@ async def to_code(config: ConfigType) -> None:
     )
 
     auth = config.get(CONF_AUTH)
-    if auth is None and any(CONF_ACTIONS in node for _, node in nodes):
-        _LOGGER.warning(
-            "portal: actions are reachable without a login; access control is the network "
-            "(add 'auth:' for an additional login on the actions)"
-        )
     if auth is not None:
         cg.add_define("USE_WEBSERVER_AUTH")
         cg.add_define("USE_WEBSERVER_AUTH_DIGEST")

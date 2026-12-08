@@ -24,6 +24,7 @@
 #include "esphome/components/number/number.h"
 #endif
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -198,6 +199,18 @@ class Portal : public Component, public AsyncWebHandler {
   bool auth_enabled_{false};
   const char *auth_username_{nullptr};
   const char *auth_password_{nullptr};
+#ifdef USE_WEBSERVER_AUTH
+  struct DigestNonce {
+    char value[33]{};
+    uint64_t issued_ms{0};
+    uint32_t nc{0};
+  };
+  // Owned solely by the serialized httpd request task, never by loop(). Five-minute lifetime;
+  // round-robin replacement bounds memory and invalidates evicted challenges immediately.
+  static constexpr uint32_t NONCE_LIFETIME_MS = 300000;
+  std::array<DigestNonce, 8> nonces_{};
+  size_t next_nonce_{0};
+#endif
 
   core::NodeDef nodes_[PORTAL_MAX_NODES]{};
   size_t node_count_{0};

@@ -592,24 +592,125 @@ void Portal::log_stack_(const char *what) {
            static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 }
 
-/// True if the request carries valid credentials, or no login is configured. On failure the
-/// 401 Digest challenge has already been sent (empty body).
+#ifdef USE_WEBSERVER_AUTH
+namespace {
+struct DigestFields {
+  const char *nonce{nullptr};
+  size_t nonce_len{0};
+  uint32_t nc{0};
+};
+
+// Parse the whole list, rejecting duplicate security fields and ambiguous syntax. The accepted
+// values have exactly the same bytes as web_server_idf's digest_param() (no unescaping or trimming).
+// Views refer to the caller's Authorization header; nothing is allocated here.
+bool parse_digest_fields(const char *header, size_t len, const char *uri, DigestFields *out) {
+  if (len < 7 || std::memcmp(header, "Digest ", 7) != 0)
+    return false;
+  size_t pos = 7;
+  unsigned seen = 0;
+  while (pos < len) {
+    while (pos < len && header[pos] == ' ')
+      pos++;
+    const size_t key_start = pos;
+    while (pos < len && header[pos] != '=' && header[pos] != ',' && header[pos] != ' ')
+      pos++;
+    const size_t key_len = pos - key_start;
+    while (pos < len && header[pos] == ' ')
+      pos++;
+    if (key_len == 0 || pos == len || header[pos++] != '=')
+      return false;
+    const bool quoted = pos < len && header[pos] == '"';
+    if (quoted)
+      pos++;
+    const size_t value_start = pos;
+    while (pos < len && header[pos] != (quoted ? '"' : ',')) {
+      // Escaped quotes are not understood by the upstream parser. Refuse rather than disagree.
+      if (header[pos] == '\\' || static_cast<unsigned char>(header[pos]) < 0x20)
+        return false;
+      pos++;
+    }
+    const size_t value_len = pos - value_start;
+    if (quoted && (pos == len || header[pos++] != '"'))
+      return false;
+    const char *key = header + key_start;
+    const char *value = header + value_start;
+    unsigned field = 0;
+    if (key_len == 5 && std::memcmp(key, "nonce", 5) == 0) {
+      field = 1;
+      out->nonce = value;
+      out->nonce_len = value_len;
+    } else if (key_len == 3 && std::memcmp(key, "uri", 3) == 0) {
+      field = 2;
+      if (value_len != std::strlen(uri) || std::memcmp(value, uri, value_len) != 0)
+        return false;
+    } else if (key_len == 2 && std::memcmp(key, "nc", 2) == 0) {
+      field = 4;
+      if (value_len != 8)
+        return false;
+      for (size_t i = 0; i < value_len; i++) {
+        const char ch = value[i];
+        uint32_t digit;
+        if (ch >= '0' && ch <= '9')
+          digit = ch - '0';
+        else if (ch >= 'a' && ch <= 'f')
+          digit = ch - 'a' + 10;
+        else if (ch >= 'A' && ch <= 'F')
+          digit = ch - 'A' + 10;
+        else
+          return false;
+        out->nc = (out->nc << 4) | digit;
+      }
+      if (out->nc == 0)
+        return false;
+    } else if (key_len == 3 && std::memcmp(key, "qop", 3) == 0) {
+      field = 8;
+      if (value_len != 4 || std::memcmp(value, "auth", 4) != 0)
+        return false;
+    }
+    if ((seen & field) != 0)
+      return false;
+    seen |= field;
+    while (pos < len && header[pos] == ' ')
+      pos++;
+    if (pos < len && (header[pos++] != ',' || pos == len))
+      return false;
+  }
+  return seen == 15 && out->nonce_len == 32;
+}
+}  // namespace
+#endif
+
+/// Every action fails closed without configured/compiled authentication. GETs never call here.
+/// Check portal-issued nonce, path and count before asking ESPHome to verify the credential hash.
 bool Portal::authorized_(AsyncWebServerRequest *request) {
 #ifdef USE_WEBSERVER_AUTH
-  if (!this->auth_enabled_)
-    return true;
-  if (request->authenticate(this->auth_username_, this->auth_password_))
-    return true;
-  this->send_unauthorized_(*request);
-  return false;
-#else
-  (void) request;
-  return true;  // no auth: configured
+  if (this->auth_enabled_) {
+    httpd_req_t *req = *request;
+    const auto header = request->get_header("Authorization");
+    DigestFields fields;
+    if (header.has_value() && parse_digest_fields(header->data(), header->size(), req->uri, &fields)) {
+      const uint64_t now = millis_64();
+      for (auto &nonce : this->nonces_) {
+        if (nonce.value[0] != '\0' && now - nonce.issued_ms < NONCE_LIFETIME_MS &&
+            std::memcmp(nonce.value, fields.nonce, 32) == 0 && fields.nc > nonce.nc) {
+          if (request->authenticate(this->auth_username_, this->auth_password_)) {
+            nonce.nc = fields.nc;  // failed credentials must not consume a counter
+            return true;
+          }
+          break;
+        }
+      }
+    }
+    this->send_unauthorized_(req);
+    return false;
+  }
 #endif
+  this->send_status_(*request, "401 Unauthorized");
+  return false;
 }
 
 void Portal::send_unauthorized_(httpd_req_t *req) {
-  // Same stateless challenge web_server_idf issues, but with an empty body.
+  // Match web_server_idf's challenge, but remember the nonce and send an empty body.
   uint8_t random_bytes[16];
   char nonce[33];
   char opaque[33];
@@ -621,6 +722,13 @@ void Portal::send_unauthorized_(httpd_req_t *req) {
     nonce[2 * i + 1] = HEX[random_bytes[i] & 0x0F];
   }
   nonce[32] = '\0';
+#ifdef USE_WEBSERVER_AUTH
+  auto &slot = this->nonces_[this->next_nonce_];
+  this->next_nonce_ = (this->next_nonce_ + 1) % this->nonces_.size();
+  std::memcpy(slot.value, nonce, sizeof(nonce));
+  slot.issued_ms = millis_64();
+  slot.nc = 0;
+#endif
   esp_fill_random(random_bytes, sizeof(random_bytes));
   for (size_t i = 0; i < sizeof(random_bytes); i++) {
     opaque[2 * i] = HEX[random_bytes[i] >> 4];

@@ -24,8 +24,8 @@ portal:
       label: "Monitor"
 ```
 
-Viewing the page and state API is always unauthenticated. If controls are declared later, optional digest
-authentication protects their POST requests. A login does not protect the read-only state endpoint.
+Viewing the page and state API is always unauthenticated. Declaring any controls requires Digest
+authentication for their POST requests. A login does not protect the read-only state endpoint.
 All requests use `web_server_base`'s origin policy, including its configured allowed origins;
 rejected origins receive 403 before any action is dispatched, even without a login.
 
@@ -50,7 +50,7 @@ rejected origins receive 403 before any action is dispatched, even without a log
 - **submodule_size** (*Optional*, positive int): Elements per submodule, needed to derive pack offsets from positions.
 - **web_asset** (*Optional*, string): HTML file replacing the bundled page; relative paths resolve beside the YAML.
   The `/*PORTAL_UI*/null` placeholder, if present, receives generated UI hints.
-- **auth** (*Optional*, mapping): Digest authentication for controls, with both fields nonempty.
+- **auth** (*Required with actions*, mapping): Digest authentication for controls, with both fields nonempty.
   - **username** (**Required**, string): Control login name.
   - **password** (**Required**, string): Control login password.
 - **lang** (*Optional*, enum): Interface language.
@@ -166,9 +166,26 @@ Warning: operating a control can transmit on a vehicle bus through its target en
 Only expose controls after observing and commissioning their targets. This example references an existing
 button; it defines no automatic press. Merge it into an otherwise observed tree deliberately.
 
+**Configuration change:** configurations with `actions:` now require `auth:`. Add `auth.username`
+and `auth.password` under `portal:` (as below), or remove all `actions:` entries to keep a read-only
+portal. Validation reports this migration instead of the former warning. Replace the example
+credentials before deployment.
+
+`auth:` over plain HTTP is **not a guard against someone on the same network**. The portal binds
+Digest's echoed URI to the request and tracks eight nonces for five minutes, requiring an increasing
+nonce count. Expired or evicted nonces require another challenge. Digest does not encrypt traffic or
+protect request bodies: an observer can race an unused header with a changed body on the same route.
+Keep the device on a protected network.
+
+A button POST accepts an empty body or `{}`. Any JSON key (including `value: false`) or any nonempty
+form body (including `value=off` or an unrelated key) receives `400 invalid_body` and never presses.
+
 ```yaml
 portal:
   build: "demo"
+  auth:
+    username: demo
+    password: change-this-demo-password
   tree:
     - segment: monitor
       kind: subsystem
