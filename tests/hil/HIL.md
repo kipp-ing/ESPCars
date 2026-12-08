@@ -246,12 +246,18 @@ Yellow test/ring configs set C1's (#67) bench-only `allow_unverified_hal: true`;
 C3 removes that opt-in after the C5 silicon gate ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 
 ```bash
-.venv/bin/python script/hil/bench_lock.py run --purpose "ring gates" cyan yellow purple -- sh -c '
-  .venv/bin/python script/hil/selftest.py &&
+# Routine gate, budget 15 min (cap 30). Build outside the lock: ring and selftest images
+# share node names and so build directories, and every switch between them rebuilds all.
+for b in cyan yellow purple; do .venv/bin/esphome compile tests/hil/ring-$b.yaml & done; wait
+.venv/bin/python script/hil/bench_lock.py run --purpose "ring gate" cyan yellow purple -- sh -c '
   script/hil/flash.sh &&
-  .venv/bin/python script/hil/topology.py \
-    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1 &&
   .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/hil
+'
+# Diagnosis, only when verify is NOT GREEN (selftest flashes its own images):
+.venv/bin/python script/hil/bench_lock.py run --purpose "diagnose" cyan yellow purple -- sh -c '
+  .venv/bin/python script/hil/selftest.py &&
+  .venv/bin/python script/hil/topology.py \
+    --expect cyan.bus0=yellow.bus0 --expect yellow.bus1=purple.bus0 --expect purple.bus1=cyan.bus1
 '
 ```
 
