@@ -55,7 +55,9 @@ missing ownership and print a `run` command. Invalid lock files fail closed.
 A multi-board command checks all targets before opening the first port.
 
 Use one outer session for reflash → selftest → ring flash → verify; scripts do
-not take or release for themselves. `run` takes only Cyan/Yellow/Purple (names
+not take or release for themselves. The one exception is `timing.py`, and only
+with no token set: it runs itself again under `run` as `espcars/timing` for its
+one board ([esp_timing ladder](#esp_timing-ladder--timingpy)). `run` takes only Cyan/Yellow/Purple (names
 or MACs), exports the token to its child, waits, then releases in `finally`.
 SIGINT/SIGTERM/SIGHUP/SIGQUIT are forwarded to the child's process group;
 SIGINT returns 130, the others 128+signal. A signal during acquisition never
@@ -293,6 +295,67 @@ lost within the 10 % budget, 0 unaccounted — `verify.py` ALL GREEN on
 2026-12-06, accepted by Jan the same day. It is below the retired firmware's
 rate; the explanation is deferred ([#89](https://github.com/kipp-ing/ESPCars/issues/89)). Never apply the retired ring's
 lap rate to this topology.
+
+## esp_timing ladder — timing.py
+
+`script/hil/timing.py` runs esp_timing's measurement ladder on one rig board:
+three separate `profile` runs, in order, with one YAML, one `--seconds` and one
+board. Each builds, flashes and captures its own image.
+
+| Step | esp_timing `profile` options | Measures |
+|---|---|---|
+| `1-untraced` | `--untraced` | untraced baseline |
+| `2-aggregate` | `--component C… --aggregate --lean --baseline <out>/1-untraced` | observer cost |
+| `3-lean` | `--component C… --lean` | narrow trace |
+
+The deep step needs a function list chosen from step 3; run it as a manual
+`profile` call. Every step gets `--board <MAC>` (Purple also `--port <CP2102>`,
+resolved passively; esp_timing reads his chip MAC after its own lock check),
+`--esphome 'sh $ESP_TIMING_DIR/scripts/esphome.sh'` and its own `--out`.
+
+```bash
+# Inside the caller's session (the usual case):
+ESP_TIMING_DIR=<clean esp_timing checkout> .venv/bin/python script/hil/timing.py \
+  cyan tests/hil/ring-cyan.yaml --component can_gateway --ladder --seconds 5
+# Preview: resolve, check and print the three argvs; no lock, no board, no write.
+ESP_TIMING_DIR=<...> .venv/bin/python script/hil/timing.py cyan tests/hil/ring-cyan.yaml \
+  --component can_gateway --ladder --dry-run
+```
+
+- **esp_timing** is found only through `ESP_TIMING_DIR`, which must be the top
+  of a clean git work tree (no modified or untracked file) whose HEAD descends
+  from `ESP_TIMING_MIN_COMMIT` (where `--board` landed). timing.py never writes
+  there; point it at a checkout that only follows commits.
+- **Lock.** With `BENCH_LOCK_TOKEN` set, the token's `espcars/` entry must hold
+  the board, otherwise exit 3. With no token, timing.py takes that one board as
+  `espcars/timing` for the whole ladder and releases it in `finally`. Each
+  esp_timing child sees the same lock file (`KIPP_BENCH_LOCK_DIR` follows
+  `ESPCARS_TEST_BENCH_LOCK_DIR` in tests; a different value exits 3).
+- **Flash record.** Before each step the board's record becomes `unknown`; after
+  a step that exits 0 or 3 it is `esp_timing:<step>:<yaml> @<esp_timing sha12>`.
+  `verify.py` therefore refuses until the ring is reflashed (`flash.sh`).
+- **Outputs** go to `--out` or `~/.local/state/kipp-bench/timing/<run-id>/`,
+  never inside ESPCars or esp_timing, and never into a non-empty dir:
+  `timing-run.json` (both full SHAs, both ESPHome versions, board, YAML hashes,
+  steps; rewritten after every step), the three capture dirs, and `meta/` with
+  each step's result JSON, stderr log and overlay. The overlay esp_timing writes
+  beside the YAML (`<stem>.profile.yaml` / `<stem>.untraced.yaml`, gitignored) is
+  moved there after every step; one already present refuses the run. The YAML is
+  used as is and must not change during the ladder. Measured numbers never go
+  into this repo.
+- The ladder stops after a step that exits 1 or 2 and continues after
+  esp_timing's 3 (outputs written and marked); steps not run are `skipped`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | all three steps exited 0 |
+| 1 | board identity refused (as `ports.py`), YAML changed, a step exited 1, internal error |
+| 2 | usage; no clean pinned `ESP_TIMING_DIR`; run dir in a repo or not empty; overlay present; a step exited 2 |
+| 3 | lock refusal: board held by another entry, token entry not holding it or not `espcars/`, lock dir mismatch |
+| 4 | a step exited 3: capture incomplete, outputs written and marked |
+| 130 / 128+n | interrupted |
+
+Several steps: the most fundamental code wins, 1 > 2 > 4 > 0.
 
 ## LEDs
 

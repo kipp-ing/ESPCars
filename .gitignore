@@ -2,6 +2,9 @@
 .cache/
 # Composed test wrappers and per-config ESPHome build directories.
 .esphome/
+# esp_timing overlays beside a YAML; script/hil/timing.py moves them into its run dir.
+*.profile.yaml
+*.untraced.yaml
 __pycache__/
 *.pyc
 .pytest_cache/
