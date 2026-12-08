@@ -14,7 +14,14 @@ from esphome.components.can_gateway import (
     walk_actions,
 )
 import esphome.config_validation as cv
-from esphome.const import CONF_DATA, CONF_ID
+from esphome.const import (
+    CONF_DATA,
+    CONF_ID,
+    CONF_ON_ERROR,
+    CONF_ON_MESSAGE,
+    CONF_SOURCE,
+    CONF_TARGET,
+)
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@swifty99"]
@@ -33,8 +40,6 @@ CONF_USE_EXTENDED_ID = "use_extended_id"
 CONF_ADDRESSING = "addressing"
 CONF_TX_ID = "tx_id"
 CONF_RX_ID = "rx_id"
-CONF_SOURCE = "source"
-CONF_TARGET = "target"
 CONF_TARGET_ADDRESS = "target_address"
 CONF_SOURCE_ADDRESS = "source_address"
 CONF_MAX_MESSAGE_SIZE = "max_message_size"
@@ -44,8 +49,6 @@ CONF_PADDING = "padding"
 CONF_N_BS_TIMEOUT = "n_bs_timeout"
 CONF_N_CR_TIMEOUT = "n_cr_timeout"
 CONF_TX_STALL_TIMEOUT = "tx_stall_timeout"
-CONF_ON_MESSAGE = "on_message"
-CONF_ON_ERROR = "on_error"
 
 ADDRESSING_NORMAL = "normal"
 ADDRESSING_NORMAL_FIXED = "normal_fixed"

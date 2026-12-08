@@ -34,6 +34,9 @@ jobs:
         run: python -m pytest tests/ -q
       - name: Validate build configs
         run: python script/test_build_components.py config
+      - name: Dump language schemas with pinned upstream
+        # Only the four known omissions (cg#10 in #135, uds#10 in #133) are tolerated.
+        run: python script/check_language_schema.py
 
   host-tests:
     name: Host unit tests (freestanding cores)

@@ -16,6 +16,7 @@ from typing import Any
 
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
+from esphome.components.const import CONF_BYTE_ORDER, CONF_ENABLED
 from esphome.components.esp32 import (
     add_idf_sdkconfig_option,
     get_esp32_variant,
@@ -188,7 +189,6 @@ CONF_ROUTE_ID = "route_id"
 CONF_PORT_ID = "port_id"
 CONF_CAN_GATEWAY_ID = "can_gateway_id"
 CONF_CYCLIC_SENDS = "cyclic_sends"
-CONF_ENABLED = "enabled"
 CONF_STATISTICS = "statistics"
 CONF_LOG_INTERVAL = "log_interval"
 CONF_ID_TIMINGS = "id_timings"
@@ -202,7 +202,6 @@ CONF_MAX_FRAMES_PER_LOOP = "max_frames_per_loop"
 # Bit-level signal position — shared by the decode platforms and modify.signals.
 CONF_BIT_OFFSET = "bit_offset"
 CONF_BIT_LENGTH = "bit_length"
-CONF_BYTE_ORDER = "byte_order"
 BYTE_ORDER_LITTLE = "little"
 BYTE_ORDER_BIG = "big"
 # modify.signals / modify.e2e and can_gateway.set_signal

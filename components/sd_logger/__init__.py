@@ -23,6 +23,7 @@ import re
 from esphome import automation, core, pins
 import esphome.codegen as cg
 from esphome.components import time
+from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
     include_builtin_idf_component,
@@ -37,14 +38,21 @@ from esphome.components.logger import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_CLK_PIN,
+    CONF_CS_PIN,
     CONF_DATA,
     CONF_FRAMEWORK,
     CONF_ID,
     CONF_LEVEL,
     CONF_LOGGER,
+    CONF_MISO_PIN,
+    CONF_MOSI_PIN,
     CONF_NAME,
     CONF_PORT,
     CONF_SOURCE,
+    CONF_TAG,
+    CONF_THRESHOLD,
+    CONF_TIME_ID,
     CONF_WEB_SERVER,
     CONF_WIFI,
 )
@@ -80,10 +88,6 @@ SdLogger = sd_logger_ns.class_("SdLogger", cg.Component)
 LogAction = sd_logger_ns.class_("LogAction", automation.Action)
 ConfineFormatAction = sd_logger_ns.class_("ConfineFormatAction", automation.Action)
 
-CONF_CLK_PIN = "clk_pin"
-CONF_MOSI_PIN = "mosi_pin"
-CONF_MISO_PIN = "miso_pin"
-CONF_CS_PIN = "cs_pin"
 CONF_CLOCK = "clock"
 CONF_MOUNT_POINT = "mount_point"
 CONF_CARD_POWER_PIN = "card_power_pin"
@@ -95,18 +99,13 @@ CONF_STATISTICS = "statistics"
 CONF_LOG_INTERVAL = "log_interval"
 CONF_VCC_MONITOR = "vcc_monitor"
 CONF_ADC_PIN = "adc_pin"
-CONF_THRESHOLD = "threshold"
 CONF_DIVIDER = "divider"
 CONF_ADC_FULL_SCALE = "adc_full_scale"
 CONF_CAN_ID = "can_id"
 CONF_CAN_PORTS = "can_ports"
-CONF_LABEL = "label"
-CONF_SOURCES = "sources"
 CONF_KIND = "kind"
-CONF_TAG = "tag"
 CONF_ESPHOME_LOGS = "esphome_logs"
 CONF_RECOVERY = "recovery"
-CONF_ENABLED = "enabled"
 CONF_INITIAL_DELAY = "initial_delay"
 CONF_MAX_DELAY = "max_delay"
 CONF_MAX_ATTEMPTS = "max_attempts"
@@ -119,7 +118,6 @@ CONF_COLLECTION = "collection"
 CONF_RETENTION_PERCENT = "retention_percent"
 CONF_MAX_CHUNKS = "max_chunks"
 CONF_SERVE = "serve"
-CONF_TIME_ID = "time_id"
 CONF_ORIGIN = "origin"
 CONF_CONFINE_BYTES = "confine_bytes"
 CONF_CONFIRMATION = "confirmation"

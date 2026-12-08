@@ -11,8 +11,18 @@ from esphome.components.can_gateway import (
     find_port_config,
     walk_actions,
 )
+from esphome.components.const import CONF_BYTE_ORDER, CONF_ENABLED
 import esphome.config_validation as cv
-from esphome.const import CONF_ID
+from esphome.const import (
+    CONF_ADDRESS,
+    CONF_DATA,
+    CONF_EVENT,
+    CONF_ID,
+    CONF_LENGTH,
+    CONF_ON_ERROR,
+    CONF_ON_RESPONSE,
+    CONF_SIZE,
+)
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@kipp-ing"]
@@ -45,29 +55,20 @@ CONF_CAN_GATEWAY_ID = "can_gateway_id"
 CONF_COMMAND_ID = "command_id"
 CONF_RESPONSE_ID = "response_id"
 CONF_STATION_ADDRESS = "station_address"
-CONF_BYTE_ORDER = "byte_order"
 CONF_RESPONSE_TIMEOUT = "response_timeout"
 CONF_ALLOW_WRITE = "allow_write"
 CONF_ON_CONNECTED = "on_connected"
-CONF_ON_RESPONSE = "on_response"
-CONF_ON_ERROR = "on_error"
 CONF_ON_DAQ = "on_daq"
 CONF_ON_DAQ_READ = "on_daq_read"
 CONF_DAQ_ANCHOR = "daq_anchor"
-CONF_DATA = "data"
 CONF_END = "end"
 CONF_MTA = "mta"
 CONF_EXT = "ext"
-CONF_ADDRESS = "address"
-CONF_SIZE = "size"
-CONF_LENGTH = "length"
-CONF_ENABLED = "enabled"
 CONF_EXPECT = "expect"
 CONF_FIELDS = "fields"
 CONF_LIST = "list"
 CONF_DTO_ID = "dto_id"
 CONF_DAQ_IDS = "daq_ids"
-CONF_EVENT = "event"
 CONF_PRESCALER = "prescaler"
 CONF_SAMPLES = "samples"
 CONF_COLLECT_TIMEOUT = "collect_timeout"
