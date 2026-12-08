@@ -50,7 +50,7 @@ static const uint32_t SEQ_NONE = 0xFFFFFFFFu;
 
 uint32_t seq_of(const ChunkEntry *entry) { return entry == nullptr ? SEQ_NONE : entry->seq; }
 uint64_t bytes_of(const ChunkEntry *entry) { return entry == nullptr ? 0 : entry->bytes; }
-ChunkState state_of(const ChunkEntry *entry) { return entry == nullptr ? ChunkState::NONE : entry->state; }
+ChunkState state_of(const ChunkEntry *entry) { return entry == nullptr ? ChunkState::CHUNK_STATE_NONE : entry->state; }
 
 /// Retention armed, because `next_victim()` returning nothing is the *correct* answer for a
 /// disabled policy and every case below would then pass for the wrong reason.
@@ -81,20 +81,20 @@ static const uint32_t CAP = static_cast<uint32_t>(SD_LOG_MAX_CHUNKS);
 
 TEST(collection_parse_sealed_name) {
   uint32_t seq = SEQ_NONE;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   CHECK(parse_chunk_name("L0000433.LOG", &seq, &state));
   CHECK_EQ(seq, 433u);
   // A name can never say OPEN: the open file is a `.LOG` on the card exactly like a sealed one.
   // Only the writer knows which seq it holds an fd to.
-  CHECK_EQ(state, ChunkState::SEALED);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_SEALED);
 }
 
 TEST(collection_parse_confirmed_name) {
   uint32_t seq = SEQ_NONE;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   CHECK(parse_chunk_name("L0000433.UPL", &seq, &state));
   CHECK_EQ(seq, 433u);
-  CHECK_EQ(state, ChunkState::CONFIRMED);
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_CONFIRMED);
 }
 
 TEST(collection_parse_covers_the_whole_seq_range) {
@@ -112,10 +112,10 @@ TEST(collection_parse_rejects_the_m1_csv_name) {
   // it is not a chunk. Serving it would ship a file no reader understands, and deleting it under
   // pressure would destroy the only copy of data that predates this design.
   uint32_t seq = SEQ_NONE;
-  ChunkState state = ChunkState::OPEN;
+  ChunkState state = ChunkState::CHUNK_STATE_OPEN;
   CHECK(!parse_chunk_name("L0000433.CSV", &seq, &state));
   CHECK_EQ(seq, SEQ_NONE);                                // out-params untouched on rejection
-  CHECK_EQ(state, ChunkState::OPEN);                      // ditto
+  CHECK_EQ(state, ChunkState::CHUNK_STATE_OPEN);          // ditto
   CHECK(parse_chunk_name("L0000433.LOG", &seq, &state));  // the same file, current extension
   CHECK_EQ(seq, 433u);
 
@@ -150,11 +150,11 @@ TEST(collection_parse_rejects_malformed_names) {
       "L0000433.UPL.LOG",
   };
   uint32_t seq = SEQ_NONE;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   for (const char *name : BAD) {
     CHECK_MSG(!parse_chunk_name(name, &seq, &state), std::string("accepted '") + name + "'");
     CHECK_EQ_MSG(seq, SEQ_NONE, name);
-    CHECK_EQ_MSG(state, ChunkState::NONE, name);
+    CHECK_EQ_MSG(state, ChunkState::CHUNK_STATE_NONE, name);
   }
   CHECK(!parse_chunk_name(nullptr, &seq, &state));  // a null entry must not be read
 
@@ -165,23 +165,23 @@ TEST(collection_parse_rejects_malformed_names) {
 TEST(collection_format_chunk_name_round_trips) {
   char name[SD_LOG_NAME_LEN];
 
-  format_chunk_name(name, 433, ChunkState::SEALED);
+  format_chunk_name(name, 433, ChunkState::CHUNK_STATE_SEALED);
   CHECK_MSG(std::strcmp(name, "L0000433.LOG") == 0, std::string("sealed -> '") + name + "'");
   // The rename's destination. This is the *only* mutation that moves a chunk to CONFIRMED — never
   // an in-file edit, which would be a read-modify-write on the file we are trying to protect.
-  format_chunk_name(name, 433, ChunkState::CONFIRMED);
+  format_chunk_name(name, 433, ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK_MSG(std::strcmp(name, "L0000433.UPL") == 0, std::string("confirmed -> '") + name + "'");
   // The open file is on the card under its `.LOG` name like any sealed chunk.
-  format_chunk_name(name, 433, ChunkState::OPEN);
+  format_chunk_name(name, 433, ChunkState::CHUNK_STATE_OPEN);
   CHECK_MSG(std::strcmp(name, "L0000433.LOG") == 0, std::string("open -> '") + name + "'");
 
   static const uint32_t SEQS[] = {0u, 1u, 433u, 1234567u, SD_LOG_SEQ_MAX};
   for (uint32_t want : SEQS) {
-    for (ChunkState want_state : {ChunkState::SEALED, ChunkState::CONFIRMED}) {
+    for (ChunkState want_state : {ChunkState::CHUNK_STATE_SEALED, ChunkState::CHUNK_STATE_CONFIRMED}) {
       format_chunk_name(name, want, want_state);
       CHECK_EQ_MSG(std::strlen(name), SD_LOG_NAME_LEN - 1, name);
       uint32_t got = SEQ_NONE;
-      ChunkState got_state = ChunkState::NONE;
+      ChunkState got_state = ChunkState::CHUNK_STATE_NONE;
       CHECK_MSG(parse_chunk_name(name, &got, &got_state), name);
       CHECK_EQ_MSG(got, want, name);
       CHECK_EQ_MSG(got_state, want_state, name);
@@ -250,13 +250,13 @@ TEST(collection_empty_set_answers_nothing) {
 
 TEST(collection_add_tracks_a_chunk) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(433, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK_EQ(policy.count(), 1u);
   const ChunkEntry *entry = policy.find(433);
   CHECK(entry != nullptr);
   CHECK_EQ(seq_of(entry), 433u);
   CHECK_EQ(bytes_of(entry), CHUNK);
-  CHECK_EQ(state_of(entry), ChunkState::SEALED);
+  CHECK_EQ(state_of(entry), ChunkState::CHUNK_STATE_SEALED);
   CHECK(!policy.is_serving(433));
   CHECK(policy.at(0) == entry);
   CHECK(policy.at(1) == nullptr);
@@ -267,10 +267,10 @@ TEST(collection_add_rejects_a_duplicate_seq) {
   // `L0000433.UPL` from the confirm that renamed it. Tracking both would let retention delete one
   // entry and leave the other pointing at a file that is gone.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, 100, ChunkState::SEALED));
-  CHECK(!policy.add(433, 999, ChunkState::CONFIRMED));
+  CHECK(policy.add(433, 100, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(!policy.add(433, 999, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK_EQ(policy.count(), 1u);
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::SEALED);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_SEALED);
   CHECK_EQ(bytes_of(policy.find(433)), 100u);
 }
 
@@ -278,25 +278,25 @@ TEST(collection_add_rejects_a_second_open_chunk) {
   // One writer, one open file. A second OPEN entry means the first is unreachable, and the
   // never-listed / never-deleted guard would then protect the wrong file.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 0, ChunkState::OPEN));
-  CHECK(!policy.add(11, 0, ChunkState::OPEN));
+  CHECK(policy.add(10, 0, ChunkState::CHUNK_STATE_OPEN));
+  CHECK(!policy.add(11, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK_EQ(policy.count(), 1u);
   CHECK(policy.find(11) == nullptr);
 
   // Sealing the first frees the slot — that is exactly what rotation does.
   CHECK(policy.seal(10, CHUNK));
-  CHECK(policy.add(11, 0, ChunkState::OPEN));
+  CHECK(policy.add(11, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK_EQ(policy.count(), 2u);
-  CHECK_EQ(state_of(policy.find(10)), ChunkState::SEALED);
-  CHECK_EQ(state_of(policy.find(11)), ChunkState::OPEN);
+  CHECK_EQ(state_of(policy.find(10)), ChunkState::CHUNK_STATE_SEALED);
+  CHECK_EQ(state_of(policy.find(11)), ChunkState::CHUNK_STATE_OPEN);
 }
 
 TEST(collection_add_name_parses_the_directory_entry) {
   CollectionPolicy policy = make_policy();
   CHECK(policy.add_name("L0000433.LOG", 1000));
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::SEALED);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_SEALED);
   CHECK(policy.add_name("L0000434.UPL", 2000));
-  CHECK_EQ(state_of(policy.find(434)), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(policy.find(434)), ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK_EQ(bytes_of(policy.find(434)), 2000u);
 
   // Anything the parser rejects leaves the set alone — in particular the M1 `.CSV` files, which
@@ -314,11 +314,11 @@ TEST(collection_full_index_refuses_without_losing_what_it_holds) {
   CollectionPolicy policy = make_policy();
   const uint32_t cap = static_cast<uint32_t>(SD_LOG_MAX_CHUNKS);
   for (uint32_t i = 0; i < cap; i++)
-    CHECK_MSG(policy.add(i, 10 + i, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 10 + i, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK_EQ(policy.count(), cap);
   CHECK(policy.full());
 
-  CHECK(!policy.add(9000, 1, ChunkState::SEALED));
+  CHECK(!policy.add(9000, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.find(9000) == nullptr);
   CHECK_EQ(policy.count(), cap);
   for (uint32_t i = 0; i < cap; i++)
@@ -337,18 +337,18 @@ TEST(collection_full_flips_exactly_at_the_capacity) {
   // copy to forget. What this case owns is the behaviour at whatever that number is.
   CollectionPolicy policy = make_policy();
   for (uint32_t i = 0; i + 1 < CAP; i++) {
-    CHECK_MSG(policy.add(i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(!policy.full(), std::to_string(i));  // full() must not fire one early
   }
   CHECK_EQ(policy.count(), CAP - 1);
-  CHECK(policy.add(CAP - 1, 1, ChunkState::SEALED));  // the last slot is usable
+  CHECK(policy.add(CAP - 1, 1, ChunkState::CHUNK_STATE_SEALED));  // the last slot is usable
   CHECK(policy.full());
   CHECK_EQ(policy.count(), CAP);
 
   // and the count never moves past the cap, however long the writer keeps trying — this is the
   // steady state of a run that outgrew its index, not a one-off.
   for (uint32_t i = 0; i < 20; i++) {
-    CHECK_MSG(!policy.add(CAP + i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(!policy.add(CAP + i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(policy.full(), std::to_string(i));
     CHECK_EQ_MSG(policy.count(), CAP, std::to_string(i));
   }
@@ -363,10 +363,10 @@ TEST(collection_a_refused_add_leaves_the_index_consistent) {
   // scrambled the set would take the recovery path down with it.
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 100 + i, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 100 + i, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
 
-  CHECK(!policy.add(CAP, 1, ChunkState::SEALED));
-  CHECK(!policy.add(CAP, 1, ChunkState::OPEN));  // not even the writer's own open file squeezes in
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));  // not even the writer's own open file squeezes in
 
   // every entry still findable, with the size it was added with
   for (uint32_t i = 0; i < CAP; i++) {
@@ -392,9 +392,9 @@ TEST(collection_a_full_index_recovers_when_one_chunk_is_discarded) {
   // order no longer explains.
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.full());
-  CHECK(!policy.add(CAP, 1, ChunkState::SEALED));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_SEALED));
 
   const uint32_t victim = seq_of(policy.next_victim(95));
   CHECK_EQ(victim, 0u);
@@ -407,7 +407,7 @@ TEST(collection_a_full_index_recovers_when_one_chunk_is_discarded) {
   CHECK_EQ(seq_of(policy.at(static_cast<uint16_t>(CAP - 2))), CAP - 1);
 
   // and the next rotation is tracked again, at the end of the insertion order
-  CHECK(policy.add(CAP, 4096, ChunkState::OPEN));
+  CHECK(policy.add(CAP, 4096, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.full());
   CHECK_EQ(policy.count(), CAP);
   CHECK_EQ(seq_of(policy.find(CAP)), CAP);
@@ -419,15 +419,15 @@ TEST(collection_a_full_index_recovers_when_one_chunk_is_discarded) {
 TEST(collection_index_pressure_reclaims_one_confirmed_chunk_and_add_retries) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1000 + i, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1000 + i, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.confirm(9));
   CHECK(policy.confirm(3));
   CHECK(policy.full());
-  CHECK(!policy.add(CAP, 1, ChunkState::OPEN));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
 
   const ChunkEntry *victim = policy.index_pressure_victim();
   CHECK_EQ(seq_of(victim), 3u);
-  CHECK_EQ(state_of(victim), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(victim), ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK(policy.mark_serving(victim->seq));
   policy.clear_serving(victim->seq);
   CHECK(policy.discard(victim->seq));
@@ -435,7 +435,7 @@ TEST(collection_index_pressure_reclaims_one_confirmed_chunk_and_add_retries) {
   CHECK(policy.find(3) == nullptr);
   CHECK(policy.find(9) != nullptr);
 
-  CHECK(policy.add(CAP, 4096, ChunkState::OPEN));
+  CHECK(policy.add(CAP, 4096, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.full());
   CHECK_EQ(seq_of(policy.at(static_cast<uint16_t>(CAP - 1))), CAP);
   CHECK(!policy.has_pending_discards());  // confirmed data is already in the collector's archive
@@ -446,11 +446,11 @@ TEST(collection_index_pressure_reclaims_one_confirmed_chunk_and_add_retries) {
 TEST(collection_index_pressure_refuses_when_only_sealed_chunks_exist) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.full());
 
   CHECK(policy.index_pressure_victim() == nullptr);
-  CHECK(!policy.add(CAP, 1, ChunkState::OPEN));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
   CHECK_EQ(policy.count(), CAP);
   CHECK_EQ(policy.discarded_chunks(), 0u);
   CHECK(!policy.has_pending_discards());
@@ -459,12 +459,12 @@ TEST(collection_index_pressure_refuses_when_only_sealed_chunks_exist) {
 TEST(collection_index_pressure_skips_a_confirmed_chunk_being_served) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.confirm(0));
   CHECK(policy.mark_serving(0));
 
   CHECK(policy.index_pressure_victim() == nullptr);
-  CHECK(!policy.add(CAP, 1, ChunkState::OPEN));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
   CHECK_EQ(policy.count(), CAP);
 
   policy.clear_serving(0);
@@ -474,7 +474,7 @@ TEST(collection_index_pressure_skips_a_confirmed_chunk_being_served) {
 TEST(collection_index_pressure_and_fill_retention_do_not_double_count) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1000 + i, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 1000 + i, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.confirm(5));
 
   const uint32_t pressure = seq_of(policy.index_pressure_victim());
@@ -485,7 +485,7 @@ TEST(collection_index_pressure_and_fill_retention_do_not_double_count) {
   CHECK(!policy.has_pending_discards());
   CHECK_EQ(policy.discarded_chunks(), 0u);
 
-  CHECK(policy.add(CAP, 2000, ChunkState::SEALED));
+  CHECK(policy.add(CAP, 2000, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.full());
   CHECK_EQ(seq_of(policy.next_victim(95)), 0u);
   CHECK(policy.discard(0));
@@ -504,7 +504,7 @@ TEST(collection_discard_closes_the_hole_in_insertion_order) {
   // scan's order is the only clue a dump gives about how it was found.
   CollectionPolicy policy = make_policy();
   for (uint32_t i = 0; i < 6; i++)
-    CHECK_MSG(policy.add(500 + i, 1, ChunkState::CONFIRMED), std::to_string(i));
+    CHECK_MSG(policy.add(500 + i, 1, ChunkState::CHUNK_STATE_CONFIRMED), std::to_string(i));
 
   CHECK(policy.discard(502));  // out of the middle, where a swap-with-last would show
   CHECK_EQ(policy.count(), 5u);
@@ -537,7 +537,7 @@ TEST(collection_wrap_window_scales_with_the_index_capacity) {
   CollectionPolicy policy = make_policy(90);
   const uint32_t first = SD_LOG_SEQ_MODULUS - CAP / 2;  // half the run below the ceiling, half above
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add((first + i) % SD_LOG_SEQ_MODULUS, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add((first + i) % SD_LOG_SEQ_MODULUS, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.full());
 
   uint32_t seq = SEQ_NONE;
@@ -556,17 +556,17 @@ TEST(collection_a_recovered_slot_leaves_a_sparse_index_wider_than_the_capacity) 
   // its index, which the PERF soak reached at the first rotation.
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(1000 + i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(1000 + i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
 
   // 500 rotations the index could not track. On a device each of these is one `index_refused=`.
   for (uint32_t i = 0; i < 500; i++)
-    CHECK_MSG(!policy.add(1000 + CAP + i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(!policy.add(1000 + CAP + i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
 
   // retention frees exactly one slot, and the next rotation lands 500 seqs past the last tracked
   CHECK_EQ(seq_of(policy.next_victim(95)), 1000u);
   CHECK(policy.discard(1000));
   const uint32_t recovered = 1000 + CAP + 500;
-  CHECK(policy.add(recovered, 1, ChunkState::SEALED));
+  CHECK(policy.add(recovered, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.full());
 
   // the set now spans more than its own capacity, and every answer still has to be right
@@ -587,9 +587,9 @@ TEST(collection_clear_forgets_the_chunks_but_not_the_losses) {
   // not: they describe data that is already gone, and they outlive any card state — the same
   // reasoning that makes `card_dropped_` the one baseline the header writer does not reset.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 4096, ChunkState::SEALED));
+  CHECK(policy.add(10, 4096, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(10));
-  CHECK(policy.add(11, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_CONFIRMED));
 
   policy.clear();
   CHECK_EQ(policy.count(), 0u);
@@ -599,7 +599,7 @@ TEST(collection_clear_forgets_the_chunks_but_not_the_losses) {
   CHECK_EQ(policy.discarded_bytes(), 4096u);
 
   // and the index is usable again
-  CHECK(policy.add(11, 1, ChunkState::OPEN));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_OPEN));
   CHECK_EQ(policy.count(), 1u);
 }
 
@@ -661,11 +661,11 @@ TEST(collection_add_name_saturates_a_size_past_four_gigabytes) {
 
   // add() takes the same clamp: the writer reaches it with a uint64_t `file_bytes_`. 6 GiB is the
   // discriminating value — a truncation would report exactly 2 GiB and look plausible.
-  CHECK(policy.add(14, 0x180000000ull, ChunkState::SEALED));
+  CHECK(policy.add(14, 0x180000000ull, ChunkState::CHUNK_STATE_SEALED));
   CHECK_EQ(bytes_of(policy.find(14)), SATURATED);
 
   // and an honest chunk is still recorded to the byte
-  CHECK(policy.add(15, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(15, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK_EQ(bytes_of(policy.find(15)), CHUNK);
   CHECK_EQ(policy.count(), 6u);
 }
@@ -675,12 +675,12 @@ TEST(collection_seal_saturates_a_size_past_four_gigabytes) {
   // `Content-Length` the collector is handed — a wrapped-small one truncates the transfer, and the
   // puller then dedups a short file against the seq it was told to expect.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 0, ChunkState::OPEN));
+  CHECK(policy.add(10, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.seal(10, 0x180000000ull));
   CHECK_EQ(bytes_of(policy.find(10)), SATURATED);
 
   CollectionPolicy exact = make_policy();
-  CHECK(exact.add(11, 0, ChunkState::OPEN));
+  CHECK(exact.add(11, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK(exact.seal(11, 0x100000000ull));
   CHECK_EQ(bytes_of(exact.find(11)), SATURATED);
   // and the refused second seal leaves the saturated value alone, like any other size
@@ -692,10 +692,10 @@ TEST(collection_seal_saturates_a_size_past_four_gigabytes) {
 
 TEST(collection_seal_closes_the_open_chunk) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, 0, ChunkState::OPEN));
+  CHECK(policy.add(433, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK(!policy.is_servable(433));  // an OPEN chunk is never listed and never served
   CHECK(policy.seal(433, CHUNK));
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::SEALED);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_SEALED);
   CHECK_EQ(bytes_of(policy.find(433)), CHUNK);
   CHECK(policy.is_servable(433));
   CHECK_EQ(policy.count(), 1u);
@@ -705,8 +705,8 @@ TEST(collection_seal_refuses_anything_but_the_open_chunk) {
   // A second seal would rewrite the recorded size of a file the collector may already be streaming
   // — and `Content-Length` came from that number.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, 500, ChunkState::SEALED));
-  CHECK(policy.add(434, 100, ChunkState::CONFIRMED));
+  CHECK(policy.add(433, 500, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(434, 100, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(!policy.seal(433, 9));
   CHECK_EQ(bytes_of(policy.find(433)), 500u);
   CHECK(!policy.seal(434, 9));
@@ -719,9 +719,9 @@ TEST(collection_restate_sealed_bytes_after_a_boot_seal) {
   // F2c: the boot cut a torn chunk back and appended `#close,…,recovered`, so the size the scan
   // stat()ed is stale. Only a SEALED chunk nobody is reading may take a new size.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, 500, ChunkState::SEALED));
-  CHECK(policy.add(434, 100, ChunkState::CONFIRMED));
-  CHECK(policy.add(435, 0, ChunkState::OPEN));
+  CHECK(policy.add(433, 500, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(434, 100, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.add(435, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.restate_sealed_bytes(433, 471));
   CHECK_EQ(bytes_of(policy.find(433)), 471u);
   CHECK(!policy.restate_sealed_bytes(434, 9));  // a .UPL is never written (R2)
@@ -738,9 +738,9 @@ TEST(collection_restate_sealed_bytes_after_a_boot_seal) {
 
 TEST(collection_confirm_promotes_a_sealed_chunk) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(433, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.confirm(433));
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK(!policy.is_servable(433));  // CONFIRMED chunks are not listed again
   CHECK(policy.is_deletable(433));
   CHECK_EQ(bytes_of(policy.find(433)), CHUNK);  // the rename does not change the size
@@ -750,11 +750,11 @@ TEST(collection_confirm_is_idempotent) {
   // The puller retries a POST whose response it never saw. A second confirm must be a quiet yes,
   // not a state change and not an accounting event.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(433, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.confirm(433));
   CHECK(policy.confirm(433));
   CHECK(policy.confirm(433));
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK_EQ(policy.count(), 1u);
   CHECK(!policy.has_pending_discards());
   CHECK_EQ(policy.discarded_chunks(), 0u);
@@ -764,9 +764,9 @@ TEST(collection_confirm_never_touches_the_open_chunk) {
   // A confirm racing rotation would rename the file the writer still holds an fd to: FATFS keeps
   // appending to a directory entry that no longer carries the name anyone will look for.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, 0, ChunkState::OPEN));
+  CHECK(policy.add(433, 0, ChunkState::CHUNK_STATE_OPEN));
   CHECK(!policy.confirm(433));
-  CHECK_EQ(state_of(policy.find(433)), ChunkState::OPEN);
+  CHECK_EQ(state_of(policy.find(433)), ChunkState::CHUNK_STATE_OPEN);
   CHECK(!policy.is_deletable(433));
   CHECK_EQ(policy.count(), 1u);
 }
@@ -776,7 +776,7 @@ TEST(collection_confirm_of_a_discarded_seq_does_not_resurrect_it) {
   // The answer is "gone" — an entry created here would name a file that does not exist, and the
   // writer's rename would fail on every pass.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(433, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(433, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(433));
   CHECK(!policy.confirm(433));
   CHECK_EQ(policy.count(), 0u);
@@ -787,9 +787,9 @@ TEST(collection_confirm_of_a_discarded_seq_does_not_resurrect_it) {
 
 TEST(collection_only_sealed_chunks_are_servable) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::OPEN));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
-  CHECK(policy.add(12, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_OPEN));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(12, 1, ChunkState::CHUNK_STATE_CONFIRMED));
 
   CHECK(!policy.is_servable(10));
   CHECK(policy.is_servable(11));
@@ -806,9 +806,9 @@ TEST(collection_only_sealed_chunks_are_servable) {
 
 TEST(collection_oldest_uncollected_is_the_oldest_sealed) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(12, 1, ChunkState::SEALED));  // inserted out of order on purpose
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
+  CHECK(policy.add(12, 1, ChunkState::CHUNK_STATE_SEALED));  // inserted out of order on purpose
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
   uint32_t seq = SEQ_NONE;
   CHECK(policy.oldest_uncollected(&seq));
   CHECK_EQ(seq, 10u);
@@ -819,17 +819,17 @@ TEST(collection_oldest_uncollected_is_the_oldest_sealed) {
 
 TEST(collection_oldest_uncollected_ignores_open_and_confirmed) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(5, 1, ChunkState::CONFIRMED));  // older, but already collected
-  CHECK(policy.add(20, 1, ChunkState::OPEN));      // cannot be collected yet
-  CHECK(policy.add(9, 1, ChunkState::SEALED));
+  CHECK(policy.add(5, 1, ChunkState::CHUNK_STATE_CONFIRMED));  // older, but already collected
+  CHECK(policy.add(20, 1, ChunkState::CHUNK_STATE_OPEN));      // cannot be collected yet
+  CHECK(policy.add(9, 1, ChunkState::CHUNK_STATE_SEALED));
   uint32_t seq = SEQ_NONE;
   CHECK(policy.oldest_uncollected(&seq));
   CHECK_EQ(seq, 9u);
 
   // Nothing waiting is the healthy steady state, not an error — and the out-param is untouched.
   CollectionPolicy drained = make_policy();
-  CHECK(drained.add(5, 1, ChunkState::CONFIRMED));
-  CHECK(drained.add(20, 1, ChunkState::OPEN));
+  CHECK(drained.add(5, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(drained.add(20, 1, ChunkState::CHUNK_STATE_OPEN));
   seq = SEQ_NONE;
   CHECK(!drained.oldest_uncollected(&seq));
   CHECK_EQ(seq, SEQ_NONE);
@@ -837,10 +837,10 @@ TEST(collection_oldest_uncollected_ignores_open_and_confirmed) {
 
 TEST(collection_oldest_uncollected_across_the_seq_wrap) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(9999998u, 1, ChunkState::SEALED));
-  CHECK(policy.add(9999999u, 1, ChunkState::SEALED));
-  CHECK(policy.add(0u, 1, ChunkState::SEALED));
-  CHECK(policy.add(1u, 1, ChunkState::SEALED));
+  CHECK(policy.add(9999998u, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(9999999u, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(0u, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(1u, 1, ChunkState::CHUNK_STATE_SEALED));
   uint32_t seq = SEQ_NONE;
   CHECK(policy.oldest_uncollected(&seq));
   CHECK_EQ(seq, 9999998u);  // not 0, which is what a plain `<` would report
@@ -850,8 +850,8 @@ TEST(collection_oldest_uncollected_across_the_seq_wrap) {
 
 TEST(collection_mark_serving_needs_a_tracked_non_open_chunk) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::OPEN));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_OPEN));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
 
   CHECK(!policy.mark_serving(99));  // unknown
   CHECK(!policy.mark_serving(10));  // the open file is never served in the first place
@@ -871,10 +871,10 @@ TEST(collection_serving_survives_the_confirm) {
   // The fixed order is serve -> confirm -> rename, and the confirm can land while the handler is
   // still finishing. Until it clears the flag, retention must keep its hands off.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(11, CHUNK, ChunkState::SEALED));
+  CHECK(policy.add(11, CHUNK, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.mark_serving(11));
   CHECK(policy.confirm(11));
-  CHECK_EQ(state_of(policy.find(11)), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(policy.find(11)), ChunkState::CHUNK_STATE_CONFIRMED);
   CHECK(policy.is_serving(11));
   CHECK(!policy.is_deletable(11));
   CHECK(policy.next_victim(100) == nullptr);
@@ -889,7 +889,7 @@ TEST(collection_serving_survives_the_confirm) {
 TEST(collection_retention_is_off_until_configured) {
   CollectionPolicy policy;  // no collection: block at all
   CHECK(!policy.enabled());
-  CHECK(policy.add(10, CHUNK, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, CHUNK, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(policy.next_victim(100) == nullptr);
 
   policy.configure(80);
@@ -928,7 +928,7 @@ TEST(collection_configure_clamps_the_threshold_into_the_open_interval) {
 
 TEST(collection_next_victim_arms_at_the_threshold_not_before) {
   CollectionPolicy policy = make_policy(80);
-  CHECK(policy.add(10, CHUNK, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, CHUNK, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(policy.next_victim(0) == nullptr);
   CHECK(policy.next_victim(79) == nullptr);
   CHECK_EQ(seq_of(policy.next_victim(80)), 10u);  // *at* or above
@@ -938,53 +938,53 @@ TEST(collection_next_victim_arms_at_the_threshold_not_before) {
 
 TEST(collection_next_victim_prefers_the_oldest_confirmed) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
-  CHECK(policy.add(12, 1, ChunkState::CONFIRMED));
-  CHECK(policy.add(11, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(12, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK_EQ(seq_of(policy.next_victim(90)), 11u);
-  CHECK_EQ(state_of(policy.next_victim(90)), ChunkState::CONFIRMED);
+  CHECK_EQ(state_of(policy.next_victim(90)), ChunkState::CHUNK_STATE_CONFIRMED);
 }
 
 TEST(collection_next_victim_takes_a_confirmed_chunk_newer_than_every_sealed_one) {
   // Preference beats age *between* the tiers. The collected chunks are the free list, and the
   // whole point of the policy is to exhaust that list before losing anything.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
-  CHECK(policy.add(99, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(99, 1, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK_EQ(seq_of(policy.next_victim(95)), 99u);
   CHECK(!policy.has_pending_discards());
 }
 
 TEST(collection_next_victim_falls_back_to_the_oldest_sealed) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(12, 1, ChunkState::SEALED));
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
+  CHECK(policy.add(12, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK_EQ(seq_of(policy.next_victim(95)), 10u);
-  CHECK_EQ(state_of(policy.next_victim(95)), ChunkState::SEALED);
+  CHECK_EQ(state_of(policy.next_victim(95)), ChunkState::CHUNK_STATE_SEALED);
 }
 
 TEST(collection_next_victim_is_never_the_open_chunk) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, CHUNK, ChunkState::OPEN));
+  CHECK(policy.add(10, CHUNK, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.next_victim(100) == nullptr);
 
   // even when it is the oldest thing on the card
-  CHECK(policy.add(11, CHUNK, ChunkState::CONFIRMED));
+  CHECK(policy.add(11, CHUNK, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK_EQ(seq_of(policy.next_victim(100)), 11u);
   CHECK(policy.discard(11));
 
   // and with nothing else left, a full card still yields no victim: logging wins.
   CHECK(policy.next_victim(100) == nullptr);
   CHECK_EQ(policy.count(), 1u);
-  CHECK_EQ(state_of(policy.find(10)), ChunkState::OPEN);
+  CHECK_EQ(state_of(policy.find(10)), ChunkState::CHUNK_STATE_OPEN);
 }
 
 TEST(collection_next_victim_skips_a_chunk_being_served) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::CONFIRMED));
-  CHECK(policy.add(11, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(policy.mark_serving(10));
   CHECK_EQ(seq_of(policy.next_victim(95)), 11u);
   policy.clear_serving(10);
@@ -995,14 +995,14 @@ TEST(collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback) {
   // This is the path §7 calls out explicitly: retention deleting SEALED chunks is the only case
   // where deletion and a transfer can overlap at all.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.mark_serving(10));
   CHECK_EQ(seq_of(policy.next_victim(95)), 11u);
 
   // and when the only candidate is the one in flight, nothing dies
   CollectionPolicy single = make_policy();
-  CHECK(single.add(10, 1, ChunkState::SEALED));
+  CHECK(single.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(single.mark_serving(10));
   CHECK(single.next_victim(100) == nullptr);
   CHECK_EQ(single.count(), 1u);
@@ -1010,9 +1010,9 @@ TEST(collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback) {
 
 TEST(collection_next_victim_across_the_seq_wrap) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(0u, 1, ChunkState::CONFIRMED));
-  CHECK(policy.add(9999998u, 1, ChunkState::CONFIRMED));
-  CHECK(policy.add(1u, 1, ChunkState::CONFIRMED));
+  CHECK(policy.add(0u, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.add(9999998u, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.add(1u, 1, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK_EQ(seq_of(policy.next_victim(95)), 9999998u);
   CHECK(policy.discard(9999998u));
   CHECK_EQ(seq_of(policy.next_victim(95)), 0u);
@@ -1023,7 +1023,7 @@ TEST(collection_next_victim_across_the_seq_wrap) {
 TEST(collection_every_chunk_confirmed_drains_oldest_first_and_costs_nothing) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < 5; i++)
-    CHECK_MSG(policy.add(100 + i, 1000, ChunkState::CONFIRMED), std::to_string(i));
+    CHECK_MSG(policy.add(100 + i, 1000, ChunkState::CHUNK_STATE_CONFIRMED), std::to_string(i));
   for (uint32_t i = 0; i < 5; i++) {
     CHECK_EQ_MSG(seq_of(policy.next_victim(99)), 100 + i, std::to_string(i));
     CHECK_MSG(policy.discard(100 + i), std::to_string(i));
@@ -1041,7 +1041,7 @@ TEST(collection_every_chunk_sealed_over_threshold_is_billed_as_loss) {
   // history loses — but it must say so.
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < 3; i++)
-    CHECK_MSG(policy.add(200 + i, 1000 * (i + 1), ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(200 + i, 1000 * (i + 1), ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   for (uint32_t i = 0; i < 3; i++) {
     CHECK_EQ_MSG(seq_of(policy.next_victim(99)), 200 + i, std::to_string(i));
     CHECK_MSG(policy.discard(200 + i), std::to_string(i));
@@ -1061,7 +1061,7 @@ TEST(collection_discard_of_a_confirmed_chunk_is_not_a_gap) {
   // The collector has it. Deleting it loses nothing, and a `#gap` line here would claim a hole in
   // an archive that is complete.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 4096, ChunkState::CONFIRMED));
+  CHECK(policy.add(10, 4096, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(policy.discard(10));
   CHECK_EQ(policy.count(), 0u);
   CHECK(policy.find(10) == nullptr);
@@ -1072,7 +1072,7 @@ TEST(collection_discard_of_a_confirmed_chunk_is_not_a_gap) {
 
 TEST(collection_discard_of_a_sealed_chunk_bills_the_gap) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 4096, ChunkState::SEALED));
+  CHECK(policy.add(10, 4096, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(10));
   CHECK_EQ(policy.count(), 0u);
   CHECK(policy.has_pending_discards());
@@ -1091,8 +1091,8 @@ TEST(collection_discard_refuses_the_open_chunk_and_a_served_one) {
   // next_victim() already refuses both, and this refuses them again: the caller in between is a
   // task boundary (§8), and the serving flag can be set after the victim was chosen.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::OPEN));
-  CHECK(policy.add(11, 1, ChunkState::SEALED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_OPEN));
+  CHECK(policy.add(11, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.mark_serving(11));
 
   CHECK(!policy.discard(10));
@@ -1109,7 +1109,7 @@ TEST(collection_discard_refuses_the_open_chunk_and_a_served_one) {
 
 TEST(collection_discard_of_an_unknown_seq_is_a_noop) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 1, ChunkState::SEALED));
+  CHECK(policy.add(10, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(!policy.discard(11));
   CHECK(!policy.discard(0));
   CHECK_EQ(policy.count(), 1u);
@@ -1122,9 +1122,9 @@ TEST(collection_discard_of_an_unknown_seq_is_a_noop) {
 
 TEST(collection_pending_discards_accumulate_until_taken) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(300, 100, ChunkState::SEALED));
-  CHECK(policy.add(301, 200, ChunkState::SEALED));
-  CHECK(policy.add(302, 300, ChunkState::SEALED));
+  CHECK(policy.add(300, 100, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(301, 200, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(302, 300, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(300));
   CHECK(policy.discard(301));
   CHECK(policy.discard(302));
@@ -1140,7 +1140,7 @@ TEST(collection_peeking_at_the_window_does_not_consume_it) {
   // against its `marked_` baseline first. Taking the window and *then* finding no room would
   // destroy the only in-band record that the data was lost.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 4096, ChunkState::SEALED));
+  CHECK(policy.add(10, 4096, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(10));
   CHECK(policy.has_pending_discards());
   CHECK(policy.has_pending_discards());
@@ -1153,8 +1153,8 @@ TEST(collection_peeking_at_the_window_does_not_consume_it) {
 
 TEST(collection_take_pending_discards_clears_the_window_but_not_the_totals) {
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(10, 100, ChunkState::SEALED));
-  CHECK(policy.add(11, 200, ChunkState::SEALED));
+  CHECK(policy.add(10, 100, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 200, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(10));
   CHECK(policy.discard(11));
 
@@ -1176,7 +1176,7 @@ TEST(collection_take_pending_discards_clears_the_window_but_not_the_totals) {
   CHECK_EQ(policy.discarded_bytes(), 300u);
 
   // and the next window starts fresh, with its own seq range
-  CHECK(policy.add(50, 400, ChunkState::SEALED));
+  CHECK(policy.add(50, 400, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(50));
   const DiscardStats third = policy.take_pending_discards();
   CHECK_EQ(third.chunks, 1u);
@@ -1191,9 +1191,9 @@ TEST(collection_discard_window_spans_the_seq_wrap) {
   // first/last are the ends of the window in the order retention emptied it, not a numeric min and
   // max: sorting them would print `#gap,…,0,9999999` and claim the entire card went away.
   CollectionPolicy policy = make_policy();
-  CHECK(policy.add(9999998u, 10, ChunkState::SEALED));
-  CHECK(policy.add(9999999u, 20, ChunkState::SEALED));
-  CHECK(policy.add(0u, 30, ChunkState::SEALED));
+  CHECK(policy.add(9999998u, 10, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(9999999u, 20, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(0u, 30, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.discard(9999998u));
   CHECK(policy.discard(9999999u));
   CHECK(policy.discard(0u));
@@ -1210,7 +1210,7 @@ TEST(collection_discarded_bytes_do_not_wrap_at_four_gigabytes) {
   CollectionPolicy policy = make_policy();
   const uint64_t big = 512ull * 1024 * 1024;
   for (uint32_t i = 0; i < 10; i++) {
-    CHECK_MSG(policy.add(i, big, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, big, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(policy.discard(i), std::to_string(i));
   }
   CHECK_EQ(policy.discarded_chunks(), 10u);
@@ -1251,7 +1251,7 @@ TEST(collection_discarded_bytes_accumulate_past_thirty_two_bits_at_the_saturatio
   // three and a half days.
   CollectionPolicy policy = make_policy();
   for (uint32_t i = 0; i < 10; i++) {
-    CHECK_MSG(policy.add(i, 6ull * 1024 * 1024 * 1024, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 6ull * 1024 * 1024 * 1024, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_EQ_MSG(bytes_of(policy.find(i)), SATURATED, std::to_string(i));
     CHECK_MSG(policy.discard(i), std::to_string(i));
   }
@@ -1272,7 +1272,7 @@ TEST(collection_pending_bytes_stay_sixty_four_bit_across_a_take) {
   // it in two entries, and the window *after* the take has to be as right as the one before it.
   CollectionPolicy policy = make_policy();
   for (uint32_t i = 0; i < 3; i++) {
-    CHECK_MSG(policy.add(i, 0x100000000ull, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 0x100000000ull, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(policy.discard(i), std::to_string(i));
   }
   const DiscardStats first = policy.take_pending_discards();
@@ -1283,7 +1283,7 @@ TEST(collection_pending_bytes_stay_sixty_four_bit_across_a_take) {
   CHECK(!policy.has_pending_discards());
 
   for (uint32_t i = 10; i < 14; i++) {
-    CHECK_MSG(policy.add(i, 0x400000000ull, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 0x400000000ull, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(policy.discard(i), std::to_string(i));
   }
   const DiscardStats second = policy.take_pending_discards();
@@ -1304,9 +1304,9 @@ TEST(collection_a_confirm_mid_run_punctures_the_window_without_widening_the_loss
   // is not a hole in the archive: `chunks` is the loss, the seq pair is only the width, and a
   // reader that expands 10..12 into three missing files over-reports the loss by half.
   CollectionPolicy policy = make_policy(90);
-  CHECK(policy.add(10, 1000, ChunkState::SEALED));
-  CHECK(policy.add(11, 2000, ChunkState::SEALED));
-  CHECK(policy.add(12, 3000, ChunkState::SEALED));
+  CHECK(policy.add(10, 1000, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(11, 2000, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(12, 3000, ChunkState::CHUNK_STATE_SEALED));
 
   CHECK(policy.discard(10));
   CHECK(policy.confirm(11));  // the puller got this one while retention was working

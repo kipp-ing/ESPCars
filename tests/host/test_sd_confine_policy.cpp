@@ -60,7 +60,7 @@ TEST(capacity_self_test_accepts_stable_non_primer_target) {
   target[0] = 0x54;
   b[0] = 0xB2;
   CHECK_EQ(capacity_self_test_verdict(true, a.data(), target.data(), b.data(), target.data(), target.size()),
-           CapacitySelfTestVerdict::PASS);
+           CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_PASS);
 }
 
 TEST(capacity_self_test_rejects_a_changing_high_sector) {
@@ -71,7 +71,7 @@ TEST(capacity_self_test_rejects_a_changing_high_sector) {
   first[0] = 1;
   second[0] = 2;
   CHECK_EQ(capacity_self_test_verdict(true, a.data(), first.data(), b.data(), second.data(), first.size()),
-           CapacitySelfTestVerdict::TARGET_CHANGED);
+           CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_CHANGED);
 }
 
 TEST(capacity_self_test_rejects_either_preceding_primer_echo) {
@@ -80,9 +80,9 @@ TEST(capacity_self_test_rejects_either_preceding_primer_echo) {
   a[0] = 0x11;
   b[0] = 0x22;
   CHECK_EQ(capacity_self_test_verdict(true, a.data(), a.data(), b.data(), a.data(), a.size()),
-           CapacitySelfTestVerdict::TARGET_ECHOED_PRIMER);
+           CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_ECHOED_PRIMER);
   CHECK_EQ(capacity_self_test_verdict(true, a.data(), b.data(), b.data(), b.data(), b.size()),
-           CapacitySelfTestVerdict::TARGET_ECHOED_PRIMER);
+           CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_ECHOED_PRIMER);
   CHECK_EQ(capacity_self_test_verdict(false, a.data(), b.data(), b.data(), b.data(), b.size()),
-           CapacitySelfTestVerdict::READ_ERROR);
+           CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_READ_ERROR);
 }

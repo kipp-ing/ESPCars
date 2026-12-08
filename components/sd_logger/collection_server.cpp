@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -142,7 +143,7 @@ bool decode_chunk_name(const char *uri, const char *prefix, char *out, uint32_t 
   out[n] = '\0';
   if (n != SD_LOG_NAME_LEN - 1)
     return false;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   // The state the *name* implies is deliberately discarded: it is not authoritative. `find(seq)` on
   // the index is, and a name alone can never say OPEN because the open file is also `.LOG`.
   return parse_chunk_name(out, seq_out, &state);
@@ -465,10 +466,10 @@ esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
       break;
     // SEALED only (§2.3). The OPEN file is the one the writer holds an fd to and CONFIRMED chunks
     // have already been collected; listing either is how a puller ends up confirming a live file.
-    if (entry.state != ChunkState::SEALED)
+    if (entry.state != ChunkState::CHUNK_STATE_SEALED)
       continue;
     char name[SD_LOG_NAME_LEN];
-    format_chunk_name(name, entry.seq, ChunkState::SEALED);
+    format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_SEALED);
     // `bytes` earns its place three times over (§2.6): without it the client cannot pre-check a
     // wrong-length archived copy, cannot catch an over-long partial before the 416, and — the
     // expensive one — cannot take the "a previous run got every byte and died before the rename"
@@ -505,7 +506,7 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
     return reply_json(req, "404 Not Found", R"({"error":"no such chunk"})");
 
   uint32_t indexed_bytes = 0;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   // One locked transaction: the state is read and the serving flag set together, because between a
   // separate read and a separate mark, retention has a window in which it deletes the file about to
   // be served. `mark_serving()` is the one index mutation the httpd task cannot defer into the
@@ -514,7 +515,7 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
     // OPEN is checked before existence, like the fake does: a stale index can name the open file,
     // and 409 is what tells the client "not this one, keep going". Confirming the open file would
     // make the live file deletable.
-    if (state == ChunkState::OPEN)
+    if (state == ChunkState::CHUNK_STATE_OPEN)
       return reply_json(req, "409 Conflict", R"({"error":"open"})");
     // CONFIRMED, discarded by retention, never tracked because the index was full, or simply not a
     // chunk. All 404: the client reports the chunk failed and the run continues.
@@ -525,7 +526,7 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
   // The on-card name comes from the *granted* state, not from what was asked for: a SEALED chunk is
   // always `.LOG`, whatever spelling reached the URL.
   char on_card[SD_LOG_NAME_LEN];
-  format_chunk_name(on_card, seq, ChunkState::SEALED);
+  format_chunk_name(on_card, seq, ChunkState::CHUNK_STATE_SEALED);
   char path[128];
   const int path_len = snprintf(path, sizeof(path), "%s/%s", this->parent_->mount_point().c_str(), on_card);
   if (path_len <= 0 || static_cast<size_t>(path_len) >= sizeof(path))
@@ -772,9 +773,9 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
     ChunkEntry entry{};
     if (!this->parent_->collection_entry_at(i, &entry))
       break;
-    if (entry.state == ChunkState::SEALED) {
+    if (entry.state == ChunkState::CHUNK_STATE_SEALED) {
       sealed++;
-    } else if (entry.state == ChunkState::CONFIRMED) {
+    } else if (entry.state == ChunkState::CHUNK_STATE_CONFIRMED) {
       confirmed++;
     }
   }
@@ -848,7 +849,7 @@ esp_err_t CollectionServer::serve_fsdebug_(httpd_req_t *req) {
     return reply_json(req, "404 Not Found", R"({"error":"name is required"})");
 
   uint32_t seq = 0;
-  ChunkState ignored_state = ChunkState::NONE;
+  ChunkState ignored_state = ChunkState::CHUNK_STATE_NONE;
   if (!parse_chunk_name(name, &seq, &ignored_state))
     return reply_json(req, "404 Not Found", R"({"error":"invalid chunk name"})");
 
@@ -899,7 +900,7 @@ esp_err_t CollectionServer::serve_chain_(httpd_req_t *req) {
     return reply_json(req, STATUS_BAD_REQUEST, R"({"error":"name is required; from defaults to 0; count is 1..20"})");
 
   uint32_t seq = 0;
-  ChunkState ignored_state = ChunkState::NONE;
+  ChunkState ignored_state = ChunkState::CHUNK_STATE_NONE;
   if (!parse_chunk_name(page.name, &seq, &ignored_state))
     return reply_json(req, STATUS_BAD_REQUEST, R"({"error":"invalid chunk name"})");
 

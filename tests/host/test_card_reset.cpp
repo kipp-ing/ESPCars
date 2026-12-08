@@ -226,8 +226,8 @@ TEST(card_reset_clean_card_reaches_idle) {
   FakeCard card{FakeCard::Config{}};
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
-  CHECK_EQ(static_cast<int>(result.reached), static_cast<int>(CardResetStep::STATUS));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
+  CHECK_EQ(static_cast<int>(result.reached), static_cast<int>(CardResetStep::CARD_RESET_STEP_STATUS));
   CHECK_EQ(result.r1, static_cast<uint8_t>(0x01));
   CHECK_EQ(result.cmd0_tries, static_cast<uint8_t>(1));
   // Not zero: proving a card is ready costs the two byte-times the criterion asks for. What matters
@@ -244,7 +244,7 @@ TEST(card_reset_waits_out_a_busy_card) {
 
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
   CHECK(result.saw_busy);
   CHECK(result.busy_ms >= 500u);
   CHECK(result.busy_ms < 520u);
@@ -261,7 +261,7 @@ TEST(card_reset_needs_two_nonzero_bytes_to_call_a_card_ready) {
 
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
   CHECK(result.busy_ms >= 400u);
 }
 
@@ -280,7 +280,7 @@ TEST(card_reset_ends_an_open_multi_block_write) {
 
   CHECK(card.stop_token_seen());
   CHECK(!card.open_write());
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
   CHECK(result.busy_after_stop_ms >= 80u);
   CHECK_EQ(result.r1, static_cast<uint8_t>(0x01));
 }
@@ -299,7 +299,7 @@ TEST(card_reset_open_write_that_is_also_busy) {
   CHECK(result.saw_busy);
   CHECK(result.busy_ms >= 300u);
   CHECK(card.stop_token_seen());
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
 }
 
 // ------------------------------------------------------------------------------- the failure modes
@@ -313,8 +313,8 @@ TEST(card_reset_reports_still_busy_rather_than_dead) {
 
   const auto result = card_reset(card, fast_config(/*busy_timeout_ms=*/600));
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::STILL_BUSY));
-  CHECK_EQ(static_cast<int>(result.reached), static_cast<int>(CardResetStep::BUSY_WAIT));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_STILL_BUSY));
+  CHECK_EQ(static_cast<int>(result.reached), static_cast<int>(CardResetStep::CARD_RESET_STEP_BUSY_WAIT));
   CHECK(result.saw_busy);
   CHECK(result.busy_ms >= 600u);
   CHECK_EQ(card.commands_seen(), static_cast<uint8_t>(0));
@@ -329,7 +329,7 @@ TEST(card_reset_absent_card_is_mute_not_busy) {
 
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::MUTE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_MUTE));
   CHECK(!result.saw_busy);
   CHECK_EQ(result.r1, static_cast<uint8_t>(0xFF));
   CHECK_EQ(result.cmd0_tries, static_cast<uint8_t>(4));  // every attempt spent
@@ -343,7 +343,7 @@ TEST(card_reset_card_that_answers_but_never_idles) {
 
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::NO_RESPONSE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_NO_RESPONSE));
   CHECK(result.saw_busy);
   CHECK_EQ(result.r1, static_cast<uint8_t>(0x04));
   CHECK_EQ(result.cmd0_tries, static_cast<uint8_t>(4));
@@ -358,7 +358,7 @@ TEST(card_reset_reports_the_status_byte) {
 
   const auto result = card_reset(card, fast_config());
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::IDLE));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_IDLE));
   CHECK(result.status_valid);
   CHECK_EQ(result.status, static_cast<uint8_t>(0x08));
 }
@@ -375,7 +375,7 @@ TEST(card_reset_aborts_mid_busy_wait) {
 
   const auto result = card_reset(card, fast_config(/*busy_timeout_ms=*/60000));
 
-  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::ABORTED));
+  CHECK_EQ(static_cast<int>(result.outcome), static_cast<int>(CardResetOutcome::CARD_RESET_OUTCOME_ABORTED));
   CHECK(card.bytes() < 400u);  // it stopped when asked, not when the budget ran out
 }
 

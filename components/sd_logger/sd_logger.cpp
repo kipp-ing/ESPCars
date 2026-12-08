@@ -55,21 +55,21 @@ static constexpr uint32_t CLOCK_STATE_DRIFTED = 0x5DC10C02;
 static WakeKind wake_kind_from_reset() {
   switch (esp_reset_reason()) {
     case ESP_RST_DEEPSLEEP:
-      return WakeKind::DEEP_SLEEP;
+      return WakeKind::WAKE_KIND_DEEP_SLEEP;
     case ESP_RST_POWERON:
     case ESP_RST_UNKNOWN:
       // Unknown is read as power-on: the cheaper mistake is to distrust a clock that survived.
-      return WakeKind::POWER_ON;
+      return WakeKind::WAKE_KIND_POWER_ON;
     default:
-      return WakeKind::OTHER;
+      return WakeKind::WAKE_KIND_OTHER;
   }
 }
 
 static const char *wake_kind_str(WakeKind wake) {
   switch (wake) {
-    case WakeKind::DEEP_SLEEP:
+    case WakeKind::WAKE_KIND_DEEP_SLEEP:
       return "deep-sleep wake";
-    case WakeKind::OTHER:
+    case WakeKind::WAKE_KIND_OTHER:
       return "warm reset";
     default:
       return "power-on";
@@ -1186,11 +1186,11 @@ bool SdLogger::run_capacity_self_test_(uint64_t *volume_bytes_out) {
                                                                      target_second, SD_LOGGER_CARD_SECTOR_BYTES);
   if (volume_bytes_out != nullptr)
     *volume_bytes_out = static_cast<uint64_t>(sector_count) * SD_LOGGER_CARD_SECTOR_BYTES;
-  if (verdict == CapacitySelfTestVerdict::PASS)
+  if (verdict == CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_PASS)
     return true;
-  if (verdict == CapacitySelfTestVerdict::READ_ERROR) {
+  if (verdict == CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_READ_ERROR) {
     ESP_LOGE(TAG, "capacity self-test read error: %s", error);
-  } else if (verdict == CapacitySelfTestVerdict::TARGET_CHANGED) {
+  } else if (verdict == CapacitySelfTestVerdict::CAPACITY_SELF_TEST_VERDICT_TARGET_CHANGED) {
     ESP_LOGE(TAG, "capacity self-test: high LBA %" PRIu32 " changed between reads", target_lba);
   } else {
     ESP_LOGE(TAG, "capacity self-test: high LBA %" PRIu32 " echoed its preceding low-sector primer", target_lba);
@@ -1564,7 +1564,7 @@ uint32_t SdLogger::scan_next_seq_() {
     // `.UPL`, which the sequence scan above cannot see, and refuses M1-era `.CSV`, which has no
     // header and no seq to dedup on — not a chunk, so never listed and never a retention victim.
     uint32_t chunk_seq = 0;
-    ChunkState state = ChunkState::NONE;
+    ChunkState state = ChunkState::CHUNK_STATE_NONE;
     if (!parse_chunk_name(ent->d_name, &chunk_seq, &state))
       continue;
     // A confirmed chunk still owns its sequence number. Without this, a card carrying
@@ -1657,13 +1657,15 @@ bool SdLogger::open_next_file_() {
   uint16_t held;
   {
     IndexLock lock(this->index_mux_);
-    tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_, ChunkState::OPEN);
+    tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_,
+                                    ChunkState::CHUNK_STATE_OPEN);
     held = this->collection_.count();
   }
 #ifdef USE_SD_LOGGER_COLLECTION
   if (!tracked && held >= SD_LOG_MAX_CHUNKS && this->reclaim_index_pressure_slot_()) {
     IndexLock lock(this->index_mux_);
-    tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_, ChunkState::OPEN);
+    tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_,
+                                    ChunkState::CHUNK_STATE_OPEN);
     held = this->collection_.count();
   }
 #endif
@@ -1860,8 +1862,8 @@ void SdLogger::set_utc_anchor(uint64_t utc_us, uint64_t boot_us_at_sync) {
   this->clock_best_ = ClockPoint{};
   this->clock_best_.t_us = boot_us_at_sync;
   this->clock_best_.utc_us = utc_us;
-  this->clock_best_.basis = ClockBasis::UTC;
-  this->clock_best_.src = ClockSrc::SYNC;
+  this->clock_best_.basis = ClockBasis::CLOCK_BASIS_UTC;
+  this->clock_best_.src = ClockSrc::CLOCK_SRC_SYNC;
   floor = this->clock_floor_;
   this->utc_generation_++;
   portEXIT_CRITICAL(&this->utc_mux_);
@@ -2041,10 +2043,10 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
   bool found = false;
   for (uint32_t back = 1; back <= SD_LOG_CLOCK_TAIL_FILES && back <= this->seq_; back++) {
     const uint32_t seq = this->seq_ - back;
-    for (ChunkState state : {ChunkState::SEALED, ChunkState::CONFIRMED}) {
+    for (ChunkState state : {ChunkState::CHUNK_STATE_SEALED, ChunkState::CHUNK_STATE_CONFIRMED}) {
       // R2: a `.UPL` is read for the clock and never written, so once the clock is found it is not
       // even opened.
-      const bool is_log = state == ChunkState::SEALED;
+      const bool is_log = state == ChunkState::CHUNK_STATE_SEALED;
       const bool want_clock = clock_ok && !found;
       if (!is_log && !want_clock)
         break;
@@ -2087,7 +2089,7 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
           *seq_out = seq;
           found = true;
         }
-      } else if (read_window(SD_LOG_SEAL_PROBE_BYTES, nullptr, &tail) && tail.kind() != TailKind::CLOSED) {
+      } else if (read_window(SD_LOG_SEAL_PROBE_BYTES, nullptr, &tail) && tail.kind() != TailKind::TAIL_KIND_CLOSED) {
         // Not closed, or not decidable from the probe: the full window, for the cut and the stamp.
         read_window(SD_LOG_CLOCK_TAIL_BYTES, nullptr, &tail);
       }
@@ -2108,7 +2110,7 @@ void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const Torn
   // the collection server starts (loop() starts it), so no client is offered the torn file; after a
   // first-mount recovery the server may already list it, at its old size, for the few ms until the
   // restate below — a fetch in that window is refused by the collector and retried next pass.
-  if (tail.kind() == TailKind::CLOSED)
+  if (tail.kind() == TailKind::TAIL_KIND_CLOSED)
     return;
   if (!this->logging_permitted_()) {
     // A card mounted read-only (capacity self-test) gets no writes at all, this one included.
@@ -2124,7 +2126,7 @@ void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const Torn
     result = seal_torn_tail(io, tail);
     err = io.err();
   }  // closed before the stat below reads the directory entry
-  if (result == SealResult::SEALED) {
+  if (result == SealResult::SEAL_RESULT_SEALED) {
     ESP_LOGI(TAG,
              "boot: L%07" PRIu32 ".LOG had no #close (power cut) — sealed: %" PRIu64
              " B torn tail dropped, #close,@%" PRIX64 ",recovered",
@@ -2136,7 +2138,8 @@ void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const Torn
     ESP_LOGW(TAG, "boot: L%07" PRIu32 ".LOG has no #close and stays unsealed (%s, errno %d) — indexed as it is", seq,
              seal_result_str(result), err);
   }
-  if (result == SealResult::NO_CUT || result == SealResult::READ_FAILED || result == SealResult::OPEN_FAILED)
+  if (result == SealResult::SEAL_RESULT_NO_CUT || result == SealResult::SEAL_RESULT_READ_FAILED ||
+      result == SealResult::SEAL_RESULT_OPEN_FAILED)
     return;  // nothing was written
   // The scan indexed this file at its old size. Sealed — or cut back by a step that then failed — it
   // has a new one, and `/sdlog/index` advertises the entry's size as the chunk's `bytes`.
@@ -2173,7 +2176,7 @@ void SdLogger::learn_clock_() {
   synced = this->utc_anchor_.valid;
   if (!synced) {
     this->clock_best_ = d.best;
-    if (d.best.basis == ClockBasis::UTC) {
+    if (d.best.basis == ClockBasis::CLOCK_BASIS_UTC) {
       // T2a is a reading: it goes out as `#utc` as well, which is what every existing reader uses.
       this->utc_anchor_.utc_us = d.best.utc_us;
       this->utc_anchor_.boot_us = d.best.t_us;
@@ -2185,9 +2188,9 @@ void SdLogger::learn_clock_() {
   portEXIT_CRITICAL(&this->utc_mux_);
 
   // A wake carries drift until the next sync — and so does any warm reset before that sync.
-  if (!synced && d.best.basis == ClockBasis::DRIFT) {
+  if (!synced && d.best.basis == ClockBasis::CLOCK_BASIS_DRIFT) {
     s_clock_state = CLOCK_STATE_DRIFTED;
-  } else if (in.wake == WakeKind::POWER_ON && !synced) {
+  } else if (in.wake == WakeKind::WAKE_KIND_POWER_ON && !synced) {
     s_clock_state = 0;
   }
 
@@ -2286,7 +2289,7 @@ void SdLogger::enter_failed_(const char *why, WriteFailureAction action) {
   if (!was_running)
     return;  // already failed; a ladder is running and must not be restarted
 
-  if (action == WriteFailureAction::STOP_NO_BUS_TRAFFIC) {
+  if (action == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC) {
     // The observation that licenses stopping is narrow: the trace sequence did not advance while
     // write() failed, so sd_logger did not ask the SDSPI/block layer to do anything for that call.
     // Remounting can repair card state, bus state, VFS registration and a fresh FatFs file handle;
@@ -2454,10 +2457,10 @@ bool SdLogger::try_recover_() {
   }
   if (this->recovery_.reset_due()) {
     const CardResetResult reset = this->run_card_reset_(this->recovery_.busy_timeout_ms());
-    // `NONE` means the sequence never reached the card — the bus itself refused, and
+    // `CARD_RESET_STEP_NONE` means the sequence never reached the card — the bus itself refused, and
     // run_card_reset_() has already said which call failed. A verdict line here would attribute
     // that to the card, which was never asked anything.
-    if (reset.reached != CardResetStep::NONE) {
+    if (reset.reached != CardResetStep::CARD_RESET_STEP_NONE) {
       // The one line that says what the card actually did. `busy` is a measurement nothing else in
       // this project has ever produced: a card that answers after 900 ms was never wedged, it was
       // waited on for 40 ms and declared dead.
@@ -2470,7 +2473,7 @@ bool SdLogger::try_recover_() {
     }
     // Only an abort skips the mount: "mute" is this sequence's reading of the bus, and the mount is
     // the better instrument. Shutting down is different — there is nothing left to mount for.
-    if (reset.outcome == CardResetOutcome::ABORTED)
+    if (reset.outcome == CardResetOutcome::CARD_RESET_OUTCOME_ABORTED)
       return false;
   }
   if (!this->mount_card_(/*allow_format=*/false))
@@ -2499,7 +2502,7 @@ void SdLogger::sample_writer_stack_() {
     return;
   this->writer_stack_min_free_.store(free_bytes, std::memory_order_relaxed);
   const StackHeadroom h = classify_stack_headroom(free_bytes);
-  if (h == StackHeadroom::OK) {
+  if (h == StackHeadroom::STACK_HEADROOM_OK) {
     ESP_LOGD(TAG, "writer stack: %" PRIu32 " B free of %" PRIu32 " B", free_bytes,
              static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
   } else {
@@ -3187,7 +3190,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
                                        uint8_t fill_percent, bool have_fill) {
   char name[SD_LOG_NAME_LEN];
   format_chunk_name(name, seq, state);
-  const bool never_collected = state == ChunkState::SEALED;
+  const bool never_collected = state == ChunkState::CHUNK_STATE_SEALED;
   const std::string path = this->mount_point_ + "/" + name;
   // The result is captured rather than re-read off `errno`, which a *successful* unlink leaves
   // untouched at whatever the last failing call set it to.
@@ -3213,7 +3216,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     // The `.LOG` file is then still on the card under a name nothing tracks any more, so reclaim it
     // here: the collector already has these bytes, which is what CONFIRMED means.
     char sealed_name[SD_LOG_NAME_LEN];
-    format_chunk_name(sealed_name, seq, ChunkState::SEALED);
+    format_chunk_name(sealed_name, seq, ChunkState::CHUNK_STATE_SEALED);
     const std::string sealed_path = this->mount_point_ + "/" + sealed_name;
     if (unlink(sealed_path.c_str()) == 0) {
       ESP_LOGW(TAG, "%s: %s was never renamed; reclaimed it as %s", reason, name, sealed_name);
@@ -3271,7 +3274,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
 bool SdLogger::reclaim_index_pressure_slot_() {
   uint32_t seq = 0;
   uint64_t bytes = 0;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   {
     IndexLock lock(this->index_mux_);
     const ChunkEntry *victim = this->collection_.index_pressure_victim();
@@ -3346,7 +3349,7 @@ void SdLogger::retention_pass_() {
   // and a chunk being read are the same state to `next_victim()` for the length of one unlink.
   uint32_t seq = 0;
   uint64_t bytes = 0;
-  ChunkState state = ChunkState::NONE;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
   {
     IndexLock lock(this->index_mux_);
     const ChunkEntry *victim = this->collection_.next_victim(fill);
@@ -3423,7 +3426,7 @@ void SdLogger::drain_confirms_() {
       // above exists to avoid — drop the intent instead. `mark_serving()` refuses the OPEN chunk for
       // the same reason, so this is not merely belt and braces: without the check the rename would
       // run *unreserved*.
-      renameable = entry == nullptr || entry->state != ChunkState::OPEN;
+      renameable = entry == nullptr || entry->state != ChunkState::CHUNK_STATE_OPEN;
       if (renameable)
         reserved = this->collection_.mark_serving(seq);
     }
@@ -3445,8 +3448,8 @@ void SdLogger::drain_confirms_() {
     }
     char from[SD_LOG_NAME_LEN];
     char to[SD_LOG_NAME_LEN];
-    format_chunk_name(from, seq, ChunkState::SEALED);
-    format_chunk_name(to, seq, ChunkState::CONFIRMED);
+    format_chunk_name(from, seq, ChunkState::CHUNK_STATE_SEALED);
+    format_chunk_name(to, seq, ChunkState::CHUNK_STATE_CONFIRMED);
     const std::string src = this->mount_point_ + "/" + from;
     const std::string dst = this->mount_point_ + "/" + to;
     // Captured rather than re-read off `errno`, which a *successful* rename leaves at whatever the
@@ -3504,7 +3507,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   if (out == nullptr || out_size == 0)
     return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
   uint32_t seq = 0;
-  ChunkState named_state = ChunkState::NONE;
+  ChunkState named_state = ChunkState::CHUNK_STATE_NONE;
   if (name == nullptr || !parse_chunk_name(name, &seq, &named_state)) {
     snprintf(out, out_size, R"({"error":"invalid chunk name"})");
     return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
@@ -3664,7 +3667,7 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
   if (out == nullptr || out_size == 0 || count == 0 || count > SD_CHAIN_PAGE_MAX_LINKS)
     return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
   uint32_t seq = 0;
-  ChunkState named_state = ChunkState::NONE;
+  ChunkState named_state = ChunkState::CHUNK_STATE_NONE;
   if (name == nullptr || !parse_chunk_name(name, &seq, &named_state)) {
     snprintf(out, out_size, R"({"error":"invalid chunk name"})");
     return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
@@ -3776,14 +3779,14 @@ bool SdLogger::collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkSt
   // "no such chunk" and never a 409: during a teardown the honest answer is "not from here", and 404
   // is the status the client already handles by failing that chunk and going on to the next.
   if (!this->serving_open_) {
-    *state_out = ChunkState::NONE;
+    *state_out = ChunkState::CHUNK_STATE_NONE;
     return false;
   }
   const ChunkEntry *entry = this->collection_.find(seq);
-  *state_out = entry == nullptr ? ChunkState::NONE : entry->state;
+  *state_out = entry == nullptr ? ChunkState::CHUNK_STATE_NONE : entry->state;
   // SEALED only (§2.3/§3.2). OPEN is the file the writer holds an fd to and is never servable at
   // any point; CONFIRMED has been collected already and is 404 rather than a second copy.
-  if (entry == nullptr || entry->state != ChunkState::SEALED)
+  if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_SEALED)
     return false;
   // **Already claimed — refuse.** `mark_serving()` returns true for a chunk that is already serving
   // (it simply sets the flag again), so it cannot carry this decision on its own. Two things ride on
@@ -3835,9 +3838,9 @@ SdLogger::ConfirmResult SdLogger::collection_confirm(uint32_t seq) {
   const ChunkEntry *entry = this->collection_.find(seq);
   if (entry == nullptr)
     return ConfirmResult::CONFIRM_RESULT_NOT_TRACKED;
-  if (entry->state == ChunkState::OPEN)
+  if (entry->state == ChunkState::CHUNK_STATE_OPEN)
     return ConfirmResult::CONFIRM_RESULT_IS_OPEN;
-  if (entry->state == ChunkState::CONFIRMED)
+  if (entry->state == ChunkState::CHUNK_STATE_CONFIRMED)
     return ConfirmResult::CONFIRM_RESULT_CONFIRMED;  // idempotent: the rename is queued or already done
   // The intent is accepted *before* the state flips, and that order is the point. An index that
   // says CONFIRMED with no rename queued would leave a `.LOG` file on the card that retention later

@@ -55,7 +55,7 @@ CONFIG_SCHEMA = switch.switch_schema(
 CONFIG_SCHEMA.add_extra(_validate_boot_off)
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     var = await switch.new_switch(config)
     await cg.register_component(var, config)
     await cg.register_parented(var, config[CONF_SD_LOGGER_ID])

@@ -23,16 +23,16 @@
 namespace esphome::sd_logger {
 
 /// The `#close` reason the boot writes for a torn file. Never written by the writer itself.
-static const char SD_LOG_CLOSE_RECOVERED[] = "recovered";
+static constexpr char SD_LOG_CLOSE_RECOVERED[] = "recovered";
 
 /// R4: the one append per file is at most this long. `#close,@` + 16 hex digits + `,recovered\n`
 /// is 35 bytes; the bound is what the caller's stack buffer is sized to.
-static const size_t SD_LOG_SEAL_LINE_MAX = 64;
+static constexpr size_t SD_LOG_SEAL_LINE_MAX = 64;
 
 /// How much of a `.LOG` the boot reads first when the clock scan does not need the file: enough to
 /// see a clean `#close` (one line) behind any NUL or garbage tail a cut can leave in one sector. Only
 /// a file that does not end in `#close` is then read over the full C5 window for its stamp.
-static const uint32_t SD_LOG_SEAL_PROBE_BYTES = 1024;
+static constexpr uint32_t SD_LOG_SEAL_PROBE_BYTES = 1024;
 
 /// The `#close` line F2c appends: `#close,@<t>,recovered\n`. Returns the bytes written, newline
 /// included; 0 if `room` is too small.
@@ -41,10 +41,10 @@ inline size_t format_recovered_close(char *out, size_t room, uint64_t t_us) {
 }
 
 enum class TailKind : uint8_t {
-  CLOSED,   ///< the last complete line is `#close`: never written (R2)
-  TORN,     ///< seal it: cut() and stamp() are valid
-  NO_CUT,   ///< the window starts mid-file and holds no line boundary to cut at — left as it is
-  READ_ERR  ///< the read failed part-way, so nothing about the end is known — left as it is
+  TAIL_KIND_CLOSED,   ///< the last complete line is `#close`: never written (R2)
+  TAIL_KIND_TORN,     ///< seal it: cut() and stamp() are valid
+  TAIL_KIND_NO_CUT,   ///< the window starts mid-file and holds no line boundary to cut at — left as it is
+  TAIL_KIND_READ_ERR  ///< the read failed part-way, so nothing about the end is known — left as it is
 };
 
 /// Streams the tail window of one file and decides how it ends. Only the start of each line is kept
@@ -91,16 +91,16 @@ class TornTailScanner {
 
   TailKind kind() const {
     if (this->read_failed_)
-      return TailKind::READ_ERR;
+      return TailKind::TAIL_KIND_READ_ERR;
     if (!this->have_nl_) {
       // No line boundary at all. From the start of the file that is a file of one torn line (or of
       // nothing): the cut is offset 0. From mid-file it is a window of garbage with no way to tell
       // where the last good line ended.
-      return this->window_start_ == 0 ? TailKind::TORN : TailKind::NO_CUT;
+      return this->window_start_ == 0 ? TailKind::TAIL_KIND_TORN : TailKind::TAIL_KIND_NO_CUT;
     }
     if (!this->last_known_)
-      return TailKind::NO_CUT;  // the only newline ended the skipped partial line
-    return this->last_closed_ ? TailKind::CLOSED : TailKind::TORN;
+      return TailKind::TAIL_KIND_NO_CUT;  // the only newline ended the skipped partial line
+    return this->last_closed_ ? TailKind::TAIL_KIND_CLOSED : TailKind::TAIL_KIND_TORN;
   }
 
   /// The file offset just after the last `\n` — the length the seal truncates to.
@@ -165,33 +165,33 @@ class TornTailScanner {
 /// The outcome of one file's seal attempt, in the order the steps run. Every value but CLOSED and
 /// SEALED leaves the file unsealed (R3): it is indexed as it is and counted as `torn_unsealed`.
 enum class SealResult : uint8_t {
-  CLOSED,        ///< ends in `#close` — not written (R2)
-  SEALED,        ///< truncated, `#close,…,recovered` appended, fsynced
-  NO_CUT,        ///< no line boundary in the window — not written
-  READ_FAILED,   ///< the tail could not be read — not written
-  OPEN_FAILED,   ///< the file could not be opened for writing — not written
-  TRUNC_FAILED,  ///< truncate failed — the file is as it was, or cut back to `cut()`
-  WRITE_FAILED,  ///< the `#close` line did not go out whole — the next boot finds it torn again
-  SYNC_FAILED,   ///< fsync failed — the line may or may not be on the card
+  SEAL_RESULT_CLOSED,        ///< ends in `#close` — not written (R2)
+  SEAL_RESULT_SEALED,        ///< truncated, `#close,…,recovered` appended, fsynced
+  SEAL_RESULT_NO_CUT,        ///< no line boundary in the window — not written
+  SEAL_RESULT_READ_FAILED,   ///< the tail could not be read — not written
+  SEAL_RESULT_OPEN_FAILED,   ///< the file could not be opened for writing — not written
+  SEAL_RESULT_TRUNC_FAILED,  ///< truncate failed — the file is as it was, or cut back to `cut()`
+  SEAL_RESULT_WRITE_FAILED,  ///< the `#close` line did not go out whole — the next boot finds it torn again
+  SEAL_RESULT_SYNC_FAILED,   ///< fsync failed — the line may or may not be on the card
 };
 
 inline const char *seal_result_str(SealResult r) {
   switch (r) {
-    case SealResult::CLOSED:
+    case SealResult::SEAL_RESULT_CLOSED:
       return "closed";
-    case SealResult::SEALED:
+    case SealResult::SEAL_RESULT_SEALED:
       return "sealed";
-    case SealResult::NO_CUT:
+    case SealResult::SEAL_RESULT_NO_CUT:
       return "no line boundary in the tail window";
-    case SealResult::READ_FAILED:
+    case SealResult::SEAL_RESULT_READ_FAILED:
       return "read failed";
-    case SealResult::OPEN_FAILED:
+    case SealResult::SEAL_RESULT_OPEN_FAILED:
       return "open for write failed";
-    case SealResult::TRUNC_FAILED:
+    case SealResult::SEAL_RESULT_TRUNC_FAILED:
       return "truncate failed";
-    case SealResult::WRITE_FAILED:
+    case SealResult::SEAL_RESULT_WRITE_FAILED:
       return "write failed";
-    case SealResult::SYNC_FAILED:
+    case SealResult::SEAL_RESULT_SYNC_FAILED:
       return "fsync failed";
   }
   return "?";
@@ -210,26 +210,26 @@ inline const char *seal_result_str(SealResult r) {
 /// the next boot's scanner treats like any other torn line and cuts away.
 template<typename Io> SealResult seal_torn_tail(Io &io, const TornTailScanner &tail) {
   switch (tail.kind()) {
-    case TailKind::CLOSED:
-      return SealResult::CLOSED;
-    case TailKind::NO_CUT:
-      return SealResult::NO_CUT;
-    case TailKind::READ_ERR:
-      return SealResult::READ_FAILED;
-    case TailKind::TORN:
+    case TailKind::TAIL_KIND_CLOSED:
+      return SealResult::SEAL_RESULT_CLOSED;
+    case TailKind::TAIL_KIND_NO_CUT:
+      return SealResult::SEAL_RESULT_NO_CUT;
+    case TailKind::TAIL_KIND_READ_ERR:
+      return SealResult::SEAL_RESULT_READ_FAILED;
+    case TailKind::TAIL_KIND_TORN:
       break;
   }
   char line[SD_LOG_SEAL_LINE_MAX];
   const size_t n = format_recovered_close(line, sizeof(line), tail.stamp());
   if (!io.open())
-    return SealResult::OPEN_FAILED;
+    return SealResult::SEAL_RESULT_OPEN_FAILED;
   if (!io.truncate(tail.cut()))
-    return SealResult::TRUNC_FAILED;
+    return SealResult::SEAL_RESULT_TRUNC_FAILED;
   if (!io.write_at(tail.cut(), line, n))
-    return SealResult::WRITE_FAILED;
+    return SealResult::SEAL_RESULT_WRITE_FAILED;
   if (!io.sync())
-    return SealResult::SYNC_FAILED;
-  return SealResult::SEALED;
+    return SealResult::SEAL_RESULT_SYNC_FAILED;
+  return SealResult::SEAL_RESULT_SEALED;
 }
 
 }  // namespace esphome::sd_logger

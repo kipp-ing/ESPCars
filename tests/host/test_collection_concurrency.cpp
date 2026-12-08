@@ -111,7 +111,7 @@ void mount_rig_httpd(MountRig &rig, uint32_t seq) {
       // transfers and start tearing the card down while this handler is on its way to ::open().
       if (rig.serving_open) {
         const ChunkEntry *entry = rig.policy.find(seq);
-        granted = entry != nullptr && entry->state == ChunkState::SEALED;
+        granted = entry != nullptr && entry->state == ChunkState::CHUNK_STATE_SEALED;
         if (granted) {
           rig.policy.mark_serving(seq);
           rig.in_flight.fetch_add(1, std::memory_order_release);
@@ -191,7 +191,7 @@ void mount_rig_writer(MountRig &rig, uint32_t seq, uint32_t cycles, uint32_t min
     {
       std::lock_guard<std::mutex> lock(rig.index_mux);
       rig.policy.clear();
-      rig.policy.add(seq, CHUNK, ChunkState::OPEN);
+      rig.policy.add(seq, CHUNK, ChunkState::CHUNK_STATE_OPEN);
       rig.policy.seal(seq, CHUNK);
       rig.serving_open = true;
     }
@@ -308,7 +308,7 @@ void confirm_rig_puller(ConfirmRig &rig, uint32_t phase) {
       {
         std::lock_guard<std::mutex> lock(rig.index_mux);
         const ChunkEntry *entry = rig.policy.find(seq);
-        if (entry != nullptr && entry->state != ChunkState::OPEN && !entry->serving)
+        if (entry != nullptr && entry->state != ChunkState::CHUNK_STATE_OPEN && !entry->serving)
           granted = rig.policy.mark_serving(seq);
       }
       if (granted)
@@ -324,9 +324,9 @@ void confirm_rig_puller(ConfirmRig &rig, uint32_t phase) {
       {
         std::lock_guard<std::mutex> lock(rig.index_mux);
         const ChunkEntry *entry = rig.policy.find(seq);
-        if (entry == nullptr || entry->state == ChunkState::OPEN)
+        if (entry == nullptr || entry->state == ChunkState::CHUNK_STATE_OPEN)
           break;
-        if (entry->state == ChunkState::CONFIRMED) {
+        if (entry->state == ChunkState::CHUNK_STATE_CONFIRMED) {
           posted = true;  // idempotent: the rename is queued or already done
         } else if (rig.queue.send(seq)) {
           rig.policy.confirm(seq);
@@ -413,12 +413,12 @@ TEST(sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down) {
   // granting anything at all: the gate must refuse a chunk that is otherwise perfectly servable.
   MountRig rig;
   rig.policy.configure(50);
-  rig.policy.add(7, CHUNK, ChunkState::OPEN);
+  rig.policy.add(7, CHUNK, ChunkState::CHUNK_STATE_OPEN);
   rig.policy.seal(7, CHUNK);
 
   const ChunkEntry *entry = rig.policy.find(7);
   CHECK(entry != nullptr);
-  CHECK_EQ(entry->state, ChunkState::SEALED);  // servable by every rule except the gate
+  CHECK_EQ(entry->state, ChunkState::CHUNK_STATE_SEALED);  // servable by every rule except the gate
 
   rig.serving_open = false;
   bool granted = false;
@@ -454,7 +454,7 @@ TEST(sdlog_no_transfer_is_granted_after_the_unmount_drain) {
   const uint32_t seq = 433;
   rig.card.store(new MountedCard{0xC0FFEEu});
   rig.policy.configure(50);
-  rig.policy.add(seq, CHUNK, ChunkState::OPEN);
+  rig.policy.add(seq, CHUNK, ChunkState::CHUNK_STATE_OPEN);
   rig.policy.seal(seq, CHUNK);
 
   std::thread writer(mount_rig_writer, std::ref(rig), seq, /*cycles=*/600u, /*min_grants=*/200u,
@@ -529,7 +529,7 @@ TEST(sdlog_retention_never_unlinks_a_chunk_a_reader_holds) {
   rig.policy.configure(50);
   rig.policy.configure_rotation(static_cast<uint32_t>(CHUNK), 60);
   for (uint32_t seq = SEQ_LO; seq <= SEQ_HI; seq++) {
-    rig.policy.add(seq, CHUNK, ChunkState::OPEN);
+    rig.policy.add(seq, CHUNK, ChunkState::CHUNK_STATE_OPEN);
     rig.policy.seal(seq, CHUNK);
   }
 
@@ -542,7 +542,7 @@ TEST(sdlog_retention_never_unlinks_a_chunk_a_reader_holds) {
           std::lock_guard<std::mutex> lock(rig.index_mux);
           const ChunkEntry *entry = rig.policy.find(seq);
           // `!entry->serving` is the reservation half: a chunk retention has claimed is not servable.
-          granted = entry != nullptr && entry->state == ChunkState::SEALED && !entry->serving;
+          granted = entry != nullptr && entry->state == ChunkState::CHUNK_STATE_SEALED && !entry->serving;
           if (granted)
             rig.policy.mark_serving(seq);
         }
@@ -609,7 +609,7 @@ TEST(sdlog_retention_never_unlinks_a_chunk_a_reader_holds) {
         if (discarded) {
           // The writer re-seals a fresh chunk in that slot so the run keeps producing work.
           rig.files[seq].gone.store(false, std::memory_order_release);
-          rig.policy.add(seq, CHUNK, ChunkState::OPEN);
+          rig.policy.add(seq, CHUNK, ChunkState::CHUNK_STATE_OPEN);
           rig.policy.seal(seq, CHUNK);
         }
       }
@@ -703,7 +703,7 @@ TEST(sdlog_confirm_intents_survive_a_second_producer) {
     for (uint32_t seq = 0; seq <= CONFIRM_CHUNKS; seq++)
       rig.files[seq].store(FILE_NONE);
     for (uint32_t seq = 1; seq <= CONFIRM_CHUNKS; seq++) {
-      rig.policy.add(seq, CHUNK, ChunkState::OPEN);
+      rig.policy.add(seq, CHUNK, ChunkState::CHUNK_STATE_OPEN);
       rig.policy.seal(seq, CHUNK);
       rig.files[seq].store(FILE_LOG);
     }
@@ -726,9 +726,9 @@ TEST(sdlog_confirm_intents_survive_a_second_producer) {
       if (entry == nullptr)
         continue;
       const uint8_t on_card = rig.files[entry->seq].load();
-      if (entry->state == ChunkState::CONFIRMED && on_card != FILE_UPL)
+      if (entry->state == ChunkState::CHUNK_STATE_CONFIRMED && on_card != FILE_UPL)
         confirmed_over_log++;
-      if (entry->state == ChunkState::SEALED && on_card != FILE_LOG)
+      if (entry->state == ChunkState::CHUNK_STATE_SEALED && on_card != FILE_LOG)
         sealed_without_file++;
     }
   }
@@ -803,7 +803,7 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
       // which is how the first draft of this case passed while measuring nothing at all.
       std::lock_guard<std::mutex> lock(rig.index_mux);
       for (uint32_t i = 0; i < 9; i++, next++) {
-        if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::SEALED))
+        if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::CHUNK_STATE_SEALED))
           rig.adds.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -814,7 +814,7 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
           const ChunkEntry *oldest = rig.policy.at(0);
           if (oldest != nullptr && rig.policy.discard(oldest->seq))
             rig.discards.fetch_add(1, std::memory_order_relaxed);
-        } else if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::SEALED)) {
+        } else if (rig.policy.add(next, static_cast<uint64_t>(next) * 1000u, ChunkState::CHUNK_STATE_SEALED)) {
           rig.adds.fetch_add(1, std::memory_order_relaxed);
           next++;
         }
