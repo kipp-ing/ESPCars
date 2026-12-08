@@ -189,7 +189,7 @@ inline Dto decode_dto(const uint8_t *data, uint8_t len) {
   Dto out{};
   if (data == nullptr || len == 0)
     return out;
-  if (data[0] != CCP_RESPONSE_MARKER) {
+  if (data[0] != CCP_RESPONSE_MARKER) {  // also 0xFE, which CCP 2.1 section 7.2.2 reserves for the Event Message (#217)
     out.kind = DtoKind::DTO_KIND_DAQ;
     out.pid = data[0];
     out.data = data + 1;

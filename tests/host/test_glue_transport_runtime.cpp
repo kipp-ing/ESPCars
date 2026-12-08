@@ -1706,7 +1706,7 @@ TEST(isotp_switch_off_delivers_single_frames) {
 }
 
 TEST(isotp_listen_only_port_unaffected_by_switch_as_is) {
-  // D6: as-is; a fix must invert this assertion, do not delete
+  // D6, kept and documented (#184): a behavior change must invert this assertion, do not delete
   transport_now = 0;
   transport_logs.clear();
   transport_log_levels.clear();

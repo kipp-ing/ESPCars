@@ -232,7 +232,7 @@ response ID nor a registered ID.
 **CCP-RX-3** `decode_dto` shall classify a frame with byte 0 `0xFF` and at least 3 bytes as a CRM
 (return code byte 1, counter byte 2, data from byte 3); `0xFF` with fewer than 3 bytes, or an empty
 frame, as invalid; anything else as a DAQ DTO with PID byte 0 and data from byte 1, including PID
-`0xFE` (as-is, see D5).
+`0xFE`, which ASAM CCP 2.1 §7.2.2 reserves for the event message (as-is, see D5).
 *Acceptance:* `FF 00 42 01..05` decodes to CRM, rc 0, ctr `0x42`, 5 data bytes; `01 09 08 07` to
 DAQ PID 1 with 3 bytes; `FF 00` to invalid.
 *Source:* `ccp/ccp_proto.h:179-208`.
@@ -538,21 +538,21 @@ ESPHome-review rows isotp/ccp), [#142](https://github.com/kipp-ing/ESPCars/issue
   ignored (`ccp/ccp.cpp:435-439`), and collection counts only PID 0 (`:503`). For a `list` whose
   first PID is not 0, no sample counts and the read ends with `collect_timeout`. Neither guide states
   the PID-0 assumption. Affects CCP-RX-6, CCP-TX-13.
-- **D5.** Every non-`0xFF` first byte decodes as a DAQ PID (`ccp/ccp_proto.h:192-197`), including
-  `0xFE`, which CCP 2.1 is understood to reserve for the event message (not checked against the ASAM
-  text here). Such a frame fires `on_daq(0xFE, …)`; the page says `on_daq` "Runs for a DAQ data packet"
-  (`ccp.mdx:58`). Affects CCP-RX-3, CCP-RX-5.
+- **D5 (documented in #184; behavior open in #217).** ASAM CCP 2.1 §7.2.2 "Meaning of PID" assigns `0xFF` to
+  the Command Return Message, `0xFE` to the Event Message ("CTR is don't care") and `0 ≤ n ≤ 0xFD` to
+  DAQ messages; §11 lets the slave report asynchronous errors "as Event Messages (Packet ID 0xFE)"
+  ([ASAM MCD-1 CCP](https://www.asam.net/standards/detail/mcd-1-ccp/)). The decoder still returns
+  `0xFE` as a DAQ PID (`ccp/ccp_proto.h:192-197`), so an event message fires `on_daq(0xFE, …)`; the
+  ESPHome page now says so. Honoring the reservation is a behavior change, tracked in [#217](https://github.com/kipp-ing/ESPCars/issues/217).
+  Affects CCP-RX-3, CCP-RX-5.
 - **D6.** `connected_` is cleared only by a positive DISCONNECT (`ccp/ccp.cpp:136-137`), not by a
   port-down edge (`:33-40`), a timeout, or an ECU reset. `connect_and` then reports `true` without
   sending (`:272-276`). Not a TX widening (it sends less). Affects CCP-RX-10, CCP-TX-15.
-- **D7.** ARCHITECTURE row (k) says "refused internal follow-ups and teardown sends are silent"
-  (`docs/ARCHITECTURE.md:179`). A memory-sequence follow-up refused for a reason other than port down
-  reports `on_error(cmd, 0xFD)` (`ccp/ccp.cpp:369-371`). Only port-down follow-up refusals, DAQ steps
-  and teardown are silent. The row's Trigger column omits that reaching `samples` sends the teardown from
-  `on_frame` (`ccp/ccp.cpp:530-531` → `:564`). Stale cites: `send_` is `:80-121`, not `:80-114`;
-  §Layers line counts 273/302/560 are now 274/307/620 (`docs/ARCHITECTURE.md:55`). Also, the page's
-  "Refusal errors arrive asynchronously from the next loop pass" (`ccp.mdx:101-102`) holds for `0xFC`
-  only; `0xFD` is synchronous (`ccp/ccp.cpp:370-371`). Affects CCP-HLT-3, CCP-HLT-6, CCP-STAT-1.
+- **D7 (fixed in #184).** ARCHITECTURE row (k) now names the synchronous `0xFD` report of a refused
+  memory-sequence step, the teardown sent from `on_frame` when a DAQ read reaches `samples` or after
+  a failed DAQ step, and current cites; the ESPHome page limits "next loop pass" to `0xFC`. The
+  §Layers line counts were not a divergence: the table is pinned to `7dddd9b`, where ccp's files have
+  273/302/560 lines.
 - **D8.** Several refusals return `false` with no log, no `on_error` and no warning: `upload` and
   `short_up` size outside 1–5 (`ccp/ccp.cpp:208-211`), `read_memory` length 0 or busy (`:287-288`),
   `write_memory` empty or busy (`:332-333`), `unlock`/`diag_service`/`action_service` over 6 bytes,

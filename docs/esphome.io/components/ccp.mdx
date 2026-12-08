@@ -55,7 +55,8 @@ ccp:
 - **on_error** (*Optional*, automation): Runs on command failure. Negative replies also log command/return code and
   set a warning without this automation; a positive reply clears it. Failed DAQ cleanup preserves a warning at
   completion.
-- **on_daq** (*Optional*, automation): Runs for a DAQ data packet.
+- **on_daq** (*Optional*, automation): Runs for each DTO that is not a command return message, including event
+  messages (see below).
 - **on_daq_read** (*Optional*, automation): Runs when a bounded DAQ collection finishes.
 - All other options from [Component](/components/esphome/).
 
@@ -98,10 +99,13 @@ ccp:
 ### `on_error` Trigger
 
 Receives `command` and `return_code`. The logging callback adds no commands.
-Return code `0xFC` means the port is down or the can_gateway transmit switch is off. Refusal errors arrive
-asynchronously from the next loop pass, including a refused `ccp.daq_read` initial command. Up to eight refusal
-notifications are queued; excess notifications are dropped with a DEBUG count. Nothing refused or dropped is re-sent
-after recovery, including DAQ teardown commands.
+Return code `0xFC` means the port is down or the can_gateway transmit switch is off. These refusal errors arrive
+asynchronously from the next loop pass, including a refused `ccp.daq_read` initial command. Up to eight `0xFC`
+notifications are queued; excess notifications are dropped with a DEBUG count. Return code `0xFD` reports a
+`ccp.read_memory` or `ccp.write_memory` step that could not be sent for another reason, for example a disabled hub or
+a frame the port refused; it fires synchronously, inside the action or response callback that issued the step.
+A refusal before the first step (busy, length 0, or the `allow_write` gate) fires no `on_error`.
+Nothing refused or dropped is re-sent after recovery, including DAQ teardown commands.
 
 ```yaml
 ccp:
@@ -119,6 +123,10 @@ ccp:
 ### `on_daq` Trigger
 
 Receives packet identifier `pid` and a byte vector `data`. The logging callback adds no commands.
+It runs for every frame on the response ID or a registered DAQ ID whose first byte is not `0xFF`. This includes
+`pid` `0xFE`, which [ASAM CCP 2.1](https://www.asam.net/standards/detail/mcd-1-ccp/) (§7.2.2) reserves for the
+event message, an asynchronous error report from the ECU; for it, `data[0]` is the ECU's error code. Data
+acquisition packets use `pid` `0x00`–`0xFD`.
 
 ```yaml
 ccp:

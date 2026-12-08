@@ -677,7 +677,7 @@ TEST(ccp_s3_receive_filters_preserve_inflight_and_triggers) {
   CHECK_EQ(f.port.sent.size(), 1u);
 }
 
-// D5: as-is; a fix must invert this assertion, do not delete
+// D5 (behavior open in #217): CCP 2.1 reserves PID 0xFE for the Event Message; a fix must invert this, do not delete
 // Mutation: reject PID FE or omit callback delivery on any registered ID.
 TEST(ccp_s3_daq_callbacks_on_all_subscribed_ids_as_is) {
   Fixture f;

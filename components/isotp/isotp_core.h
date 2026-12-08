@@ -61,8 +61,8 @@ enum class IsoTpError : uint8_t {
   OVERFLOW_LOCAL,   ///< their message is larger than our reassembly buffer
   OVERFLOW_REMOTE,  ///< their flow control reported overflow
   TX_STALLED,       ///< the CAN layer refused our frame for too long
-  ABORTED,          ///< cancelled by the layer above
-  PORT_DOWN,        ///< CAN controller stopped or bus-off
+  ABORTED,          ///< never reported: IsoTpProtocol offers no cancel, so nothing ends a transfer this way
+  PORT_DOWN,        ///< port not UP: controller stopped, bus-off, or the can_gateway transmit switch off
 };
 
 /// One CAN frame's payload, as produced by the codec. The caller supplies the identifier.
@@ -318,7 +318,7 @@ class TxTransfer {
     return true;
   }
 
-  void abort() {
+  void abort() {  // no caller: IsoTpProtocol offers no cancel, so ABORTED is never reported (ITP-TX-11)
     if (this->state_ != State::STATE_IDLE) {
       this->error_ = IsoTpError::ABORTED;
       this->state_ = State::STATE_IDLE;
@@ -526,7 +526,7 @@ class RxTransfer {
     return true;
   }
 
-  void reset() {
+  void reset() {  // no caller (ITP-TX-11)
     this->state_ = State::STATE_IDLE;
     this->size_ = 0;
   }

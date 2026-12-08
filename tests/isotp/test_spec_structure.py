@@ -41,7 +41,7 @@ def test_inject_has_one_choke_point_and_three_callers():
 
 
 def test_no_cancel_call_or_aborted_report_as_is():
-    # D1: as-is; a fix must invert this assertion, do not delete
+    # D1, kept and documented (#184): a behavior change must invert this assertion, do not delete
     header = _code(ROOT / "isotp.h")
     source = _code(ROOT / "isotp.cpp")
     core = _code(ROOT / "isotp_core.h")

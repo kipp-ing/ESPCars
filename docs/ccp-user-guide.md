@@ -31,7 +31,8 @@ warning before any command is sent. Duplicate receive IDs register only once.
 
 A refused memory-sequence send releases the sequence immediately and reports
 `on_error` with local code `0xFD` (`CCP_SEND_REFUSED`); write-memory callbacks
-also receive `false`. Read callbacks remain success-only. DAQ cleanup still
+also receive `false`. A refusal before the first step (busy, length 0, or the
+`allow_write` gate) fires no `on_error`. Read callbacks remain success-only. DAQ cleanup still
 attempts each existing stop/status step once. A rejection, timeout or negative
 reply during cleanup makes the result unsuccessful, logs a warning that the ECU
 may still be streaming, and preserves the first failed step.

@@ -156,7 +156,7 @@ TEST(ccp_s3_encoder_layouts_both_byte_orders) {
   }
 }
 
-// D5: as-is; a fix must invert this assertion, do not delete
+// D5 (behavior open in #217): CCP 2.1 reserves PID 0xFE for the Event Message; a fix must invert this, do not delete
 // Mutation: treat FE as invalid instead of DAQ, or permit an empty DTO.
 TEST(ccp_s3_empty_dto_invalid_and_event_pid_as_is) {
   const uint8_t data[]{0xFE, 9, 8};
