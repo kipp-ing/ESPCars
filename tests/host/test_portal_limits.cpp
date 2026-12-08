@@ -131,30 +131,30 @@ TEST(portal_level_is_null_without_limits_and_without_a_reading) {
   {
     ValueSample out_of_table = lnum("z", 500, nullptr);
     out_of_table.limit_slot = 999;  // a slot past the table reads as "no limits", never out of bounds
-    CHECK(hit(out_of_table).level == Level::NONE);
+    CHECK(hit(out_of_table).level == Level::LEVEL_NONE);
   }
   const ValueLimit lim = above(95, 127);
-  CHECK(hit(lnum("a", 500, nullptr)).level == Level::NONE);
-  CHECK(hit(lnever("b", &lim)).level == Level::NONE);
+  CHECK(hit(lnum("a", 500, nullptr)).level == Level::LEVEL_NONE);
+  CHECK(hit(lnever("b", &lim)).level == Level::LEVEL_NONE);
   ValueSample nan = lnum("c", __builtin_nanf(""), &lim);
-  CHECK(hit(nan).level == Level::NONE);
+  CHECK(hit(nan).level == Level::LEVEL_NONE);
   ValueSample text = lnum("d", 0, &lim);
   text.is_text = true;
   text.text = "x";
-  CHECK(hit(text).level == Level::NONE);
+  CHECK(hit(text).level == Level::LEVEL_NONE);
 }
 
 TEST(portal_level_above_and_below_are_strict) {
   const ValueLimit hi = above(95, 127);
-  CHECK(hit(lnum("a", 95, &hi)).level == Level::OK);
-  CHECK(hit(lnum("a", 95.5f, &hi)).level == Level::WARN);
-  CHECK(hit(lnum("a", 127, &hi)).level == Level::WARN);
-  CHECK(hit(lnum("a", 128, &hi)).level == Level::BAD);
+  CHECK(hit(lnum("a", 95, &hi)).level == Level::LEVEL_OK);
+  CHECK(hit(lnum("a", 95.5f, &hi)).level == Level::LEVEL_WARN);
+  CHECK(hit(lnum("a", 127, &hi)).level == Level::LEVEL_WARN);
+  CHECK(hit(lnum("a", 128, &hi)).level == Level::LEVEL_BAD);
   const ValueLimit lo = below(12.0f, 11.0f);
-  CHECK(hit(lnum("v", 12.0f, &lo)).level == Level::OK);
-  CHECK(hit(lnum("v", 11.9f, &lo)).level == Level::WARN);
-  CHECK(hit(lnum("v", 11.0f, &lo)).level == Level::WARN);
-  CHECK(hit(lnum("v", 10.9f, &lo)).level == Level::BAD);
+  CHECK(hit(lnum("v", 12.0f, &lo)).level == Level::LEVEL_OK);
+  CHECK(hit(lnum("v", 11.9f, &lo)).level == Level::LEVEL_WARN);
+  CHECK(hit(lnum("v", 11.0f, &lo)).level == Level::LEVEL_WARN);
+  CHECK(hit(lnum("v", 10.9f, &lo)).level == Level::LEVEL_BAD);
 }
 
 TEST(portal_level_bad_beats_warn_and_a_one_sided_limit_works) {
@@ -165,9 +165,9 @@ TEST(portal_level_bad_beats_warn_and_a_one_sided_limit_works) {
   l.warn.above = 15.0f;
   l.bad.has_below = true;
   l.bad.below = 11.0f;
-  CHECK(hit(lnum("v", 10.0f, &l)).level == Level::BAD);  // matches warn too
-  CHECK(hit(lnum("v", 15.5f, &l)).level == Level::WARN);
-  CHECK(hit(lnum("v", 13.0f, &l)).level == Level::OK);
+  CHECK(hit(lnum("v", 10.0f, &l)).level == Level::LEVEL_BAD);  // matches warn too
+  CHECK(hit(lnum("v", 15.5f, &l)).level == Level::LEVEL_WARN);
+  CHECK(hit(lnum("v", 13.0f, &l)).level == Level::LEVEL_OK);
   const detail::LimitHit h = hit(lnum("v", 10.0f, &l));
   CHECK_EQ(h.which, 0);
   CHECK(h.bound == 11.0f);
@@ -177,13 +177,13 @@ TEST(portal_level_boolean_bad_when_then_warn_when) {
   ValueLimit l{};
   l.has_bad_when = true;
   l.bad_when = true;
-  CHECK(hit(lbool("off", true, &l)).level == Level::BAD);
-  CHECK(hit(lbool("off", false, &l)).level == Level::OK);
+  CHECK(hit(lbool("off", true, &l)).level == Level::LEVEL_BAD);
+  CHECK(hit(lbool("off", false, &l)).level == Level::LEVEL_OK);
   ValueLimit w{};
   w.has_warn_when = true;
   w.warn_when = false;
-  CHECK(hit(lbool("awake", false, &w)).level == Level::WARN);
-  CHECK(hit(lbool("awake", true, &w)).level == Level::OK);
+  CHECK(hit(lbool("awake", false, &w)).level == Level::LEVEL_WARN);
+  CHECK(hit(lbool("awake", true, &w)).level == Level::LEVEL_OK);
 }
 
 TEST(portal_value_emits_level_after_the_v2_keys) {
@@ -209,11 +209,11 @@ TEST(portal_limit_degrades_the_node_with_value_level_reading_and_bound_evidence)
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
   Out o;
   run(lsnap(nodes, 2, values, 2), o);
-  CHECK_EQ(o.states[1], State::DEGRADED);
+  CHECK_EQ(o.states[1], State::STATE_DEGRADED);
   CHECK(has(o.json, "\"state\":\"degraded\",\"why\":{\"code\":\"limit\",\"detail\":null,\"since_ms\":null,"
                     "\"evidence\":{\"value\":\"rec\",\"level\":\"bad\",\"reading\":129,\"bound\":{\"above\":127}}}"));
   // the root is upgraded as for any non-ok child
-  CHECK_EQ(o.states[0], State::DEGRADED);
+  CHECK_EQ(o.states[0], State::STATE_DEGRADED);
   CHECK(has(o.json, "\"code\":\"child_degraded\",\"detail\":null,\"since_ms\":null,\"evidence\":{\"children\":{\"bus\":"
                     "\"degraded\"}}"));
 }
@@ -273,7 +273,7 @@ TEST(portal_precedence_limit_beats_stale) {
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 1, /*budget=*/1000)};
   Out o;
   run(lsnap(nodes, 2, values, 1), o);
-  CHECK_EQ(o.states[1], State::DEGRADED);
+  CHECK_EQ(o.states[1], State::STATE_DEGRADED);
   CHECK(has(o.json, "\"code\":\"limit\""));
   CHECK(!has(o.json, "\"code\":\"stale_data\",\"detail\":null,\"since_ms\":null,\"evidence\":{}},\"provenance\""));
 }
@@ -284,7 +284,7 @@ TEST(portal_precedence_entities_unavailable_beats_limit) {
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
   Out o;
   run(lsnap(nodes, 2, values, 2), o);
-  CHECK_EQ(o.states[1], State::DEGRADED);
+  CHECK_EQ(o.states[1], State::STATE_DEGRADED);
   CHECK(has(o.json, "\"state\":\"degraded\",\"why\":{\"code\":\"entities_unavailable\""));
   CHECK(!has(o.json, "\"code\":\"limit\""));
 }
@@ -305,7 +305,7 @@ TEST(portal_precedence_unknown_when_and_absent_beat_limit) {
     nodes[1].unknown_why = "no_rail_instrument";
     Out o;
     run(lsnap(nodes, 2, values, 2), o);
-    CHECK_EQ(o.states[1], State::UNKNOWN);
+    CHECK_EQ(o.states[1], State::STATE_UNKNOWN);
     CHECK(has(o.json, "\"code\":\"no_rail_instrument\""));
   }
   {
@@ -317,7 +317,7 @@ TEST(portal_precedence_unknown_when_and_absent_beat_limit) {
     nodes[1].absent_ctx = &on;
     Out o;
     run(lsnap(nodes, 2, values, 1), o);
-    CHECK_EQ(o.states[1], State::ABSENT);
+    CHECK_EQ(o.states[1], State::STATE_ABSENT);
     CHECK(!has(o.json, "\"code\":\"limit\""));
   }
 }
@@ -330,14 +330,14 @@ TEST(portal_on_demand_node_without_any_reading_is_unknown_not_requested_and_quie
   nodes[2].on_demand = true;
   Out o;
   run(lsnap(nodes, 3, values, 3), o);
-  CHECK_EQ(o.states[2], State::UNKNOWN);
+  CHECK_EQ(o.states[2], State::STATE_UNKNOWN);
   CHECK(!o.known[2]);
   CHECK(has(
       o.json,
       "\"state\":\"unknown\",\"why\":{\"code\":\"not_requested\",\"detail\":null,\"since_ms\":null,\"evidence\":{}}"));
   // no child_degraded upward: parent and root stay ok
-  CHECK_EQ(o.states[1], State::OK);
-  CHECK_EQ(o.states[0], State::OK);
+  CHECK_EQ(o.states[1], State::STATE_OK);
+  CHECK_EQ(o.states[0], State::STATE_OK);
   // its values still emit, as sna
   CHECK(has(o.json, "\"key\":\"dtc\",\"label\":\"dtc\",\"unit\":null,\"value\":null"));
 }
@@ -349,7 +349,7 @@ TEST(portal_not_requested_child_is_left_out_of_a_parents_child_degraded_evidence
   nodes[2].on_demand = true;  // quiet
   Out o;                      // ecus.b is a plain node with no reading -> degraded
   run(lsnap(nodes, 4, values, 2), o);
-  CHECK_EQ(o.states[1], State::DEGRADED);
+  CHECK_EQ(o.states[1], State::STATE_DEGRADED);
   CHECK(has(o.json, "\"evidence\":{\"children\":{\"ecus.b\":\"degraded\"}}"));
   CHECK(!has(o.json, "\"ecus.a\":\"unknown\""));
 }
@@ -362,9 +362,9 @@ TEST(portal_on_demand_node_derives_normally_after_the_first_reading) {
     nodes[1].on_demand = true;
     Out o;
     run(lsnap(nodes, 2, values, 2), o);
-    CHECK_EQ(o.states[1], State::DEGRADED);
+    CHECK_EQ(o.states[1], State::STATE_DEGRADED);
     CHECK(has(o.json, "\"code\":\"entities_unavailable\""));
-    CHECK_EQ(o.states[0], State::DEGRADED);
+    CHECK_EQ(o.states[0], State::STATE_DEGRADED);
   }
   {
     ValueSample values[] = {lnum("dtc", 200, &lim)};
@@ -386,7 +386,7 @@ TEST(portal_absent_beats_not_requested) {
   nodes[1].absent_ctx = &on;
   Out o;
   run(lsnap(nodes, 2, values, 1), o);
-  CHECK_EQ(o.states[1], State::ABSENT);
+  CHECK_EQ(o.states[1], State::STATE_ABSENT);
   CHECK(has(o.json, "\"code\":\"switched_off\""));
 }
 
@@ -402,7 +402,7 @@ TEST(portal_switch_off_absent_with_action_evidence_and_values_still_emitted) {
   nodes[1].absent_evidence = "\"action\":\"bat/polling\"";
   Out o;
   run(lsnap(nodes, 2, values, 2), o);
-  CHECK_EQ(o.states[1], State::ABSENT);
+  CHECK_EQ(o.states[1], State::STATE_ABSENT);
   CHECK(has(o.json, "\"state\":\"absent\",\"why\":{\"code\":\"switched_off\",\"detail\":null,\"since_ms\":null,"
                     "\"evidence\":{\"action\":\"bat/polling\"}}"));
   CHECK(has(o.json, "\"key\":\"soc\",\"label\":\"soc\",\"unit\":null,\"value\":55"));
@@ -410,7 +410,7 @@ TEST(portal_switch_off_absent_with_action_evidence_and_values_still_emitted) {
   switch_state = true;
   Out on;
   run(lsnap(nodes, 2, values, 2), on);
-  CHECK_EQ(on.states[1], State::OK);
+  CHECK_EQ(on.states[1], State::STATE_OK);
 }
 
 TEST(portal_switch_off_without_an_action_has_empty_evidence) {

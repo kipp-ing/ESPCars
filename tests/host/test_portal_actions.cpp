@@ -32,8 +32,8 @@ ActionDef def(const char *key, Control c, int8_t decimals = 2) {
   d.label = key;
   d.control = c;
   d.decimals = decimals;
-  d.options = c == Control::SELECT ? OPTS : nullptr;
-  d.option_count = c == Control::SELECT ? 3 : 0;
+  d.options = c == Control::CONTROL_SELECT ? OPTS : nullptr;
+  d.option_count = c == Control::CONTROL_SELECT ? 3 : 0;
   return d;
 }
 
@@ -116,8 +116,8 @@ TEST(actions_ps_m3_02_node_without_actions_emits_empty_array) {
 }
 
 TEST(actions_ps_m3_02_post_route_is_not_claimed_without_actions) {
-  CHECK(match_route(true, "/api/v1/actions/dev/x", false).route == Route::NONE);
-  CHECK(match_route(true, "/api/v1/actions/dev/x", true).route == Route::ACTION);
+  CHECK(match_route(true, "/api/v1/actions/dev/x", false).route == Route::ROUTE_NONE);
+  CHECK(match_route(true, "/api/v1/actions/dev/x", true).route == Route::ROUTE_ACTION);
 }
 
 // --- PS-M3-03 -----------------------------------------------------------------------------
@@ -127,7 +127,7 @@ TEST(actions_ps_m3_03_switch_entry_matches_spec_5_4_exactly) {
   ActionSample s;
   s.has_value = true;
   s.boolean = true;
-  t.add(def("logging", Control::SWITCH), s);
+  t.add(def("logging", Control::CONTROL_SWITCH), s);
   std::string j = emit(t.build());
   CHECK(has(j, "{\"key\":\"logging\",\"label\":\"logging\",\"method\":\"POST\","
                "\"path\":\"/api/v1/actions/dev/logging\",\"enabled\":true,\"why\":null,"
@@ -137,7 +137,7 @@ TEST(actions_ps_m3_03_switch_entry_matches_spec_5_4_exactly) {
 
 TEST(actions_ps_m3_03_button_has_null_body_and_null_value) {
   Tree t;
-  t.add(def("go", Control::BUTTON), ActionSample{});
+  t.add(def("go", Control::CONTROL_BUTTON), ActionSample{});
   std::string j = emit(t.build());
   CHECK(has(j, "\"body\":null,\"control\":\"button\",\"value\":null,\"options\":null"));
   CHECK(has(j, "\"enabled\":true,\"why\":null"));
@@ -148,7 +148,7 @@ TEST(actions_ps_m3_03_select_carries_options_and_string_value) {
   ActionSample s;
   s.has_value = true;
   std::snprintf(s.text, sizeof s.text, "two");
-  t.add(def("mode", Control::SELECT), s);
+  t.add(def("mode", Control::CONTROL_SELECT), s);
   std::string j = emit(t.build());
   CHECK(has(j, "\"body\":{\"value\":\"string\"},\"control\":\"select\",\"value\":\"two\","
                "\"options\":[\"one\",\"two\",\"three\"],\"min\":null"));
@@ -156,7 +156,7 @@ TEST(actions_ps_m3_03_select_carries_options_and_string_value) {
 
 TEST(actions_ps_m3_03_number_carries_min_max_step_unit_with_decimals) {
   Tree t;
-  t.add(def("level", Control::NUMBER, 1), number_sample(2.5f, 0.0f, 10.0f, 0.5f));
+  t.add(def("level", Control::CONTROL_NUMBER, 1), number_sample(2.5f, 0.0f, 10.0f, 0.5f));
   std::string j = emit(t.build());
   CHECK(has(j, "\"body\":{\"value\":\"number\"},\"control\":\"number\",\"value\":2.5,\"options\":null,"
                "\"min\":0.0,\"max\":10.0,\"step\":0.5,\"unit\":\"V\",\"result\":null"));
@@ -167,8 +167,8 @@ TEST(actions_ps_m3_03_select_and_number_without_state_are_disabled_entity_unavai
   ActionSample none;
   none.enabled = false;
   none.has_value = false;
-  t.add(def("mode", Control::SELECT), none);
-  t.add(def("level", Control::NUMBER), none);
+  t.add(def("mode", Control::CONTROL_SELECT), none);
+  t.add(def("level", Control::CONTROL_NUMBER), none);
   std::string j = emit(t.build());
   size_t first = j.find("\"enabled\":false");
   CHECK(first != std::string::npos);
@@ -182,8 +182,8 @@ TEST(actions_ps_m3_03_switch_and_button_are_always_enabled) {
   Tree t;
   ActionSample s;
   s.enabled = false;  // must be ignored for switch/button
-  t.add(def("a", Control::SWITCH), s);
-  t.add(def("b", Control::BUTTON), s);
+  t.add(def("a", Control::CONTROL_SWITCH), s);
+  t.add(def("b", Control::CONTROL_BUTTON), s);
   std::string j = emit(t.build());
   CHECK(!has(j, "\"enabled\":false"));
 }
@@ -193,12 +193,12 @@ TEST(actions_ps_m3_03_result_is_emitted_per_5_5) {
   ActionSample s;
   s.has_value = true;
   s.boolean = true;
-  s.result.state = ActionState::ACCEPTED;
-  s.result.code = ActionCode::APPLIED;
+  s.result.state = ActionState::ACTION_STATE_ACCEPTED;
+  s.result.code = ActionCode::ACTION_CODE_APPLIED;
   s.result.age_ms = 2140;
-  s.result.value.kind = ValueKind::BOOL;
+  s.result.value.kind = ValueKind::VALUE_KIND_BOOL;
   s.result.value.boolean = true;
-  t.add(def("logging", Control::SWITCH), s);
+  t.add(def("logging", Control::CONTROL_SWITCH), s);
   std::string j = emit(t.build());
   CHECK(has(j, "\"result\":{\"state\":\"accepted\",\"why\":{\"code\":\"applied\",\"detail\":null,"
                "\"since_ms\":null,\"evidence\":{}},\"age_ms\":2140,\"value\":true}"));
@@ -207,19 +207,19 @@ TEST(actions_ps_m3_03_result_is_emitted_per_5_5) {
 TEST(actions_ps_m3_03_running_and_refused_results_have_a_why_object) {
   Tree t;
   ActionSample a;
-  a.result.state = ActionState::RUNNING;
-  a.result.code = ActionCode::QUEUED;
+  a.result.state = ActionState::ACTION_STATE_RUNNING;
+  a.result.code = ActionCode::ACTION_CODE_QUEUED;
   ActionSample b;
-  b.result.state = ActionState::REFUSED;
-  b.result.code = ActionCode::OUT_OF_RANGE;
+  b.result.state = ActionState::ACTION_STATE_REFUSED;
+  b.result.code = ActionCode::ACTION_CODE_OUT_OF_RANGE;
   b.has_value = true;
   b.has_min = b.has_max = b.has_step = true;
   b.max = 1;
   b.step = 1;
-  b.result.value.kind = ValueKind::NUMBER;
+  b.result.value.kind = ValueKind::VALUE_KIND_NUMBER;
   b.result.value.number = 99.0f;
-  t.add(def("s", Control::BUTTON), a);
-  t.add(def("n", Control::NUMBER, 0), b);
+  t.add(def("s", Control::CONTROL_BUTTON), a);
+  t.add(def("n", Control::CONTROL_NUMBER, 0), b);
   std::string j = emit(t.build());
   CHECK(has(j, "\"state\":\"running\",\"why\":{\"code\":\"queued\""));
   CHECK(has(j, "\"state\":\"refused\",\"why\":{\"code\":\"out_of_range\""));
@@ -230,15 +230,18 @@ TEST(actions_ps_m3_03_every_refusal_code_has_its_wire_name) {
   const struct {
     ActionCode c;
     const char *n;
-  } table[] = {{ActionCode::INVALID_BODY, "invalid_body"}, {ActionCode::WRONG_TYPE, "wrong_type"},
-               {ActionCode::OUT_OF_RANGE, "out_of_range"}, {ActionCode::UNKNOWN_OPTION, "unknown_option"},
-               {ActionCode::DISABLED, "disabled"},         {ActionCode::BODY_TOO_LARGE, "body_too_large"}};
+  } table[] = {{ActionCode::ACTION_CODE_INVALID_BODY, "invalid_body"},
+               {ActionCode::ACTION_CODE_WRONG_TYPE, "wrong_type"},
+               {ActionCode::ACTION_CODE_OUT_OF_RANGE, "out_of_range"},
+               {ActionCode::ACTION_CODE_UNKNOWN_OPTION, "unknown_option"},
+               {ActionCode::ACTION_CODE_DISABLED, "disabled"},
+               {ActionCode::ACTION_CODE_BODY_TOO_LARGE, "body_too_large"}};
   for (auto &row : table) {
     Tree t;
     ActionSample s;
-    s.result.state = ActionState::REFUSED;
+    s.result.state = ActionState::ACTION_STATE_REFUSED;
     s.result.code = row.c;
-    t.add(def("b", Control::BUTTON), s);
+    t.add(def("b", Control::CONTROL_BUTTON), s);
     std::string j = emit(t.build());
     std::string want = std::string("\"why\":{\"code\":\"") + row.n + "\"";
     CHECK(has(j, want.c_str()));
@@ -258,111 +261,111 @@ ActionSample plain() {
 }
 
 TEST(actions_ps_m3_04_switch_json_accepts_bool) {
-  auto o = json(def("a", Control::SWITCH), plain(), "{\"value\":true}");
-  CHECK(o.verdict == Verdict::ACCEPT);
+  auto o = json(def("a", Control::CONTROL_SWITCH), plain(), "{\"value\":true}");
+  CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
   CHECK_EQ(o.http, 202);
-  CHECK(o.code == ActionCode::QUEUED);
-  CHECK(o.value.kind == ValueKind::BOOL && o.value.boolean);
-  auto f = json(def("a", Control::SWITCH), plain(), " { \"value\" : false } ");
-  CHECK(f.verdict == Verdict::ACCEPT && f.value.kind == ValueKind::BOOL && !f.value.boolean);
+  CHECK(o.code == ActionCode::ACTION_CODE_QUEUED);
+  CHECK(o.value.kind == ValueKind::VALUE_KIND_BOOL && o.value.boolean);
+  auto f = json(def("a", Control::CONTROL_SWITCH), plain(), " { \"value\" : false } ");
+  CHECK(f.verdict == Verdict::VERDICT_ACCEPT && f.value.kind == ValueKind::VALUE_KIND_BOOL && !f.value.boolean);
 }
 
 TEST(actions_ps_m3_04_wrong_json_type_is_400_wrong_type) {
   const char *bodies[] = {"{\"value\":1}", "{\"value\":\"true\"}", "{\"value\":null}", "{\"value\":[true]}"};
   for (const char *b : bodies) {
-    auto o = json(def("a", Control::SWITCH), plain(), b);
-    CHECK(o.verdict == Verdict::REFUSE);
+    auto o = json(def("a", Control::CONTROL_SWITCH), plain(), b);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 400);
-    CHECK_EQ(o.code, ActionCode::WRONG_TYPE);  // well-formed JSON, value of the wrong type
+    CHECK_EQ(o.code, ActionCode::ACTION_CODE_WRONG_TYPE);  // well-formed JSON, value of the wrong type
   }
-  auto n = json(def("n", Control::NUMBER), number_sample(1, 0, 10, 1), "{\"value\":\"5\"}");
-  CHECK(n.verdict == Verdict::REFUSE && n.http == 400 && n.code == ActionCode::WRONG_TYPE);
-  auto s = json(def("s", Control::SELECT), plain(), "{\"value\":3}");
-  CHECK(s.verdict == Verdict::REFUSE && s.http == 400 && s.code == ActionCode::WRONG_TYPE);
+  auto n = json(def("n", Control::CONTROL_NUMBER), number_sample(1, 0, 10, 1), "{\"value\":\"5\"}");
+  CHECK(n.verdict == Verdict::VERDICT_REFUSE && n.http == 400 && n.code == ActionCode::ACTION_CODE_WRONG_TYPE);
+  auto s = json(def("s", Control::CONTROL_SELECT), plain(), "{\"value\":3}");
+  CHECK(s.verdict == Verdict::VERDICT_REFUSE && s.http == 400 && s.code == ActionCode::ACTION_CODE_WRONG_TYPE);
 }
 
 TEST(actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body) {
   const char *bodies[] = {"", "not json", "{", "{\"value\"}", "{\"other\":1}", "[true]", "{\"value\":true"};
   for (const char *b : bodies) {
-    auto o = json(def("a", Control::SWITCH), plain(), b);
-    CHECK(o.verdict == Verdict::REFUSE);
+    auto o = json(def("a", Control::CONTROL_SWITCH), plain(), b);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 400);
-    CHECK(o.code == ActionCode::INVALID_BODY);
-    CHECK(o.value.kind == ValueKind::NONE);  // value null for an unparseable body
+    CHECK(o.code == ActionCode::ACTION_CODE_INVALID_BODY);
+    CHECK(o.value.kind == ValueKind::VALUE_KIND_NONE);  // value null for an unparseable body
   }
 }
 
 TEST(actions_ps_m3_04_button_accepts_empty_and_empty_object) {
   for (const char *b : {"", "{}"}) {
-    auto o = json(def("go", Control::BUTTON), ActionSample{}, b);
-    CHECK(o.verdict == Verdict::ACCEPT);
+    auto o = json(def("go", Control::CONTROL_BUTTON), ActionSample{}, b);
+    CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
     CHECK_EQ(o.http, 202);
-    CHECK(o.value.kind == ValueKind::NONE);
+    CHECK(o.value.kind == ValueKind::VALUE_KIND_NONE);
   }
 }
 
 TEST(actions_ps_m3_04_number_range_and_non_finite) {
-  ActionDef d = def("n", Control::NUMBER);
+  ActionDef d = def("n", Control::CONTROL_NUMBER);
   ActionSample s = number_sample(1, 0, 10, 1);
-  CHECK(json(d, s, "{\"value\":0}").verdict == Verdict::ACCEPT);
-  CHECK(json(d, s, "{\"value\":10}").verdict == Verdict::ACCEPT);
-  CHECK(json(d, s, "{\"value\":5.5}").verdict == Verdict::ACCEPT);
+  CHECK(json(d, s, "{\"value\":0}").verdict == Verdict::VERDICT_ACCEPT);
+  CHECK(json(d, s, "{\"value\":10}").verdict == Verdict::VERDICT_ACCEPT);
+  CHECK(json(d, s, "{\"value\":5.5}").verdict == Verdict::VERDICT_ACCEPT);
   for (const char *b : {"{\"value\":10.01}", "{\"value\":-0.01}", "{\"value\":1e39}", "{\"value\":-1e39}"}) {
     auto o = json(d, s, b);
-    CHECK(o.verdict == Verdict::REFUSE);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 422);
-    CHECK(o.code == ActionCode::OUT_OF_RANGE);
+    CHECK(o.code == ActionCode::ACTION_CODE_OUT_OF_RANGE);
   }
   for (const char *b : {"{\"value\":NaN}", "{\"value\":Infinity}"}) {
     auto o = json(d, s, b);
-    CHECK(o.verdict == Verdict::REFUSE);
-    CHECK_EQ(o.code, ActionCode::INVALID_BODY);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
+    CHECK_EQ(o.code, ActionCode::ACTION_CODE_INVALID_BODY);
   }
 }
 
 TEST(actions_ps_m3_04_select_unknown_option_is_422) {
-  ActionDef d = def("m", Control::SELECT);
+  ActionDef d = def("m", Control::CONTROL_SELECT);
   auto ok = json(d, plain(), "{\"value\":\"three\"}");
-  CHECK(ok.verdict == Verdict::ACCEPT && ok.value.kind == ValueKind::TEXT);
+  CHECK(ok.verdict == Verdict::VERDICT_ACCEPT && ok.value.kind == ValueKind::VALUE_KIND_TEXT);
   CHECK(std::string(ok.value.text) == "three");
   for (const char *b : {"{\"value\":\"four\"}", "{\"value\":\"\"}", "{\"value\":\"One\"}", "{\"value\":\"one \"}"}) {
     auto o = json(d, plain(), b);
-    CHECK(o.verdict == Verdict::REFUSE);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 422);
-    CHECK(o.code == ActionCode::UNKNOWN_OPTION);
+    CHECK(o.code == ActionCode::ACTION_CODE_UNKNOWN_OPTION);
   }
 }
 
 TEST(actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large) {
   std::string big = "{\"value\":true,\"pad\":\"" + std::string(300, 'x') + "\"}";
-  auto o = evaluate_action_json(def("a", Control::SWITCH), plain(), false, big.c_str(), big.size());
-  CHECK(o.verdict == Verdict::REFUSE);
+  auto o = evaluate_action_json(def("a", Control::CONTROL_SWITCH), plain(), false, big.c_str(), big.size());
+  CHECK(o.verdict == Verdict::VERDICT_REFUSE);
   CHECK_EQ(o.http, 400);
-  CHECK(o.code == ActionCode::BODY_TOO_LARGE);
+  CHECK(o.code == ActionCode::ACTION_CODE_BODY_TOO_LARGE);
   std::string edge(256, ' ');
   edge.replace(0, 14, "{\"value\":true}");
-  auto e = evaluate_action_json(def("a", Control::SWITCH), plain(), false, edge.c_str(), edge.size());
-  CHECK(e.verdict == Verdict::ACCEPT);  // exactly 256 bytes is still fine
+  auto e = evaluate_action_json(def("a", Control::CONTROL_SWITCH), plain(), false, edge.c_str(), edge.size());
+  CHECK(e.verdict == Verdict::VERDICT_ACCEPT);  // exactly 256 bytes is still fine
   std::string one_more(257, ' ');
   one_more.replace(0, 14, "{\"value\":true}");
-  auto m = evaluate_action_json(def("a", Control::SWITCH), plain(), false, one_more.c_str(), one_more.size());
-  CHECK(m.verdict == Verdict::REFUSE && m.code == ActionCode::BODY_TOO_LARGE);
+  auto m = evaluate_action_json(def("a", Control::CONTROL_SWITCH), plain(), false, one_more.c_str(), one_more.size());
+  CHECK(m.verdict == Verdict::VERDICT_REFUSE && m.code == ActionCode::ACTION_CODE_BODY_TOO_LARGE);
 }
 
 TEST(actions_ps_m3_04_disabled_is_409_recorded_disabled) {
   ActionSample s;
   s.enabled = false;
-  for (Control c : {Control::SELECT, Control::NUMBER}) {
+  for (Control c : {Control::CONTROL_SELECT, Control::CONTROL_NUMBER}) {
     auto o = json(def("x", c), s, "{\"value\":1}");
-    CHECK(o.verdict == Verdict::REFUSE);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 409);
-    CHECK(o.code == ActionCode::DISABLED);
+    CHECK(o.code == ActionCode::ACTION_CODE_DISABLED);
   }
 }
 
 TEST(actions_ps_m3_04_busy_is_409_and_not_recorded) {
-  auto o = json(def("a", Control::SWITCH), plain(), "{\"value\":true}", /*busy=*/true);
-  CHECK(o.verdict == Verdict::BUSY);
+  auto o = json(def("a", Control::CONTROL_SWITCH), plain(), "{\"value\":true}", /*busy=*/true);
+  CHECK(o.verdict == Verdict::VERDICT_BUSY);
   CHECK_EQ(o.http, 409);
 }
 
@@ -376,61 +379,62 @@ TEST(actions_ps_m3_04_form_body_per_control) {
   CHECK(std::string(v) == "a b");
   CHECK(!form_value("other=1", 7, v, sizeof v));
 
-  ActionDef sw = def("a", Control::SWITCH);
+  ActionDef sw = def("a", Control::CONTROL_SWITCH);
   for (const char *t : {"true", "on", "1", "TRUE", "On"}) {
     auto o = evaluate_action_text(sw, plain(), false, true, t, std::strlen(t));
-    CHECK(o.verdict == Verdict::ACCEPT);
-    CHECK(o.value.kind == ValueKind::BOOL && o.value.boolean);
+    CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
+    CHECK(o.value.kind == ValueKind::VALUE_KIND_BOOL && o.value.boolean);
   }
   for (const char *t : {"false", "off", "0", "FALSE", "Off"}) {
     auto o = evaluate_action_text(sw, plain(), false, true, t, std::strlen(t));
-    CHECK(o.verdict == Verdict::ACCEPT);
-    CHECK(o.value.kind == ValueKind::BOOL && !o.value.boolean);
+    CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
+    CHECK(o.value.kind == ValueKind::VALUE_KIND_BOOL && !o.value.boolean);
   }
   auto bad = evaluate_action_text(sw, plain(), false, true, "maybe", 5);
-  CHECK(bad.verdict == Verdict::REFUSE && bad.http == 400);
-  CHECK_EQ(bad.code, ActionCode::WRONG_TYPE);
+  CHECK(bad.verdict == Verdict::VERDICT_REFUSE && bad.http == 400);
+  CHECK_EQ(bad.code, ActionCode::ACTION_CODE_WRONG_TYPE);
   auto none = evaluate_action_text(sw, plain(), false, false, "", 0);
-  CHECK(none.verdict == Verdict::REFUSE && none.http == 400 && none.code == ActionCode::INVALID_BODY);
+  CHECK(none.verdict == Verdict::VERDICT_REFUSE && none.http == 400 &&
+        none.code == ActionCode::ACTION_CODE_INVALID_BODY);
 
-  ActionDef num = def("n", Control::NUMBER);
+  ActionDef num = def("n", Control::CONTROL_NUMBER);
   ActionSample ns = number_sample(1, 0, 10, 1);
   auto okn = evaluate_action_text(num, ns, false, true, "7.5", 3);
-  CHECK(okn.verdict == Verdict::ACCEPT && okn.value.kind == ValueKind::NUMBER);
+  CHECK(okn.verdict == Verdict::VERDICT_ACCEPT && okn.value.kind == ValueKind::VALUE_KIND_NUMBER);
   auto oor = evaluate_action_text(num, ns, false, true, "70", 2);
-  CHECK(oor.verdict == Verdict::REFUSE && oor.http == 422 && oor.code == ActionCode::OUT_OF_RANGE);
+  CHECK(oor.verdict == Verdict::VERDICT_REFUSE && oor.http == 422 && oor.code == ActionCode::ACTION_CODE_OUT_OF_RANGE);
   auto junk = evaluate_action_text(num, ns, false, true, "abc", 3);
-  CHECK(junk.verdict == Verdict::REFUSE && junk.http == 400);
-  CHECK_EQ(junk.code, ActionCode::WRONG_TYPE);
+  CHECK(junk.verdict == Verdict::VERDICT_REFUSE && junk.http == 400);
+  CHECK_EQ(junk.code, ActionCode::ACTION_CODE_WRONG_TYPE);
 
-  ActionDef sel = def("m", Control::SELECT);
-  CHECK(evaluate_action_text(sel, plain(), false, true, "two", 3).verdict == Verdict::ACCEPT);
+  ActionDef sel = def("m", Control::CONTROL_SELECT);
+  CHECK(evaluate_action_text(sel, plain(), false, true, "two", 3).verdict == Verdict::VERDICT_ACCEPT);
   auto uo = evaluate_action_text(sel, plain(), false, true, "zzz", 3);
-  CHECK(uo.verdict == Verdict::REFUSE && uo.http == 422 && uo.code == ActionCode::UNKNOWN_OPTION);
+  CHECK(uo.verdict == Verdict::VERDICT_REFUSE && uo.http == 422 && uo.code == ActionCode::ACTION_CODE_UNKNOWN_OPTION);
 
-  ActionDef btn = def("go", Control::BUTTON);
-  CHECK(evaluate_action_text(btn, ActionSample{}, false, false, "", 0).verdict == Verdict::ACCEPT);
+  ActionDef btn = def("go", Control::CONTROL_BUTTON);
+  CHECK(evaluate_action_text(btn, ActionSample{}, false, false, "", 0).verdict == Verdict::VERDICT_ACCEPT);
 }
 
 TEST(actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample) {
   ActionSample s = number_sample(1, 0, 10, 1);
   ActionSample before = s;
-  json(def("n", Control::NUMBER), s, "{\"value\":5}");
+  json(def("n", Control::CONTROL_NUMBER), s, "{\"value\":5}");
   CHECK(std::memcmp(&before.number, &s.number, sizeof(float)) == 0);
-  CHECK(s.result.state == ActionState::NONE);
+  CHECK(s.result.state == ActionState::ACTION_STATE_NONE);
 }
 
 // --- PS-M3-05 -----------------------------------------------------------------------------
 
 TEST(actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age) {
-  auto fp = [](const ActionSample &s, Control c = Control::SWITCH) {
+  auto fp = [](const ActionSample &s, Control c = Control::CONTROL_SWITCH) {
     Tree t;
     t.add(def("a", c), s);
     return fingerprint(t.build());
   };
   ActionSample base = plain();
-  base.result.state = ActionState::ACCEPTED;
-  base.result.code = ActionCode::APPLIED;
+  base.result.state = ActionState::ACTION_STATE_ACCEPTED;
+  base.result.code = ActionCode::ACTION_CODE_APPLIED;
   base.result.age_ms = 10;
   uint32_t f0 = fp(base);
 
@@ -443,15 +447,15 @@ TEST(actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age) {
   CHECK(fp(v) != f0);
 
   ActionSample st = base;
-  st.result.state = ActionState::RUNNING;
-  st.result.code = ActionCode::QUEUED;
+  st.result.state = ActionState::ACTION_STATE_RUNNING;
+  st.result.code = ActionCode::ACTION_CODE_QUEUED;
   CHECK(fp(st) != f0);
 
   ActionSample code = base;
-  code.result.state = ActionState::REFUSED;
-  code.result.code = ActionCode::INVALID_BODY;
+  code.result.state = ActionState::ACTION_STATE_REFUSED;
+  code.result.code = ActionCode::ACTION_CODE_INVALID_BODY;
   ActionSample code2 = code;
-  code2.result.code = ActionCode::WRONG_TYPE;
+  code2.result.code = ActionCode::ACTION_CODE_WRONG_TYPE;
   CHECK(fp(code) != fp(code2));
 
   ActionSample none = base;
@@ -463,13 +467,13 @@ TEST(actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age) {
   dis.has_value = true;
   ActionSample dis2 = dis;
   dis2.enabled = false;
-  CHECK(fp(dis, Control::SELECT) != fp(dis2, Control::SELECT));
+  CHECK(fp(dis, Control::CONTROL_SELECT) != fp(dis2, Control::CONTROL_SELECT));
 }
 
 TEST(actions_ps_m3_05_number_and_select_state_change_the_fingerprint) {
   auto n = [](float v) {
     Tree t;
-    t.add(def("n", Control::NUMBER), number_sample(v, 0, 10, 1));
+    t.add(def("n", Control::CONTROL_NUMBER), number_sample(v, 0, 10, 1));
     return fingerprint(t.build());
   };
   CHECK(n(1.0f) != n(2.0f));
@@ -477,7 +481,7 @@ TEST(actions_ps_m3_05_number_and_select_state_change_the_fingerprint) {
     Tree t;
     ActionSample s = plain();
     std::snprintf(s.text, sizeof s.text, "%s", text);
-    t.add(def("m", Control::SELECT), s);
+    t.add(def("m", Control::CONTROL_SELECT), s);
     return fingerprint(t.build());
   };
   CHECK(sel("one") != sel("two"));
@@ -486,12 +490,12 @@ TEST(actions_ps_m3_05_number_and_select_state_change_the_fingerprint) {
 // --- PS-M2-05 / PS-M2-08 ------------------------------------------------------------------
 
 TEST(actions_ps_m2_05_match_route_claims_exactly_the_three_routes) {
-  CHECK(match_route(false, "/", false).route == Route::PAGE);
-  CHECK(match_route(false, "/api/v1/state", false).route == Route::STATE);
-  CHECK(match_route(false, "/api/v1/state?after=3", false).route == Route::STATE);
-  CHECK(match_route(false, "/api/v1/state?path=a.b&after=3", true).route == Route::STATE);
+  CHECK(match_route(false, "/", false).route == Route::ROUTE_PAGE);
+  CHECK(match_route(false, "/api/v1/state", false).route == Route::ROUTE_STATE);
+  CHECK(match_route(false, "/api/v1/state?after=3", false).route == Route::ROUTE_STATE);
+  CHECK(match_route(false, "/api/v1/state?path=a.b&after=3", true).route == Route::ROUTE_STATE);
   auto a = match_route(true, "/api/v1/actions/dev.logger/logging", true);
-  CHECK(a.route == Route::ACTION);
+  CHECK(a.route == Route::ROUTE_ACTION);
   CHECK(std::string(a.node, a.node_len) == "dev.logger");
   CHECK(std::string(a.key, a.key_len) == "logging");
   // Not ours: everything else falls through to other handlers.
@@ -499,19 +503,19 @@ TEST(actions_ps_m2_05_match_route_claims_exactly_the_three_routes) {
                         "/generate_204", "/hotspot-detect.html", "//", "/x", "", "/api/v1/actions/dev/x"}) {
     if (std::strcmp(p, "/api/v1/actions/dev/x") == 0)
       continue;  // GET on the action route is not claimed, checked below
-    CHECK(match_route(false, p, true).route == Route::NONE);
-    CHECK(match_route(true, p, true).route == Route::NONE);
+    CHECK(match_route(false, p, true).route == Route::ROUTE_NONE);
+    CHECK(match_route(true, p, true).route == Route::ROUTE_NONE);
   }
-  CHECK(match_route(false, "/api/v1/actions/dev/x", true).route == Route::NONE);  // GET on the POST route
-  CHECK(match_route(true, "/", true).route == Route::NONE);                       // POST / is not ours
-  CHECK(match_route(true, "/api/v1/state", true).route == Route::NONE);
-  CHECK(match_route(true, nullptr, true).route == Route::NONE);
+  CHECK(match_route(false, "/api/v1/actions/dev/x", true).route == Route::ROUTE_NONE);  // GET on the POST route
+  CHECK(match_route(true, "/", true).route == Route::ROUTE_NONE);                       // POST / is not ours
+  CHECK(match_route(true, "/api/v1/state", true).route == Route::ROUTE_NONE);
+  CHECK(match_route(true, nullptr, true).route == Route::ROUTE_NONE);
 }
 
 TEST(actions_ps_m2_05_malformed_action_paths_are_not_claimed) {
   for (const char *p : {"/api/v1/actions", "/api/v1/actions/", "/api/v1/actions/dev", "/api/v1/actions/dev/",
                         "/api/v1/actions//key", "/api/v1/actions/dev/key/extra"}) {
-    CHECK(match_route(true, p, true).route == Route::NONE);
+    CHECK(match_route(true, p, true).route == Route::ROUTE_NONE);
   }
 }
 
@@ -526,34 +530,34 @@ TEST(actions_ps_m2_08_parse_after_accepts_only_decimal_uint32) {
 // --- PS-M2-05 (AP part) / PS-M2-12 ---------------------------------------------------------
 
 TEST(actions_ps_m2_05_ap_inactive_matcher_is_unchanged_by_the_ap_flag_default) {
-  CHECK(match_route(false, "/generate_204", false, false).route == Route::NONE);
-  CHECK(match_route(false, "/wifi", false, false).route == Route::NONE);
-  CHECK(match_route(false, "/", false, false).route == Route::PAGE);
+  CHECK(match_route(false, "/generate_204", false, false).route == Route::ROUTE_NONE);
+  CHECK(match_route(false, "/wifi", false, false).route == Route::ROUTE_NONE);
+  CHECK(match_route(false, "/", false, false).route == Route::ROUTE_PAGE);
 }
 
 TEST(actions_ps_m2_05_ap_active_claims_the_three_routes_plus_every_other_get_as_redirect) {
   for (bool actions : {false, true}) {
-    CHECK(match_route(false, "/", actions, true).route == Route::PAGE);
-    CHECK(match_route(false, "/api/v1/state", actions, true).route == Route::STATE);
-    CHECK(match_route(false, "/api/v1/state?after=2", actions, true).route == Route::STATE);
+    CHECK(match_route(false, "/", actions, true).route == Route::ROUTE_PAGE);
+    CHECK(match_route(false, "/api/v1/state", actions, true).route == Route::ROUTE_STATE);
+    CHECK(match_route(false, "/api/v1/state?after=2", actions, true).route == Route::ROUTE_STATE);
     // the captive portal keeps exactly these three
-    CHECK(match_route(false, "/wifi", actions, true).route == Route::NONE);
-    CHECK(match_route(false, "/config.json", actions, true).route == Route::NONE);
-    CHECK(match_route(false, "/wifisave", actions, true).route == Route::NONE);
-    CHECK(match_route(false, "/wifisave?ssid=x&psk=y", actions, true).route == Route::NONE);
+    CHECK(match_route(false, "/wifi", actions, true).route == Route::ROUTE_NONE);
+    CHECK(match_route(false, "/config.json", actions, true).route == Route::ROUTE_NONE);
+    CHECK(match_route(false, "/wifisave", actions, true).route == Route::ROUTE_NONE);
+    CHECK(match_route(false, "/wifisave?ssid=x&psk=y", actions, true).route == Route::ROUTE_NONE);
     // everything else is redirected to the portal
     for (const char *p :
          {"/generate_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt", "/library/test/success.html",
           "/anything/else", "/index.html", "/api/v1/stat", "/api/v1/actions/dev/x", "/wifi/", "/config.json/x"})
-      CHECK(match_route(false, p, actions, true).route == Route::REDIRECT);
+      CHECK(match_route(false, p, actions, true).route == Route::ROUTE_REDIRECT);
   }
 }
 
 TEST(actions_ps_m2_12_post_is_never_redirected_and_the_action_route_keeps_working_in_ap_mode) {
-  CHECK(match_route(true, "/generate_204", true, true).route == Route::NONE);
-  CHECK(match_route(true, "/", true, true).route == Route::NONE);
-  CHECK(match_route(true, "/api/v1/actions/dev/x", true, true).route == Route::ACTION);
-  CHECK(match_route(true, "/api/v1/actions/dev/x", false, true).route == Route::NONE);
+  CHECK(match_route(true, "/generate_204", true, true).route == Route::ROUTE_NONE);
+  CHECK(match_route(true, "/", true, true).route == Route::ROUTE_NONE);
+  CHECK(match_route(true, "/api/v1/actions/dev/x", true, true).route == Route::ROUTE_ACTION);
+  CHECK(match_route(true, "/api/v1/actions/dev/x", false, true).route == Route::ROUTE_NONE);
 }
 
 // --- PS-M2-13: links ----------------------------------------------------------------------

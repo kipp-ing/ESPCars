@@ -16,6 +16,7 @@ from esphome.const import (
     STATE_CLASS_TOTAL_INCREASING,
     UNIT_PERCENT,
 )
+from esphome.types import ConfigType
 
 from . import (
     BYTE_ORDER_BIG,
@@ -59,7 +60,7 @@ PORT_OBSERVE = ("observed", "observe_overflow")
 ALL_KINDS = ROUTE_COUNTERS + PORT_COUNTERS + PORT_GAUGES + PORT_STATS + PORT_OBSERVE
 
 
-def _counter_schema():
+def _counter_schema() -> cv.Schema:
     return sensor.sensor_schema(
         state_class=STATE_CLASS_TOTAL_INCREASING,
         entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -68,7 +69,7 @@ def _counter_schema():
     )
 
 
-def _gauge_schema():
+def _gauge_schema() -> cv.Schema:
     return sensor.sensor_schema(
         state_class=STATE_CLASS_MEASUREMENT,
         entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -77,7 +78,7 @@ def _gauge_schema():
     )
 
 
-def _percent_schema():
+def _percent_schema() -> cv.Schema:
     return sensor.sensor_schema(
         unit_of_measurement=UNIT_PERCENT,
         state_class=STATE_CLASS_MEASUREMENT,
@@ -87,7 +88,7 @@ def _percent_schema():
     )
 
 
-def _validate_kinds(config):
+def _validate_kinds(config: ConfigType) -> ConfigType:
     """V8: sub-sensors must match the owner kind (route vs port)."""
     configured = [kind for kind in ALL_KINDS if kind in config]
     if not configured:
@@ -151,7 +152,7 @@ DECODE_SCHEMA = cv.All(
 )
 
 
-def CONFIG_SCHEMA(config):
+def CONFIG_SCHEMA(config: ConfigType) -> ConfigType:
     # A decode entry names a can_id; a diagnostic entry names a route/port and
     # its counters. Dispatch on that discriminator (V8 stays on the diagnostic).
     if isinstance(config, dict) and CONF_CAN_ID in config:
@@ -159,7 +160,7 @@ def CONFIG_SCHEMA(config):
     return DIAGNOSTIC_SCHEMA(config)
 
 
-async def _decode_to_code(config):
+async def _decode_to_code(config: ConfigType) -> None:
     cg.add_define("USE_CAN_GATEWAY_OBSERVE")
     var = await sensor.new_sensor(config)
     port = await cg.get_variable(config[CONF_PORT_ID])
@@ -187,7 +188,7 @@ async def _decode_to_code(config):
     )
 
 
-async def _diagnostic_to_code(config):
+async def _diagnostic_to_code(config: ConfigType) -> None:
     hub = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(hub, config)
     if (route_id := config.get(CONF_ROUTE_ID)) is not None:
@@ -204,7 +205,7 @@ async def _diagnostic_to_code(config):
             cg.add(hub.set_counter_sensor(kind_index, sens))
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     if CONF_CAN_ID in config:
         await _decode_to_code(config)
     else:
