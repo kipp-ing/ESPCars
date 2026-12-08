@@ -76,9 +76,9 @@ static constexpr uint16_t SCALE_FLAG_INVALID = 1 << 1;
 
 /// Name-index target kinds (§7), bits 28-31 of the target word.
 enum class NameKind : uint8_t {
-  ECU = 1,
-  GROUP = 2,
-  FIELD = 3,
+  NAME_KIND_ECU = 1,
+  NAME_KIND_GROUP = 2,
+  NAME_KIND_FIELD = 3,
 };
 
 // -------------------------------------------------------------------------------------------
@@ -434,11 +434,11 @@ class Catalog {
 
   bool index_in_range_(NameKind kind, uint32_t idx) const {
     switch (kind) {
-      case NameKind::ECU:
+      case NameKind::NAME_KIND_ECU:
         return idx < this->ecu_count_;
-      case NameKind::GROUP:
+      case NameKind::NAME_KIND_GROUP:
         return idx < this->group_count_;
-      case NameKind::FIELD:
+      case NameKind::NAME_KIND_FIELD:
         return idx < this->field_count_;
     }
     return false;

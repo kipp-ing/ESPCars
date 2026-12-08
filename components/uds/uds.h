@@ -44,6 +44,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace esphome::uds {
@@ -111,27 +112,28 @@ struct UdsError {
 struct UdsBinding {
   const char *group_name;
   const char *field_name;
-  uint32_t interval_ms;  ///< UDS_INTERVAL_NEVER for a read-on-demand binding
-  uint16_t element;      ///< index into a collapsed array (format §5.1b); 0 for a scalar
-  uint16_t group_index;  ///< resolved in setup()
-  uint16_t field_index;
   char *text;  ///< slice of the hub's text block; nullptr for a numeric binding
-  float value;
-  bool resolved;
-  bool dirty;
-  bool valid;
-  /// The ECU has answered this group, but never with enough bytes to cover this field. Logged once
-  /// with the field's name and then left alone: a factory database can declare more array elements
-  /// than a given unit has wired, so a large share of bindings can land in this state at once, and
-  /// one line each is a report while one line each per poll is a flood.
-  bool uncovered;
-  bool uncovered_logged;
 #ifdef USE_SENSOR
   sensor::Sensor *sensor;
 #endif
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *text_sensor;
 #endif
+  uint32_t interval_ms;  ///< UDS_INTERVAL_NEVER for a read-on-demand binding
+  float value;
+  uint16_t element;      ///< index into a collapsed array (format §5.1b); 0 for a scalar
+  uint16_t group_index;  ///< resolved in setup()
+  uint16_t field_index;
+  // Written only during setup or in loop context, including the ISO-TP observation drain.
+  bool resolved : 1;
+  bool dirty : 1;
+  bool valid : 1;
+  /// The ECU has answered this group, but never with enough bytes to cover this field. Logged once
+  /// with the field's name and then left alone: a factory database can declare more array elements
+  /// than a given unit has wired, so a large share of bindings can land in this state at once, and
+  /// one line each is a report while one line each per poll is a flood.
+  bool uncovered : 1;
+  bool uncovered_logged : 1;
 };
 
 /// One diagnostic client: a catalog, an ISO-TP address pair, a poll table and a set of entities.
@@ -240,17 +242,17 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   /// enforces one transfer at a time, so the poller and the actions have to share one slot; this is
   /// what says whose it currently is, and therefore who owns the deadline.
   enum class InFlight : uint8_t {
-    NONE,
-    POLLED,    ///< GroupScheduler owns the slot and the deadline
-    ONDEMAND,  ///< uds.read / uds.execute; the hub owns the deadline
-    RAW,       ///< uds.raw; no group, so no field claims to validate against
+    IN_FLIGHT_NONE,
+    IN_FLIGHT_POLLED,    ///< GroupScheduler owns the slot and the deadline
+    IN_FLIGHT_ONDEMAND,  ///< uds.read / uds.execute; the hub owns the deadline
+    IN_FLIGHT_RAW,       ///< uds.raw; no group, so no field claims to validate against
   };
 
-  /// Why a send did not happen, because the two reasons need opposite reactions. BUSY is isotp
-  /// refusing while another transfer is in flight — retry the identical request next iteration.
-  /// UNSENDABLE is a permission or capacity refusal, which will be just as true next iteration:
+  /// Why a send did not happen, because the two reasons need opposite reactions. SEND_RESULT_BUSY
+  /// is isotp refusing while another transfer is in flight — retry the identical request next iteration.
+  /// SEND_RESULT_UNSENDABLE is a permission or capacity refusal, which will be just as true next iteration:
   /// retrying it logs a warning per loop forever, so the request is dropped (polls are suspended).
-  enum class SendResult : uint8_t { SENT, BUSY, UNSENDABLE };
+  enum class SendResult : uint8_t { SEND_RESULT_SENT, SEND_RESULT_BUSY, SEND_RESULT_UNSENDABLE };
 
   bool open_catalog_();
   bool resolve_ecu_();
@@ -340,7 +342,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   uint16_t in_flight_group_{0xFFFF};
   uint16_t in_flight_resp_min_{0};
   uint8_t in_flight_slot_{0};
-  InFlight in_flight_{InFlight::NONE};
+  InFlight in_flight_{InFlight::IN_FLIGHT_NONE};
   /// False while ISO-TP is sending; its bounded transport timers own that wait.
   bool response_waiting_{false};
   uint32_t own_deadline_ms_{0};
@@ -380,11 +382,10 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
 /// One polling component serves every counter rather than one per sensor: they are read together,
 /// and a config that talks to several ECUs would otherwise carry a PollingComponent per counter
 /// per ECU.
-class UdsDiagnostics : public PollingComponent, public Parented<UdsHub> {
+class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
  public:
   void update() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::DATA; }
 
   void set_requests_sent_sensor(sensor::Sensor *s) { this->requests_sent_sensor_ = s; }
   void set_responses_accepted_sensor(sensor::Sensor *s) { this->responses_accepted_sensor_ = s; }
