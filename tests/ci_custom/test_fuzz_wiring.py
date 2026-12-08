@@ -66,7 +66,15 @@ def test_fuzz_targets_stay_out_of_the_default_test_run():
 
 def test_every_target_has_a_small_seed_corpus():
     targets = _targets()
-    assert {"isotp", "lin", "uds_catalog", "uds_response"} <= set(targets)
+    assert {
+        "ccp",
+        "collection",
+        "isotp",
+        "lin",
+        "portal",
+        "uds_catalog",
+        "uds_response",
+    } <= set(targets)
     for name in targets:
         corpus = HOST / "fuzz/corpus" / name
         seeds = [p for p in corpus.iterdir() if p.is_file()] if corpus.is_dir() else []

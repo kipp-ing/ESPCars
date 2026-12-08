@@ -377,6 +377,137 @@ void uds_catalog_seeds() {
              with_mode(0x01, read_file("../uds/fixtures/mini-multi.dcat")));
 }
 
+// ------------------------------------------------------------------------------------------
+// CCP (fuzz_ccp.cpp): [config][anchor0][anchor1][field sizes][samples-1 | anchor offset << 4][ops...]
+// Op 0x09 is the fixture's well-formed CRM for the last sent counter, 0x0E a DAQ sample on the
+// DTO ID, 0x0B a clock step + loop(); the sequences mirror test_glue_ccp_spec.cpp's ccp_s3 cases.
+// ------------------------------------------------------------------------------------------
+
+Bytes crms(unsigned n) { return Bytes(n, 0x09); }
+
+void ccp_seeds() {
+  // ccp_s3_anchor_collection_counts_and_last_valid_sample: anchor 0xAA required, one 1-byte
+  // field, 4 samples; setup is 4 + fields + anchor CRMs, teardown 3.
+  Bytes s{0x0D, 0xAA, 0x00, 0x00, 0x13};
+  append(s, crms(6));
+  append(s, {0x0E, 2, 0xBB, 99, 0x0E, 2, 0xAA, 42, 0x0E, 2, 0xAA, 43, 0x0E, 1, 0xAA});
+  append(s, crms(3));
+  write_seed("ccp", "daq_anchor_collect", s);
+  // Three 2-byte fields + a 1-byte anchor fill the 7-byte ODT exactly.
+  s = {0x2D, 0x5A, 0x00, 0x15, 0x11};
+  append(s, crms(8));
+  append(s, {0x0E, 7, 0x5A, 1, 2, 3, 4, 5, 6, 0x0E, 7, 0x5A, 6, 5, 4, 3, 2, 1});
+  append(s, crms(3));
+  write_seed("ccp", "daq_full_odt", s);
+  // No anchor, collect timeout (200 ms) after setup, on DTO ID 0x703.
+  s = {0x44, 0x00, 0x00, 0x01, 0x02};
+  append(s, crms(5));
+  append(s, {0x0B, 0x10});
+  append(s, crms(3));
+  write_seed("ccp", "daq_collect_timeout", s);
+  // A command timeout mid-setup, then a second daq_read (op 0x0D).
+  s = {0x04, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0B, 0xFF, 0x0D, 0x09, 0x09};
+  write_seed("ccp", "daq_command_timeout_retry", s);
+  // GET_CCP_VERSION: a positive CRM, then a negative one ([rc][5 bytes]) after a second request.
+  s = {0x80, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0C, 0x0A, 0x33, 1, 2, 3, 4, 5, 0x0C, 0x09};
+  write_seed("ccp", "command_responses", s);
+  // Short and foreign CRMs on 0x701 (dlc 0..3, wrong counter) while a command is in flight.
+  s = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0x02, 0xFF, 0x00,
+       0x03, 0xFF, 0x00, 0x07, 0x04, 0xFF, 0x00, 0x00, 0x2A, 0x09};
+  write_seed("ccp", "short_and_foreign_crm", s);
+  // ccp_s3_receive_filters_preserve_inflight_and_triggers: extended, RTR and unregistered-ID frames.
+  s = {0x80, 0x00, 0x00, 0x00, 0x00};
+  append(s, {0x44, 0xFF, 0x00, 0x00, 0x2A, 0x84, 0xFF, 0x00, 0x00, 0x2A, 0x32, 0x00, 0x2A, 0x52, 0x00, 0x2A});
+  append(s, {0x09});
+  write_seed("ccp", "receive_filters", s);
+  // ccp_s3_daq_callbacks_on_all_subscribed_ids_as_is: DAQ PIDs on every registered ID, all DLCs.
+  s = {0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFE, 9, 8, 0x13, 0xFE, 9, 8, 0x23, 0xFE, 9, 8, 0x10, 0x21, 0x00, 0x18};
+  append(s, {0, 1, 2, 3, 4, 5, 6, 7});
+  write_seed("ccp", "daq_callbacks_all_ids", s);
+  // Direct anchor check: a 2-byte anchor at offset 3 of 8-byte frames.
+  s = {0x03, 0xAA, 0xBB, 0x00, 0x30, 0x18, 0x00, 0x01, 0x02, 0xAA,
+       0xBB, 0x05, 0x06, 0x07, 0x14, 0x00, 0x01, 0x02, 0xAA};
+  write_seed("ccp", "anchor_offsets", s);
+}
+
+// ------------------------------------------------------------------------------------------
+// Portal (fuzz_portal.cpp): [cfg][min][max][form cap][flags][oversize][body...]
+// cfg: bits 0-1 control (0 switch, 1 button, 2 select, 3 number), bit 2 enabled, bit 3 busy,
+// bit 4 has_min, bit 5 has_max, bit 6 has_value, bit 7 NUL-terminated text mode.
+// flags: bit 0 oversized, bit 1 POST, bit 2 has_actions, bit 3 ap_active. Bodies follow
+// test_portal_actions.cpp / test_portal_core.cpp.
+// ------------------------------------------------------------------------------------------
+
+Bytes portal_case(uint8_t cfg, int8_t lo, int8_t hi, uint8_t cap, uint8_t flags, uint8_t over, const char *body) {
+  Bytes s{cfg, static_cast<uint8_t>(lo), static_cast<uint8_t>(hi), cap, flags, over};
+  for (const char *p = body; *p != '\0'; p++)
+    s.push_back(static_cast<uint8_t>(*p));
+  return s;
+}
+
+void portal_seeds() {
+  write_seed("portal", "switch_json_true", portal_case(0x44, 0, 0, 64, 0, 0, "{\"value\":true}"));
+  write_seed("portal", "switch_text_off", portal_case(0x40, 0, 0, 64, 0, 0, "OFF"));
+  write_seed("portal", "select_json_option", portal_case(0x06, 0, 0, 64, 0, 0, "{\"value\":\"two\"}"));
+  write_seed("portal", "select_json_nested_escape",
+             portal_case(0x46, 0, 0, 64, 0, 0, "{\"x\":[1,{\"y\":\"z\"}],\"value\":\"t\\u0077o\",\"n\":null}"));
+  write_seed("portal", "number_json_in_range", portal_case(0x37, -8, 40, 64, 0, 0, "{\"value\":2.5}"));
+  write_seed("portal", "number_text_exponent", portal_case(0x77, -8, 40, 64, 0, 0, "+1.25e0"));
+  write_seed("portal", "number_text_inf", portal_case(0xF7, -8, 40, 64, 0, 0, "-inf"));
+  write_seed("portal", "button_empty", portal_case(0x05, 0, 0, 64, 0, 0, " "));
+  write_seed("portal", "busy_switch", portal_case(0x4C, 0, 0, 64, 0, 0, "{\"value\":false}"));
+  write_seed("portal", "disabled_select", portal_case(0x42, 0, 0, 64, 0, 0, "{\"value\":\"one\"}"));
+  write_seed("portal", "oversized_body", portal_case(0x47, 0, 0, 64, 0x01, 10, "{\"value\":1}"));
+  write_seed("portal", "form_percent_plus", portal_case(0x46, 0, 0, 64, 0, 0, "a=1&value=t%77o+x&value=y"));
+  write_seed("portal", "form_small_cap", portal_case(0x44, 0, 0, 3, 0, 0, "value=on"));
+  write_seed("portal", "route_action", portal_case(0x04, 0, 0, 64, 0x06, 0, "/api/v1/actions/node1/key_a?x=1"));
+  // Rejected boundaries: an empty node id, and a node id with a '/'.
+  write_seed("portal", "route_action_empty_node", portal_case(0x04, 0, 0, 64, 0x06, 0, "/api/v1/actions//key"));
+  write_seed("portal", "route_action_nested", portal_case(0x04, 0, 0, 64, 0x06, 0, "/api/v1/actions/a/b/c"));
+  write_seed("portal", "route_state_ap", portal_case(0x04, 0, 0, 64, 0x08, 0, "/api/v1/state?t=1"));
+  write_seed("portal", "route_redirect_ap", portal_case(0x04, 0, 0, 64, 0x08, 0, "/generate_204"));
+  write_seed("portal", "after_max", portal_case(0x04, 0, 0, 64, 0, 0, "4294967295"));
+  write_seed("portal", "after_leading_zero", portal_case(0x04, 0, 0, 64, 0, 0, "007"));
+}
+
+// ------------------------------------------------------------------------------------------
+// Collection HTTP (fuzz_collection.cpp): [cfg][seq u32 LE][text...]
+// cfg: bit 0 PREFIX_DONE (else PREFIX_CHUNK), bit 1 prepend the prefix, bits 2-3 ChunkState
+// (0 NONE, 1 OPEN, 2 SEALED, 3 CONFIRMED) for the format round trip. Texts follow
+// test_collection_policy.cpp / test_sd_diagnostics.cpp and the collector's two Range forms;
+// boundary values (count=128, lowercase percent escapes) so off-by-one mutations are one byte away.
+// ------------------------------------------------------------------------------------------
+
+Bytes collection_case(uint8_t cfg, uint32_t seq, const char *text) {
+  Bytes s{cfg, static_cast<uint8_t>(seq), static_cast<uint8_t>(seq >> 8), static_cast<uint8_t>(seq >> 16),
+          static_cast<uint8_t>(seq >> 24)};
+  for (const char *p = text; *p != '\0'; p++)
+    s.push_back(static_cast<uint8_t>(*p));
+  return s;
+}
+
+void collection_seeds() {
+  write_seed("collection", "range_head", collection_case(0x08, 42, "bytes=0-255"));
+  write_seed("collection", "range_resume", collection_case(0x0C, 43, "  bytes=1024- "));
+  write_seed("collection", "range_multi", collection_case(0x08, 1, "bytes=0-1,5-6"));
+  write_seed("collection", "range_suffix", collection_case(0x08, 1, "bytes=-500"));
+  write_seed("collection", "range_end_clamped", collection_case(0x08, 1, "bytes=4294967295-99999999999"));
+  write_seed("collection", "range_inverted", collection_case(0x08, 1, "bytes=10-9"));
+  write_seed("collection", "chunk_name_log", collection_case(0x08, 42, "L0000042.LOG"));
+  write_seed("collection", "chunk_name_upl", collection_case(0x0C, 9999999, "L9999999.UPL"));
+  write_seed("collection", "chunk_name_csv", collection_case(0x04, 10000000, "L0000042.CSV"));
+  write_seed("collection", "uri_chunk_query", collection_case(0x00, 42, "/sdlog/f/L0000042.LOG?x=1"));
+  write_seed("collection", "uri_done_percent", collection_case(0x03, 42, "%4c00000%342.UPL"));
+  write_seed("collection", "uri_traversal", collection_case(0x02, 0, "..%2F..%2Fetc"));
+  write_seed("collection", "uri_too_long", collection_case(0x02, 0, "L0000042.LOGX"));
+  write_seed("collection", "uri_percent_truncated", collection_case(0x02, 0, "L000004%"));
+  write_seed("collection", "raw_query", collection_case(0x00, 0, "lba=2048&count=128&_=1"));
+  write_seed("collection", "raw_query_duplicate", collection_case(0x00, 0, "lba=1&lba=2"));
+  write_seed("collection", "chain_query", collection_case(0x00, 0, "name=L0000042.LOG&from=3&count=20"));
+  write_seed("collection", "chain_query_count_high", collection_case(0x00, 0, "name=L0000042.LOG&count=21"));
+  write_seed("collection", "format_seq_wraps", collection_case(0x04, 0xFFFFFFFFu, ""));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -389,6 +520,9 @@ int main(int argc, char **argv) {
   isotp_seeds();
   uds_response_seeds();
   uds_catalog_seeds();
+  ccp_seeds();
+  portal_seeds();
+  collection_seeds();
   std::printf("wrote %d seeds under %s\n", g_written, g_root.c_str());
   return 0;
 }

@@ -118,6 +118,25 @@ parts.append(
 )
 server = MappedText.read(ROOT / "components/sd_logger/collection_server.cpp")
 parts.append(function("void CollectionServer::backpressure_()", server))
+# The collection server's untrusted-input parsers (anonymous namespace there) and the URI
+# prefixes they are called with, for fuzz_collection.
+write_mapped(
+    BUILD / "sd_logger_collection_http.inc",
+    MappedText("\n").join(
+        [
+            next(line for line in server.splitlines() if f" {name} =" in line)
+            for name in ("PREFIX_CHUNK", "PREFIX_DONE")
+        ]
+        + [
+            function(marker, server)
+            for marker in (
+                "int hex_value(",
+                "bool decode_chunk_name(",
+                "bool parse_range(",
+            )
+        ]
+    ),
+)
 constants = []
 for source, names in (
     (

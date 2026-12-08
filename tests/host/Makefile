@@ -310,6 +310,12 @@ $(FUZZ_OBJS): | $(BUILD)
 $(BUILD)/fuzz_lin.o: CXXFLAGS += -Ilinbus_stubs -I$(LINBUS_DIR)
 $(BUILD)/fuzz_lin: $(LINBUS_OBJS) $(LINBUS_RUNTIME_OBJS)
 
+# Q3-5: CcpHub through the ccp_s3 fixture's generated runtime extract (as test_glue_ccp_spec).
+$(BUILD)/fuzz_ccp.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
+
+# Q3-7: collection_server.cpp's HTTP parsers, extracted with the sd_logger runtime (as glue_sd_logger).
+$(BUILD)/fuzz_collection.o: $(BUILD)/sd_logger_runtime.stamp
+
 # Seed corpora are generated from the repo's own encoders and fixtures, then checked in; this
 # rewrites them byte-identically unless the generator changed. No sanitizers: it is a tool.
 FUZZ_SEED_GEN := $(BUILD)/fuzz_gen_seeds
