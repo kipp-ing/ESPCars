@@ -95,7 +95,7 @@ struct ValueLimit {
   bool bad_when;
 };
 
-/// A value's `level` (§5.3). NONE is the JSON null: no limits, or no reading.
+/// A value's `level` (§5.3). LEVEL_NONE is the JSON null: no limits, or no reading.
 enum class Level : uint8_t { LEVEL_NONE, LEVEL_OK, LEVEL_WARN, LEVEL_BAD };
 
 inline const char *level_name(Level level) {
@@ -191,7 +191,7 @@ inline const char *control_name(Control control) {
   return "switch";
 }
 
-/// NONE means "never invoked since boot" (wire: `"result": null`).
+/// ACTION_STATE_NONE means "never invoked since boot" (wire: `"result": null`).
 enum class ActionState : uint8_t {
   ACTION_STATE_NONE,
   ACTION_STATE_RUNNING,
@@ -213,7 +213,7 @@ inline const char *action_state_name(ActionState state) {
   return "none";
 }
 
-/// Why-code of a result: QUEUED (running), APPLIED (accepted), or one refusal code.
+/// Why-code of a result: ACTION_CODE_QUEUED (running), ACTION_CODE_APPLIED (accepted), or one refusal code.
 enum class ActionCode : uint8_t {
   ACTION_CODE_NONE,
   ACTION_CODE_QUEUED,
@@ -1728,7 +1728,7 @@ inline bool parse_after(const char *text, uint32_t *out) {
 // ---- action request evaluation (§6.2) ---------------------------------------------------------
 //
 // Pure functions: the httpd task calls these under the portal's mutex, records the outcome in the
-// tree and (for ACCEPT) hands the parsed value to loop(). No entity is touched here.
+// tree and (for VERDICT_ACCEPT) hands the parsed value to loop(). No entity is touched here.
 
 enum class Verdict : uint8_t {
   VERDICT_ACCEPT,  ///< valid -> 202, recorded as running/queued
@@ -1739,8 +1739,9 @@ enum class Verdict : uint8_t {
 struct ActionOutcome {
   Verdict verdict{Verdict::VERDICT_REFUSE};
   int http{400};
-  ActionCode code{ActionCode::ACTION_CODE_NONE};  ///< QUEUED for ACCEPT, the refusal code for REFUSE
-  ActionValue value;                              ///< the requested value as parsed (kind NONE if unparseable)
+  ActionCode code{
+      ActionCode::ACTION_CODE_NONE};  ///< ACTION_CODE_QUEUED for VERDICT_ACCEPT, the refusal code for VERDICT_REFUSE
+  ActionValue value;                  ///< the requested value as parsed (VALUE_KIND_NONE if unparseable)
 };
 
 namespace detail {
@@ -2330,7 +2331,7 @@ struct RouteMatch {
 /// Matches the three routes the portal claims. `path` is the request target; a query string
 /// (from the first '?') is ignored. The action route is claimed for POST only, and only when
 /// the build declares actions. With `ap_active`, every other GET is REDIRECT except /wifi,
-/// /config.json and /wifisave (the captive portal's). Anything else is NONE and falls through.
+/// /config.json and /wifisave (the captive portal's). Anything else is ROUTE_NONE and falls through.
 inline RouteMatch match_route(bool is_post, const char *path, bool has_actions, bool ap_active = false) {
   RouteMatch m;
   if (path == nullptr)
