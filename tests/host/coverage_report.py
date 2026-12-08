@@ -18,7 +18,9 @@ def production_source(filename: str, build: Path) -> bool:
         return True
     # These generators contain repository code, not host stubs. The combined
     # transport runtime uses separate extracts for components/{ccp,isotp}.
-    return path.parent == build and (
+    if not path.is_relative_to(build):
+        return False
+    if path.parent == build and (
         path.name
         in {
             "rule_patch_extracted.h",
@@ -29,7 +31,16 @@ def production_source(filename: str, build: Path) -> bool:
         }
         or path.match("gateway_*.inc")
         or path.match("sd_logger_*.inc")
-    )
+    ):
+        return True
+    # The transport dispatcher contains only includes; the generated harness
+    # fixture is host-only. Every other build source needs classification.
+    if path.parent == build and path.name in {
+        "transport_runtime.h",
+        "test_generated.cpp",
+    }:
+        return False
+    raise RuntimeError(f"Unclassified generated extract: {path}")
 
 
 def main() -> int:
@@ -45,6 +56,10 @@ def main() -> int:
     for pattern in ("*.profraw", "*.profdata", "coverage.lcov", "report.txt"):
         for path in build.glob(pattern):
             path.unlink()
+    # Check even extracts with no LLVM file record (e.g. uncompiled headers).
+    for path in build.rglob("*"):
+        if path.suffix in {".h", ".hpp", ".inc", ".c", ".cc", ".cpp", ".cxx"}:
+            production_source(str(path), build)
     failed = False
     profiles = []
     for binary in args.binaries:
@@ -89,6 +104,10 @@ def main() -> int:
     # by clang. A non-zero hash mismatch can mean stale/incompatible profiles;
     # reject it rather than publishing an unreliable baseline.
     diagnostics = exported.stderr
+    mismatch_warning = re.compile(r"(\d+) functions? (?:have|has) mismatched data")
+    mismatch_counts = [
+        sum(int(count) for count in mismatch_warning.findall(diagnostics))
+    ]
     if "mismatched data" in diagnostics or "hash-mismatch:" in diagnostics:
         # -dump also writes debug groups to stdout, interleaved with JSON.
         # Keep the machine-readable export separate from this diagnostic pass.
@@ -99,11 +118,24 @@ def main() -> int:
             text=True,
             check=True,
         ).stderr
+        mismatch_counts.append(
+            sum(int(count) for count in mismatch_warning.findall(diagnostics))
+        )
+    parsed_hash_zero = 0
     for line in diagnostics.splitlines():
         if "hash-mismatch:" in line:
             match = re.search(r"hash = (0x[0-9a-fA-F]+)", line)
             if match is None or int(match[1], 16) != 0:
                 raise RuntimeError(f"Invalid coverage profile: {line}")
+            parsed_hash_zero += 1
+    # Export and -dump repeat the same warning; do not count it twice. Every
+    # warned-about function must be explained by a parsed unused-inline record.
+    mismatched = max(mismatch_counts)
+    if parsed_hash_zero < mismatched:
+        raise RuntimeError(
+            f"Invalid coverage profile: {mismatched} functions with mismatched data, "
+            f"but only {parsed_hash_zero} parsed hash-0 records from llvm-cov -dump"
+        )
     data = json.loads(exported.stdout)
     sources = sorted(
         {
