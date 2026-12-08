@@ -1,6 +1,7 @@
 """Extract repository-owned SD logger glue verbatim for the isolated host binary."""
 
 from pathlib import Path
+import re
 import sys
 
 from coverage_mapping import MappedText, write_mapped
@@ -124,7 +125,9 @@ write_mapped(
     BUILD / "sd_logger_collection_http.inc",
     MappedText("\n").join(
         [
-            next(line for line in server.splitlines() if f" {name} =" in line)
+            next(
+                line for line in server.splitlines() if re.search(rf"\b{name} =", line)
+            )
             for name in ("PREFIX_CHUNK", "PREFIX_DONE")
         ]
         + [
