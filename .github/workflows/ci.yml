@@ -160,57 +160,11 @@ jobs:
             fuzz.log
           if-no-files-found: warn
 
-  compile:
-    name: Compile ${{ matrix.config }}
-    needs: validate
+  component-targets:
+    name: Discover compile and clang-tidy targets
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-          - tests/components/can_gateway/test.esp32-c6-idf.yaml
-          # Temporary bench-only C5 bypass; rejected without allow_unverified_hal.
-          - tests/components/can_gateway/test.esp32-c5-idf.yaml
-          - tests/components/can_gateway/test-monitor.esp32-c6-idf.yaml
-          # Bridge with no diagnostics at all: the only config that compiles the
-          # no-RX-taps branch and try_hw_filter_offload_. See common_bridge.yaml.
-          - tests/components/can_gateway/test-bridge.esp32-c6-idf.yaml
-          # Classic ESP32: one TWAI controller, so this is the single-
-          # controller code path (Mr. Purple's native TWAI shape on rig v2).
-          - tests/components/can_gateway/test-monitor.esp32-idf.yaml
-          # Sniffer: `on_frame:` is the only observation subscriber, so it is the
-          # only config where USE_CAN_GATEWAY_OBSERVE (and with it
-          # CanGatewayFrameTrigger) can come from the trigger's own codegen.
-          # See common_sniffer.yaml.
-          - tests/components/can_gateway/test-sniffer.esp32-c6-idf.yaml
-          # Tap-only: `log_tap:` is the ports' only receive consumer — no
-          # routes, no on_frame, no decode entities. The shape no config
-          # compiled while it silently never received (found on the bench
-          # 2026-07-29). See common_taponly.yaml.
-          - tests/components/sd_logger/test-taponly.esp32-c6-idf.yaml
-          - tests/components/linbus/test.esp32-idf.yaml
-          - tests/components/linbus/test.esp32-c3-idf.yaml
-          - tests/components/linbus/test.esp32-c6-idf.yaml
-          - tests/components/isotp/test.esp32-c6-idf.yaml
-          # uds with `embed: true`: the whole decode path — catalog open, name
-          # resolution, group scheduling, bit extraction, scale evaluation,
-          # entity publishing — compiled with NOTHING flashed. This is the only
-          # config CI can build without a device, which is why the second
-          # catalog source exists at all (DESIGN-uds.md §2).
-          - tests/components/uds/test.esp32-c6-idf.yaml
-          # uds with a memory-mapped partition: the case that actually runs on
-          # the bench, and the only one that compiles esp_partition_mmap() and
-          # esp32.add_partition(). It also builds two hubs sharing one `diag`
-          # partition, so it proves codegen requests the partition exactly once
-          # — add_partition() refuses a duplicate name.
-          - tests/components/uds/test-partition.esp32-c6-idf.yaml
-          - tests/components/ccp/test.esp32-c6-idf.yaml
-          - tests/components/ccp/test-write.esp32-c6-idf.yaml
-          # portal: minimal (no actions, no auth), full (all value kinds, series, four action
-          # kinds on template entities, auth, AP + captive_portal), custom web_asset.
-          - tests/components/portal/test-minimal.esp32-c6-idf.yaml
-          - tests/components/portal/test.esp32-c6-idf.yaml
-          - tests/components/portal/test-asset.esp32-c6-idf.yaml
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -219,13 +173,66 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
-      - name: Cache PlatformIO
+      - id: targets
+        run: |
+          matrix=$(python script/clang_tidy.py --matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  compile:
+    name: Compile + tidy ${{ matrix.config }}
+    needs: [validate, component-targets]
+    runs-on: ubuntu-latest
+    env:
+      ESPHOME_ESP_IDF_PREFIX: ~/.esphome-idf
+      # One shared toolchain cache must hold every chip's compiler (Xtensa and RISC-V).
+      ESPHOME_IDF_DEFAULT_TARGETS: all
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.component-targets.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements_test.txt
+            requirements_lint.txt
+      - run: pip install -r requirements_test.txt -r requirements_lint.txt
+      - name: Cache toolchains
         uses: actions/cache@v4
         with:
-          path: ~/.platformio
-          key: pio-${{ runner.os }}-${{ matrix.config }}-${{ hashFiles('requirements_test.txt') }}
+          path: |
+            ~/.platformio
+            ~/.esphome-idf
+          key: toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
       - name: Compile
-        run: python script/test_build_components.py compile ${{ matrix.config }}
+        id: build
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          python script/test_build_components.py compile "$CONFIG"
+          python -c 'import os; from script.test_build_components import node_name; print("node=" + node_name(os.environ["CONFIG"]))' >> "$GITHUB_OUTPUT"
+      - name: Check clang-tidy and report per-target findings
+        # All discovered targets have zero findings and block on regressions.
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: python script/clang_tidy.py --strict "$CONFIG"
+      # Reuse the already-linked head images: size-delta compiles only the base.
+      - name: Save head ELF for size comparison
+        continue-on-error: true
+        if: >-
+          always() && steps.build.outcome == 'success' &&
+          (matrix.config == 'tests/components/can_gateway/test.esp32-c6-idf.yaml' ||
+           matrix.config == 'tests/components/linbus/test.esp32-idf.yaml' ||
+           matrix.config == 'tests/components/sd_logger/test.esp32-c6-idf.yaml')
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-head-${{ steps.build.outputs.node }}
+          path: .esphome/build/${{ steps.build.outputs.node }}/build/firmware.elf
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
 
   clang-format:
     name: C++ formatting
@@ -275,35 +282,76 @@ jobs:
 
   clang-tidy:
     name: clang-tidy
+    if: always()
+    needs: compile
     runs-on: ubuntu-latest
+    steps:
+      # Stable check name; each compile matrix leg runs its own strict analysis.
+      - name: All blocking targets passed
+        run: test "${{ needs.compile.result }}" = success
+
+  size-delta:
+    name: RAM and flash delta (report-only)
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: compile
+    runs-on: ubuntu-latest
+    # Size changes are informational and never block a PR.
+    continue-on-error: true
     env:
-      # ESPHome 2026.11 uses native ESP-IDF; cache its install and ccache too.
       ESPHOME_ESP_IDF_PREFIX: ~/.esphome-idf
+      # One shared toolchain cache must hold every chip's compiler (Xtensa and RISC-V).
+      ESPHOME_IDF_DEFAULT_TARGETS: all
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            requirements_test.txt
-            requirements_lint.txt
-      - run: pip install -r requirements_test.txt -r requirements_lint.txt
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: size-head-*
+          path: .esphome/size-head
       - name: Cache toolchains
         uses: actions/cache@v4
         with:
           path: |
             ~/.platformio
             ~/.esphome-idf
-          key: tidy-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
-      - name: Compile the seven clang-tidy targets
+          key: toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
+      - name: Compile base-branch tip and compare with merge commit
         run: |
-          set -e
-          python script/clang_tidy.py --list-targets | while IFS= read -r config; do
-            python script/test_build_components.py compile "$config"
+          set -euo pipefail
+          size_base=$(git rev-parse HEAD^1)
+          mkdir -p .esphome/size-base
+          git archive "$size_base" | tar -x -C .esphome/size-base
+          {
+            echo '### Static RAM / flash delta (report-only)'
+            echo
+            echo "Base: $size_base; head: $(git rev-parse HEAD). Bytes; positive deltas are growth."
+            echo
+            echo 'DRAM includes data, bss and noinit; IRAM includes code/vectors. C6 shares SRAM between them. Flash includes initialized RAM. RTC RAM and runtime heap/stack usage are excluded.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          size_status=0
+          for config in tests/components/can_gateway/test.esp32-c6-idf.yaml tests/components/linbus/test.esp32-idf.yaml tests/components/sd_logger/test.esp32-c6-idf.yaml; do
+            node=$(python -c 'import sys; from script.test_build_components import node_name; print(node_name(sys.argv[1]))' "$config")
+            if (cd .esphome/size-base && python script/test_build_components.py compile "$config"); then
+              if ! python script/size_delta.py ".esphome/size-base/.esphome/build/$node" ".esphome/size-head/size-head-$node" --label "$node"; then
+                echo "Size comparison unavailable: $node (input/tool error)." >> "$GITHUB_STEP_SUMMARY"
+                size_status=1
+              fi
+            else
+              echo "Size comparison unavailable: $node (base compile failed)." >> "$GITHUB_STEP_SUMMARY"
+              size_status=1
+            fi
           done
-      - name: Check clang-tidy findings and report count tables
-        run: python script/clang_tidy.py --strict
+          exit "$size_status"
+      - name: Report incomplete measurement
+        if: failure()
+        run: echo 'Size measurement incomplete; see job logs. This job is report-only.' >> "$GITHUB_STEP_SUMMARY"
 
   ha-integration:
     name: Home Assistant glue (sdlog_relay)
@@ -325,7 +373,7 @@ jobs:
   required-checks:
     name: Required checks
     if: always()
-    needs: [validate, host-tests, host-tsan, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
+    needs: [validate, host-tests, host-tsan, component-targets, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
     runs-on: ubuntu-latest
     steps:
       # One stable context for branch protection to require, instead of

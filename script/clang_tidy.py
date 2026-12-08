@@ -5,8 +5,9 @@ Requires requirements_test.txt + requirements_lint.txt and an `esphome compile`
 for each analyzed target. Unavailable builds are skipped; --strict makes them
 tool errors (for CI). Findings are unique (path, line, column, check, message) across
 TUs/targets; a diagnostic naming multiple checks counts once for each check.
---summary hides individual findings, --report-only tolerates findings, never
-compiler/tool errors. Exit codes: 0 clean/advisory, 1 findings, 2 tool errors.
+--summary hides individual findings. All targets block in CI and lint_report;
+--report-only tolerates findings, never compiler/tool errors.
+Exit codes: 0 clean/advisory, 1 findings, 2 tool errors.
 
 Options ported from esphome/esphome script/clang-tidy at
 03eebae7b6e4cc81058f36a00a7f8c0c98eba341 (ESP-IDF Xtensa/RISC-V only).
@@ -40,18 +41,7 @@ except ImportError:
     import test_build_components as component_tests
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TARGETS = tuple(
-    f"tests/components/{component}/test.{board}-idf.yaml"
-    for component, board in (
-        ("linbus", "esp32"),
-        ("isotp", "esp32-c6"),
-        ("portal", "esp32-c6"),
-        ("ccp", "esp32-c6"),
-        ("sd_logger", "esp32-c6"),
-        ("uds", "esp32-c6"),
-        ("can_gateway", "esp32-c6"),
-    )
-)
+DEFAULT_TARGETS = tuple(component_tests.list_targets(root=ROOT))
 # GCC-only options excluded by upstream's clang_options (ESP-IDF subset).
 OMIT_FLAGS = frozenset(
     (
@@ -472,7 +462,9 @@ def count_findings(findings, components):
     )
 
 
-def print_counts(findings, components, errors, analyzed, targets, skipped):
+def print_counts(
+    findings, components, errors, analyzed, targets, skipped, per_target, failed_targets
+):
     checks, areas = count_findings(findings, components)
     areas = dict(areas)
     analyzed_components = {Path(target).parent.name for target in analyzed}
@@ -499,6 +491,11 @@ def print_counts(findings, components, errors, analyzed, targets, skipped):
         print(f"  by {label}:")
         for name, count in sorted(counts.items()):
             print(f"    {name}: {count}")
+    print("  by target:")
+    for target in targets:
+        count = len(per_target[target]) if target in per_target else "unavailable"
+        status = " (partial: tool error)" if target in failed_targets else ""
+        print(f"    {target}: {count}{status}")
     print(f"  TOTAL: {len(findings)}")
     print(f"  tool errors: {len(errors)}")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -514,6 +511,15 @@ def print_counts(findings, components, errors, analyzed, targets, skipped):
                 for name, count in sorted(counts.items()):
                     output.write(f"| {name} | {count} |\n")
                 output.write("\n")
+            output.write("| Target | Count |\n|---|---:|\n")
+            for target in targets:
+                count = (
+                    len(per_target[target]) if target in per_target else "unavailable"
+                )
+                if target in failed_targets:
+                    count = f"{count} (partial: tool error)"
+                output.write(f"| {target} | {count} |\n")
+            output.write("\n")
             output.write(
                 f"Total: **{len(findings)}**; tool errors: **{len(errors)}**.\n"
             )
@@ -525,7 +531,7 @@ def main(argv=None):
         "targets",
         nargs="*",
         default=list(DEFAULT_TARGETS),
-        help="tests/components fixture YAMLs (default: seven component targets)",
+        help="tests/components fixture YAMLs (default: every compile fixture)",
     )
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument(
@@ -546,7 +552,17 @@ def main(argv=None):
         action="store_true",
         help="Print default YAMLs for CI compilation and exit",
     )
+    parser.add_argument(
+        "--matrix",
+        action="store_true",
+        help="Print GitHub compile/tidy matrix JSON and exit",
+    )
     args = parser.parse_args(argv)
+    if args.matrix:
+        print(
+            json.dumps({"include": [{"config": target} for target in DEFAULT_TARGETS]})
+        )
+        return 0
     if args.list_targets:
         print("\n".join(DEFAULT_TARGETS))
         return 0
@@ -554,6 +570,7 @@ def main(argv=None):
         parser.error("-j must be positive")
     findings, components, errors = set(), set(), []
     analyzed, skipped = [], {}
+    per_target, failed_targets = {}, set()
     try:
         pins = (ROOT / "requirements_lint.txt").read_text(encoding="utf-8")
         expected = re.search(r"^clang-tidy==([\w.]+)$", pins, re.MULTILINE)[1]
@@ -581,7 +598,8 @@ def main(argv=None):
                     continue
                 prepared.append(target)
                 components.update(active)
-                jobs.extend(target_jobs)
+                per_target[target] = set()
+                jobs.extend((target, job) for job in target_jobs)
             analyzed = prepared
             if not args.summary:
                 print(
@@ -589,7 +607,7 @@ def main(argv=None):
                     flush=True,
                 )
             with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-                futures = [
+                futures = {
                     executor.submit(
                         run_tidy,
                         executable,
@@ -597,12 +615,14 @@ def main(argv=None):
                         options,
                         directory,
                         Path(temporary) / f"fixes-{index}.yaml",
-                    )
-                    for index, (source, options, directory) in enumerate(jobs)
-                ]
+                    ): target
+                    for index, (target, (source, options, directory)) in enumerate(jobs)
+                }
                 for future in as_completed(futures):
                     try:
-                        findings.update(future.result())
+                        result = future.result()
+                        findings.update(result)
+                        per_target[futures[future]].update(result)
                     except (
                         OSError,
                         ValueError,
@@ -611,7 +631,8 @@ def main(argv=None):
                         TypeError,
                         yaml.YAMLError,
                     ) as error:
-                        errors.append(str(error))
+                        failed_targets.add(futures[future])
+                        errors.append(f"{futures[future]}: {error}")
     except (
         OSError,
         PackageNotFoundError,
@@ -630,7 +651,16 @@ def main(argv=None):
             print(f"{finding.path}:{finding.line}: [{finding.check}] {finding.message}")
     for error in errors:
         print(f"ERROR [clang-tidy]: {error}")
-    print_counts(findings, components, errors, analyzed, args.targets, skipped)
+    print_counts(
+        findings,
+        components,
+        errors,
+        analyzed,
+        args.targets,
+        skipped,
+        per_target,
+        failed_targets,
+    )
     return 2 if errors else int(bool(findings) and not args.report_only)
 
 

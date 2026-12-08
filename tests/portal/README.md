@@ -9,7 +9,7 @@ COVERAGE  PS ID -> test (a "-" is a gap, "bench" means the PR carries the bench 
 
 PS-G-01      script/check.sh run as a whole (no single test)
 PS-G-02      test_asset::test_our_own_files_carry_nothing_private, test_envelope_parity::test_fixtures_are_fictional
-PS-G-03      test_asset::test_every_portal_build_yaml_is_in_the_ci_compile_matrix
+PS-G-03      tests/test_build_components/test_composer.py::test_ci_coverage_and_unique_builds; tests/clang_tidy/test_runner.py::test_q5_matrix_covers_every_compile_fixture
 PS-M0-01     test_asset::test_spec_exists_and_is_neutral
 PS-M1-01     test_asset::test_component_layout_exists, test_portal_core_includes_only_the_freestanding_headers, test_portal_core_allocates_nothing
 PS-M1-02     test_schema.py (all non-actions cases)

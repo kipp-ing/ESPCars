@@ -55,6 +55,10 @@ script/coverage_py.sh                                # report-only pytest line c
 .venv/bin/python script/check_language_schema.py      # pinned upstream dump in a temporary tree
 .venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always
 .venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml   # minutes, run when C++ changed
+.venv/bin/python script/clang_tidy.py --list-targets  # every compile fixture, including variants and classic ESP32
+.venv/bin/python script/clang_tidy.py --matrix        # CI compile/tidy target matrix (all blocking)
+.venv/bin/python script/clang_tidy.py --strict        # per-target findings; requires every target build
+.venv/bin/python script/size_delta.py <base-build-dir> <head-build-dir> --label <config>  # static DRAM/IRAM/flash byte deltas
 ```
 
 `make -C tests/host FILTER=<substring>` runs a subset; `SAN=` drops the
@@ -166,11 +170,29 @@ When in doubt, call it bench-pending.
 - Ruff, Ruff format, pyupgrade, yamllint, EOF, trailing-whitespace, ci-custom,
   hook-config and clang-tidy block both `script/check.sh` and CI. Local
   clang-tidy analyzes available builds and skips missing/stale targets; CI's
-  dedicated Required check uses `--strict` and requires all seven builds.
+  compile matrix uses `--strict` on every compile fixture (including variants
+  and classic ESP32). Every target has zero findings and blocks both the local
+  lint runner and CI.
   Successful runner compile/codegen writes per-target source hashes to
   `.esphome/build/<node>/espcars-build-stamp.json` (already covered by `.gitignore`'s
   `.esphome/` rule), so checkout mtime changes are harmless; unstamped builds use
   the legacy mtime fallback.
+- The compile/tidy matrix and target discovery use the default checkout ref,
+  the PR merge commit on pull requests, just like validation and host tests.
+  The report-only `size-delta` job reuses three merge-commit ELFs from that
+  matrix and builds its first parent (the current base-branch tip): can_gateway
+  C6, linbus classic ESP32, and sd_logger C6. The delta measures what merging
+  the PR changes. Reusing the head avoids three additional compiles; all compile
+  legs and size-delta share one OS/requirements-keyed cache for PlatformIO and
+  native IDF/ccache; `ESPHOME_IDF_DEFAULT_TARGETS=all` makes the first saver
+  install every chip's toolchain. ELF uploads tolerate failures, and size-delta is excluded
+  from Required checks. Its summary gives
+  static DRAM (data/bss/noinit), IRAM (vectors/code/data), and flash bytes with
+  signed deltas; flash includes allocated PROGBITS and init/fini/preinit arrays,
+  so initialized RAM also occupies flash. C6 DRAM and IRAM share
+  SRAM. Runtime heap/stack usage and RTC RAM are excluded. Fixture/compiler changes
+  can affect the totals; this is a fixed-config comparison, not a component-only
+  attribution. Missing builds are reported as unavailable, never as zero.
 - Documentation key coverage (`script/check_docs.py`) and generated ownership
   (`script/build_codeowners.py --check`) also block `check.sh` and the CI lint
   job. The docs checker imports hub/platform schemas and automation registries

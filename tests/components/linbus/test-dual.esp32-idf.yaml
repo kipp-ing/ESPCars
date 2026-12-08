@@ -1,0 +1,11 @@
+substitutions:
+  # Generic, distinct pins for the two UARTs; no bench wiring is required.
+  lin0_tx_pin: GPIO17
+  lin0_rx_pin: GPIO16
+  lin0_cs_pin: GPIO21
+  lin1_tx_pin: GPIO26
+  lin1_rx_pin: GPIO25
+  lin1_cs_pin: GPIO27
+
+packages:
+  linbus: !include common_dual.yaml

@@ -1237,7 +1237,6 @@ void SdLogger::confine_format(const std::string &confirmation) {
   }
 #ifndef SD_LOG_CONFINE_BYTES
   ESP_LOGE(TAG, "confine format refused: configure sd_logger confine_bytes first");
-  return;
 #else
   if (this->confine_format_in_progress_.exchange(true, std::memory_order_acq_rel)) {
     ESP_LOGW(TAG, "confine format refused: an operation is already in progress");

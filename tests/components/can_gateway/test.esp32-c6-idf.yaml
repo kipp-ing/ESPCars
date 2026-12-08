@@ -1,2 +1,10 @@
 packages:
   can_gateway: !include common.yaml
+
+# Compile the templated ID setter without adding a boot-time action or TX.
+script:
+  - id: stage_patch_id
+    then:
+      - can_gateway.set_patch:
+          id: charge_limit
+          can_id: !lambda "return 0x581U;"

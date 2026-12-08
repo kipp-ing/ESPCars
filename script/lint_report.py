@@ -6,6 +6,8 @@ Both check.sh and CI call this entry point. Mutating tools run on disposable
 copies, independently, so one tool's fixes cannot hide another tool's findings.
 Counts are diagnostics for ruff/yamllint/ci-custom, replacements for clang-format,
 and affected files for formatters, pyupgrade and whitespace hooks.
+clang-tidy counts unique findings on blocking targets; advisory findings remain
+visible in its detailed output and per-target summary.
 Use --report-only to exit successfully on findings; tool errors still fail.
 """
 

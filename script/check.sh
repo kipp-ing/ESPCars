@@ -64,7 +64,7 @@ fi
 
 # All clean source/configuration hooks block locally and in CI.
 # clang-tidy analyzes available local builds and skips missing/stale targets.
-# The dedicated CI clang-tidy job requires all builds with --strict.
+# CI's compile matrix runs --strict on every target; all targets block.
 # CI uses this runner with requirements_lint.txt. Fixers use temporary copies.
 echo "== source and hook lint (pins: requirements_lint.txt) =="
 "$PY" script/lint_report.py --only ruff ruff-format pyupgrade yamllint end-of-file-fixer trailing-whitespace hook-config ci-custom clang-tidy --summary
