@@ -99,8 +99,8 @@ void LinBusComponent::loop() {
     this->status_set_warning(LOG_STR("LIN UART transmission failed"));
   }
 
-  // Fire on_error for each newly-counted fault (loop runs ~16 ms, so a deliberately induced
-  // error lights up within a frame or two). Skipped entirely when no on_error is configured.
+  // Fire on_error once per fault class whose total changed since the last pass, not once per fault (loop runs
+  // ~16 ms, so a deliberately induced error lights up within a frame or two). Skipped without on_error.
   if (!this->error_triggers_.empty()) {
     const LinStatistics &est = this->lin_comm_->get_statistics();
     const struct {
@@ -166,8 +166,8 @@ void LinBusComponent::loop() {
     if (this->self_test_pass_sensor_)
       this->self_test_pass_sensor_->publish_state(this->lin_comm_->self_test_passed());
 
-    // Counters below are 10 s windows, except lifetime unique_ids_seen and *_total
-    // fields. Label the window and print lifetime totals beside it where available.
+    // "Window" values are counts since the last rollover (esp_timer clock, in lin_process()), not a full 10 s:
+    // this log runs on the loop clock and drifts. Bus Load/Error Rate: last completed window; rest lifetime.
     ESP_LOGI(TAG, "=== LIN Bus Statistics (10s window | lifetime) ===");
     ESP_LOGI(TAG, "Commander Requests: %" PRIu32 " | %" PRIu32, stats.commander_requests_sent,
              stats.commander_requests_total);

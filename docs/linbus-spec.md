@@ -236,13 +236,13 @@ task starts; a later call shall be refused with a warning and change nothing.
 | `id_requests_answered` | response writes that succeeded | event task, under mutex | `:74-75` |
 | `send_failures` | failed header or response writes | event task, under mutex | `:67-68`, `:242-246` |
 | `frames_received` | accepted frames (preferred or fallback checksum), own echoes included | event task, under mutex | `:151-152` |
-| `data_bytes_received` | bytes of every finalized slot ≥ 2 bytes, checksum byte and failed frames included (D5) | event task, under mutex | `:103-105` |
+| `data_bytes_received` | bytes of every finalized slot ≥ 2 bytes, checksum byte and failed frames included | event task, under mutex | `:103-105` |
 | `checksum_errors` / `checksum_fallback` | LIN-RX-5 | event task, under mutex | `:136-147` |
 | `pid_errors` | PID parity failures | event task, atomic delta | `:499` |
 | `framing_errors` | UART frame, parity, FIFO overflow, buffer full | event task, atomic delta | `:441`; `linbus/lin_communication.cpp:187-199` |
 | `collisions` | echo mismatches and lost echoes (LIN-FLT-4) | event task, atomic delta | `:345` |
 | `no_responses` | empty slots seen by a commander (LIN-FLT-3) | event task, atomic delta | `:347-350` |
-| `uart_breaks` | `UART_BREAK` events delivered by the driver (D6) | event task, atomic delta | `:433` |
+| `uart_breaks` | `UART_BREAK` events delivered by the driver; a break received as an in-band `0x00` byte is not counted | event task, atomic delta | `:433` |
 | `frames_coalesced` | LIN-RX-7 | loop, atomic delta | `:336-340` |
 | unique IDs (log only) | distinct IDs of finalized slots since boot, failed frames included | event task, under mutex | `:108-112` |
 
@@ -263,7 +263,8 @@ statistics reader that holds the mutex; table-lock contention shall lose no coun
 **LIN-FLT-3** In commander mode, a slot with a valid PID that closes on an inter-byte timeout or a
 `UART_BREAK` event with fewer than 2 bytes shall count one `no_responses`, unless this node's own
 response write for that header failed (then only `send_failures`); a listener or responder shall never
-count it (as-is, see D9).
+count it. The commander counts every such slot it observes, including one opened by another
+commander's header.
 *Acceptance:* silent, one-byte and break-closed slots count one each, an idle timeout with no slot
 open counts nothing, and a commander's requests equal frames + checksum errors + no responses for
 host-driven headers.
@@ -295,19 +296,22 @@ coalescing do not raise the error rate.
 
 **LIN-FLT-7** Every 10 s of loop time the loop shall publish the lifetime totals to the counter sensors
 (`TOTAL_INCREASING`), the last window's bus load and error rate (`MEASUREMENT`) and the self-test
-latch, and log one statistics block with `window | lifetime` per counter (as-is, see D3).
+latch, and log one statistics block with `window | lifetime` per counter, where the window value is the
+count since the last LIN-FLT-1 rollover (a partial window: the rollover runs on the `esp_timer` clock,
+the log on the loop clock), and bus load and error rate are the last completed window.
 *Acceptance:* sensors never decrease; the log lines `Commander Requests`, `ID Answers`, `Frames RX`,
 `Checksum Errors`, `No Responses`, `Framing Errors`, `PID Errors` match `verify.py`'s `LIN_STAT_RE`.
 *Source:* `linbus/linbus.cpp:127-190`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:57-60`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
-siblings) shall return the current window's values, not lifetime totals.
+siblings) shall return the counts since the last LIN-FLT-1 rollover, not lifetime totals.
 *Acceptance:* a getter reads 0 right after a rollover while the sensor keeps its total.
 *Source:* `linbus/linbus.h:75-86`; `linbus/linbus.cpp:298-339`.
 
 **LIN-FLT-9** When `on_error` is configured, each loop pass shall fire every `on_error` trigger once per
 fault class whose lifetime total changed since the previous pass, with the class name `checksum`,
-`framing`, `pid`, `collision`, `send` or `no_response` (as-is, see D4).
+`framing`, `pid`, `collision`, `send` or `no_response`; several faults of one class between two passes
+fire once.
 *Acceptance:* one new no-response fires `no_response` once; a later pass with no new fault fires
 nothing.
 *Source:* `linbus/linbus.cpp:102-125`.
@@ -552,7 +556,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
 - **D1 (TX safety, #155).** `linbus.update_response` on an ID without a `responses:` entry creates
   one in a free slot (`linbus/lin_communication.cpp:357-372`), so a responder or commander starts
   answering an ID the config never declared. The user guide's action table says it publishes "for an
-  id already known to this instance" (`docs/linbus-user-guide.md:329`); §3.3 of the same guide says
+  id already known to this instance" (`docs/linbus-user-guide.md:342`); §3.3 of the same guide says
   it creates one (`docs/linbus-user-guide.md:147-148`); ARCHITECTURE row (c) agrees with the code.
   Neither the action schema nor the runtime checks the mode (`linbus/__init__.py:524-537`). Affects
   LIN-TX-6, LIN-V18.
@@ -561,25 +565,6 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   action validates on any mode (`linbus/__init__.py:564-575`). Only the runtime check
   (`linbus/lin_communication.cpp:481`) stops it: no TX, but a silent no-op with no warning and
   `self_test_pass` false. Affects LIN-TX-7, LIN-V18.
-- **D3.** The user guide calls the first column a "10s window" and says to read it as "is this
-  happening right now" (`docs/linbus-user-guide.md:204-222`); the getter comment says the same
-  (`linbus/linbus.h:75-79`). The rollover runs on the `esp_timer` clock from `lin_process()`
-  (`linbus/lin_protocol_handler.cpp:615-619`, `linbus/lin_communication.cpp:237`), the log on the
-  independent loop clock (`linbus/linbus.cpp:128-130`). The printed and returned window values are
-  the counts since the last rollover, a partial window of drifting length, while Bus Load and Error
-  Rate are the last completed window. `verify.py` reads lifetime values only, so the gate is not
-  affected. Affects LIN-FLT-1, LIN-FLT-7, LIN-FLT-8.
-- **D4.** `on_error` fires once per fault class per loop pass in which the total changed
-  (`linbus/linbus.cpp:118-124`), not once per fault: three checksum errors between two passes fire
-  once. The class comment says "fired once per newly-counted error" (`linbus/linbus.h:34-36`); the
-  user guide says "fires on a transport error" (`docs/linbus-user-guide.md:296`). Affects LIN-FLT-9.
-- **D5.** `data_bytes_received` adds every finalized slot's bytes, checksum byte included, before the
-  checksum is checked (`linbus/lin_protocol_handler.cpp:103-105` before `:133`). The user guide says
-  "payload bytes received" (`docs/linbus-user-guide.md:346`). Affects the LIN-FLT counter table.
-- **D6.** `uart_breaks` counts only `UART_BREAK` events from the driver
-  (`linbus/lin_protocol_handler.cpp:429-433`); a break that arrives as an in-band `0x00` byte (the
-  code's HW-0b case) is not counted. The user guide says "LIN break conditions seen"
-  (`docs/linbus-user-guide.md:348`). Affects the LIN-FLT counter table.
 - **D7 (TX safety, #122).** The header comment says fault paths "never wait for the table mutex"
   (`linbus/lin_protocol_handler.h:246-249`). Checksum errors are counted in `on_data` under a
   `portMAX_DELAY` lock (`linbus/lin_protocol_handler.cpp:99`, `:143-144`) and response send failures
@@ -596,11 +581,6 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   transceiver enabled for the rest of the run. Whether that holds the bus dominant, and whether the
   short window on a good boot produces a dominant pulse, has not been measured. Affects LIN-TX-10,
   LIN-RES-6.
-- **D9.** `no_responses` is counted for every empty slot a commander observes
-  (`linbus/lin_protocol_handler.cpp:347-350`), including a slot opened by another node's header. The
-  comment (`linbus/lin_protocol_handler.h:222-225`) and the user guide
-  (`docs/linbus-user-guide.md:354`) say "a header this instance sent". They differ only on a bus with
-  a second commander. Affects LIN-FLT-3.
 - **D10 (open).** RX checksum declarations are not cross-validated: `_validate_lengths` compares
   lengths only (`linbus/__init__.py:242-258`). Setup applies the `responses:` mode as an RX hint first,
   then `schedule`/`rx_ids`/`on_frame` hints in config order (`linbus/linbus.cpp:57-70`,
@@ -610,7 +590,7 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   (`linbus/lin_communication.cpp:545-548`, `:581-592`). A test ID that already has a shorter user
   response, or an explicit length, keeps that length for framing (`linbus/lin_protocol_handler.cpp:327-334`):
   the commander finalizes the test frame early, fails its checksum and never passes that case.
-  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:235-237`) and
+  The user guide says test IDs may override user entries (`docs/linbus-user-guide.md:248-250`) and
   does not mention this case. `linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is`
   reproduces this through production decoding: two full laps with a stale derived or explicit
   payload length of 1 or 2 for ID 0 yield two checksum errors, no stored ID 0 frame and PASS false;

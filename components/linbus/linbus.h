@@ -31,9 +31,9 @@ class LinFrameTrigger : public Trigger<std::vector<uint8_t>, uint8_t> {
   uint8_t lin_id_;
 };
 
-// Trigger fired once per newly-counted error, with the fault class as a string
-// ("checksum" | "framing" | "pid" | "collision" | "send" | "no_response"). Lets a bench LED / log / alert
-// react to any fault — including deliberately induced ones — without polling counters.
+// Fired once per fault class per loop pass in which its lifetime count changed (not once per fault), with the
+// class as a string ("checksum" | "framing" | "pid" | "collision" | "send" | "no_response"). Lets a bench LED /
+// log / alert react to any fault — including deliberately induced ones — without polling counters.
 class LinErrorTrigger : public Trigger<std::string> {
  public:
   void fire(const std::string &kind) { this->trigger(kind); }
@@ -72,11 +72,11 @@ class LinBusComponent : public Component {
   void update_response(uint8_t lin_id, const std::vector<uint8_t> &data);
   void run_self_test(bool enable);
 
-  // Statistics getters.
-  //
-  // Counter getters return the 10 s window, reset by update_statistics().
-  // The sensor platform publishes the monotonic lifetime *_total fields for
-  // STATE_CLASS_TOTAL_INCREASING sensors. User lambdas rely on this distinction.
+  // Statistics getters. Counter getters return the counts since the last rollover in update_statistics()
+  // (esp_timer clock, >= 10 s apart): a partial window whose length depends on when the caller reads.
+  // Bus load and error rate are the last completed window. The sensor platform publishes the monotonic
+  // lifetime *_total fields for STATE_CLASS_TOTAL_INCREASING sensors. User lambdas rely on this
+  // distinction.
   uint32_t get_commander_requests_sent() const;
   uint32_t get_id_requests_answered() const;
   uint32_t get_data_bytes_received() const;

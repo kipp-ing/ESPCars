@@ -219,10 +219,10 @@ class LinProtocolHandler {
 
   void echo_count_collision_();  // retained atomic delta; merged by statistics readers
 
-  // A header slot closed with fewer than two bytes (nothing a checksum can judge). Only the
-  // commander counts it: it sent the header, so a response was owed. Listener and responder
-  // cannot tell a silent responder from a legitimately unanswered sporadic frame. A response this
-  // node failed to write is already a send failure — one cause, one counter (N6).
+  // A header slot closed with fewer than two bytes (nothing a checksum can judge). Only the commander counts it,
+  // assuming it sent the header so a response was owed; it counts every such slot it sees, so a second commander's
+  // unanswered headers count too. Listener and responder cannot tell a silent responder from a legitimately
+  // unanswered sporadic frame. A response this node failed to write counts as a send failure only (N6).
   void note_empty_slot_();
   bool response_send_failed_ = false;  // event task only; set by on_id(), cleared per header
   void echo_clear_() {

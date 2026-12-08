@@ -52,7 +52,8 @@ linbus:
     - `classic`
     - `enhanced`
 - **on_frame** (*Optional*, automation): Runs when a selected checksum-valid frame updates.
-- **on_error** (*Optional*, automation): Runs on a transport fault; `x` is a string naming the fault:
+- **on_error** (*Optional*, automation): Runs once per fault class per loop pass in which that class's count rose,
+  not once per fault; `x` is a string naming the class:
   `checksum`, `framing`, `pid`, `collision`, `send` or `no_response` (commander only).
 - **schedule** (*Optional*, list): Commander-only header schedule, at most 16 unique identifiers. Transmits from boot.
   - **lin_id** (**Required**, int): Identifier, 0–63.
@@ -97,7 +98,8 @@ linbus:
 
 ### `on_error` Trigger
 
-Runs on a fault; the string `x` identifies its class.
+Runs once per fault class per loop pass in which that class's count rose; several faults of one class
+between two passes run it once. The string `x` identifies the class.
 
 ```yaml
 linbus:

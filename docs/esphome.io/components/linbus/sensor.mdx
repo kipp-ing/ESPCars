@@ -27,16 +27,19 @@ sensor:
   release cycle.
   Declaring both names is an error.
 - **id_requests_answered** (*Optional*, sensor): Polls answered by this instance.
-- **data_bytes_received** (*Optional*, sensor): Received payload bytes.
+- **data_bytes_received** (*Optional*, sensor): Bytes of every finalized response of two or more bytes, checksum
+  byte included, counted before the checksum check, so frames that fail it count too.
 - **frames_received** (*Optional*, sensor): Checksum-valid frames received.
-- **uart_breaks** (*Optional*, sensor): UART break conditions.
+- **uart_breaks** (*Optional*, sensor): `UART_BREAK` events reported by the UART driver. A break received as an
+  in-band `0x00` data byte is not counted.
 - **checksum_errors** (*Optional*, sensor): Frames failing both checksum modes.
 - **checksum_fallback** (*Optional*, sensor): Frames accepted using the non-preferred checksum mode.
 - **pid_errors** (*Optional*, sensor): Identifier parity errors.
 - **framing_errors** (*Optional*, sensor): UART framing, parity or overflow errors.
 - **collisions** (*Optional*, sensor): Transmit echo mismatches.
-- **no_responses** (*Optional*, sensor): Commander only: sent headers whose slot closed without a decodable
-  response.
+- **no_responses** (*Optional*, sensor): Commander only: observed header slots that closed without a decodable
+  response. Normally these are headers this instance sent; with a second commander on the bus, its unanswered
+  headers count too.
 - **frames_coalesced** (*Optional*, sensor): Frame updates skipped between automation deliveries.
 - **send_failures** (*Optional*, sensor): Header or response transmission failures.
 - **bus_load** (*Optional*, sensor): Estimated utilization from observed headers and response bytes, including
