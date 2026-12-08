@@ -336,8 +336,9 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       portENTER_CRITICAL(&this->mux_);
       bool bus_off = this->is_bus_off();
       bool tx_enabled = this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed);
-      bool accepted = false;
+      bool accepted = false, driver_called = false;
       if (!bus_off && tx_enabled && this->outstanding_.size() < this->tx_queue_depth_) {
+        driver_called = true;
         accepted = twai_node_transmit(this->node_, &slot.frame, 0) == ESP_OK;
         if (accepted)
           this->outstanding_.push(&slot);
@@ -346,7 +347,10 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       if (!accepted) {
         this->inject_pool_.release(slot_index);
         refusal = !tx_enabled ? InjectRefusal::TX_OFF : (bus_off ? InjectRefusal::BUS_OFF : InjectRefusal::NONE);
-        fail_reason = refusal != InjectRefusal::NONE ? inject_refusal_str(refusal) : "tx queue full";
+        // Only the occupancy gate proves a full queue; a refusal past it may be a node not ready (#171).
+        fail_reason = refusal != InjectRefusal::NONE
+                          ? inject_refusal_str(refusal)
+                          : (driver_called ? "driver refused: queue full or not ready" : "tx queue full");
       } else {
         count(this->counters_.injected);
         return true;
@@ -516,7 +520,7 @@ void GatewayPort::build_observation_(GatewayRoute *route_out) {
   // subscribers registered at codegen; const afterward.
   this->subscribed_set_ = new SubscribedSet<CAN_GATEWAY_MAX_OBSERVE_IDS>();  // NOLINT(cppcoreguidelines-owning-memory)
   for (const auto &sub : this->subscribers_) {
-    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended)) {
+    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended) && !this->observe_all_) {
       ESP_LOGW(TAG, "Port %u: over %u subscribed IDs; extra IDs will not be observed", this->index_,
                CAN_GATEWAY_MAX_OBSERVE_IDS);
     }
@@ -779,8 +783,8 @@ void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool 
   record.rtr = rtr;
   record.dlc = dlc;
   record.reserved = 0;
-  for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)
-    record.data[i] = i < dlc ? data[i] : 0;
+  for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)  // RTR: dlc only, its buffer bytes are stale (#171)
+    record.data[i] = !rtr && i < dlc ? data[i] : 0;
   if (this->observe_ring_->push(record)) {
     count(this->counters_.observed);
   } else {

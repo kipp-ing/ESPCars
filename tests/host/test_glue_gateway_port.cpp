@@ -122,12 +122,13 @@ static int twai_node_recover(Node *) {
   ++recovery_calls;
   return ESP_OK;
 }
+static int transmit_result = ESP_OK;
 static int twai_node_transmit(Node *, twai_frame_t *frame, int timeout) {
   CHECK_EQ(timeout, 0);
   submitted_header = *frame;
   std::memcpy(submitted_payload, frame->buffer, frame->buffer_len);
   submissions++;
-  return ESP_OK;
+  return transmit_result;
 }
 static int twai_node_config_mask_filter(Node *, int, twai_mask_filter_config_t *filter) {
   filter_calls++;
@@ -348,6 +349,7 @@ namespace gateway_port_test {
 TEST(gateway_admission_counts_mounted_and_queued_together) {
   fail_step = 0;
   submissions = 0;
+  warning_text.clear();
   GatewayPort port;
   CanGateway gateway;
   gateway.ports_ = {&port};
@@ -361,6 +363,35 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
   CHECK_EQ(port.outstanding_.size(), 3);
   CHECK_EQ(port.inject_pool_.in_use(), 2);
   CHECK_EQ(submissions, 2);
+  // The occupancy gate refused before the driver was called: the queue is full.
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find("inject failed (tx queue full)") != std::string::npos);
+}
+
+// #171 (D9): the occupancy gate passed and the driver itself refused. The cause may
+// be a full driver queue or a node that is not ready, so the log names the
+// driver, not the queue. Inject counts nothing, as before.
+TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
+  fail_step = 0;
+  submissions = 0;
+  warning_text.clear();
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  transmit_result = -1;
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  transmit_result = ESP_OK;
+  CHECK_EQ(submissions, 1u);
+  CHECK_EQ(port.inject_pool_.in_use(), 0u);
+  CHECK_EQ(port.outstanding_.size(), 0u);
+  CHECK_EQ(port.counters_.injected.load(), 0u);
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty()) {
+    CHECK(warning_text.back().find("driver refused: queue full or not ready") != std::string::npos);
+    CHECK(warning_text.back().find("tx queue full") == std::string::npos);
+  }
 }
 }  // namespace gateway_port_test
 

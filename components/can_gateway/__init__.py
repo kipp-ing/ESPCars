@@ -1,6 +1,6 @@
 """can_gateway: ISR-level CAN<->CAN gateway on the ESP32-C6 dual TWAI.
 
-Numbered validators (V1-V38; V13, V14, V30, V31 unused) carry their number in a
+Numbered validators (V1-V38, V48; V13, V14, V30, V31 unused) carry their number in a
 docstring or comment, some validators carry none, and tests/can_gateway/ reuses the
 numbers (test_v01_..., cfg-v01 markers); docs/can_gateway-spec.md §5 lists all rules.
 
@@ -1268,7 +1268,95 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 f"route destination only, and bus_load is offered only on a route "
                 f"source or on a port without routes"
             )
+    _check_decode_id_capacity(config, full_config)
     return config
+
+
+_DECODE_PLATFORMS: tuple[str, ...] = ("sensor", "binary_sensor", "text_sensor")
+
+
+def _subscribed_keys_by_port(
+    full_config: ConfigType,
+) -> dict[str, dict[tuple[int, bool], list[str]]]:
+    """Every (can_id, extended) key codegen subscribes on each port, with its owners.
+
+    Mirrors the subscribe_consumer() calls codegen emits: decode entities (sensor,
+    binary_sensor, text_sensor), each isotp instance's rx_id (uds rides on isotp),
+    and each ccp hub's response_id, daq_ids and literal ccp.daq_read dto_id (ccp
+    subscribes standard IDs only). Owners keep first-seen order and repeat once.
+    """
+    keys_by_port: dict[str, dict[tuple[int, bool], list[str]]] = {}
+
+    def add(port: Any, can_id: Any, extended: bool, owner: str) -> None:
+        if port is None or not isinstance(can_id, int):
+            return  # an absent port or a templated id registers nothing at codegen
+        owners = keys_by_port.setdefault(str(port), {}).setdefault(
+            (can_id, bool(extended)), []
+        )
+        if owner not in owners:
+            owners.append(owner)
+
+    for platform in _DECODE_PLATFORMS:
+        for entry in full_config.get(platform) or []:
+            if entry.get("platform") != "can_gateway" or CONF_CAN_ID not in entry:
+                continue
+            add(
+                entry.get(CONF_PORT_ID),
+                entry[CONF_CAN_ID],
+                entry.get(CONF_USE_EXTENDED_ID, False),
+                f"{platform} '{entry.get('name') or entry.get(CONF_ID)}'",
+            )
+    for entry in full_config.get("isotp") or []:
+        add(
+            entry.get(CONF_PORT_ID),
+            entry.get("rx_id"),
+            entry.get(CONF_USE_EXTENDED_ID, False),
+            f"isotp '{entry.get(CONF_ID)}'",
+        )
+    hub_ports: dict[str, Any] = {}
+    for hub in full_config.get("ccp") or []:
+        port, owner = hub.get("can_gateway_id"), f"ccp hub '{hub.get(CONF_ID)}'"
+        hub_ports[str(hub.get(CONF_ID))] = port
+        for can_id in [hub.get("response_id"), *(hub.get("daq_ids") or [])]:
+            add(port, can_id, False, owner)
+    for _name, action in walk_actions(full_config, ("ccp.daq_read",)):
+        hub_id = str(action.get(CONF_ID))
+        add(hub_ports.get(hub_id), action.get("dto_id"), False, f"ccp hub '{hub_id}'")
+    return keys_by_port
+
+
+def _check_decode_id_capacity(config: ConfigType, full_config: ConfigType) -> None:
+    """V48: a port's subscribed IDs fit its OBSERVE_MAX_IDS membership set.
+
+    Decode entities, isotp instances and the ccp hub on a port share one set of at
+    most OBSERVE_MAX_IDS distinct (can_id, extended) keys; setup() drops the keys
+    past it with one WARN, and the RX ISR filters on the set, so a dropped key's
+    consumer would compile and never receive. As for V29, a silent no-op is worse
+    than a config error. Consumers sharing a key share its slot. A port with
+    on_frame is exempt: subscribe_all() sets observe_all_, the ISR then skips the
+    set (observe_frame_), and dispatch matches every subscriber by its ID.
+    """
+    keys_by_port = _subscribed_keys_by_port(full_config)
+    for index, port_config in enumerate(config[CONF_PORTS]):
+        if port_config.get(CONF_ON_FRAME):
+            continue  # observe_all_: the set does not filter this port
+        port_keys = keys_by_port.get(str(port_config[CONF_ID]), {})
+        if len(port_keys) <= OBSERVE_MAX_IDS:
+            continue
+        surplus = [
+            f"0x{can_id:X}{' (extended)' if extended else ''}: {', '.join(owners)}"
+            for (can_id, extended), owners in list(port_keys.items())[OBSERVE_MAX_IDS:]
+        ]
+        shown = "; ".join(surplus[:8])
+        if len(surplus) > 8:
+            shown += f"; and {len(surplus) - 8} more"
+        raise cv.Invalid(
+            f"port '{port_config[CONF_ID]}' subscribes {len(port_keys)} distinct "
+            f"CAN IDs for its decode entities, isotp and ccp, but a port without "
+            f"on_frame observes at most {OBSERVE_MAX_IDS}; the consumers of a "
+            f"surplus ID would never receive it. A surplus over the cap: {shown}",
+            path=[CONF_PORTS, index],
+        )
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
