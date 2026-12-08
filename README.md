@@ -7,6 +7,8 @@ traffic and diagnostic data into ESPHome entities, records frames to an SD card,
 and can forward or modify frames between two CAN segments. Everything is
 configured in ESPHome YAML. The components load through `external_components:`
 and run against stock ESPHome; tested against ESPHome 2026.11.0 (pinned in `requirements_test.txt`).
+ESPHome 2026.11.0 is also the minimum: `portal` and `sd_logger` import constants
+added in that release.
 
 ![System overview: CAN/LIN and a local browser connect to components on the ESP32; a host collects, archives and decodes recordings](docs/figures/system-overview.svg)
 

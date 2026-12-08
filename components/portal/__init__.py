@@ -36,14 +36,29 @@ from esphome.components import (
     text_sensor,
     web_server_base,
 )
+from esphome.components.const import CONF_LABEL, CONF_PROVIDER, CONF_ROLE
 from esphome.components.web_server_base import CONF_WEB_SERVER_BASE_ID
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_ABOVE,
+    CONF_ACTION,
+    CONF_ACTIONS,
+    CONF_AUTH,
+    CONF_BELOW,
+    CONF_BINARY_SENSOR,
+    CONF_BOARD,
+    CONF_BUTTON,
+    CONF_COUNT,
+    CONF_GROUP,
     CONF_ID,
     CONF_KEY,
+    CONF_NUMBER,
     CONF_OPTIONS,
     CONF_PASSWORD,
     CONF_PORT,
+    CONF_SENSOR,
+    CONF_SOURCE,
+    CONF_SWITCH,
     CONF_USERNAME,
     CONF_VALUE,
 )
@@ -63,7 +78,6 @@ Portal = portal_ns.class_("Portal", cg.Component)
 # The built-in page; `web_asset:` replaces it (spec 4).
 BUILTIN_ASSET = Path(__file__).parent / "index.html"
 
-CONF_BOARD = "board"
 CONF_NODE_ID = "node_id"
 CONF_MAC = "mac"
 CONF_BUILD = "build"
@@ -74,16 +88,12 @@ CONF_TEXT_MAX = "text_max"
 CONF_SUBMODULE_SIZE = "submodule_size"
 CONF_WEB_ASSET = "web_asset"
 CONF_WEB_ASSET_ID = "web_asset_id"
-CONF_AUTH = "auth"
 CONF_TREE = "tree"
 
 CONF_SEGMENT = "segment"
 CONF_KIND = "kind"
-CONF_LABEL = "label"
 CONF_CHILDREN = "children"
 CONF_VALUES = "values"
-CONF_ACTIONS = "actions"
-CONF_ROLE = "role"
 CONF_ROLES_AVAILABLE = "roles_available"
 CONF_ABSENT = "absent"
 CONF_ABSENT_WHEN = "absent_when"
@@ -92,22 +102,14 @@ CONF_TRUST_FROM = "trust_from"
 CONF_SERIES = "series"
 CONF_INDEX_BASE = "index_base"
 CONF_INDEX_FRAME = "index_frame"
-CONF_COUNT = "count"
 CONF_SUBMODULE_POSITION = "submodule_position"
 CONF_UNIT = "unit"
 CONF_DECIMALS = "decimals"
-CONF_SENSOR = "sensor"
 CONF_TEXT_SENSOR = "text_sensor"
-CONF_BINARY_SENSOR = "binary_sensor"
-CONF_SWITCH = "switch"
-CONF_BUTTON = "button"
 CONF_SELECT = "select"
-CONF_NUMBER = "number"
 CONF_CADENCE_MS = "cadence_ms"
 CONF_EQUALS = "equals"
 CONF_WHY = "why"
-CONF_SOURCE = "source"
-CONF_PROVIDER = "provider"
 # Spec v1.5 (4.3, 4.7, 4.9).
 CONF_LANG = "lang"
 CONF_LAYOUT = "layout"
@@ -117,14 +119,10 @@ CONF_NODES = "nodes"
 CONF_EXPERT = "expert"
 CONF_WARN = "warn"
 CONF_BAD = "bad"
-CONF_BELOW = "below"
-CONF_ABOVE = "above"
 CONF_WARN_WHEN = "warn_when"
 CONF_BAD_WHEN = "bad_when"
 CONF_CONFIRM = "confirm"
-CONF_GROUP = "group"
 CONF_BEFORE = "before"
-CONF_ACTION = "action"
 CONF_ON_DEMAND = "on_demand"
 CONF_BORROW = "borrow"
 

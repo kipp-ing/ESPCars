@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only upstream custom lint for external components.
 
-Ported from esphome/esphome script/ci-custom.py at
+Existing checks ported from esphome/esphome script/ci-custom.py on dev at
 03eebae7b6e4cc81058f36a00a7f8c0c98eba341 (GPLv3/MIT).
 Upstream predicates and exclusions are retained; real components/ paths are
 mapped to virtual esphome/components/ paths only while invoking the checks.
@@ -9,21 +9,36 @@ The upstream find_all() offset-zero bailout is corrected so first-byte matches
 are checked too. The extension check does not turn the empty suffix into a
 wildcard excluding every file. Diagnostics are flattened and have no ANSI color.
 
-Omitted upstream checks (not applicable to this external-component tree):
-- lint_const_ordered: no owned esphome/const.py or components/const registry.
-- lint_conf_from_const_py: canonical shared constants belong to installed core.
-- lint_unit_from_const_py: canonical shared units belong to installed core.
-- lint_no_components_const_outside_components: checks core imports outside components/.
-- lint_constants_usage: shared constant placement requires the upstream registry.
-- lint_unit_constants_usage: shared unit placement requires the upstream registry.
-- lint_new_constant_in_multiple_files: needs upstream constant registry and history.
-- lint_const_py_frozen: this tree does not own core's frozen const.py.
-- lint_no_powf_in_core: applies only to core and built-in base entity platforms.
-- lint_test_package_key_matches_bus: upstream tests/components layout is deferred to P6.
-- lint_grouped_test_ids: upstream tests/components layout is deferred to P6.
-- lint_final_validate_in_core: applies only to core Python modules.
-- Board-generation checks in helpers/CI: this tree owns no upstream board database.
-- Alias/registry checks in helpers/CI: this tree owns no upstream component registry.
+Omissions and the three Q4 checks re-read at esphome/esphome tag 2026.11.0
+(requirements_test.txt).
+List active checks with --list-checks. Constants are compared with the installed
+esphome.const and esphome.components.const, never files in a core checkout.
+The bus-package check now covers tests/components test/validate fixtures,
+including variants. P6's fixture migration has merged.
+test-package-key-matches-bus has no matching inputs today and guards future
+fixtures that import shared bus packages.
+
+Remaining omissions, re-evaluated against that tag:
+- lint_const_ordered: only targets upstream's two shared constant registries;
+  this tree owns neither (local component constants are not its targets).
+- lint_no_components_const_outside_components: enforces upstream core's import
+  boundary; this external tree owns no core modules. Tests are excluded upstream.
+- lint_constants_usage and lint_unit_constants_usage: count definitions in >=3
+  files and mandate moving them into upstream's shared registry. An external
+  tree cannot make that move. A hub-local variant would find zero today
+  (maximum two files defining the same constant).
+- lint_const_py_frozen: guards upstream's core registry and fixed size limit;
+  this tree cannot add entries there.
+- lint_no_powf_in_core: targets core and built-in base entity platforms only;
+  none are owned here.
+- lint_final_validate_in_core: targets esphome/core/*.py; no owned core modules.
+- lint_new_constant_in_multiple_files: absent from the pinned tag; the tag has
+  the registry-placement post-checks discussed above instead.
+- lint_grouped_test_ids: absent from the pinned tag. This tree composes fixtures
+  individually, has no grouping runner or tests/test_build_components/common/
+  bus packages; there is no grouped-ID contract to enforce.
+- Board-generation and alias/registry checks in helpers/CI: not ci-custom checks
+  in the pinned tag; this tree owns no board database or core alias registry.
 """
 
 import argparse
@@ -470,6 +485,58 @@ def lint_conf_matches(fname, match):
         f"Constant {highlight('CONF_' + const)} does not match value {highlight(value)}! "
         "Please make sure the constant's name matches its value!"
     )
+
+
+def _constant_redefinitions(fname: Path, content: str, prefix: str):
+    """Use installed canonical homes; leave unknown external constants alone."""
+    from esphome import const
+    from esphome.components import const as component_const
+
+    try:
+        tree = ast.parse(content, filename=str(fname))
+    except SyntaxError:
+        return []  # Python linters report syntax errors.
+    errors = []
+    for node in _module_level_statements(tree.body):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if not isinstance(node.value, ast.Constant) or not isinstance(
+            node.value.value, str
+        ):
+            continue  # Non-literals are handled by constant-is-plain-string.
+        for target in targets:
+            for name in _constant_names(target):
+                if not name.id.startswith(prefix):
+                    continue
+                for home in (const, component_const):
+                    if hasattr(home, name.id):
+                        errors.append(
+                            (
+                                name.lineno,
+                                name.col_offset + 1,
+                                (
+                                    f"Constant {name.id} is already defined in {home.__name__} "
+                                    f"as {getattr(home, name.id)!r}; local value is {node.value.value!r}. "
+                                    f"Import it from {home.__name__} directly."
+                                ),
+                            )
+                        )
+                        break
+    return errors
+
+
+@lint_content_check(include=["esphome/components/*.py"])
+def lint_conf_from_const_py(fname, content):
+    return _constant_redefinitions(fname, content, "CONF_")
+
+
+@lint_content_check(include=["esphome/components/*.py"])
+def lint_unit_from_const_py(fname, content):
+    return _constant_redefinitions(fname, content, "UNIT_")
 
 
 NON_LITERAL_CONSTANT_ALLOWLIST = {"UNIT_OF_MEASUREMENT_MAX_LENGTH"}
@@ -1425,6 +1492,40 @@ def lint_log_in_header(fname, line, col, content):
     )
 
 
+# From the pinned ci-custom; variants use the same package layout as test.*.
+PACKAGE_BUS_RE = re.compile(
+    r"^\s+(\w+):\s*!include\s+\S*test_build_components/common/(\w+)/",
+    re.MULTILINE,
+)
+
+
+@lint_content_check(
+    include=[
+        "tests/components/*/test.*.yaml",
+        "tests/components/*/test-*.yaml",
+        "tests/components/*/validate.*.yaml",
+        "tests/components/*/validate-*.yaml",
+    ]
+)
+def lint_test_package_key_matches_bus(fname, content):
+    errors = []
+    for match in PACKAGE_BUS_RE.finditer(content):
+        key, bus = match.groups()
+        if key != bus:
+            errors.append(
+                (
+                    content.count("\n", 0, match.start()) + 1,
+                    1,
+                    (
+                        f"Package key {key} does not match bus directory {bus}. "
+                        "The package key must match the directory name under "
+                        f"tests/test_build_components/common/. Change {key} to {bus}."
+                    ),
+                )
+            )
+    return errors
+
+
 @dataclass(frozen=True)
 class Finding:
     path: Path
@@ -1446,10 +1547,13 @@ CHECK_IDS = sorted({check_id(c) for c in LINT_FILE_CHECKS + LINT_CONTENT_CHECKS}
 
 
 def check_content(path: Path, content: str, mode: int = 100644):
-    """Check a component snippet without importing ESPHome or writing any files."""
-    if not path.parts or path.parts[0] != "components" or len(path.parts) < 3:
+    """Check owned component source or build YAML without writing any files."""
+    if len(path.parts) >= 3 and path.parts[0] == "components":
+        virtual = Path("esphome") / path
+    elif path.parts[:2] == ("tests", "components") and path.suffix == ".yaml":
+        virtual = path
+    else:
         return []
-    virtual = Path("esphome") / path
     EXECUTABLE_BIT[virtual.as_posix()] = mode
     findings = []
     for check in LINT_FILE_CHECKS + LINT_CONTENT_CHECKS:
@@ -1481,10 +1585,18 @@ def check_content(path: Path, content: str, mode: int = 100644):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
+    parser.add_argument(
+        "--list-checks", action="store_true", help="List check IDs and count"
+    )
     args = parser.parse_args(argv)
+    if args.list_checks:
+        print("\n".join(CHECK_IDS))
+        print(f"TOTAL: {len(CHECK_IDS)} checks")
+        return 0
     # Git modes, rather than stat(), also work on filesystems without Unix modes.
     entries = subprocess.check_output(
-        ["git", "ls-files", "--stage", "-z", "--", "components/"], text=True
+        ["git", "ls-files", "--stage", "-z", "--", "components/", "tests/components/"],
+        text=True,
     )
     modes = {}
     for entry in entries.split("\0"):
