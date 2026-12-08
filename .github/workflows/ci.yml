@@ -79,7 +79,9 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - id: targets
-        run: echo "matrix=$(python script/clang_tidy.py --matrix)" >> "$GITHUB_OUTPUT"
+        run: |
+          matrix=$(python script/clang_tidy.py --matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   compile:
     name: Compile + tidy ${{ matrix.config }}
@@ -87,6 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ESPHOME_ESP_IDF_PREFIX: ~/.esphome-idf
+      # One shared toolchain cache must hold every chip's compiler (Xtensa and RISC-V).
+      ESPHOME_IDF_DEFAULT_TARGETS: all
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.component-targets.outputs.matrix) }}
@@ -193,13 +197,15 @@ jobs:
 
   size-delta:
     name: RAM and flash delta (report-only)
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs: compile
     runs-on: ubuntu-latest
     # Size changes are informational and never block a PR.
     continue-on-error: true
     env:
       ESPHOME_ESP_IDF_PREFIX: ~/.esphome-idf
+      # One shared toolchain cache must hold every chip's compiler (Xtensa and RISC-V).
+      ESPHOME_IDF_DEFAULT_TARGETS: all
     steps:
       - uses: actions/checkout@v4
         with:

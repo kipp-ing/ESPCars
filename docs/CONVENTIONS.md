@@ -159,7 +159,8 @@ When in doubt, call it bench-pending.
   C6, linbus classic ESP32, and sd_logger C6. The delta measures what merging
   the PR changes. Reusing the head avoids three additional compiles; all compile
   legs and size-delta share one OS/requirements-keyed cache for PlatformIO and
-  native IDF/ccache. ELF uploads tolerate failures, and size-delta is excluded
+  native IDF/ccache; `ESPHOME_IDF_DEFAULT_TARGETS=all` makes the first saver
+  install every chip's toolchain. ELF uploads tolerate failures, and size-delta is excluded
   from Required checks. Its summary gives
   static DRAM (data/bss/noinit), IRAM (vectors/code/data), and flash bytes with
   signed deltas; flash includes allocated PROGBITS and init/fini/preinit arrays,
