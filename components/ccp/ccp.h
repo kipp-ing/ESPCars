@@ -106,6 +106,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   }
 
  protected:
+  template<typename... Ts> friend class CcpDaqReadAction;
   using CommandCallback = std::function<void(bool, uint8_t, const uint8_t *, uint8_t)>;
   bool send_(Cro cro, CommandCallback callback = {}, bool user_visible = true, uint8_t *refusal_code = nullptr);
   bool send_sequence_(Cro cro, CommandCallback callback, bool user_visible = true);
@@ -123,6 +124,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void handle_daq_frame_(const uint8_t *frame, uint8_t len);
   void complete_daq_read_(const char *failed_step);
   void teardown_daq_read_();
+  void advance_daq_teardown_(uint8_t step);
+  void defer_daq_teardown_(const char *step, const char *reason);
   void fail_daq_teardown_(const char *step);
   void fire_daq_read_();
   can_gateway::GatewayPort *port_;
@@ -156,6 +159,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool daq_read_active_{false};
   bool daq_collecting_{false};
   bool daq_cleanup_failed_{false};
+  uint8_t daq_teardown_pending_{0};
+  bool daq_teardown_deferred_{false};
   bool daq_anchor_required_{false};
   uint8_t daq_requested_offset_{0};
   uint8_t daq_first_pid_{0};
@@ -263,22 +268,42 @@ template<typename... Ts> class CcpDaqAction : public Action<Ts...>, public Paren
 };
 template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  TEMPLATABLE_VALUE(uint8_t, list)
+  TEMPLATABLE_VALUE(uint32_t, list)
   TEMPLATABLE_VALUE(uint32_t, dto_id)
-  TEMPLATABLE_VALUE(uint8_t, event)
-  TEMPLATABLE_VALUE(uint16_t, prescaler)
-  TEMPLATABLE_VALUE(uint16_t, samples)
+  TEMPLATABLE_VALUE(uint32_t, event)
+  TEMPLATABLE_VALUE(uint32_t, prescaler)
+  TEMPLATABLE_VALUE(uint32_t, samples)
   TEMPLATABLE_VALUE(uint32_t, collect_timeout)
   TEMPLATABLE_VALUE(bool, require_anchor)
   void add_field(uint8_t size, uint8_t ext, uint32_t address) { this->fields_.push_back(DaqField{size, ext, address}); }
   void play(const Ts &...x) override {
+    const uint32_t list = this->list_.value(x...);
+    const uint32_t event = this->event_.value(x...);
+    const uint32_t prescaler = this->prescaler_.value(x...);
+    const uint32_t samples = this->samples_.value(x...);
+    if (list > 0xFF) {
+      this->parent_->refuse_range_("DAQ read", "list", list, 0, 0xFF);
+      return;
+    }
+    if (event > 0xFF) {
+      this->parent_->refuse_range_("DAQ read", "event", event, 0, 0xFF);
+      return;
+    }
+    if (prescaler > 0xFFFF) {
+      this->parent_->refuse_range_("DAQ read", "prescaler", prescaler, 0, 0xFFFF);
+      return;
+    }
+    if (samples == 0 || samples > 0xFFFF) {
+      this->parent_->refuse_range_("DAQ read", "samples", samples, 1, 0xFFFF);
+      return;
+    }
     DaqReadRequest req{};
     req.fields = this->fields_;
-    req.list = this->list_.value(x...);
+    req.list = static_cast<uint8_t>(list);
     req.dto_id = this->dto_id_.value(x...);
-    req.event = this->event_.value(x...);
-    req.prescaler = this->prescaler_.value(x...);
-    req.samples = this->samples_.value(x...);
+    req.event = static_cast<uint8_t>(event);
+    req.prescaler = static_cast<uint16_t>(prescaler);
+    req.samples = static_cast<uint16_t>(samples);
     req.collect_timeout = this->collect_timeout_.value(x...);
     req.require_anchor = this->require_anchor_.value(x...);
     this->parent_->daq_read(req, {});
