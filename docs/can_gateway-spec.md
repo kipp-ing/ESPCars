@@ -1146,7 +1146,7 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   block them, and the ISR hook (CG-ISR-10) runs in exactly that context. Affects CG-GATE-6, CG-ISR-10.
 - **D2 (TX safety, #161).** `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`): an
   admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
-  guide says only that up to `tx_queue_depth` frames "may still go out"
+  guide says only that up to `tx_queue_depth` frames "can still go out"
   (`docs/can_gateway-user-guide.md:689-690`), not that they retry without bound. Affects CG-TX-10.
 - **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
   (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
