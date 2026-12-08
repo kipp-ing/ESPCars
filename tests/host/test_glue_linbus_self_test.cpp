@@ -73,8 +73,8 @@ void complete_installed_cases(LINCommunication &comm) {
   for (unsigned lap = 0; lap < 2; lap++) {
     linbus_test::now_us += 3'000'000;
     for (const auto &response : comm.responses_) {
-      if (response.dataLength != 0)
-        comm.lin_protocol_handler_->on_data(response.id, response.responseData, response.dataLength);
+      if (response.data_length != 0)
+        comm.lin_protocol_handler_->on_data(response.id, response.response_data, response.data_length);
     }
     comm.lin_process();
   }
@@ -89,7 +89,7 @@ void seed_user_tables(LINCommunication &comm) {
   // Non-default cadence and metadata must survive, not just IDs/payload/interval.
   comm.schedule_[0].sent_once = true;
   comm.schedule_[0].last_send_time_ms = 123;
-  comm.responses_[0].lastResponseTime = 456;
+  comm.responses_[0].last_response_time = 456;
 }
 
 bool logged(const char *needle) {

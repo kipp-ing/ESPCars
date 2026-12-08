@@ -420,7 +420,12 @@ class SdLogger {
   bool pop_record_(LogRecord &);
   bool pop_text_(TextRecord &);
   void capture_write_failure_(int32_t, int, uint32_t, uint32_t, uint32_t, int, uint32_t, int64_t, uint32_t, uint32_t);
-  enum class ConfirmResult { BUSY, NOT_TRACKED, IS_OPEN, CONFIRMED };
+  enum class ConfirmResult {
+    CONFIRM_RESULT_BUSY,
+    CONFIRM_RESULT_NOT_TRACKED,
+    CONFIRM_RESULT_IS_OPEN,
+    CONFIRM_RESULT_CONFIRMED
+  };
   ConfirmResult collection_confirm(uint32_t);
   bool file_ok_() {
     if (file_ok_hook)
@@ -1434,10 +1439,10 @@ TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as
     reset_fakes();
     SdLogger log;
     log.collection_.add(7, 512, ChunkState::SEALED);
-    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRMED);
+    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
     CHECK_EQ(log.collection_.find(7)->state, ChunkState::CONFIRMED);
     CHECK_EQ(log.queue.values.size(), 1u);
-    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRMED);
+    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
     CHECK_EQ(log.queue.values.size(), 1u);
     rename_result = error == 0 ? 0 : -1;
     rename_error = error;
@@ -1452,7 +1457,7 @@ TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as
   reset_fakes();
   SdLogger log;
   log.collection_.add(3, 0, ChunkState::OPEN);
-  CHECK(log.collection_confirm(3) == SdLogger::ConfirmResult::IS_OPEN);
+  CHECK(log.collection_confirm(3) == SdLogger::ConfirmResult::CONFIRM_RESULT_IS_OPEN);
   CHECK(log.queue.values.empty());
   CHECK_EQ(log.collection_.find(3)->state, ChunkState::OPEN);
 }

@@ -182,7 +182,7 @@ for source, names in (
         line = next(line for line in source.splitlines() if f" {name} =" in line)
         constants.append(line)
 parts.insert(0, MappedText("\n").join(constants))
-begin = HEADER.index("static const size_t SD_LOGGER_TEXT_SLOT")
+begin = HEADER.index("static constexpr size_t SD_LOGGER_TEXT_SLOT")
 end = HEADER.index("\n};", begin) + 3
 write_mapped(BUILD / "sd_logger_text.inc", HEADER[begin:end])
 # Execute header accounting and loop delivery without unrelated formatters/server/stats.

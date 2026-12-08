@@ -49,8 +49,8 @@ namespace esphome::sd_logger {
 // and every reset but power-on — and be meaningless after the one that clears the timer too. The
 // magic is what makes garbage after a power-on read as "unknown" rather than as either state.
 static RTC_NOINIT_ATTR uint32_t s_clock_state;  // NOLINT
-static const uint32_t CLOCK_STATE_SYNCED = 0x5DC10C01;
-static const uint32_t CLOCK_STATE_DRIFTED = 0x5DC10C02;
+static constexpr uint32_t CLOCK_STATE_SYNCED = 0x5DC10C01;
+static constexpr uint32_t CLOCK_STATE_DRIFTED = 0x5DC10C02;
 
 static WakeKind wake_kind_from_reset() {
   switch (esp_reset_reason()) {
@@ -87,77 +87,77 @@ ESPHOME_LOG_TAG(TAG, "sd_logger");
 
 // Writer task cadence: it wakes at least this often to flush/rotate even when
 // the ring trickles. The ring absorbs bursts between wakes (spec D5).
-static const uint32_t WRITER_POLL_MS = 20;
+static constexpr uint32_t WRITER_POLL_MS = 20;
 // VCC monitor sampling period. The 12 V rail sags slowly behind its bulk cap,
 // so a few ms of latency here still leaves the hold-up budget intact (spec §7).
-static const uint32_t MONITOR_POLL_MS = 5;
+static constexpr uint32_t MONITOR_POLL_MS = 5;
 // Consecutive under-threshold samples before we declare the supply dying, to
 // reject a single noisy read.
-static const uint8_t VCC_TRIP_SAMPLES = 2;
+static constexpr uint8_t VCC_TRIP_SAMPLES = 2;
 // The writer's own output buffer (spec D6). Lines are formatted directly into
 // it at the write cursor and it hands write() whole 512 B sectors, so FATFS
 // never does a read-modify-write on a partial one. Eight sectors: big enough
 // that a full drain pass rarely flushes twice, small enough to stay off the
 // heap's back.
-static const size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
+static constexpr size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
 // How long card power stays off during a recovery power cycle. A wedged card
 // holds its state through a brief dip — this has to be long enough for its
 // internal rail to actually collapse, which is the whole point of the exercise.
-static const uint32_t CARD_POWER_OFF_MS = 150;
+static constexpr uint32_t CARD_POWER_OFF_MS = 150;
 // Power-on ramp before the first SPI transaction, same as setup() gives it.
-static const uint32_t CARD_POWER_SETTLE_MS = 10;
+static constexpr uint32_t CARD_POWER_SETTLE_MS = 10;
 // Identification speed. The in-band reset runs here and nowhere near the configured clock: every
 // card is required to answer CMD0 at 400 kHz, and a reset that failed because the bus was too fast
 // would be indistinguishable from the wedge it is trying to clear.
-static const int CARD_RESET_CLOCK_HZ = 400000;
+static constexpr int CARD_RESET_CLOCK_HZ = 400000;
 // Bytes clocked between yields during the reset. At 400 kHz a byte is 20 µs, so this is ~2.5 ms of
 // uninterrupted polling: long enough that the busy poll is not mostly context switches, short
 // enough that a ten-second wait does not starve the idle task into a watchdog reset. The writer
 // task runs at SD_WRITER_PRIORITY, above the main loop, so nothing else would get in.
-static const uint32_t CARD_RESET_YIELD_BYTES = 128;
+static constexpr uint32_t CARD_RESET_YIELD_BYTES = 128;
 // How often the writer asks the card how full it is. Not every pass: card fill only moves at
 // rotation speed (a chunk every few seconds at best), while esp_vfs_fat_info() is a FATFS call on
 // the same SPI bus the writer is streaming over. One pass in 250 is plenty to stay ahead of a
 // writer producing ~150 KB/s against chunks of megabytes.
-static const uint32_t RETENTION_POLL_MS = 5000;
+static constexpr uint32_t RETENTION_POLL_MS = 5000;
 // Any single card/file call held longer than this gets a warning naming the call and its duration.
 // 50 ms is the ESPHome loop-blocking threshold, reused deliberately: the same magnitude that would
 // be shouted about in loop context should not pass silently in a task. This is the instrument that
 // attributes a tap burst to the card stall that caused it (§4.3: bursts implied 220-360 ms writer
 // outages, and nothing in the system measured them directly).
-static const int64_t STALL_WARN_US = 50000;
+static constexpr int64_t STALL_WARN_US = 50000;
 
 // How many FAT VFS mounts can exist at once. `esp_vfs_fat_register_cfg()` returns
 // ESP_ERR_NO_MEM when every slot is taken, which is indistinguishable at the call site from a
 // real allocation failure — this is the number that tells the two apart (contract: mount/write
 // instruments round, orange-webui-16).
 #ifdef FF_VOLUMES
-static const uint32_t SD_FATFS_VOLUME_SLOTS = FF_VOLUMES;
+static constexpr uint32_t SD_FATFS_VOLUME_SLOTS = FF_VOLUMES;
 #elif defined(CONFIG_FATFS_VOLUME_COUNT)
-static const uint32_t SD_FATFS_VOLUME_SLOTS = CONFIG_FATFS_VOLUME_COUNT;
+static constexpr uint32_t SD_FATFS_VOLUME_SLOTS = CONFIG_FATFS_VOLUME_COUNT;
 #else
-static const uint32_t SD_FATFS_VOLUME_SLOTS = 0;  // unknown; 0 reads as "not reported"
+static constexpr uint32_t SD_FATFS_VOLUME_SLOTS = 0;  // unknown; 0 reads as "not reported"
 #endif
 #ifdef FF_MAX_SS
-static const uint32_t SD_FATFS_FF_MAX_SS = FF_MAX_SS;
+static constexpr uint32_t SD_FATFS_FF_MAX_SS = FF_MAX_SS;
 #else
-static const uint32_t SD_FATFS_FF_MAX_SS = 0;  // unknown; the dump still reports sizeof(FIL)
+static constexpr uint32_t SD_FATFS_FF_MAX_SS = 0;  // unknown; the dump still reports sizeof(FIL)
 #endif
 
 #ifdef USE_SD_LOGGER_CAN_TAP
 // Tap-drain task cadence. At 7000 f/s (two segments saturated at 500 kbit/s) one pass moves ~35
 // records; a 1024-slot tap ring gives ~146 ms of slack, so 5 ms of drain latency leaves a wide
 // margin even against preemption by lwip/WiFi bursts.
-static const uint32_t TAP_DRAIN_POLL_MS = 5;
+static constexpr uint32_t TAP_DRAIN_POLL_MS = 5;
 // Statically allocated (.bss, where RAM sits at ~34 %) rather than heap: §4.3 measured the free
 // heap's min-since-boot at 1668 B under load, and a task stack taken from the heap at setup would
 // move that floor down by its whole size.
-static const uint32_t TAP_DRAIN_STACK_BYTES = 3072;
+static constexpr uint32_t TAP_DRAIN_STACK_BYTES = 3072;
 // xTaskCreateStatic()'s depth argument is in StackType_t entries; on the ESP-IDF RISC-V port
 // StackType_t is uint8_t, so on the C6 that is bytes and this division is by one. Keep the
 // allocation and the advertised depth derived from the same value regardless, so the two can never
 // drift apart on a port where they are not the same unit.
-static const uint32_t TAP_DRAIN_STACK_WORDS = TAP_DRAIN_STACK_BYTES / sizeof(StackType_t);
+static constexpr uint32_t TAP_DRAIN_STACK_WORDS = TAP_DRAIN_STACK_BYTES / sizeof(StackType_t);
 static_assert(TAP_DRAIN_STACK_WORDS * sizeof(StackType_t) == TAP_DRAIN_STACK_BYTES,
               "tap-drain stack byte budget must contain whole StackType_t entries");
 static StaticTask_t tap_drain_tcb;                          // NOLINT
@@ -168,19 +168,19 @@ static StackType_t tap_drain_stack[TAP_DRAIN_STACK_WORDS];  // NOLINT
 // the collector is strictly sequential — one request in flight, ever — so a second entry already
 // means the writer has not run for a whole confirm round trip, and the writer runs every 20 ms.
 // A full queue answers 503, which the client retries; it is not a backlog anyone is draining.
-static const uint8_t SD_LOGGER_CONFIRM_QUEUE_DEPTH = 4;
+static constexpr uint8_t SD_LOGGER_CONFIRM_QUEUE_DEPTH = 4;
 // Diagnostic deadline for reader release, derived from the socket send timeout plus card slack.
 // Cancellation asks readers to leave; exceeding this deadline warns but never frees their card.
-static const uint32_t UNMOUNT_DRAIN_MS = SD_LOG_SEND_WAIT_S * 1000 + 500;
+static constexpr uint32_t UNMOUNT_DRAIN_MS = SD_LOG_SEND_WAIT_S * 1000 + 500;
 #endif
 
-static const size_t FAT_PARTITION_TABLE_OFFSET = 446;
-static const size_t FAT_PARTITION_ENTRY_BYTES = 16;
-static const size_t FAT_PARTITION_COUNT = 4;
-static const uint32_t CONFINE_FORMAT_WRITER_STOP_MS = 8000;
-static const size_t CONFINE_FORMAT_WORKBUF_BYTES = 4096;
+static constexpr size_t FAT_PARTITION_TABLE_OFFSET = 446;
+static constexpr size_t FAT_PARTITION_ENTRY_BYTES = 16;
+static constexpr size_t FAT_PARTITION_COUNT = 4;
+static constexpr uint32_t CONFINE_FORMAT_WRITER_STOP_MS = 8000;
+static constexpr size_t CONFINE_FORMAT_WORKBUF_BYTES = 4096;
 
-class ScopedTaskWatchdogPause {
+class ScopedTaskWatchdogPause final {
  public:
   ScopedTaskWatchdogPause() : task_(xTaskGetCurrentTaskHandle()) {
     if (this->task_ != nullptr && esp_task_wdt_status(this->task_) == ESP_OK) {
@@ -316,9 +316,9 @@ void log_fat_geometry(sdmmc_card_t *card) {
 // `/sdlog/fsdebug` deliberately uses the card API rather than FatFs. SDSPI's existing `s_lock`
 // in sdspi_host_do_transaction serializes each raw command with the writer's FatFs commands; this
 // inspector adds no second card mutex and performs no writes.
-static const uint8_t FSDEBUG_CHAIN_LINKS = 20;
-static const uint8_t FSDEBUG_CLUSTER_SAMPLES = 3;
-static const uint16_t FSDEBUG_ROOT_SECTOR_LIMIT = 2048;
+static constexpr uint8_t FSDEBUG_CHAIN_LINKS = 20;
+static constexpr uint8_t FSDEBUG_CLUSTER_SAMPLES = 3;
+static constexpr uint16_t FSDEBUG_ROOT_SECTOR_LIMIT = 2048;
 
 struct RawFat32Geometry {
   uint32_t volume_lba;
@@ -416,10 +416,10 @@ bool raw_fat_link(sdmmc_card_t *card, const RawFat32Geometry &geometry, uint32_t
 }
 
 enum class RawDirectoryResult : uint8_t {
-  FOUND,
-  NOT_FOUND,
-  LIMIT,
-  ERROR,
+  RAW_DIRECTORY_RESULT_FOUND,
+  RAW_DIRECTORY_RESULT_NOT_FOUND,
+  RAW_DIRECTORY_RESULT_LIMIT,
+  RAW_DIRECTORY_RESULT_ERROR,
 };
 
 RawDirectoryResult raw_find_chunk_directory(sdmmc_card_t *card, const RawFat32Geometry &geometry, const char *name,
@@ -440,7 +440,7 @@ RawDirectoryResult raw_find_chunk_directory(sdmmc_card_t *card, const RawFat32Ge
          i < geometry.sectors_per_cluster && !found && !root_end && *sectors_scanned < FSDEBUG_ROOT_SECTOR_LIMIT;
          i++, (*sectors_scanned)++) {
       if (!raw_read_sector(card, root_lba + i, sector, error, error_size))
-        return RawDirectoryResult::ERROR;
+        return RawDirectoryResult::RAW_DIRECTORY_RESULT_ERROR;
       for (size_t offset = 0; offset < sizeof(sector); offset += 32) {
         const uint8_t *entry = sector + offset;
         if (entry[0] == 0) {
@@ -461,12 +461,13 @@ RawDirectoryResult raw_find_chunk_directory(sdmmc_card_t *card, const RawFat32Ge
       break;
     uint32_t root_next = 0;
     if (!raw_fat_link(card, geometry, root_chain_cluster, &root_next, error, error_size))
-      return RawDirectoryResult::ERROR;
+      return RawDirectoryResult::RAW_DIRECTORY_RESULT_ERROR;
     root_chain_cluster = root_next;
   }
   if (found)
-    return RawDirectoryResult::FOUND;
-  return *sectors_scanned >= FSDEBUG_ROOT_SECTOR_LIMIT ? RawDirectoryResult::LIMIT : RawDirectoryResult::NOT_FOUND;
+    return RawDirectoryResult::RAW_DIRECTORY_RESULT_FOUND;
+  return *sectors_scanned >= FSDEBUG_ROOT_SECTOR_LIMIT ? RawDirectoryResult::RAW_DIRECTORY_RESULT_LIMIT
+                                                       : RawDirectoryResult::RAW_DIRECTORY_RESULT_NOT_FOUND;
 }
 
 void raw_hex16(char *out, const uint8_t *data) {
@@ -774,27 +775,27 @@ void vfs_mount_failure_is_already_clean(void *) {}
 
 struct SdspiDirectCardAttempt {
   enum class Step : uint8_t {
-    DEVICE,
-    CARD,
+    STEP_DEVICE,
+    STEP_CARD,
   };
 
   sdmmc_host_t *host;
   sdspi_device_config_t *device_config;
   sdspi_dev_handle_t handle{-1};
   sdmmc_card_t *card;
-  Step step{Step::DEVICE};
+  Step step{Step::STEP_DEVICE};
 };
 
 esp_err_t init_sdspi_card_once(void *context) {
   auto *attempt = static_cast<SdspiDirectCardAttempt *>(context);
   attempt->handle = -1;
-  attempt->step = SdspiDirectCardAttempt::Step::DEVICE;
+  attempt->step = SdspiDirectCardAttempt::Step::STEP_DEVICE;
   std::memset(attempt->card, 0, sizeof(*attempt->card));
   esp_err_t err = sdspi_host_init_device(attempt->device_config, &attempt->handle);
   if (err != ESP_OK)
     return err;
   attempt->host->slot = attempt->handle;
-  attempt->step = SdspiDirectCardAttempt::Step::CARD;
+  attempt->step = SdspiDirectCardAttempt::Step::STEP_CARD;
   return sdmmc_card_init(attempt->host, attempt->card);
 }
 
@@ -1083,7 +1084,7 @@ bool SdLogger::mount_card_(bool allow_format) {
     return false;
   }
 
-  this->capacity_state_ = CapacityState::HEALTHY;
+  this->capacity_state_ = CapacityState::CAPACITY_STATE_HEALTHY;
   this->mounts_ok_++;
   // Per mount, not per boot: the card may be a different one (the same reason the seq is rescanned).
   this->capture_card_ident_();
@@ -1101,22 +1102,22 @@ bool SdLogger::mount_card_(bool allow_format) {
   uint64_t free_bytes = 0;
   if (esp_vfs_fat_info(this->mount_point_.c_str(), &volume_bytes, &free_bytes) != ESP_OK || volume_bytes == 0) {
     ESP_LOGE(TAG, "capacity: could not determine mounted volume size — refusing to write");
-    this->capacity_state_ = CapacityState::SELF_TEST_FAILED;
+    this->capacity_state_ = CapacityState::CAPACITY_STATE_SELF_TEST_FAILED;
   }
 #ifdef SD_LOG_CONFINE_BYTES
-  if (this->capacity_state_ == CapacityState::HEALTHY &&
+  if (this->capacity_state_ == CapacityState::CAPACITY_STATE_HEALTHY &&
       !confine_volume_fits(volume_bytes, static_cast<uint64_t>(SD_LOG_CONFINE_BYTES))) {
     ESP_LOGE(TAG,
              "capacity: mounted volume %" PRIu64 " B exceeds confine_bytes %" PRIu64
              " B — leaving card mounted read-only",
              volume_bytes, static_cast<uint64_t>(SD_LOG_CONFINE_BYTES));
-    this->capacity_state_ = CapacityState::VOLUME_TOO_BIG;
+    this->capacity_state_ = CapacityState::CAPACITY_STATE_VOLUME_TOO_BIG;
   }
 #endif
   uint64_t self_test_volume_bytes = 0;
   if (!this->run_capacity_self_test_(&self_test_volume_bytes)) {
     ESP_LOGE(TAG, "capacity: counterfeit self-test failed — leaving card mounted read-only");
-    this->capacity_state_ = CapacityState::SELF_TEST_FAILED;
+    this->capacity_state_ = CapacityState::CAPACITY_STATE_SELF_TEST_FAILED;
   } else {
     ESP_LOGI(TAG, "capacity: counterfeit self-test passed (%" PRIu64 " B volume)", self_test_volume_bytes);
   }
@@ -1199,11 +1200,11 @@ bool SdLogger::run_capacity_self_test_(uint64_t *volume_bytes_out) {
 
 const char *SdLogger::capacity_status() const {
   switch (this->capacity_state_.load(std::memory_order_relaxed)) {
-    case CapacityState::VOLUME_TOO_BIG:
+    case CapacityState::CAPACITY_STATE_VOLUME_TOO_BIG:
       return "volume_too_big";
-    case CapacityState::SELF_TEST_FAILED:
+    case CapacityState::CAPACITY_STATE_SELF_TEST_FAILED:
       return "self_test_failed";
-    case CapacityState::HEALTHY:
+    case CapacityState::CAPACITY_STATE_HEALTHY:
     default:
       return "healthy";
   }
@@ -1312,11 +1313,11 @@ void SdLogger::confine_format(const std::string &confirmation) {
   dev_cfg.host_id = host_slot;
   dev_cfg.wait_for_miso = 127;
   sdmmc_card_t card = {};
-  SdspiDirectCardAttempt card_attempt{&host, &dev_cfg, -1, &card, SdspiDirectCardAttempt::Step::DEVICE};
+  SdspiDirectCardAttempt card_attempt{&host, &dev_cfg, -1, &card, SdspiDirectCardAttempt::Step::STEP_DEVICE};
   err = this->init_card_with_latched_idle_recovery_(&init_sdspi_card_once, &release_sdspi_direct_device, &card_attempt);
   if (err != ESP_OK) {
     const char *step =
-        card_attempt.step == SdspiDirectCardAttempt::Step::DEVICE ? "sdspi_host_init_device" : "sdmmc_card_init";
+        card_attempt.step == SdspiDirectCardAttempt::Step::STEP_DEVICE ? "sdspi_host_init_device" : "sdmmc_card_init";
     ESP_LOGE(TAG, "confine format failed at %s: %s", step, esp_err_to_name(err));
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
@@ -1974,7 +1975,7 @@ namespace {
 // side has decided it is torn, so a file that ends cleanly is never opened with write access at all.
 // O_WRONLY with neither O_CREAT nor O_TRUNC: FatFs opens an existing file and changes nothing until
 // the truncate. The destructor closes; after a successful fsync there is nothing a close can lose.
-class FdSealIo {
+class FdSealIo final {
  public:
   explicit FdSealIo(const char *path) : path_(path) {}
   ~FdSealIo() {
@@ -2024,7 +2025,7 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
   // on the writer task after a recovery, and neither stack has 4.5 KiB to spare. Without them there is
   // no card floor, but the seal still runs, off a 256-byte stack buffer — F2c must not hinge on the
   // one allocation a fragmented heap is most likely to refuse.
-  static const size_t READ_CHUNK = 4096;
+  static constexpr size_t READ_CHUNK = 4096;
   // Keep malloc's default region policy and alignment, as for the formatter work buffer.
   // RAMAllocator's explicit caps can change which allocation succeeds and whether we use stack_buf.
   char *heap_buf = static_cast<char *>(malloc(READ_CHUNK));  // NOLINT(cppcoreguidelines-no-malloc) Keep malloc caps.
@@ -2318,7 +2319,7 @@ namespace {
 /// CS is a plain GPIO here and not the driver's `spics_io_num`, because the sequence has to hold
 /// the card selected across many separate transactions — the busy poll is one byte at a time — and
 /// deselected across others, and a hardware CS that toggles per transaction can express neither.
-class SpiCardResetIo : public CardResetIo {
+class SpiCardResetIo final : public CardResetIo {
  public:
   SpiCardResetIo(spi_device_handle_t dev, gpio_num_t cs_pin, const std::atomic<bool> &dying)
       : dev_(dev), cs_pin_(cs_pin), dying_(dying) {}
@@ -3501,12 +3502,12 @@ bool SdLogger::collection_entry_at(uint16_t index, ChunkEntry *out) const {
 
 SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *out, size_t out_size) {
   if (out == nullptr || out_size == 0)
-    return FsDebugResult::UNAVAILABLE;
+    return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
   uint32_t seq = 0;
   ChunkState named_state = ChunkState::NONE;
   if (name == nullptr || !parse_chunk_name(name, &seq, &named_state)) {
     snprintf(out, out_size, R"({"error":"invalid chunk name"})");
-    return FsDebugResult::NOT_INDEXED;
+    return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
   }
 
   bool reserved = false;
@@ -3517,19 +3518,19 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
     IndexLock lock(this->index_mux_);
     if (!this->serving_open_ || this->card_ == nullptr) {
       snprintf(out, out_size, R"({"error":"card is unavailable"})");
-      return FsDebugResult::UNAVAILABLE;
+      return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
     }
     const ChunkEntry *entry = this->collection_.find(seq);
     char indexed_name[SD_LOG_NAME_LEN];
     if (entry == nullptr) {
       snprintf(out, out_size, R"({"error":"chunk is not in the index"})");
-      return FsDebugResult::NOT_INDEXED;
+      return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
     }
     format_chunk_name(indexed_name, seq, entry->state);
     if (std::strcmp(name, indexed_name) != 0 || this->collection_.is_serving(seq) ||
         !this->collection_.mark_serving(seq)) {
       snprintf(out, out_size, R"({"error":"chunk is not available for debug"})");
-      return FsDebugResult::NOT_INDEXED;
+      return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
     }
     reserved = true;
     this->transfers_in_flight_.fetch_add(1, std::memory_order_release);
@@ -3547,7 +3548,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   RawFat32Geometry geometry{};
   if (!load_raw_fat32_geometry(this->card_, &geometry, error, sizeof(error))) {
     snprintf(out, out_size, R"({"error":"%s"})", error);
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
 
   uint32_t start_cluster = 0;
@@ -3555,21 +3556,21 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   uint16_t root_sectors_scanned = 0;
   const RawDirectoryResult directory = raw_find_chunk_directory(this->card_, geometry, name, &start_cluster, &file_size,
                                                                 &root_sectors_scanned, error, sizeof(error));
-  if (directory == RawDirectoryResult::ERROR) {
+  if (directory == RawDirectoryResult::RAW_DIRECTORY_RESULT_ERROR) {
     snprintf(out, out_size, R"({"error":"%s"})", error);
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
-  if (directory == RawDirectoryResult::LIMIT) {
+  if (directory == RawDirectoryResult::RAW_DIRECTORY_RESULT_LIMIT) {
     snprintf(out, out_size,
              R"({"name":"%s","directory":{"found":false,"sectors_scanned":%u,"sector_limit":%u},)"
              R"("error":"root directory scan limit reached"})",
              name, static_cast<unsigned>(root_sectors_scanned), static_cast<unsigned>(FSDEBUG_ROOT_SECTOR_LIMIT));
-    return finish(FsDebugResult::OK);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_OK);
   }
-  if (directory != RawDirectoryResult::FOUND || start_cluster < 2) {
+  if (directory != RawDirectoryResult::RAW_DIRECTORY_RESULT_FOUND || start_cluster < 2) {
     snprintf(out, out_size, R"({"error":"directory entry not found after %u root sectors"})",
              static_cast<unsigned>(root_sectors_scanned));
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
 
   uint32_t chain[FSDEBUG_CHAIN_LINKS] = {};
@@ -3581,7 +3582,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
     chain[chain_count] = cluster;
     if (!raw_fat_link(this->card_, geometry, cluster, &next[chain_count], error, sizeof(error))) {
       snprintf(out, out_size, R"({"error":"%s"})", error);
-      return finish(FsDebugResult::UNAVAILABLE);
+      return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
     }
     cluster = next[chain_count++];
   }
@@ -3591,7 +3592,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   for (uint8_t i = 0; i < sample_count; i++) {
     if (!raw_read_sector(this->card_, raw_cluster_lba(geometry, chain[i]), sector, error, sizeof(error))) {
       snprintf(out, out_size, R"({"error":"%s"})", error);
-      return finish(FsDebugResult::UNAVAILABLE);
+      return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
     }
     raw_hex16(cluster_hex[i], sector);
   }
@@ -3620,30 +3621,30 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   complete = complete && append_json(out, out_size, &used, "]}");
   if (!complete) {
     snprintf(out, out_size, R"({"error":"fsdebug response exceeded its fixed buffer"})");
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
-  return finish(FsDebugResult::OK);
+  return finish(FsDebugResult::FS_DEBUG_RESULT_OK);
 }
 
 SdLogger::RawReadResult SdLogger::collection_begin_raw_read(uint32_t lba, uint32_t count, char *error,
                                                             size_t error_size) {
   if (error == nullptr || error_size == 0)
-    return RawReadResult::INVALID;
+    return RawReadResult::RAW_READ_RESULT_INVALID;
   IndexLock lock(this->index_mux_);
   if (!this->serving_open_ || this->card_ == nullptr) {
     snprintf(error, error_size, "card is unavailable");
-    return RawReadResult::UNAVAILABLE;
+    return RawReadResult::RAW_READ_RESULT_UNAVAILABLE;
   }
   const uint64_t capacity = this->card_->csd.capacity;
   if (count == 0 || count > SD_RAW_READ_MAX_SECTORS || static_cast<uint64_t>(lba) >= capacity ||
       static_cast<uint64_t>(count) > capacity - static_cast<uint64_t>(lba) || count - 1 > 0xFFFFFFFFu - lba) {
     snprintf(error, error_size, "LBA range is outside the card");
-    return RawReadResult::INVALID;
+    return RawReadResult::RAW_READ_RESULT_INVALID;
   }
   // This is deliberately the same gate / in-flight accounting as fsdebug, but raw LBAs name no
   // chunk and therefore cannot reserve one. SDSPI's own global lock serializes each sector read.
   this->transfers_in_flight_.fetch_add(1, std::memory_order_release);
-  return RawReadResult::OK;
+  return RawReadResult::RAW_READ_RESULT_OK;
 }
 
 bool SdLogger::collection_raw_read_sector(uint32_t lba, uint8_t *out, char *error, size_t error_size) {
@@ -3661,12 +3662,12 @@ SdSpiTraceRing &SdLogger::collection_sdspi_trace() { return g_sdspi_trace; }
 SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint32_t from, uint32_t count, char *out,
                                                          size_t out_size) {
   if (out == nullptr || out_size == 0 || count == 0 || count > SD_CHAIN_PAGE_MAX_LINKS)
-    return FsDebugResult::UNAVAILABLE;
+    return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
   uint32_t seq = 0;
   ChunkState named_state = ChunkState::NONE;
   if (name == nullptr || !parse_chunk_name(name, &seq, &named_state)) {
     snprintf(out, out_size, R"({"error":"invalid chunk name"})");
-    return FsDebugResult::NOT_INDEXED;
+    return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
   }
 
   bool reserved = false;
@@ -3674,19 +3675,19 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
     IndexLock lock(this->index_mux_);
     if (!this->serving_open_ || this->card_ == nullptr) {
       snprintf(out, out_size, R"({"error":"card is unavailable"})");
-      return FsDebugResult::UNAVAILABLE;
+      return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
     }
     const ChunkEntry *entry = this->collection_.find(seq);
     char indexed_name[SD_LOG_NAME_LEN];
     if (entry == nullptr) {
       snprintf(out, out_size, R"({"error":"chunk is not in the index"})");
-      return FsDebugResult::NOT_INDEXED;
+      return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
     }
     format_chunk_name(indexed_name, seq, entry->state);
     if (std::strcmp(name, indexed_name) != 0 || this->collection_.is_serving(seq) ||
         !this->collection_.mark_serving(seq)) {
       snprintf(out, out_size, R"({"error":"chunk is not available for debug"})");
-      return FsDebugResult::NOT_INDEXED;
+      return FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED;
     }
     reserved = true;
     this->transfers_in_flight_.fetch_add(1, std::memory_order_release);
@@ -3704,20 +3705,20 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
   RawFat32Geometry geometry{};
   if (!load_raw_fat32_geometry(this->card_, &geometry, error, sizeof(error))) {
     snprintf(out, out_size, R"({"error":"%s"})", error);
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
   uint32_t start_cluster = 0;
   uint32_t file_size = 0;
   uint16_t root_sectors_scanned = 0;
   const RawDirectoryResult directory = raw_find_chunk_directory(this->card_, geometry, name, &start_cluster, &file_size,
                                                                 &root_sectors_scanned, error, sizeof(error));
-  if (directory == RawDirectoryResult::ERROR) {
+  if (directory == RawDirectoryResult::RAW_DIRECTORY_RESULT_ERROR) {
     snprintf(out, out_size, R"({"error":"%s"})", error);
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
-  if (directory != RawDirectoryResult::FOUND || start_cluster < 2) {
+  if (directory != RawDirectoryResult::RAW_DIRECTORY_RESULT_FOUND || start_cluster < 2) {
     snprintf(out, out_size, R"({"error":"directory entry not found"})");
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
 
   const uint32_t cluster_bytes = static_cast<uint32_t>(geometry.bytes_per_sector) * geometry.sectors_per_cluster;
@@ -3725,14 +3726,14 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
       static_cast<uint32_t>((static_cast<uint64_t>(file_size) + cluster_bytes - 1) / cluster_bytes);
   if (from > chain_length) {
     snprintf(out, out_size, R"({"error":"chain index exceeds file size"})");
-    return finish(FsDebugResult::NOT_INDEXED);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_NOT_INDEXED);
   }
   uint32_t cluster = start_cluster;
   for (uint32_t index = 0; index < from; index++) {
     if (cluster < 2 || cluster >= 0x0FFFFFF8u ||
         !raw_fat_link(this->card_, geometry, cluster, &cluster, error, sizeof(error))) {
       snprintf(out, out_size, R"({"error":"%s"})", error[0] == '\0' ? "FAT chain ended early" : error);
-      return finish(FsDebugResult::UNAVAILABLE);
+      return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
     }
   }
 
@@ -3746,7 +3747,7 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
     uint32_t next = 0;
     if (!raw_fat_link(this->card_, geometry, cluster, &next, error, sizeof(error))) {
       snprintf(out, out_size, R"({"error":"%s"})", error);
-      return finish(FsDebugResult::UNAVAILABLE);
+      return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
     }
     complete =
         append_json(out, out_size, &used,
@@ -3758,9 +3759,9 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
   complete = complete && append_json(out, out_size, &used, "]}");
   if (!complete) {
     snprintf(out, out_size, R"({"error":"chain response exceeded its fixed buffer"})");
-    return finish(FsDebugResult::UNAVAILABLE);
+    return finish(FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE);
   }
-  return finish(FsDebugResult::OK);
+  return finish(FsDebugResult::FS_DEBUG_RESULT_OK);
 }
 
 bool SdLogger::collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkState *state_out) {
@@ -3830,23 +3831,23 @@ SdLogger::ConfirmResult SdLogger::collection_confirm(uint32_t seq) {
   // idempotent and the client retries it, which is right when the gate is closed for a remount and
   // honest when it is closed for good.
   if (!this->serving_open_)
-    return ConfirmResult::BUSY;
+    return ConfirmResult::CONFIRM_RESULT_BUSY;
   const ChunkEntry *entry = this->collection_.find(seq);
   if (entry == nullptr)
-    return ConfirmResult::NOT_TRACKED;
+    return ConfirmResult::CONFIRM_RESULT_NOT_TRACKED;
   if (entry->state == ChunkState::OPEN)
-    return ConfirmResult::IS_OPEN;
+    return ConfirmResult::CONFIRM_RESULT_IS_OPEN;
   if (entry->state == ChunkState::CONFIRMED)
-    return ConfirmResult::CONFIRMED;  // idempotent: the rename is queued or already done
+    return ConfirmResult::CONFIRM_RESULT_CONFIRMED;  // idempotent: the rename is queued or already done
   // The intent is accepted *before* the state flips, and that order is the point. An index that
   // says CONFIRMED with no rename queued would leave a `.LOG` file on the card that retention later
   // tries to unlink under its `.UPL` name and never finds — a file nothing lists, serves or
   // reclaims, which is the one failure mode this whole index exists to prevent.
   const ConfirmIntent intent{seq, this->mount_generation_};
   if (this->confirm_q_ == nullptr || xQueueSend(this->confirm_q_, &intent, 0) != pdTRUE)
-    return ConfirmResult::BUSY;
+    return ConfirmResult::CONFIRM_RESULT_BUSY;
   this->collection_.confirm(seq);
-  return ConfirmResult::CONFIRMED;
+  return ConfirmResult::CONFIRM_RESULT_CONFIRMED;
 }
 
 bool SdLogger::collection_oldest_uncollected(uint32_t *seq_out) const {

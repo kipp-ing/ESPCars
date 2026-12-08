@@ -4,6 +4,10 @@ Validation rules referenced as V1-V10 are defined in the component specification
 is kept stable so test names and error messages stay traceable.
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 from esphome import automation, core
 import esphome.codegen as cg
 from esphome.components.can_gateway import (
@@ -23,6 +27,7 @@ from esphome.const import (
     CONF_TARGET,
 )
 import esphome.final_validate as fv
+from esphome.types import ConfigFragmentType, ConfigType, TemplateArgsType
 
 CODEOWNERS = ["@swifty99"]
 DEPENDENCIES = ["can_gateway"]
@@ -71,7 +76,7 @@ BLOCK_SIZE_RING_MARGIN = 4
 NORMAL_FIXED_BASE = 0x18DA0000
 
 
-def _validate_st_min(value):
+def _validate_st_min(value: Any) -> int:
     """Encode an STmin duration into its raw ISO byte (V10).
 
     0x00-0x7F are whole milliseconds. 0xF1-0xF9 are 100-900 microseconds. Nothing else is
@@ -89,7 +94,7 @@ def _validate_st_min(value):
     )
 
 
-def _validate_addressing(config):
+def _validate_addressing(config: ConfigType) -> ConfigType:
     """Enforce that the identifier keys match the addressing mode (V3, V9)."""
     mode = config[CONF_ADDRESSING]
     raw_keys = [CONF_TX_ID, CONF_RX_ID]
@@ -197,18 +202,20 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _payload_size(data):
+def _payload_size(data: str | list[int]) -> int:
     return len(data.encode()) if isinstance(data, str) else len(data)
 
 
-def _send_data(value):
+def _send_data(value: Any) -> str | list[int]:
     value = cv.Any(cv.ensure_list(cv.hex_uint8_t), cv.string)(value)
     if not 1 <= _payload_size(value) <= MAX_MESSAGE_SIZE_LIMIT:
         raise cv.Invalid("data must contain 1-4095 bytes (strings are UTF-8)")
     return value
 
 
-def _validate_send_actions(node, config, path=()):
+def _validate_send_actions(
+    node: ConfigFragmentType, config: ConfigType, path: tuple[str | int, ...] = ()
+) -> None:
     """Actions have no final-validation hook; check static sizes against their parent here."""
     if isinstance(node, dict):
         for key, value in node.items():
@@ -231,7 +238,7 @@ def _validate_send_actions(node, config, path=()):
             _validate_send_actions(item, config, (*path, index))
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     """V5: the port's observation ring must be able to hold a whole granted block.
 
     A config error rather than a warning on purpose. The failure this prevents is silently
@@ -269,7 +276,7 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     # V8: can_gateway emits this only from its decode platforms, so an isotp-only config would
     # otherwise compile the observation path out and receive nothing at all, silently.
     cg.add_define("USE_CAN_GATEWAY_OBSERVE")
@@ -283,9 +290,7 @@ async def to_code(config):
         config[CONF_USE_EXTENDED_ID],
     )
     # The instance's id, so every line it logs says which instance said it. The component is
-    # MULTI_CONF and the bench tester runs two instances as a matter of course; an unnamed
-    # "transfer failed" cannot be attributed, which cost the uds side a whole diagnosis of a
-    # bug that was never a bug (HANDOVER-uds.md §6c).
+    # MULTI_CONF, and an unnamed "transfer failed" cannot be attributed to an instance.
     cg.add(var.set_log_name(str(config[CONF_ID])))
     await cg.register_component(var, config)
 
@@ -328,7 +333,12 @@ SEND_ACTION_SCHEMA = cv.Schema(
 @automation.register_action(
     "isotp.send", SendAction, SEND_ACTION_SCHEMA, synchronous=True
 )
-async def isotp_send_to_code(config, action_id, template_arg, args):
+async def isotp_send_to_code(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     data = config[CONF_DATA]

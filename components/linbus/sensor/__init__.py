@@ -8,6 +8,7 @@ from esphome.const import (
     STATE_CLASS_TOTAL_INCREASING,
     UNIT_PERCENT,
 )
+from esphome.types import ConfigType
 
 from .. import CONF_LINBUS_ID, LinBusComponent
 
@@ -31,7 +32,7 @@ CONF_BUS_LOAD = "bus_load"
 CONF_ERROR_RATE = "error_rate"
 
 
-def _count_sensor(unit):
+def _count_sensor(unit: str) -> cv.Schema:
     # Lifetime totals fed to these are monotonic (never window-reset), so TOTAL_INCREASING is
     # correct and they never sawtooth in Home Assistant (H4/N6).
     return sensor.sensor_schema(
@@ -79,7 +80,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     """Generate code for LIN bus sensors."""
     parent = await cg.get_variable(config[CONF_LINBUS_ID])
 

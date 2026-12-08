@@ -420,7 +420,7 @@ TEST(isotp_spec_malformed_pci_vectors_count_once) {
       // AE capacity is 6, so length 7 is also malformed even at full DLC.
       if (ae && bytes.size() > 8)
         bytes.resize(8);
-      CHECK_EQ(decode_pci(cfg, bytes.data(), bytes.size()).type, PciType::INVALID);
+      CHECK_EQ(decode_pci(cfg, bytes.data(), bytes.size()).type, PciType::PCI_TYPE_INVALID);
       tp.on_frame({0x708, bytes.data(), static_cast<uint8_t>(bytes.size()), false, false});
       CHECK_EQ(tp.frames_ignored(), ++ignored);
       CHECK(!tp.receiving());

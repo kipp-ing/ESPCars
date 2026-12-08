@@ -200,6 +200,59 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
   CHECK(std::string(body) == kExpected);
 }
 
+TEST(status_json_no_failure_full_object_exact_string) {
+  char body[1280];
+  StatusFields fields = representative_fields();
+  fields.write_failures = 0;
+  const int n = format_status_json(body, sizeof(body), fields);
+
+  static const char EXPECTED[] =
+      "{\"device\":\"mr-orange\",\"sealed\":3,\"confirmed\":2,\"card_percent\":41,\"discarded_chunks\":7,"
+      "\"discarded_bytes\":9,\"oldest_uncollected\":123,\"index_refused\":11,\"torn_unsealed\":13,"
+      "\"mounted\":true,\"degraded\":false,\"capacity\":\"healthy\",\"records\":17,\"dropped\":19,"
+      "\"card_dropped\":23,\"write_lost\":29,\"tap_shutdown_lost\":31,\"tap_accepted\":37,"
+      "\"tap_drained\":41,\"tap_record_ring_accepted\":43,\"recovery_state\":\"retrying\","
+      "\"write_failures\":0,\"last_write_action\":\"none\",\"last_write_errno\":null,"
+      "\"last_write_result\":null,\"last_write_offset\":null,\"last_write_derived_offset\":null,"
+      "\"last_write_lseek_errno\":null,\"last_write_committed_end\":null,\"last_write_len\":null,"
+      "\"last_write_elapsed_us\":null,\"last_write_spi_begin\":null,\"last_write_spi_end\":null,"
+      "\"last_write_spi_commands\":null,\"last_write_spi_available\":null,\"last_write_spi_missing\":null,"
+      "\"last_write_spi_worst_err\":null,\"last_write_card_sectors\":null,"
+      "\"last_write_volume_first_lba\":null,\"last_write_volume_sectors\":null,"
+      "\"last_write_heap_default_free\":null,\"last_write_heap_default_largest\":null,"
+      "\"last_write_heap_dma_free\":null,\"last_write_heap_dma_largest\":null,\"writer_stack_free\":47}";
+  CHECK_EQ(n, static_cast<int>(sizeof(EXPECTED) - 1));
+  CHECK(std::string(body) == EXPECTED);
+}
+
+TEST(status_json_every_buffer_capacity_preserves_length_prefix_and_bounds) {
+  for (uint32_t has_failure = 0; has_failure < 2; has_failure++) {
+    StatusFields fields = representative_fields();
+    fields.write_failures = has_failure == 0 ? 0 : 53;
+    char expected[1500];
+    const int n = format_status_json(expected, sizeof(expected), fields);
+    CHECK(n > 0);
+    CHECK(static_cast<size_t>(n) < sizeof(expected));
+    CHECK_EQ(format_status_json(nullptr, 0, fields), n);
+
+    // Exercise every split inside the common prefix, every appended field, and the final brace.
+    for (size_t capacity = 0; capacity <= static_cast<size_t>(n) + 1; capacity++) {
+      char guarded[1502];
+      std::memset(guarded, '#', sizeof(guarded));
+      CHECK_EQ(format_status_json(guarded + 1, capacity, fields), n);
+      CHECK(guarded[0] == '#');
+      CHECK(guarded[capacity + 1] == '#');
+      if (capacity == 0) {
+        CHECK(guarded[1] == '#');
+      } else {
+        const size_t written = capacity - 1 < static_cast<size_t>(n) ? capacity - 1 : static_cast<size_t>(n);
+        CHECK(guarded[written + 1] == '\0');
+        CHECK(std::string(guarded + 1) == std::string(expected, written));
+      }
+    }
+  }
+}
+
 TEST(status_json_writer_stack_free_full_object_exact_string) {
   // Full byte-for-byte comparison with a representative (non-zero, non-max) value, so a field
   // reordered, mistyped (%d vs %u would only show up under a negative — covered by the max case

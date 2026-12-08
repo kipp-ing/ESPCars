@@ -41,7 +41,7 @@ TEST(ccp_proto_start_stop_prescaler_uses_requested_byte_order) {
 TEST(ccp_proto_decodes_response_matches_counter_and_routes_daq) {
   const uint8_t response[] = {0xFF, 0x00, 0x42, 1, 2, 3, 4, 5};
   const Dto dto = decode_dto(response, sizeof(response));
-  CHECK_EQ(dto.kind, DtoKind::RESPONSE);
+  CHECK_EQ(dto.kind, DtoKind::DTO_KIND_RESPONSE);
   CHECK_EQ(dto.return_code, 0);
   CHECK_EQ(dto.ctr, 0x42);
   CHECK_EQ(dto.data_len, 5);
@@ -50,12 +50,12 @@ TEST(ccp_proto_decodes_response_matches_counter_and_routes_daq) {
   CHECK(!matches_response(dto, 0x43));
   const uint8_t daq[] = {0x01, 9, 8, 7};
   const Dto sample = decode_dto(daq, sizeof(daq));
-  CHECK_EQ(sample.kind, DtoKind::DAQ);
+  CHECK_EQ(sample.kind, DtoKind::DTO_KIND_DAQ);
   CHECK_EQ(sample.pid, 1);
   CHECK_EQ(sample.data_len, 3);
   CHECK_BYTES(sample.data, daq + 1, 3);
   const uint8_t runt[] = {0xFF, 0x00};
-  CHECK_EQ(decode_dto(runt, sizeof(runt)).kind, DtoKind::INVALID);
+  CHECK_EQ(decode_dto(runt, sizeof(runt)).kind, DtoKind::DTO_KIND_INVALID);
 }
 
 TEST(ccp_proto_return_codes_and_write_classification) {
@@ -160,10 +160,10 @@ TEST(ccp_s3_encoder_layouts_both_byte_orders) {
 // Mutation: treat FE as invalid instead of DAQ, or permit an empty DTO.
 TEST(ccp_s3_empty_dto_invalid_and_event_pid_as_is) {
   const uint8_t data[]{0xFE, 9, 8};
-  CHECK_EQ(decode_dto(data, 0).kind, DtoKind::INVALID);
-  CHECK_EQ(decode_dto(nullptr, 0).kind, DtoKind::INVALID);
+  CHECK_EQ(decode_dto(data, 0).kind, DtoKind::DTO_KIND_INVALID);
+  CHECK_EQ(decode_dto(nullptr, 0).kind, DtoKind::DTO_KIND_INVALID);
   const Dto dto = decode_dto(data, 3);
-  CHECK_EQ(dto.kind, DtoKind::DAQ);
+  CHECK_EQ(dto.kind, DtoKind::DTO_KIND_DAQ);
   CHECK_EQ(dto.pid, 0xFE);
   CHECK_EQ(dto.data_len, 2);
   CHECK_BYTES(dto.data, data + 1, 2);

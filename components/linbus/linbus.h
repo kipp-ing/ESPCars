@@ -1,11 +1,14 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "esphome/core/gpio_pin.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/optional.h"
 #include "esphome/core/automation.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "lin_communication.h"
+#include <functional>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -20,7 +23,7 @@ class LinFrameTrigger : public Trigger<std::vector<uint8_t>, uint8_t> {
  public:
   LinFrameTrigger(LinBusComponent *parent, uint8_t lin_id) : parent_(parent), lin_id_(lin_id) {}
 
-  uint8_t get_lin_id() const { return lin_id_; }
+  uint8_t get_lin_id() const { return this->lin_id_; }
   void trigger_frame(const std::vector<uint8_t> &data, uint8_t data_length) { this->trigger(data, data_length); }
 
  protected:
@@ -47,23 +50,23 @@ class LinBusComponent : public Component {
   float get_setup_priority() const override { return setup_priority::BUS; }
 
   // Configuration setters (called from Python)
-  void set_tx_pin(GPIOPin *pin) { tx_pin_ = pin; }
-  void set_rx_pin(GPIOPin *pin) { rx_pin_ = pin; }
-  void set_cs_pin(GPIOPin *pin) { cs_pin_ = pin; }
+  void set_tx_pin(GPIOPin *pin) { this->tx_pin_ = pin; }
+  void set_rx_pin(GPIOPin *pin) { this->rx_pin_ = pin; }
+  void set_cs_pin(GPIOPin *pin) { this->cs_pin_ = pin; }
   void set_uart_port(uart_port_t port) { this->uart_port_ = port; }
-  void set_baud_rate(uint32_t baud) { baud_rate_ = baud; }
-  void set_mode(uint8_t mode) { mode_ = static_cast<LinMode>(mode); }
+  void set_baud_rate(uint32_t baud) { this->baud_rate_ = baud; }
+  void set_mode(uint8_t mode) { this->mode_ = static_cast<LinMode>(mode); }
 
   void add_schedule_item(uint8_t id, uint32_t interval_ms);
   void add_response(uint8_t id, const std::vector<uint8_t> &data, bool enhanced);
   // Per-received-ID hint from config (length-aware finalize / declared checksum mode).
   // length 0 = no length hint; checksum_mode -1 = undeclared, 0 = classic, 1 = enhanced.
   void add_rx_hint(uint8_t id, uint8_t length, int8_t checksum_mode);
-  void set_self_test(bool enable) { self_test_ = enable; }
+  void set_self_test(bool enable) { this->self_test_ = enable; }
 
   // Register on_frame / on_error triggers
-  void register_frame_trigger(LinFrameTrigger *trigger) { frame_triggers_.push_back(trigger); }
-  void register_error_trigger(LinErrorTrigger *trigger) { error_triggers_.push_back(trigger); }
+  void register_frame_trigger(LinFrameTrigger *trigger) { this->frame_triggers_.push_back(trigger); }
+  void register_error_trigger(LinErrorTrigger *trigger) { this->error_triggers_.push_back(trigger); }
 
   // Actions
   void update_response(uint8_t lin_id, const std::vector<uint8_t> &data);
@@ -71,15 +74,9 @@ class LinBusComponent : public Component {
 
   // Statistics getters.
   //
-  // These return the **10 s WINDOW**, not a lifetime total — the window is
-  // zeroed by update_statistics(). On a steady bus they therefore sit at a
-  // roughly constant value forever, which reads as a stuck counter and has been
-  // mistaken for one. If you want a total that only ever climbs (an odometer,
-  // a `STATE_CLASS_TOTAL_INCREASING` sensor, a reconciliation against another
-  // node's counters), use the sensor platform instead: it publishes the
-  // lifetime `*_total` fields. Semantics kept as-is rather than "fixed",
-  // because these are callable from user lambdas and changing what they return
-  // would break those silently.
+  // Counter getters return the 10 s window, reset by update_statistics().
+  // The sensor platform publishes the monotonic lifetime *_total fields for
+  // STATE_CLASS_TOTAL_INCREASING sensors. User lambdas rely on this distinction.
   uint32_t get_commander_requests_sent() const;
   uint32_t get_id_requests_answered() const;
   uint32_t get_data_bytes_received() const;
@@ -89,22 +86,22 @@ class LinBusComponent : public Component {
   float get_error_rate_percent() const;
 
   // Sensor registration
-  void set_commander_requests_sensor(sensor::Sensor *sensor) { commander_requests_sensor_ = sensor; }
-  void set_id_requests_answered_sensor(sensor::Sensor *sensor) { id_requests_answered_sensor_ = sensor; }
-  void set_data_bytes_received_sensor(sensor::Sensor *sensor) { data_bytes_received_sensor_ = sensor; }
-  void set_frames_received_sensor(sensor::Sensor *sensor) { frames_received_sensor_ = sensor; }
-  void set_uart_breaks_sensor(sensor::Sensor *sensor) { uart_breaks_sensor_ = sensor; }
-  void set_checksum_errors_sensor(sensor::Sensor *sensor) { checksum_errors_sensor_ = sensor; }
-  void set_checksum_fallback_sensor(sensor::Sensor *sensor) { checksum_fallback_sensor_ = sensor; }
-  void set_pid_errors_sensor(sensor::Sensor *sensor) { pid_errors_sensor_ = sensor; }
-  void set_framing_errors_sensor(sensor::Sensor *sensor) { framing_errors_sensor_ = sensor; }
-  void set_collisions_sensor(sensor::Sensor *sensor) { collisions_sensor_ = sensor; }
-  void set_no_responses_sensor(sensor::Sensor *sensor) { no_responses_sensor_ = sensor; }
-  void set_frames_coalesced_sensor(sensor::Sensor *sensor) { frames_coalesced_sensor_ = sensor; }
-  void set_send_failures_sensor(sensor::Sensor *sensor) { send_failures_sensor_ = sensor; }
-  void set_bus_load_sensor(sensor::Sensor *sensor) { bus_load_sensor_ = sensor; }
-  void set_error_rate_sensor(sensor::Sensor *sensor) { error_rate_sensor_ = sensor; }
-  void set_self_test_pass_binary_sensor(binary_sensor::BinarySensor *bs) { self_test_pass_sensor_ = bs; }
+  void set_commander_requests_sensor(sensor::Sensor *sensor) { this->commander_requests_sensor_ = sensor; }
+  void set_id_requests_answered_sensor(sensor::Sensor *sensor) { this->id_requests_answered_sensor_ = sensor; }
+  void set_data_bytes_received_sensor(sensor::Sensor *sensor) { this->data_bytes_received_sensor_ = sensor; }
+  void set_frames_received_sensor(sensor::Sensor *sensor) { this->frames_received_sensor_ = sensor; }
+  void set_uart_breaks_sensor(sensor::Sensor *sensor) { this->uart_breaks_sensor_ = sensor; }
+  void set_checksum_errors_sensor(sensor::Sensor *sensor) { this->checksum_errors_sensor_ = sensor; }
+  void set_checksum_fallback_sensor(sensor::Sensor *sensor) { this->checksum_fallback_sensor_ = sensor; }
+  void set_pid_errors_sensor(sensor::Sensor *sensor) { this->pid_errors_sensor_ = sensor; }
+  void set_framing_errors_sensor(sensor::Sensor *sensor) { this->framing_errors_sensor_ = sensor; }
+  void set_collisions_sensor(sensor::Sensor *sensor) { this->collisions_sensor_ = sensor; }
+  void set_no_responses_sensor(sensor::Sensor *sensor) { this->no_responses_sensor_ = sensor; }
+  void set_frames_coalesced_sensor(sensor::Sensor *sensor) { this->frames_coalesced_sensor_ = sensor; }
+  void set_send_failures_sensor(sensor::Sensor *sensor) { this->send_failures_sensor_ = sensor; }
+  void set_bus_load_sensor(sensor::Sensor *sensor) { this->bus_load_sensor_ = sensor; }
+  void set_error_rate_sensor(sensor::Sensor *sensor) { this->error_rate_sensor_ = sensor; }
+  void set_self_test_pass_binary_sensor(binary_sensor::BinarySensor *bs) { this->self_test_pass_sensor_ = bs; }
 
  protected:
   GPIOPin *tx_pin_{nullptr};
@@ -152,7 +149,7 @@ class LinBusComponent : public Component {
   uint32_t last_send_failures_{0};
   uint32_t last_warned_send_failures_{0};
 
-  // Per-instance stats-log throttle (was a function-local static, UPGRADES.md M6)
+  // Per-instance stats-log throttle
   uint32_t last_stats_log_{0};
 
   // Sensors for statistics
