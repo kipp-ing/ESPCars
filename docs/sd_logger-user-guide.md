@@ -433,9 +433,13 @@ this is a bonus (Layer B).
 
 The writer first fsyncs bytes already in the file, then drains record and text
 rings within one 50 ms budget starting before that sync. Remaining queued entries
-stay in RAM when time runs out. It then writes the close marker and performs the
-final flush and fsync. The budget is checked between entries; a card operation
+are discarded and counted (`#drop,…,ring_shutdown` / `#drop,…,text_shutdown`
+before `#close`) when time runs out. It then writes the close marker and performs
+the final flush and fsync. The budget is checked between entries; a card operation
 already in flight can overrun it, so it is not a deadline for the whole close.
+The budget applies to a sag and to any reason you pass to `request_emergency_close()`;
+only an orderly shutdown (OTA, restart) closes with `#close,…,clean` and drains both
+rings fully.
 
 | key | meaning |
 |---|---|
@@ -518,6 +522,7 @@ being deliberate about anyway:
 | `torn_unsealed=<n>` stats line, `"torn_unsealed"` in `/sdlog/status` | a torn file the boot could not seal — the `W` line at boot names it and the step that failed. The collector takes it on its own after two equal full fetches: archived unchanged with a `.torn` sidecar, confirmed, reported as `TORN` — a warning, not an alarm (`sdlog-fleet-spec.md` C11–C13) |
 | `script/sdlog.py check` reports a malformed line mid-file | a real defect — a formatter bug, or the card returned garbage; not the torn-trailing-line case above |
 | `#drop,<t_us>,ring\|tap:<label>\|text,<delta>,<total>` in the file | the in-band version of the counters above — read together with which counter moved to find the bottleneck |
+| `#drop,<t_us>,ring_shutdown\|text_shutdown\|tap_shutdown:<label>,<delta>,<total>` just before `#close` | entries still queued when the close stopped draining — the 50 ms emergency budget ran out, or the file failed mid-close — discarded and counted. Not a throughput problem; on a sag the hold-up energy is what bounds it |
 | `#gap,<t_us>,<chunks>,<bytes>,<first_seq>,<last_seq>` in the file | retention discarded never-collected chunks. `first_seq`/`last_seq` are the **endpoints of the window emptied**, not a promise every seq between them is gone — `script/sdlog.py` states "punctured" when some seqs inside the window were actually collected safely |
 | "unknown field"-style config error on `can_ports:` | that port needs `log_tap: true` on the `can_gateway` side (V12) — without it nothing is logged and nothing looks wrong |
 | `esphome_logs:` compiles but the file has no `X` lines | check for a missing `logger:` block (V15, a config error), `logger.level` quieter than `esphome_logs.level` (V16, a warning — capture can't see what the logger already dropped), or `logger.task_log_buffer_size: 0` (V17, a warning — messages from the writer/VCC-monitor tasks bypass listeners entirely) |

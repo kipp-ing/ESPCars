@@ -30,10 +30,13 @@ WHAT IT DECIDES, AND WHY EACH ONE IS A DECISION AND NOT A STATISTIC
                             not as a parse error.
 
     `#drop` markers         A gap in the traffic that the logger knows about. The
-                            three counters stay separate on purpose: `ring` is a
+                            counters stay separate on purpose: `ring` is a
                             producer that found the logger's ring full, `tap:<x>`
                             is the gateway's RX ISR that found a tap ring full,
                             `text` is a log line that found the text ring full.
+                            `ring_shutdown`, `text_shutdown` and `tap_shutdown:<x>`
+                            are entries still queued when the close stopped
+                            draining (emergency budget spent), discarded counted.
                             They name different bottlenecks with different fixes,
                             so this never sums them.
 
@@ -1118,8 +1121,13 @@ class StreamReader:
                             # isdigit() also accepts superscripts; int() also has a size limit.
                             version = None
                         if version not in SUPPORTED_FORMAT_VERSIONS:
+                            shown = (
+                                f"v{version}"
+                                if version is not None
+                                else repr(fields[1][:16])
+                            )
                             raise ReadError(
-                                f"{path.name}: write format v{version}, which this reader does not know"
+                                f"{path.name}: write format {shown}, which this reader does not know"
                                 f" — refusing to extract rather than print wrong columns"
                             )
                     elif line.startswith("#src,"):

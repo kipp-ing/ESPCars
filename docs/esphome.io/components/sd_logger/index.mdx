@@ -100,7 +100,8 @@ sd_logger:
 - **vcc_monitor** (*Optional*, mapping): Best-effort emergency close on supply sag; requires board hold-up energy.
   Syncs existing file bytes first, then drains the record and text rings within one 50 ms budget
   starting before that sync, then writes the close marker and syncs again. Queued entries left at
-  the deadline stay in RAM. An in-flight card operation can overrun the budget.
+  the deadline are discarded and counted (`#drop,…,ring_shutdown` / `text_shutdown`). An in-flight
+  card operation can overrun the budget. An orderly shutdown (OTA, restart) drains fully.
   - **adc_pin** (**Required**, int): ADC1 pin number, 0–6 on C6; distinct from other logger pins.
   - **threshold** (**Required**, voltage): Rail voltage at which closing begins.
   - **divider** (**Required**, positive float): Physical ratio in `rail voltage = ADC voltage × divider`.

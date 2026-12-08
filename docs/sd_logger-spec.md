@@ -551,7 +551,7 @@ eras apart on a card that holds both, without sniffing.
   | `#clock,@<t>,<utc_us_hex>,<basis>,<src>[,<detail>]` | file open, every 32 KiB / 10 s, after each sync, before `#close`; the wall clock and what it is worth — see [`sd_logger-clock-spec.md`](sd_logger-clock-spec.md) |
   | `#types,…` / `#flags,…` / `#layout,…` | file open — the legend, so a card found on a bench is self-describing |
   | `#pad,<spaces>` | file open — pads the header block to a 512-byte boundary (D6) |
-  | `#drop,<t_us>,<what>,<delta>,<total>` | only when a drop counter moves; `what` ∈ `ring` \| `tap:<label>` \| `text` |
+  | `#drop,<t_us>,<what>,<delta>,<total>` | only when a drop counter moves; `what` ∈ `ring` \| `tap:<label>` \| `text` \| `card` \| `write` \| `ring_shutdown` \| `text_shutdown` \| `tap_shutdown:<label>` |
   | `#rotate,<t_us>,<next-file>` | immediately before rotation |
   | `#close,<t_us>,<clean\|rotate\|emergency\|recovered>` | last line of a file; `recovered` is written by the next boot for a torn file (F2c), never by the writer |
 
@@ -938,14 +938,20 @@ before the rail collapses.
   drain the record and text rings under one **50 ms budget**, measured from before
   that first sync → write drop markers and `#close,…,emergency` → flush the remainder →
   final `fsync` → `close` → `unmount` → (optional) de-assert `card_power_pin`.
-  No new record or text entry is popped once the budget expires; any tail is left
-  in RAM. A failed initial sync skips draining and takes the file-failure path.
+  No new record or text entry is popped once the budget expires; any tail is
+  discarded and counted (`#drop,…,ring_shutdown` / `#drop,…,text_shutdown` before
+  `#close`). A failed initial sync skips draining and takes the file-failure path;
+  the tail is then counted and logged, with no file left to mark.
   The budget is checked between entries: an in-flight VFS operation can overrun
   it, and the final close still needs time. **This is not a hard deadline for the
-  whole close**; hold-up must cover the card's I/O latency as well.
+  whole close**; hold-up must cover the card's I/O latency as well. The budget
+  applies to every reason except `clean` (`emergency`, or a caller's own reason via
+  `request_emergency_close()`): an orderly `clean` close (`on_shutdown()`: OTA, restart)
+  has a healthy rail and drains both rings fully.
 - **Hold-up sizing (HW ask on the PCB repo):**
   `E = ½·C·(V0² − Vmin²)` must cover
-  `(worst-case in-flight SD write completion) + f_sync + f_close` at the 3V3
+  `(in-flight write) + f_sync + (50 ms drain budget) + (one worst-case write) +
+  flush + f_sync + f_close` at the 3V3
   load current. Worked starting point: budget ~150–500 ms of hold-up at the
   board's 3V3 current; a series diode prevents the cap back-feeding the sagging
   input rail. **This is a hardware requirement the firmware cannot substitute.**
@@ -1727,15 +1733,20 @@ next to a healthy card.
 **SDL-W-19** — On `dying_`, the writer shall run `emergency_close_()`: stop accepting records, add
 the tap rings' remaining entries to `shutdown_lost`, close the collection gate, disable recovery,
 and, only if a file is open, fsync its existing bytes before draining the record and text rings
-under one 50 ms budget measured from before that sync, then write the drop markers and
-`close_file_(reason)` (including `#close` and a final fsync); then unmount, drive `card_power_pin`
-low, stop the collection server and end the writer task.
-*Acceptance:* the first fsync precedes all ring pops and new writes; neither ring pops another
-entry at or after 50 ms, even if a VFS call overran the budget; the close marker precedes the final
-fsync. An initial sync failure skips both drains. With no file open nothing is drained. After a
+— for the `emergency` reason under one 50 ms budget measured from before that sync, for any other
+reason (`clean` from `on_shutdown()`) fully — then discard what is still queued, counted into
+`ring_shutdown` / `text_shutdown`, write the drop markers and `close_file_(reason)` (including
+`#close` and a final fsync); then unmount, drive `card_power_pin` low, stop the collection server
+and end the writer task.
+*Acceptance:* the first fsync precedes all ring pops and new writes; under any reason but `clean` neither ring
+pops another entry at or after 50 ms, even if a VFS call overran the budget, and the discarded tail
+appears as `#drop,…,ring_shutdown,<n>,<n>` / `#drop,…,text_shutdown,<n>,<n>` before
+`#close,…,emergency`; a `clean` close drains both rings however slow the card is. The close marker
+precedes the final fsync. An initial sync failure skips both drains and counts and logs the tail,
+with no file to mark. With no file open nothing is drained; the tail is counted and logged. After a
 sag the last file ends in `#close,…,emergency`, the card is unmounted and card power is off
 (best-effort, requiring hold-up energy).
-*Source:* `sd_logger/sd_logger.cpp:3909-3913`, `:4043-4048`, `:4071-4158` (HEAD).
+*Source:* `sd_logger/sd_logger.cpp:3924-3928`, `:4058-4063`, `:4078-4082`, `:4086-4200`, markers `:2942-2955` (HEAD).
 
 **SDL-W-20** — While `dying_` is set the writer shall not rotate, start a recovery attempt or run
 retention, and card init shall not take the latched-idle path.
@@ -1895,7 +1906,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is` (as-is reproduction of D14, not acceptance) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
 | SDL-W-17 | `tests/host/test_glue_sd_logger.cpp: sdc12_monitor_task_creation_failure_visible`, `sdc12_monitor_warning_survives_healthy_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w17_adc_initialization_failures_disable_monitor_visibly` | covered |
 | SDL-W-18 | `tests/host/test_glue_sd_logger.cpp: sdc5_emergency_notifies_frozen_writer`, `sdc3_task_retirement_cannot_overlap_notification`; `tests/host/test_glue_sd_logger.cpp: sdl_w18_request_only_notifies_without_card_access` | covered |
-| SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain` | partial. **GAP (bench)**: sag test with hold-up (#86). |
+| SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_clean_close_drains_the_whole_ring_without_the_budget`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain` | partial. **GAP (bench)**: sag test with hold-up (#86). |
 | SDL-W-20 | `tests/host/test_glue_sd_logger.cpp: sdl_w20_dying_blocks_rotation_retention_and_recovery`, `sdl_w20_dying_refuses_latched_idle_probe` | covered |
 | SDL-W-21 | `tests/host/test_glue_sd_logger.cpp: sdc3_teardown_waits_for_close`; `tests/host/test_glue_sd_logger.cpp: sdl_w21_shutdown_requests_clean_without_blocking` | covered |
 | SDL-COL-1 | `tests/host/test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `tests/host/test_glue_sd_logger.cpp: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |

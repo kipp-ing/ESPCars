@@ -297,8 +297,11 @@ def test_invalid_version_raises_read_error(tmp_path: Path, version: bytes) -> No
     """#206: both former strict-xfail reproducers now obey the reader contract."""
     path = tmp_path / "L0000007.LOG"
     path.write_bytes(b"#sdlog," + version + b",7,@1,2026.7.0\nC1,@1,1A2,00\n")
-    with pytest.raises(sdlog.ReadError, match="write format"):
+    with pytest.raises(sdlog.ReadError, match="write format") as exc:
         _read_stream(path)
+    # The raw field, quoted and capped, rather than a parsed-out "vNone".
+    assert "vNone" not in str(exc.value)
+    assert repr(version.decode("latin-1")[:16]) in str(exc.value)
     sdlog.parse_file(path)
 
 
