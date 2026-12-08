@@ -137,8 +137,8 @@ ECU requests, including 100–900 µs values. ISO 15765-2 measures STmin from th
 next, so the wait runs from the moment the previous frame was accepted for transmission plus its worst-case time on
 the wire at the port's `bit_rate` (1056 µs at 125 kbit/s, 264 µs at 500 kbit/s for a full frame with an 11-bit ID).
 The first consecutive frame after each flow control is not delayed. If the previous frame waits in the gateway's
-transmit queue behind other traffic, it ends later than estimated, and the next one can follow it by less than
-STmin, short by that wait.
+transmit queue behind other traffic, or for the bus (a frame in progress, lost arbitration, a retransmission), it
+ends later than estimated, and the next one can follow it by less than STmin, short by that wait.
 
 ```yaml
 then:

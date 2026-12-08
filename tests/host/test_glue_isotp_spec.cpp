@@ -267,6 +267,7 @@ TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
   CHECK_EQ(frame_wire_us(false, 8, 1000000), 132u);
   CHECK_EQ(frame_wire_us(false, 0, 125000), 416u);  // 34 + 8 stuff + 10 = 52 bits
   CHECK_EQ(frame_wire_us(false, 8, 0), 0u);
+  CHECK_EQ(frame_wire_us(false, 8, 33333), 3961u);  // 3960.04 us rounds up, never down
   // One loop pass whose snapshot reads start_ms while the clock reads now_ms + now_us.
   auto pass_at = [](IsoTpProtocol &tp, uint32_t start_ms, uint32_t now_ms, uint32_t now_us) {
     transport_snapshot = true;
@@ -283,14 +284,17 @@ TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
   struct Case {
     uint8_t raw;
     uint32_t bit_rate, cf1_ms, cf1_us, cf1_start_ms;
+    bool extended;  // a 29-bit CF is 25 bit times longer on the wire
   };
-  for (const Case &c : {Case{0xF5, 125000, 0, 999, 0}, Case{0xF5, 500000, 0, 999, 0}, Case{0x14, 125000, 0, 999, 0},
-                        Case{0x14, 500000, 0, 999, 0}, Case{0x80, 125000, 0, 999, 0}, Case{0x14, 125000, 15, 0, 0}}) {
+  for (const Case &c : {Case{0xF5, 125000, 0, 999, 0, false}, Case{0xF5, 500000, 0, 999, 0, false},
+                        Case{0x14, 125000, 0, 999, 0, false}, Case{0x14, 500000, 0, 999, 0, false},
+                        Case{0x80, 125000, 0, 999, 0, false}, Case{0x14, 125000, 15, 0, 0, false},
+                        Case{0xF5, 125000, 0, 999, 0, true}}) {
     transport_now = 0;
     transport_now_us = 0;
     can_gateway::GatewayPort port;
     port.bit_rate_value = c.bit_rate;
-    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    IsoTpProtocol tp(&port, 0x700, 0x708, c.extended);
     tp.setup();
     uint8_t data[100]{};
     CHECK(tp.send(data, sizeof(data)));
@@ -303,7 +307,7 @@ TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
     const uint32_t accepted = c.cf1_ms * 1000 + c.cf1_us;
     const uint32_t tick = c.cf1_start_ms + (st + 999) / 1000;
     // CF 1's latest end if it went straight to the wire, plus STmin.
-    const uint32_t due = accepted + frame_wire_us(false, 8, c.bit_rate) + st;
+    const uint32_t due = accepted + frame_wire_us(c.extended, 8, c.bit_rate) + st;
     pass_at(tp, tick, tick, 0);  // the old tick clock sent CF 2 here
     CHECK_EQ(port.sent.size(), 2u);
     pass_at_us(tp, accepted + st);  // STmin from the accept: CF 1 may still be on the wire
