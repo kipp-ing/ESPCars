@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -78,9 +79,32 @@ def main() -> int:
     ]
     common = [f"-instr-profile={profile}", *objects]
     cov = shlex.split(args.llvm_cov)
-    data = json.loads(
-        subprocess.check_output([*cov, "export", *common, "-summary-only"], text=True)
+    exported = subprocess.run(
+        [*cov, "export", *common, "-summary-only"],
+        text=True,
+        capture_output=True,
+        check=True,
     )
+    # Hash-0 "mismatched data" warnings are unused-inline placeholders emitted
+    # by clang. A non-zero hash mismatch can mean stale/incompatible profiles;
+    # reject it rather than publishing an unreliable baseline.
+    diagnostics = exported.stderr
+    if "mismatched data" in diagnostics or "hash-mismatch:" in diagnostics:
+        # -dump also writes debug groups to stdout, interleaved with JSON.
+        # Keep the machine-readable export separate from this diagnostic pass.
+        diagnostics = subprocess.run(
+            [*cov, "export", *common, "-summary-only", "-dump"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        ).stderr
+    for line in diagnostics.splitlines():
+        if "hash-mismatch:" in line:
+            match = re.search(r"hash = (0x[0-9a-fA-F]+)", line)
+            if match is None or int(match[1], 16) != 0:
+                raise RuntimeError(f"Invalid coverage profile: {line}")
+    data = json.loads(exported.stdout)
     sources = sorted(
         {
             file["filename"]

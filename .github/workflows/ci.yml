@@ -83,7 +83,10 @@ jobs:
         run: PYTHON=python script/coverage_py.sh
       - name: Summarize coverage
         if: ${{ !cancelled() }}
-        run: python script/coverage_summary.py | tee coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          mkdir -p coverage
+          python script/coverage_summary.py | tee coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -95,6 +98,7 @@ jobs:
             tests/host/build-cov/html/
             tests/host/build-cov/*.h
             tests/host/build-cov/*.inc
+            tests/host/build-cov/*.map.json
             coverage/python/coverage.xml
             coverage/python/html/
             coverage/summary.md

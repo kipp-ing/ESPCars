@@ -3,16 +3,18 @@
 from pathlib import Path
 import sys
 
+from coverage_mapping import MappedText, write_mapped
+
 HERE = Path(__file__).parent
 PORTAL = HERE.parent.parent / "components" / "portal"
 BUILD = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "build"
 parts = ['#pragma once\n#include "portal_stubs.h"\n#include "portal_core.h"\n']
 parts.extend(
-    "\n".join(
+    MappedText("\n").join(
         line
-        for line in (PORTAL / name).read_text().splitlines()
+        for line in MappedText.read(PORTAL / name).splitlines()
         if not line.startswith("#include ") and line != "#pragma once"
     )
     for name in ("portal.h", "portal.cpp")
 )
-(BUILD / "portal_runtime.h").write_text("\n".join(parts) + "\n")
+write_mapped(BUILD / "portal_runtime.h", MappedText("\n").join(parts) + "\n")

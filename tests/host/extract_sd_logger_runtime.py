@@ -3,9 +3,11 @@
 from pathlib import Path
 import sys
 
+from coverage_mapping import MappedText, write_mapped
+
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "components/sd_logger/sd_logger.cpp").read_text()
-HEADER = (ROOT / "components/sd_logger/sd_logger.h").read_text()
+SOURCE = MappedText.read(ROOT / "components/sd_logger/sd_logger.cpp")
+HEADER = MappedText.read(ROOT / "components/sd_logger/sd_logger.h")
 BUILD = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tests/host/build"
 
 
@@ -82,7 +84,7 @@ for label, start in (
     begin = SOURCE.rfind("  this->publish_runtime_status_();", start, begin)
     closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
     end = SOURCE.index(closing, begin) + len(closing)
-    parts.append(f"void SdLogger::{label}() {{\n{SOURCE[begin:end]}\n}}\n")
+    parts.append(f"void SdLogger::{label}() {{\n" + SOURCE[begin:end] + "\n}\n")
 # The boot mount branch of setup(), verbatim up to the writer-task start. Its early return (no card,
 # recovery off) is preserved; the appended sentinel line is reached only when setup() would go on to
 # start the writer task, so a test can tell the two exits apart.
@@ -92,7 +94,7 @@ begin = SOURCE.index(
 )
 end = SOURCE.index("\n  // Writer task at SD_WRITER_PRIORITY", begin)
 parts.append(
-    f"void SdLogger::setup_mount() {{\n{SOURCE[begin:end]}\n"
+    "void SdLogger::setup_mount() {\n" + SOURCE[begin:end] + "\n"
     "  this->reached_writer_start_ = true;\n}\n"
 )
 # Preserve the complete ADC setup branch, including both initialization refusals.
@@ -100,19 +102,21 @@ begin = SOURCE.index(
     "  if (this->vcc_adc_gpio_ >= 0) {", SOURCE.index("void SdLogger::setup()")
 )
 end = SOURCE.index("\n  // S4 last:", begin)
-parts.append(f"void SdLogger::start_monitor() {{\n{SOURCE[begin:end]}\n}}\n")
+parts.append("void SdLogger::start_monitor() {\n" + SOURCE[begin:end] + "\n}\n")
 # Driver declarations execute on the host without reproducing their values in fakes.
 begin = SOURCE.index("  this->fd_ = open(path.c_str(),")
 end = SOURCE.index("\n", begin)
 parts.append(
-    f"void SdLogger::open_log(const std::string &path) {{\n{SOURCE[begin:end]}\n}}\n"
+    "void SdLogger::open_log(const std::string &path) {\n" + SOURCE[begin:end] + "\n}\n"
 )
 begin = SOURCE.index("  mount_cfg.allocation_unit_size =")
 end = SOURCE.index("\n", begin)
 parts.append(
-    f"size_t allocation_unit() {{ MountConfig mount_cfg;\n{SOURCE[begin:end]}\nreturn mount_cfg.allocation_unit_size; }}\n"
+    "size_t allocation_unit() { MountConfig mount_cfg;\n"
+    + SOURCE[begin:end]
+    + "\nreturn mount_cfg.allocation_unit_size; }\n"
 )
-server = (ROOT / "components/sd_logger/collection_server.cpp").read_text()
+server = MappedText.read(ROOT / "components/sd_logger/collection_server.cpp")
 parts.append(function("void CollectionServer::backpressure_()", server))
 constants = []
 for source, names in (
@@ -129,7 +133,7 @@ for source, names in (
         ),
     ),
     (
-        (ROOT / "components/sd_logger/collection_server.h").read_text(),
+        MappedText.read(ROOT / "components/sd_logger/collection_server.h"),
         (
             "SD_LOG_BACKPRESSURE_PERCENT",
             "SD_LOG_BACKPRESSURE_SLEEP_MS",
@@ -140,19 +144,19 @@ for source, names in (
     for name in names:
         line = next(line for line in source.splitlines() if f" {name} =" in line)
         constants.append(line)
-parts.insert(0, "\n".join(constants))
+parts.insert(0, MappedText("\n").join(constants))
 begin = HEADER.index("static const size_t SD_LOGGER_TEXT_SLOT")
 end = HEADER.index("\n};", begin) + 3
-(BUILD / "sd_logger_text.inc").write_text(HEADER[begin:end])
+write_mapped(BUILD / "sd_logger_text.inc", HEADER[begin:end])
 # Execute header accounting and loop delivery without unrelated formatters/server/stats.
 begin = SOURCE.index(
     "  // Never spend loss baselines", SOURCE.index("void SdLogger::write_file_header_")
 )
 end = SOURCE.index("\n}", begin)
-parts.append(f"void SdLogger::header_baselines() {{\n{SOURCE[begin:end]}\n}}\n")
+parts.append("void SdLogger::header_baselines() {\n" + SOURCE[begin:end] + "\n}\n")
 begin = SOURCE.index("void SdLogger::loop() {") + len("void SdLogger::loop() {")
 end = SOURCE.index("  if (this->stats_log_interval_ms_", begin)
-parts.append(f"void SdLogger::loop() {{\n{SOURCE[begin:end]}\n}}\n")
+parts.append("void SdLogger::loop() {\n" + SOURCE[begin:end] + "\n}\n")
 for marker in ("bool SdLogger::teardown()", "void SdLogger::publish_runtime_status_()"):
     if marker in SOURCE:
         parts.append(function(marker))
@@ -174,9 +178,11 @@ begin = HEADER.index("  uint32_t get_write_failures()")
 end = HEADER.index("  // Retention's lifetime losses", begin)
 getters = HEADER[begin:end]
 facts = HEADER[HEADER.index("  struct LastWriteFailure {") : begin]
-(BUILD / "sd_logger_getters.inc").write_text(facts + "\n" + getters + "\n" + ring_fill)
-(BUILD / "sd_logger_runtime.inc").write_text(
+write_mapped(BUILD / "sd_logger_getters.inc", facts + "\n" + getters + "\n" + ring_fill)
+write_mapped(
+    BUILD / "sd_logger_runtime.inc",
     '#include "espcars_task_priorities.h"\n'
     "using esphome::sd_logger::SD_WRITER_PRIORITY;\n"
-    "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;\n" + "\n".join(parts)
+    "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;\n"
+    + MappedText("\n").join(parts),
 )

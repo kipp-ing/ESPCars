@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -16,8 +17,8 @@ def component(filename: str) -> str:
         return path.parts[1]
     if path.parts[0] == "script":
         return "script/"
-    # The host report's allowlist excludes tests and stubs. Only these
-    # generated production extracts live outside components/.
+    # Kept for callers attributing the raw LLVM extract reports. host_counts
+    # maps these files to production origins before computing summary totals.
     name = path.name
     if name == "rule_patch_extracted.h" or name.startswith(
         ("gateway_", "transport_observe_")
@@ -35,26 +36,50 @@ def component(filename: str) -> str:
 
 
 def host_counts(path: Path) -> dict:
-    counts = {}
+    lines = defaultdict(dict)
     filename = None
-    found = hit = None
+    origins = None
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("SF:"):
             filename = line[3:]
-            found = hit = None
-        elif line.startswith("LF:"):
-            found = int(line[3:])
-        elif line.startswith("LH:"):
-            hit = int(line[3:])
-        elif line == "end_of_record":
-            if filename is None or found is None or hit is None:
+            source = Path(filename)
+            if not source.is_absolute():
+                source = ROOT / source
+            source = source.resolve()
+            if source.is_relative_to(ROOT / "components"):
+                filename = str(source.relative_to(ROOT))
+                origins = None
+            else:
+                # Missing maps are tooling failures, never silently weighted extracts.
+                origins = json.loads(
+                    source.with_name(source.name + ".map.json").read_text()
+                )
+        elif line.startswith("DA:"):
+            if filename is None:
                 raise ValueError(f"Incomplete LCOV record in {path}")
-            # LLVM's LF/LH match llvm-cov report. Recounting DA records can
-            # disagree for macro expansions and functions split across files.
-            counts[filename] = [hit, found]
-    if not counts:
+            number, hits, *_ = line[3:].split(",")
+            if origins is None:
+                origin = (filename, int(number))
+            elif number in origins:
+                origin = origins[number]
+            else:
+                continue  # Synthetic wrapper, sentinel, include or teardown stub.
+            source, number = origin
+            if not (ROOT / source).is_relative_to(ROOT / "components"):
+                raise ValueError(f"Nonproduction line origin: {origin}")
+            lines[source][int(number)] = (
+                lines[source].get(int(number), False) or int(hits) > 0
+            )
+        elif line == "end_of_record":
+            filename = None
+    # DA is the source of truth, including LLVM records with DA lines but LF:0.
+    # A line hit in any binary or overlapping extract counts once, as covered.
+    if not lines:
         raise ValueError(f"No line coverage in {path}")
-    return counts
+    return {
+        filename: [sum(covered.values()), len(covered)]
+        for filename, covered in lines.items()
+    }
 
 
 def python_counts(path: Path) -> dict:
@@ -99,7 +124,7 @@ def cell(counts: dict, group: str) -> str:
     return f"{100 * covered / total:.2f}% ({covered}/{total})" if total else "—"
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--host", type=Path, default=ROOT / "tests/host/build-cov/coverage.lcov"
@@ -108,9 +133,20 @@ def main() -> None:
         "--python", type=Path, default=ROOT / "coverage/python/coverage.xml"
     )
     args = parser.parse_args()
-    host = totals(host_counts(args.host))
-    python = totals(python_counts(args.python))
     print("## Coverage (report-only)\n")
+    reports = []
+    failed = False
+    for label, reader, path in (
+        ("Host C++", host_counts, args.host),
+        ("Python", python_counts, args.python),
+    ):
+        try:
+            reports.append(totals(reader(path)))
+        except (OSError, ValueError, ET.ParseError) as error:
+            print(f"**{label} report unavailable:** {error}\n")
+            reports.append({})
+            failed = True
+    host, python = reports
     print(
         f"Host C++ total: **{cell(host, 'TOTAL')}**; Python total: **{cell(python, 'TOTAL')}**.\n"
     )
@@ -119,13 +155,16 @@ def main() -> None:
     for group in sorted((host.keys() | python.keys()) - {"TOTAL"}):
         print(f"| {group} | {cell(host, group)} | {cell(python, group)} |")
     print(
-        "\nHost denominator: compiled production sources and extracts only; — means no measured lines."
+        "\nHost denominator: union of compiled production lines; extracts map back to their "
+        "original .h/.cpp lines, excluding synthetic code. DA records count even with LF:0. "
+        "LLVM text/HTML reports show raw extract counts. — means no measured lines."
     )
     print(
         "Python denominator: all Python under components/ and script/, including unexecuted files."
     )
     print("No percentage threshold is enforced.")
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

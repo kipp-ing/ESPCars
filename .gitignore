@@ -7,7 +7,7 @@ __pycache__/
 tests/host/build/
 tests/host/build-tsan/
 tests/host/build-cov/
-coverage/
+/coverage/
 secrets.yaml
 .DS_Store
 .claude/worktrees/

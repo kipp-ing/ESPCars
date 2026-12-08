@@ -1,7 +1,11 @@
 """Coverage reports count production lines and keep component attribution intact."""
 
+import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 
 import pytest
 
@@ -38,12 +42,12 @@ def test_host_report_production_boundary(name, included):
     )
 
 
-def test_lcov_component_counts_use_llvm_totals_for_macro_expansions(tmp_path):
+def test_lcov_component_counts_use_da_lines(tmp_path):
     report = tmp_path / "coverage.lcov"
     report.write_text(
-        "SF:tests/host/build-cov/transport_ccp_runtime.h\nDA:5,2\nLH:2\nLF:2\nend_of_record\n"
-        "SF:tests/host/build-cov/transport_isotp_runtime.h\nDA:5,0\nLH:0\nLF:1\nend_of_record\n"
-        "SF:tests/host/build-cov/transport_observe_drain.inc\nDA:7,1\nLH:1\nLF:1\nend_of_record\n",
+        "SF:components/ccp/ccp.h\nDA:5,2\nDA:6,2\nLH:2\nLF:2\nend_of_record\n"
+        "SF:components/isotp/isotp.h\nDA:5,0\nLH:0\nLF:1\nend_of_record\n"
+        "SF:components/can_gateway/can_gateway.cpp\nDA:7,1\nLH:1\nLF:1\nend_of_record\n",
         encoding="utf-8",
     )
     counts = coverage_summary.totals(coverage_summary.host_counts(report))
@@ -98,3 +102,224 @@ def test_summary_rejects_empty_coverage(tmp_path, reader):
     )
     with pytest.raises(ValueError, match="No line coverage"):
         reader(report)
+
+
+def test_extract_maps_union_lines_and_ignore_synthetic_code(tmp_path):
+    source = "components/can_gateway/can_gateway.cpp"
+    report = tmp_path / "coverage.lcov"
+    records = []
+    for name, entries, origins in (
+        (
+            "gateway_subscribe.inc",
+            "DA:1,0\nDA:2,1\n",
+            {1: [source, 42], 2: [source, 43]},
+        ),
+        ("gateway_subscribe_qualified.inc", "DA:1,3\n", {1: [source, 42]}),
+        # LF:0 must not hide these DA lines; the second line is synthetic.
+        ("gateway_route_less.inc", "DA:1,0\nDA:2,1\n", {1: [source, 44]}),
+    ):
+        extract = tmp_path / name
+        extract.with_name(name + ".map.json").write_text(json.dumps(origins))
+        records.append(f"SF:{extract}\n{entries}LF:0\nLH:0\nend_of_record\n")
+    # Also deduplicate direct source lines against their extracted counterparts.
+    records.append(f"SF:{ROOT / source}\nDA:42,0\nLF:1\nLH:0\nend_of_record\n")
+    report.write_text("".join(records))
+    assert coverage_summary.host_counts(report) == {source: [2, 3]}
+
+
+@pytest.mark.parametrize("missing", ["host", "python", "both"])
+def test_missing_reports_are_explicit_and_fail(tmp_path, missing):
+    host = tmp_path / "coverage.lcov"
+    python = tmp_path / "coverage.xml"
+    if missing == "python":
+        host.write_text("SF:components/ccp/ccp.h\nDA:1,1\nLF:1\nLH:1\nend_of_record\n")
+    if missing == "host":
+        python.write_text(
+            '<coverage><class filename="components/ccp/__init__.py">'
+            '<lines><line number="1" hits="1"/></lines></class></coverage>'
+        )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "script/coverage_summary.py"),
+            "--host",
+            str(host),
+            "--python",
+            str(python),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    for label, absent in (
+        ("Host C++", missing != "python"),
+        ("Python", missing != "host"),
+    ):
+        assert (f"{label} report unavailable:" in result.stdout) is absent
+    if missing != "both":
+        assert "100.00% (1/1)" in result.stdout
+
+
+@pytest.fixture
+def fake_coverage_tools(tmp_path):
+    binary = tmp_path / "failing_binary"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import os\nfrom pathlib import Path\n"
+        "Path(os.environ['LLVM_PROFILE_FILE']).write_text('profile')\n"
+        "raise SystemExit(1)\n"
+    )
+    binary.chmod(0o755)
+    llvm = tmp_path / "llvm.py"
+    llvm.write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "if args[0] == 'merge':\n"
+        " Path(args[args.index('-o') + 1]).write_text('merged')\n"
+        "elif args[0] == 'report':\n"
+        " print('production report')\n"
+        "elif '-summary-only' in args:\n"
+        " print(json.dumps({'data': [{'files': [{'filename': "
+        f"{str(ROOT / 'components/can_gateway/gateway_core.h')!r}"
+        "}]}]}))\n"
+        " print(\"hash-mismatch: No profile record found for 'inline' with hash = \" "
+        "+ os.environ.get('TEST_HASH', '0x0'), file=sys.stderr)\n"
+        "elif args[0] == 'export':\n"
+        " print('LCOV')\n"
+        "elif args[0] == 'show':\n"
+        " Path(next(a.split('=', 1)[1] for a in args if a.startswith('-output-dir='))).mkdir()\n"
+    )
+    build = tmp_path / "build"
+    build.mkdir()
+    command = [
+        sys.executable,
+        str(ROOT / "tests/host/coverage_report.py"),
+        "--build",
+        str(build),
+        "--llvm-profdata",
+        f"{sys.executable} {llvm}",
+        "--llvm-cov",
+        f"{sys.executable} {llvm}",
+        str(binary),
+    ]
+    return command, build
+
+
+def test_failed_binary_still_writes_report_and_fails(fake_coverage_tools):
+    command, build = fake_coverage_tools
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert (build / "failing_binary.profraw").read_text() == "profile"
+    assert (build / "report.txt").read_text() == "production report\n"
+    assert (build / "coverage.lcov").is_file()
+
+
+def test_nonzero_profile_hash_mismatch_fails(fake_coverage_tools):
+    command, build = fake_coverage_tools
+    result = subprocess.run(
+        command,
+        env={**os.environ, "TEST_HASH": "0x123"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Invalid coverage profile" in result.stderr
+    assert not (build / "report.txt").exists()
+
+
+def test_python_coverage_rejects_missing_subprocess_hook(tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True
+    )
+    result = subprocess.run(
+        [str(ROOT / "script/coverage_py.sh")],
+        env={**os.environ, "PYTHON": str(venv / "bin/python")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "subprocess coverage cannot work" in result.stderr
+    assert ".pth startup hook is missing" in result.stderr
+    assert "-m pip install --force-reinstall --no-deps coverage" in result.stderr
+    assert "No module named pytest" not in result.stderr
+
+
+def test_extractor_maps_preserve_real_origins_and_exclude_sd_logger_scaffolding(
+    tmp_path,
+):
+    for script in (
+        "extract_gateway_runtime.py",
+        "extract_sd_logger_runtime.py",
+        "generate_transport_runtime.py",
+        "generate_portal_runtime.py",
+    ):
+        subprocess.run(
+            [sys.executable, str(ROOT / "tests/host" / script), str(tmp_path)],
+            check=True,
+        )
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tests/host/extract_rule_patch.py"),
+            str(tmp_path / "rule_patch_extracted.h"),
+        ],
+        check=True,
+    )
+    sources = {}
+    maps = {}
+    for sidecar in tmp_path.glob("*.map.json"):
+        extract = sidecar.with_name(sidecar.name.removesuffix(".map.json"))
+        text = extract.read_text().splitlines()
+        origins = json.loads(sidecar.read_text())
+        maps[extract.name] = origins
+        if extract.name == "transport_runtime.h":
+            continue  # Entirely synthetic include dispatcher.
+        assert origins, extract.name
+        for number, (filename, line) in origins.items():
+            production = sources.setdefault(
+                filename, (ROOT / filename).read_text().splitlines()
+            )
+            actual = text[int(number) - 1].strip()
+            expected = production[line - 1].strip()
+            # Only line-preserving qualification/default-argument adjustments are allowed.
+            assert (
+                actual.replace("SdLogger::", "")
+                == expected.replace("SdLogger::", "")
+                .replace(' = "emergency"', "")
+                .replace("GatewayPort::", "")
+                or actual == expected
+            )
+    sd_lines = (tmp_path / "sd_logger_runtime.inc").read_text().splitlines()
+    for number, line in enumerate(sd_lines, 1):
+        if any(
+            marker in line
+            for marker in (
+                "void SdLogger::setup_mount()",
+                "void SdLogger::setup_writer()",
+                "void SdLogger::restart_writer()",
+                "reached_writer_start_ = true",
+                "bool SdLogger::teardown() { return true; }",
+            )
+        ):
+            assert str(number) not in maps["sd_logger_runtime.inc"]
+    subscribe = set(map(tuple, maps["gateway_subscribe.inc"].values()))
+    qualified = set(map(tuple, maps["gateway_subscribe_qualified.inc"].values()))
+    assert subscribe == qualified
+    drain = set(map(tuple, maps["gateway_drain_observations_.inc"].values()))
+    assert drain == set(map(tuple, maps["transport_observe_drain.inc"].values()))
+
+
+def test_make_regenerates_deleted_transport_side_headers(tmp_path):
+    build = tmp_path / "build"
+    targets = [build / f"transport_{name}_runtime.h" for name in ("ccp", "isotp")]
+    command = ["make", "-C", str(ROOT / "tests/host"), f"BUILD={build}"]
+    subprocess.run([*command, *map(str, targets)], check=True)
+    for target in targets:
+        target.unlink()
+        subprocess.run([*command, str(target)], check=True)
+        assert target.is_file()
+        assert target.with_name(target.name + ".map.json").is_file()
