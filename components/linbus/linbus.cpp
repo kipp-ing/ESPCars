@@ -280,6 +280,7 @@ void LinBusComponent::update_response(uint8_t lin_id, const std::vector<uint8_t>
 
   if (data.size() > 8) {
     ESP_LOGW(TAG, "Cannot update response for ID 0x%02X: data too long (%zu bytes, max 8)", lin_id, data.size());
+    this->status_set_warning(LOG_STR("LIN response update refused"));
     return;
   }
 

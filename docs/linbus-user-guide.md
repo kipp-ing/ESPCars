@@ -112,7 +112,11 @@ resetting back down, so a rediscovered id after an LRU eviction still fires. Eve
 same ID receives that update; coalescing is counted once per ID, rather than once per handler.
 Only checksum-valid frames ever reach this stage; there is no
 checksum-valid/invalid flag exposed to the automation because an invalid one
-never gets this far.
+never gets this far. Every checksum declared for one id must be the same: each
+`checksum` in `rx_ids:` and `on_frame:`, and the one that id's `responses:` entry
+transmits with (its `checksum`, or `enhanced` when it has none). Two different ones
+are a config error that names both entries, so they must agree; neither overrides the other.
+The diagnostic ids `0x3C`/`0x3D` are exempt, because they always use classic on the wire.
 
 ### 3.3 Answer as a responder
 
@@ -147,7 +151,8 @@ interval:
 that entry's checksum mode; called on an id with no prior entry it creates
 one and defaults to enhanced. Its derived RX length follows payload-size changes for subsequent
 headers, leaving an in-flight frame's boundary intact. An explicit `length` in `rx_ids`, `on_frame`
-or `schedule` must match: incompatible updates warn and retain the old publication. Empty data clears
+or `schedule` must match: incompatible updates, like templated `data` longer than 8 bytes, set the
+component warning and retain the old publication. Empty data clears
 the response and its derived length, retaining explicit hints. TX/RX require internal, non-inverted
 ESP32 pins; CS continues to use the GPIO abstraction. There is no `linbus.send` — a `linbus`
 instance can only publish response data for an id it's declared, never fire
@@ -242,7 +247,8 @@ since-the-last-rollover counts as the log; `get_bus_load_percent()` and
 `self_test: true` (commander-mode only) is a real bus-driving loopback test, not
 a software check — it schedules nine fixed ids against itself and needs a
 live transceiver and pull-up looped back to pass. Toggle it at runtime with
-`linbus.run_self_test: {id: lin1, enable: true}`; it publishes through
+`linbus.run_self_test: {id: lin1, enable: true}`; like the key, the action is a
+config error when it targets a `responder` or `listener` instance. It publishes through
 `binary_sensor: platform: linbus, self_test_pass:` once every id has been
 seen twice and 5 s have elapsed. BASIC PASS latches; test traffic continues
 until explicitly stopped, preserving the bench's 40 s observation window.
@@ -323,7 +329,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 |---|---|
 | `lin_id` | required, `0`–`63` |
 | `data` | required, `0`–`8` hex bytes |
-| `checksum` | default `enhanced`; `classic` or `enhanced` — diagnostic ids `0x3C`/`0x3D` always use classic regardless of this setting, per the LIN spec |
+| `checksum` | default `enhanced`; `classic` or `enhanced` — diagnostic ids `0x3C`/`0x3D` always use classic regardless of this setting, per the LIN spec; must match any `checksum` in `rx_ids:`/`on_frame:` for the same id |
 
 ### `rx_ids:` / `on_frame:` entries
 
@@ -341,7 +347,7 @@ and `0` doubles as the internal "unknown length" sentinel.
 | action | does |
 |---|---|
 | `linbus.update_response: {id, lin_id, data}` | publish new response bytes for an id already known to this instance (via `responses:` or a prior call); templatable `data` |
-| `linbus.run_self_test: {id, enable}` | start/stop the loopback self-test at runtime; `enable` defaults to `true` |
+| `linbus.run_self_test: {id, enable}` | start/stop the loopback self-test at runtime; `enable` defaults to `true`; commander only, a config error on any other mode |
 
 ### `sensor: platform: linbus` (bus statistics, not frame values)
 
@@ -412,6 +418,8 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `linbus schedule is only valid with mode: commander` | `schedule:` set on a `responder`/`listener` instance |
 | `linbus responses are not valid with mode: listener` | `responses:` set on a `listener` instance |
 | `linbus self_test requires mode: commander` | `self_test: true` on a `responder`/`listener` instance |
+| `linbus.run_self_test targets linbus '<id>' in mode: <mode>; the self-test requires mode: commander` | a `linbus.run_self_test` action, anywhere in the config, aimed at a `responder`/`listener` instance; the error is shown at the action |
+| `conflicting checksum declarations for LIN ID N: <key>[i] declares …, <key>[j] declares …` | `responses:`/`rx_ids:`/`on_frame:` entries for the same id disagree on `checksum` — make them equal or drop one; `responses[i] declares enhanced by default` means that response has no `checksum` and transmits the default `enhanced` |
 | `each rx_ids entry needs at least one of 'length' or 'checksum'` | a bare `rx_ids:` entry with only `lin_id` |
 | `duplicate lin_id N in <schedule/responses/rx_ids>` | the same id declared twice in one list |
 | `interval must be at least 1ms` | a `schedule:` entry's `interval` rounded to 0 |
