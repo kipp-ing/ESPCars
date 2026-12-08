@@ -3,6 +3,8 @@ signal decode (a byte-aligned field mapped raw integer -> string)."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import esphome.codegen as cg
 from esphome.components import text_sensor
 import esphome.config_validation as cv
@@ -14,6 +16,7 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
 )
 from esphome.core import ID
+from esphome.types import ConfigType
 
 from . import (
     BYTE_ORDER_BIG,
@@ -40,7 +43,7 @@ CanGatewayDecodeTextSensor = can_gateway_ns.class_(
 CanGatewayEnumEntry = can_gateway_ns.struct("CanGatewayEnumEntry")
 
 
-def _validate_map(value):
+def _validate_map(value: Any) -> dict[int, str]:
     """V25: raw integer -> string map, keys unique and in range."""
     if not isinstance(value, dict) or not value:
         raise cv.Invalid("map must be a non-empty mapping of raw integer -> string")
@@ -83,13 +86,13 @@ DECODE_SCHEMA = cv.All(
 )
 
 
-def CONFIG_SCHEMA(config):
+def CONFIG_SCHEMA(config: ConfigType) -> ConfigType:
     if isinstance(config, dict) and CONF_CAN_ID in config:
         return DECODE_SCHEMA(config)
     return LAST_FRAME_SCHEMA(config)
 
 
-async def _decode_to_code(config):
+async def _decode_to_code(config: ConfigType) -> None:
     cg.add_define("USE_CAN_GATEWAY_OBSERVE")
     var = await text_sensor.new_text_sensor(config)
     port = await cg.get_variable(config[CONF_PORT_ID])
@@ -113,7 +116,7 @@ async def _decode_to_code(config):
     )
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     if CONF_CAN_ID in config:
         await _decode_to_code(config)
         return

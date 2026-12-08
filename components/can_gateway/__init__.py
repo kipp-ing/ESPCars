@@ -11,6 +11,7 @@ application (observation ring + signal decode).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import logging
 from typing import Any
 
@@ -51,7 +52,8 @@ from esphome.const import (
     CONF_TX_PIN,
     CONF_VALUE,
 )
-from esphome.core import CORE, ID
+from esphome.core import CORE, ID, Lambda
+from esphome.types import ConfigType, TemplateArgsType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -263,7 +265,7 @@ def _check_id_fits(can_id: int, extended: bool, what: str) -> None:
         )
 
 
-def _validate_rule(rule):
+def _validate_rule(rule: ConfigType) -> ConfigType:
     """V2-V6 on a single filter rule."""
     extended = rule[CONF_USE_EXTENDED_ID]
     can_id = rule[CONF_CAN_ID]
@@ -331,7 +333,7 @@ def _validate_rule(rule):
     return rule
 
 
-def _validate_patch_bytes(patches):
+def _validate_patch_bytes(patches: list[ConfigType]) -> list[ConfigType]:
     """V6: at most one patch per byte index."""
     seen: set[int] = set()
     for patch in patches:
@@ -342,7 +344,7 @@ def _validate_patch_bytes(patches):
     return patches
 
 
-def _validate_port(port):
+def _validate_port(port: ConfigType) -> ConfigType:
     """V12: bench aids that contradict each other. V23: drain cap vs ring depth."""
     if port[CONF_SELF_TEST] and port[CONF_LISTEN_ONLY]:
         raise cv.Invalid("self_test and listen_only are mutually exclusive")
@@ -368,7 +370,7 @@ def _validate_port(port):
 _validate_frame_data = cv.All(cv.ensure_list(cv.hex_uint8_t), cv.Length(max=8))
 
 
-def _validate_tx_frame(config):
+def _validate_tx_frame(config: ConfigType) -> ConfigType:
     """A transmitted frame's static constraints, shared by cyclic sends (V16)
     and can_gateway.send (V11). Cross-references live elsewhere."""
     # can_id is templatable on send; only a literal can be bounds-checked here.
@@ -414,11 +416,11 @@ UNVERIFIED_HAL_VARIANTS = {
 }
 
 
-def _ports_for_variant(variant):
+def _ports_for_variant(variant: str) -> int:
     return min(TWAI_CONTROLLERS.get(variant, 0), MAX_PORTS)
 
 
-def _validate_hal_variant(config):
+def _validate_hal_variant(config: ConfigType) -> ConfigType:
     """V27: reject unverified HALs unless explicitly enabled for the C2 bench."""
     variant = get_esp32_variant()
     reason = UNVERIFIED_HAL_VARIANTS.get(variant)
@@ -431,7 +433,7 @@ def _validate_hal_variant(config):
     return config
 
 
-def _validate_port_count_for_variant(config):
+def _validate_port_count_for_variant(config: ConfigType) -> ConfigType:
     """V17: a port needs a hardware controller to live on.
 
     Runs after `only_on_variant`, so the variant is known to be in the table.
@@ -460,7 +462,7 @@ def _validate_port_count_for_variant(config):
     return config
 
 
-def _validate_gateway(config):
+def _validate_gateway(config: ConfigType) -> ConfigType:
     """V1/V17 (port count), V7/V18 (routes): cross-references between ports
     and routes."""
     ports = config[CONF_PORTS]
@@ -535,7 +537,7 @@ PATCH_BYTE_SCHEMA = cv.Schema(
 )
 
 
-def _validate_signal_patch(sig):
+def _validate_signal_patch(sig: ConfigType) -> ConfigType:
     """V32: a modify.signals field lies inside the frame; its value fits."""
     big = sig[CONF_BYTE_ORDER] == BYTE_ORDER_BIG
     _check_signal_fits(sig[CONF_BIT_OFFSET], sig[CONF_BIT_LENGTH], big)
@@ -566,7 +568,7 @@ SIGNAL_PATCH_SCHEMA = cv.All(
 )
 
 
-def _validate_e2e(e2e):
+def _validate_e2e(e2e: ConfigType) -> ConfigType:
     """V33: the CRC byte lies outside the range it covers."""
     crc = e2e[CONF_CRC_BYTE]
     if CONF_LAST_BYTE not in e2e:
@@ -598,11 +600,11 @@ E2E_SCHEMA = cv.All(
 )
 
 
-def _payload_cells(modify) -> dict[tuple[int, int], str]:
+def _payload_cells(modify: ConfigType) -> dict[tuple[int, int], str]:
     """(byte, bit) -> which modify entry claims it; raises on overlaps (V34)."""
     owner: dict[tuple[int, int], str] = {}
 
-    def claim(cell, who):
+    def claim(cell: tuple[int, int], who: str) -> None:
         if cell in owner:
             raise cv.Invalid(
                 f"byte {cell[0]} bit {cell[1]} is patched by both {owner[cell]} and {who}"
@@ -620,7 +622,7 @@ def _payload_cells(modify) -> dict[tuple[int, int], str]:
     return owner
 
 
-def _validate_modify(modify):
+def _validate_modify(modify: ConfigType) -> ConfigType:
     """V34: no payload bit is patched twice. V35: e2e needs a payload patch and
     its CRC byte must not itself be patched."""
     owner = _payload_cells(modify)
@@ -789,13 +791,13 @@ def decode_source_schema() -> dict:
     }
 
 
-def validate_decode_id(config):
+def validate_decode_id(config: ConfigType) -> ConfigType:
     """V19: a decode entry's can_id fits the frame type it selects."""
     _check_id_fits(config[CONF_CAN_ID], config[CONF_USE_EXTENDED_ID], "can_id")
     return config
 
 
-def validate_signal_position(config):
+def validate_signal_position(config: ConfigType) -> ConfigType:
     """V20: the signal lies inside the frame; the byte-aligned and bit-level
     forms are mutually exclusive; both are bounded to 32 bits."""
     # Each form needs both of its keys.
@@ -833,7 +835,9 @@ def validate_signal_position(config):
     return config
 
 
-def signal_bits(start_bit: int, bit_length: int, big_endian: bool):
+def signal_bits(
+    start_bit: int, bit_length: int, big_endian: bool
+) -> list[tuple[int, int]] | None:
     """The (byte, bit) cells of a bit-level field, LSB first, or None when the
     field leaves the 8-byte payload. Mirrors for_each_signal_bit() in
     gateway_core.h: Intel counts up from the LSB at start_bit; Motorola starts at
@@ -874,7 +878,7 @@ def _check_signal_fits(start_bit: int, bit_length: int, big_endian: bool) -> Non
         )
 
 
-def validate_sna_value(value):
+def validate_sna_value(value: Any) -> str | int:
     """`sna:` is either the literal `all_ones` or an explicit raw value."""
     if isinstance(value, bool):
         # The key reads flag-like, and `sna: true` would otherwise slip through
@@ -893,7 +897,7 @@ def validate_sna_value(value):
     return cv.int_range(min=0, max=0xFFFFFFFF)(value)
 
 
-def signal_width_bits(config) -> int:
+def signal_width_bits(config: ConfigType) -> int:
     """The signal's own width: bit_length, or 8 bits per byte of length.
 
     Only valid after validate_signal_position() has settled which form is in
@@ -904,7 +908,7 @@ def signal_width_bits(config) -> int:
     return config[CONF_LENGTH] * 8
 
 
-def validate_sna(config):
+def validate_sna(config: ConfigType) -> ConfigType:
     """V29: an explicit `sna:` raw value must fit the signal it marks.
 
     A wider value could never come out of the extraction, so it would simply
@@ -972,7 +976,7 @@ CONFIG_SCHEMA = cv.All(
 # ---------------------------------------------------------------------------
 
 
-def _validate_set_signal(config):
+def _validate_set_signal(config: ConfigType) -> ConfigType:
     """V37: the field lies inside the frame; factor is not zero."""
     big = config[CONF_BYTE_ORDER] == BYTE_ORDER_BIG
     _check_signal_fits(config[CONF_BIT_OFFSET], config[CONF_BIT_LENGTH], big)
@@ -1003,7 +1007,7 @@ SET_SIGNAL_ACTION_SCHEMA = cv.All(
 )
 
 
-def _validate_set_patch_bytes(entries):
+def _validate_set_patch_bytes(entries: list[ConfigType]) -> list[ConfigType]:
     """Each of the eight payload byte indices may be updated only once."""
     seen = set()
     for entry in entries:
@@ -1043,7 +1047,7 @@ SET_PATCH_ACTION_SCHEMA = cv.All(
 )
 
 
-def _validate_send_data(value):
+def _validate_send_data(value: Any) -> list[int]:
     """Payload for can_gateway.send: a 0-8 byte list, or an ASCII string (like
     canbus.send). Lambdas pass through cv.templatable before reaching here."""
     if isinstance(value, str):
@@ -1054,7 +1058,7 @@ def _validate_send_data(value):
     return _validate_frame_data(value)
 
 
-def _send_shorthand(value):
+def _send_shorthand(value: Any) -> Any:
     """Shorthand `can_gateway.send: [0x01, 0x02]` / "abc" -> {data: ...}. A
     can_id is still required (a gateway port has no default ID), so the
     shorthand is only useful together with a dict — but a bare list/string maps
@@ -1088,7 +1092,7 @@ SEND_ACTION_SCHEMA = cv.All(
 _INJECT_DEPRECATED_KEY = "_can_gateway_inject_deprecated_warned"
 
 
-def _warn_inject_deprecated(value):
+def _warn_inject_deprecated(value: Any) -> Any:
     """V26: warn (never reject) on the pre-v0.6 action name.
 
     `can_gateway.inject` was renamed to `can_gateway.send` in v0.6. The alias
@@ -1116,7 +1120,7 @@ INJECT_ACTION_SCHEMA = cv.All(_warn_inject_deprecated, SEND_ACTION_SCHEMA)
 # ---------------------------------------------------------------------------
 
 
-def _collect_actions(node, found: list) -> None:
+def _collect_actions(node: Any, found: list[tuple[str, ConfigType]]) -> None:
     """Recursively find gateway actions anywhere in the validated config."""
     if isinstance(node, dict):
         for key, value in node.items():
@@ -1128,7 +1132,9 @@ def _collect_actions(node, found: list) -> None:
             _collect_actions(item, found)
 
 
-def _declared_patch_shapes(config) -> dict[str, tuple[set[int], bool, bool]]:
+def _declared_patch_shapes(
+    config: ConfigType,
+) -> dict[str, tuple[set[int], bool, bool]]:
     """Map rule-id name -> (declared byte indices, declares can_id, output
     frame type is extended)."""
     shapes: dict[str, tuple[set[int], bool, bool]] = {}
@@ -1143,7 +1149,7 @@ def _declared_patch_shapes(config) -> dict[str, tuple[set[int], bool, bool]]:
     return shapes
 
 
-def _declared_signals(config) -> dict[str, set[tuple[int, int, str]]]:
+def _declared_signals(config: ConfigType) -> dict[str, set[tuple[int, int, str]]]:
     """Map rule-id name -> {(bit_offset, bit_length, byte_order)} of its modify.signals."""
     signals: dict[str, set[tuple[int, int, str]]] = {}
     for route in config.get(CONF_ROUTES, []):
@@ -1157,7 +1163,7 @@ def _declared_signals(config) -> dict[str, set[tuple[int, int, str]]]:
     return signals
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     full_config = fv.full_config.get()
     routes = config.get(CONF_ROUTES, [])
 
@@ -1273,7 +1279,7 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 # ---------------------------------------------------------------------------
 
 
-def inject_slot_count(config) -> int:
+def inject_slot_count(config: ConfigType) -> int:
     """Size the per-port inject slot pool (`CAN_GATEWAY_INJECT_SLOTS`).
 
     A slot is held from `GatewayPort::inject()` until the TX-done ISR releases
@@ -1300,7 +1306,7 @@ def inject_slot_count(config) -> int:
     return max(4, max_cyclic_per_port + 2, max_tx_queue_depth + 2)
 
 
-def _rule_flags(rule) -> cg.RawExpression:
+def _rule_flags(rule: ConfigType) -> cg.RawExpression:
     """OR of the C++ RULE_FLAG_* constants this rule needs, emitted
     symbolically so the bit values live only in the C++ headers."""
     flags: list[str] = []
@@ -1329,7 +1335,7 @@ def _rule_flags(rule) -> cg.RawExpression:
     )
 
 
-def _packed_patch_masks(modify) -> tuple[int, int]:
+def _packed_patch_masks(modify: ConfigType | None) -> tuple[int, int]:
     """Pack modify.data into (and_mask, or_value) uint64s, byte i at bits 8*i."""
     and_mask = 0
     or_value = 0
@@ -1359,7 +1365,7 @@ def _packed_patch_masks(modify) -> tuple[int, int]:
     return and_mask, or_value
 
 
-def _declared_mask(modify) -> int:
+def _declared_mask(modify: ConfigType | None) -> int:
     """Every payload bit the rule may touch (data masks + signal fields), byte i
     at bits 8*i — the fence RulePatch::set_signal() cannot cross."""
     if modify is None:
@@ -1370,7 +1376,7 @@ def _declared_mask(modify) -> int:
     return declared
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     if config[CONF_ALLOW_UNVERIFIED_HAL]:
         cg.add_define("USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL")
     # The modern node-based TWAI driver lives in its own IDF component.
@@ -1557,7 +1563,12 @@ async def to_code(config):
 @automation.register_action(
     ACTION_SET_PATCH, SetPatchAction, SET_PATCH_ACTION_SCHEMA, synchronous=True
 )
-async def set_patch_action_to_code(config, action_id, template_arg, args):
+async def set_patch_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     if (can_id := config.get(CONF_CAN_ID)) is not None:
@@ -1582,7 +1593,12 @@ async def set_patch_action_to_code(config, action_id, template_arg, args):
 @automation.register_action(
     ACTION_SET_SIGNAL, SetSignalAction, SET_SIGNAL_ACTION_SCHEMA, synchronous=True
 )
-async def set_signal_action_to_code(config, action_id, template_arg, args):
+async def set_signal_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     cg.add(
@@ -1602,7 +1618,9 @@ async def set_signal_action_to_code(config, action_id, template_arg, args):
     return var
 
 
-async def _add_payload_codegen(var, data, action_id, args):
+async def _add_payload_codegen(
+    var: cg.MockObj, data: list[int] | Lambda, action_id: ID, args: TemplateArgsType
+) -> None:
     """Emit the static/templated payload hand-off shared by inject and
     set_cyclic_data (both parents mix in DataPayload)."""
     if cg.is_template(data):
@@ -1617,7 +1635,12 @@ async def _add_payload_codegen(var, data, action_id, args):
         cg.add(var.set_data_static(cg.nullptr, 0))
 
 
-async def _send_action_to_code(config, action_id, template_arg, args):
+async def _send_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_PORT])
     cg.add(
@@ -1639,7 +1662,12 @@ async def _send_action_to_code(config, action_id, template_arg, args):
 @automation.register_action(
     ACTION_SEND, InjectAction, SEND_ACTION_SCHEMA, synchronous=True
 )
-async def send_action_to_code(config, action_id, template_arg, args):
+async def send_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _send_action_to_code(config, action_id, template_arg, args)
 
 
@@ -1649,7 +1677,12 @@ async def send_action_to_code(config, action_id, template_arg, args):
 @automation.register_action(
     ACTION_INJECT, InjectAction, INJECT_ACTION_SCHEMA, synchronous=True
 )
-async def inject_action_to_code(config, action_id, template_arg, args):
+async def inject_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _send_action_to_code(config, action_id, template_arg, args)
 
 
@@ -1678,7 +1711,12 @@ CYCLIC_STATE_ACTION_SCHEMA = automation.maybe_simple_id(
     SET_CYCLIC_DATA_ACTION_SCHEMA,
     synchronous=True,
 )
-async def set_cyclic_data_action_to_code(config, action_id, template_arg, args):
+async def set_cyclic_data_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     await _add_payload_codegen(var, config[CONF_DATA], action_id, args)
@@ -1688,7 +1726,12 @@ async def set_cyclic_data_action_to_code(config, action_id, template_arg, args):
 @automation.register_action(
     ACTION_START_CYCLIC, StartCyclicAction, CYCLIC_STATE_ACTION_SCHEMA, synchronous=True
 )
-async def start_cyclic_action_to_code(config, action_id, template_arg, args):
+async def start_cyclic_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     return var
@@ -1697,13 +1740,18 @@ async def start_cyclic_action_to_code(config, action_id, template_arg, args):
 @automation.register_action(
     ACTION_STOP_CYCLIC, StopCyclicAction, CYCLIC_STATE_ACTION_SCHEMA, synchronous=True
 )
-async def stop_cyclic_action_to_code(config, action_id, template_arg, args):
+async def stop_cyclic_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     return var
 
 
-def find_port_config(full_config, port_id):
+def find_port_config(full_config: ConfigType, port_id: ID) -> ConfigType | None:
     """Locate a can_gateway port block by its declared id, whatever shape the gateway config has."""
     gateway_config = full_config.get("can_gateway")
     if gateway_config is None:
@@ -1716,7 +1764,7 @@ def find_port_config(full_config, port_id):
     return None
 
 
-def walk_actions(node: Any, names: tuple[str, ...]):
+def walk_actions(node: Any, names: tuple[str, ...]) -> Iterator[tuple[str, ConfigType]]:
     """Yield every (action name, action config) in the full config, at any nesting depth.
 
     Actions have no final-validate hook of their own, and the gate they need is a property of the
