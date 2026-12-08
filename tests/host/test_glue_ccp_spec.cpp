@@ -27,7 +27,12 @@ struct Fixture {
     hub.register_receive_id(0x702);
     hub.register_receive_id(0x703);
   }
-  void crm(uint8_t rc = 0, std::vector<uint8_t> payload = {1, 2, 3, 4, 5}) {
+  // Default payload; a GET_DAQ_SIZE reply carries one ODT and first PID 0, which sample() uses.
+  void crm(uint8_t rc = 0) {
+    const bool daq_size = !port.sent.empty() && port.sent.back().data[0] == ccp::GET_DAQ_SIZE;
+    crm(rc, daq_size ? std::vector<uint8_t>{1, 0, 0, 0, 0} : std::vector<uint8_t>{1, 2, 3, 4, 5});
+  }
+  void crm(uint8_t rc, std::vector<uint8_t> payload) {
     CHECK(!port.sent.empty());
     if (port.sent.empty())
       return;
@@ -69,6 +74,13 @@ void reason(const char *text, char level = 'W') {
     if (transport_log_levels[i] == level && transport_logs[i].find(text) != std::string::npos)
       ++found;
   CHECK_EQ(found, 1u);
+}
+unsigned logged(const char *text) {
+  unsigned found = 0;
+  for (const auto &line : transport_logs)
+    if (line.find(text) != std::string::npos)
+      ++found;
+  return found;
 }
 void failed_step(const ccp::DaqReadResult &r, const char *expected) {
   CHECK(!r.ok);
@@ -129,9 +141,9 @@ TEST(ccp_s3_gate_order_and_inject_refusal_counter) {
   CHECK_EQ(f.port.inject_calls, 2u);
 }
 
-// Mutation: drop any of the nine opcodes from is_write_command, or bypass allow_write_.
+// Mutation: drop any of the fourteen opcodes from is_write_command, or bypass allow_write_.
 TEST(ccp_s3_all_write_opcodes_refused_before_inject) {
-  for (uint8_t opcode : {0x03, 0x23, 0x16, 0x19, 0x10, 0x18, 0x22, 0x11, 0x0C}) {
+  for (uint8_t opcode : {0x03, 0x23, 0x16, 0x19, 0x10, 0x18, 0x22, 0x11, 0x0C, 0x21, 0x20, 0x13, 0x12, 0x05}) {
     Fixture f;
     f.hub.set_allow_write(false);
     CHECK(ccp::is_write_command(opcode));
@@ -142,21 +154,25 @@ TEST(ccp_s3_all_write_opcodes_refused_before_inject) {
   }
 }
 
-// D1: as-is; a fix must invert this assertion, do not delete
-// Mutation: classify ACTION_SERVICE (or another listed opcode) as a write.
-TEST(ccp_s3_service_write_gate_as_is) {
-  Fixture f;
-  f.hub.set_allow_write(false);
+// D1 (fixed in #181): service/security/test commands require write permission; DAQ control stays ungated.
+TEST(ccp_s3_service_codes_need_allow_write) {
   for (uint8_t opcode : {0x21, 0x20, 0x13, 0x12, 0x05, 0x06, 0x08, 0x14}) {
-    CHECK(!ccp::is_write_command(opcode));
+    Fixture f;
+    f.hub.set_allow_write(false);
+    const bool gated = opcode != 0x06 && opcode != 0x08 && opcode != 0x14;
+    CHECK_EQ(ccp::is_write_command(opcode), gated);
     ccp::CcpRawAction<> action;
     action.set_parent(&f.hub);
     action.set_data_static({opcode});
-    const size_t before = f.port.sent.size();
     action.play();
-    CHECK_EQ(f.port.sent.size(), before + 1);
-    CHECK_EQ(f.port.sent.back().data[0], opcode);
-    f.crm();
+    CHECK_EQ(f.port.sent.size(), gated ? 0u : 1u);
+    CHECK_EQ(f.hub.counter(), gated ? 0 : 1);
+    if (gated) {
+      reason("allow_write is false");
+      f.hub.set_allow_write(true);
+      action.play();
+      CHECK_EQ(f.port.sent.size(), 1u);
+    }
   }
 }
 
@@ -224,6 +240,81 @@ TEST(ccp_s3_invalid_runtime_arguments_send_nothing) {
   CHECK(!f.hub.action_service(data, 7));
   CHECK_EQ(f.port.inject_calls, 0u);
   CHECK_EQ(callbacks, 0u);
+}
+
+// D8 (fixed in #182): each early argument refusal logs its reason and sets the warning, fires
+// no on_error, and narrows a size or length only after the range check (261 is not UPLOAD 5, and
+// a 262-byte service payload is not a 6-byte one).
+// Mutation: drop a refusal's log or status_set_warning, or narrow size/length before the check
+// (a uint8_t service length or a uint8_t action size).
+TEST(ccp_s3_argument_refusals_warn_with_reason) {
+  const uint8_t data[7]{1, 2, 3, 4, 5, 6, 7};
+  const std::vector<uint8_t> big(262, 0x11);  // A lambda's vec.size(): 262 & 0xFF == 6.
+  const std::vector<std::pair<const char *, std::function<bool(ccp::CcpHub &)>>> cases{
+      {"upload refused: size 0 outside 1-5", [](ccp::CcpHub &h) { return h.upload(0); }},
+      {"upload refused: size 6 outside 1-5", [](ccp::CcpHub &h) { return h.upload(6); }},
+      {"upload refused: size 261 outside 1-5", [](ccp::CcpHub &h) { return h.upload(261); }},
+      {"short_up refused: size 261 outside 1-5", [](ccp::CcpHub &h) { return h.short_up(261, 0, 0x1000); }},
+      {"short_up refused: size 0 outside 1-5", [](ccp::CcpHub &h) { return h.short_up(0, 0, 0x1000); }},
+      {"read_memory refused: length 0 outside 1-65535", [](ccp::CcpHub &h) { return h.read_memory(0, 0, 0, {}); }},
+      {"read_memory refused: length 65537 outside 1-65535",
+       [](ccp::CcpHub &h) { return h.read_memory(0, 0, 65537, {}); }},
+      {"write_memory refused: data is empty", [](ccp::CcpHub &h) { return h.write_memory(0, 0, {}); }},
+      {"unlock refused: key length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.unlock(data, 7); }},
+      {"diag_service refused: data length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.diag_service(data, 7); }},
+      {"action_service refused: data length 7 outside 0-6", [&](ccp::CcpHub &h) { return h.action_service(data, 7); }},
+      {"unlock refused: key length 262 outside 0-6", [&](ccp::CcpHub &h) { return h.unlock(big.data(), big.size()); }},
+      {"diag_service refused: data length 262 outside 0-6",
+       [&](ccp::CcpHub &h) { return h.diag_service(big.data(), big.size()); }},
+      {"action_service refused: data length 262 outside 0-6",
+       [&](ccp::CcpHub &h) { return h.action_service(big.data(), big.size()); }},
+      {"dnload6 refused: no data", [](ccp::CcpHub &h) { return h.dnload6(nullptr); }},
+      {"program6 refused: no data", [](ccp::CcpHub &h) { return h.program6(nullptr); }},
+      {"upload refused: size 261 outside 1-5",
+       [](ccp::CcpHub &h) {
+         ccp::CcpUploadAction<> action;  // A templated size keeps 261 up to the check.
+         action.set_parent(&h);
+         action.set_size(261);
+         action.play();
+         return false;
+       }},
+      {"short_up refused: size 261 outside 1-5",
+       [](ccp::CcpHub &h) {
+         ccp::CcpShortUploadAction<> action;
+         action.set_parent(&h);
+         action.set_size(261);
+         action.set_ext(0);
+         action.set_address(0x1000);
+         action.play();
+         return false;
+       }},
+      {"read_memory refused: length 65537 outside 1-65535",
+       [](ccp::CcpHub &h) {
+         ccp::CcpReadMemoryAction<> action;
+         action.set_parent(&h);
+         action.set_length(65537);
+         action.play();
+         return false;
+       }},
+  };
+  for (const auto &[text, refuse] : cases) {
+    Fixture f;
+    unsigned errors = 0;
+    f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
+    CHECK_MSG(!refuse(f.hub), text);
+    CHECK_EQ_MSG(f.port.inject_calls, 0u, text);
+    CHECK_EQ_MSG(f.hub.counter(), 0, text);
+    CHECK_MSG(f.hub.warning, text);
+    CHECK_EQ_MSG(transport_logs.size(), 1u, text);
+    reason(text);
+    f.hub.loop();
+    CHECK_EQ_MSG(errors, 0u, text);
+    // The warning stays until the next positive CRM, as for every other ccp warning.
+    CHECK(f.hub.get_ccp_version());
+    CHECK(f.hub.warning);
+    f.crm();
+    CHECK(!f.hub.warning);
+  }
 }
 
 // Mutation: use chunks of 4/6, alter SET_MTA, or drop/duplicate the success callback.
@@ -366,7 +457,7 @@ TEST(ccp_s3_daq_collect_timeout_precedes_undeclared_id_warning) {
     CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
     reason("collect_timeout");
     CHECK_EQ(transport_logs.size(), 1u);
-    CHECK(!f.hub.warning);
+    CHECK(f.hub.warning);
     CHECK_EQ(f.port.inject_calls, 0u);
     CHECK(f.port.sent.empty());
     CHECK_EQ(f.hub.counter(), 0);
@@ -403,7 +494,7 @@ TEST(ccp_s3_daq_remaining_refusal_order_pairs) {
       // overfull layout (a configured anchor is at most 7 bytes).
       if (first == NO_FIELDS && (second == ZERO_SIZE || second == LAYOUT))
         continue;
-      // Dedicated tests above pin both warning-changing pairs; write-before-busy is below.
+      // Dedicated tests above pin the first two pairs; write-before-busy is below.
       if ((first == TIMEOUT && second == UNDECLARED_ID) || (first == UNDECLARED_ID && second == NO_FIELDS) ||
           (first == WRITE && second == BUSY))
         continue;
@@ -446,7 +537,7 @@ TEST(ccp_s3_daq_remaining_refusal_order_pairs) {
       CHECK(!f.hub.daq_read(req, [&](const ccp::DaqReadResult &) { ++done; }));
       reason(reasons[first]);
       CHECK_EQ(transport_logs.size(), 1u);
-      CHECK_EQ(f.hub.warning, first == UNDECLARED_ID);
+      CHECK(f.hub.warning);  // D8: every daq_read refusal sets it.
       CHECK_EQ(f.port.sent.size(), sent);
       CHECK_EQ(f.port.inject_calls, injects);
       CHECK_EQ(f.hub.counter(), counter);
@@ -492,7 +583,9 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
       unsigned calls = 0;
       CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
         failed_step(r, names[step]);
-        CHECK(f.hub.warning);
+        // Mode 2's teardown is only deferred, then acknowledged: its positive CRMs clear the warning
+        // (CCP-STAT-3, #181 review B1). The negative teardown replies of modes 0 and 1 keep it set.
+        CHECK_EQ(f.hub.warning, mode != 2);
         ++calls;
       }));
       for (unsigned i = 0; i < step - (mode == 2 ? 1 : 0); ++i)
@@ -514,49 +607,65 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
         CHECK_EQ(f.port.sent.back().data[0], 0x0C);
         f.crm(0x33);
       }
+      if (mode == 2) {
+        CHECK_EQ(calls, 0u);
+        f.hub.set_enabled(true);
+        f.hub.loop();
+        f.teardown();
+      }
       CHECK_EQ(calls, 1u);
       CHECK(!f.hub.collecting());
     }
   }
 }
 
-// D2: as-is; a fix must invert this assertion, do not delete
-// Mutation: retry a refused teardown or overwrite the first teardown failure.
-TEST(ccp_s3_teardown_failure_matrix_as_is) {
+// D2 (fixed in #181): retry only refused submissions, never negative or timed-out replies. A refused
+// step that is resent and acknowledged is no failure; a transmitted step that fails is recorded.
+TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
   for (unsigned mode = 0; mode < 3; ++mode) {
     for (unsigned step = 0; step < 2; ++step) {
       Fixture f;
       unsigned done = 0;
       f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
-        failed_step(r, step == 0 ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS");
-        CHECK(f.hub.warning);
+        if (mode == 0) {
+          CHECK(r.ok);
+          CHECK(r.failed_step == nullptr);
+          CHECK(!f.hub.warning);
+        } else {
+          failed_step(r, step == 0 ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS");
+          CHECK(f.hub.warning);
+        }
         ++done;
       });
       if (mode == 0 && step == 0)
         f.port.accept = false;
       f.sample({0, 42});
       if (step == 1) {
-        CHECK_EQ(f.port.sent.back().data[0], 0x08);
-        CHECK_EQ(f.port.sent.back().data[2], 0);
         if (mode == 0)
           f.port.accept = false;
         f.crm();
       }
-      if (mode == 1)
+      if (mode == 0) {
+        CHECK_EQ(done, 0u);
+        const auto sent = f.port.sent.size();
+        f.port.accept = true;
+        f.hub.loop();
+        CHECK_EQ(f.port.sent.size(), sent + 1);
+        CHECK_EQ(f.port.sent.back().data[0], step == 0 ? ccp::START_STOP_ALL : ccp::SET_S_STATUS);
+        f.crm();
+      } else if (mode == 1) {
         f.crm(0x32);
-      if (mode == 2) {
+      } else {
         transport_now += 100;
         f.hub.loop();
       }
-      if (step == 0 && mode != 0) {
-        CHECK_EQ(f.port.sent.back().data[0], 0x0C);
-        CHECK_EQ(f.port.sent.back().data[2], 0);
-        f.crm(0x33);  // Preserve the first failure if the second fails too.
-      }
+      if (step == 0)
+        f.crm(mode == 0 ? 0 : 0x33);  // First failure survives a later negative status reply.
       CHECK_EQ(done, 1u);
+      CHECK_EQ(logged("deferred"), mode == 0 ? 1u : 0u);
+      CHECK_EQ(logged("cleanup failed"), mode == 0 ? 0u : (step == 0 ? 2u : 1u));
       const auto injects = f.port.inject_calls;
-      CHECK_EQ(injects, 7u);  // Both are attempted, even if stop was refused.
-      f.port.accept = true;
+      CHECK_EQ(injects, mode == 0 ? 8u : 7u);
       for (unsigned i = 0; i < 20; ++i) {
         transport_now += 100;
         f.hub.loop();
@@ -567,25 +676,56 @@ TEST(ccp_s3_teardown_failure_matrix_as_is) {
   }
 }
 
-// D6: as-is; a fix must invert this assertion, do not delete
-// Mutation: clear connected_ on port down, or transmit from connect_and when already connected.
-TEST(ccp_s3_connected_shortcut_and_disconnect_as_is) {
+// D6 (fixed in #182): a port-down edge or any response timeout, CONNECT included, ends the
+// assumed session, so connect_and sends CONNECT again instead of reporting true unsent.
+// Mutation: drop either `connected_ = false` in loop(), or keep the shortcut after it.
+TEST(ccp_s3_connected_cleared_by_port_down_and_timeouts) {
   Fixture f;
+  unsigned ok = 0, failed = 0;
+  const auto connect_and = [&]() { return f.hub.connect_and([&](bool result) { ++(result ? ok : failed); }); };
   CHECK(f.hub.connect());
   f.crm();
   CHECK(f.hub.is_connected());
+  CHECK(connect_and());  // Still connected: reported true, nothing sent.
+  CHECK_EQ(ok, 1u);
+  CHECK_EQ(f.port.sent.size(), 1u);
   f.port.health_value = can_gateway::PortHealth::BUS_OFF;
   f.hub.loop();
-  CHECK(f.hub.is_connected());
-  unsigned done = 0;
-  CHECK(f.hub.connect_and([&](bool ok) {
-    CHECK(ok);
-    ++done;
-  }));
-  CHECK_EQ(done, 1u);
+  CHECK(!f.hub.is_connected());
+  CHECK(!connect_and());  // Refused while down; nothing sent, no callback.
+  CHECK_EQ(ok + failed, 1u);
   CHECK_EQ(f.port.sent.size(), 1u);
   f.port.health_value = can_gateway::PortHealth::UP;
   f.hub.loop();
+  CHECK(connect_and());
+  CHECK_EQ(f.port.sent.size(), 2u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::CONNECT);
+  CHECK_EQ(ok, 1u);
+  f.crm();
+  CHECK_EQ(ok, 2u);
+  CHECK(f.hub.is_connected());
+  // Any command timeout clears it.
+  CHECK(f.hub.get_ccp_version());
+  transport_now += 100;
+  f.hub.loop();
+  CHECK(!f.hub.is_connected());
+  // A CONNECT timeout clears it although the hub was connected when CONNECT left.
+  CHECK(f.hub.connect());
+  f.crm();
+  CHECK(f.hub.is_connected());
+  CHECK(f.hub.connect());
+  transport_now += 100;
+  f.hub.loop();
+  CHECK(!f.hub.is_connected());
+  CHECK(connect_and());
+  CHECK_EQ(f.port.sent.size(), 6u);
+  transport_now += 100;
+  f.hub.loop();
+  CHECK_EQ(failed, 1u);
+  CHECK(!f.hub.is_connected());
+  // DISCONNECT: a negative reply keeps the session, a positive one ends it.
+  CHECK(f.hub.connect());
+  f.crm();
   CHECK(f.hub.disconnect());
   f.crm(0x32);
   CHECK(f.hub.is_connected());
@@ -610,13 +750,14 @@ TEST(ccp_s3_daq_start_stop_actions_without_write_permission) {
   }
 }
 
-// D2: as-is; a fix must invert this assertion, do not delete
-// Mutation: set_enabled(false) aborts in-flight/collection, or lets teardown transmit.
-TEST(ccp_s3_disable_during_daq_does_not_abort_as_is) {
+// D2 (fixed in #181): disabling preserves collection and defers cleanup until enabled; the deferral
+// alone is no failure (#181 review B1).
+TEST(ccp_s3_disable_during_daq_defers_teardown) {
   Fixture f;
   unsigned done = 0;
   CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
-    failed_step(r, "teardown START_STOP_ALL");
+    CHECK(r.ok);
+    CHECK(r.failed_step == nullptr);
     CHECK_EQ(r.frames_seen, 1);
     ++done;
   }));
@@ -632,12 +773,16 @@ TEST(ccp_s3_disable_during_daq_does_not_abort_as_is) {
   CHECK(f.hub.collecting());
   CHECK_EQ(done, 0u);
   f.sample({0, 42});
-  CHECK_EQ(done, 1u);
+  CHECK_EQ(done, 0u);
   CHECK_EQ(f.port.inject_calls, 5u);
+  reason("teardown START_STOP_ALL deferred: component disabled");
+  CHECK_EQ(logged("cleanup failed"), 0u);
   action.set_enabled(true);
   action.play();
   f.hub.loop();
-  CHECK_EQ(f.port.inject_calls, 5u);
+  CHECK_EQ(f.port.inject_calls, 6u);
+  f.teardown();
+  CHECK_EQ(done, 1u);
   CHECK(f.hub.connect());
 }
 
@@ -677,20 +822,53 @@ TEST(ccp_s3_receive_filters_preserve_inflight_and_triggers) {
   CHECK_EQ(f.port.sent.size(), 1u);
 }
 
-// D5 (behavior open in #217): CCP 2.1 reserves PID 0xFE for the Event Message; a fix must invert this, do not delete
-// Mutation: reject PID FE or omit callback delivery on any registered ID.
-TEST(ccp_s3_daq_callbacks_on_all_subscribed_ids_as_is) {
+// D5 (fixed in #217): Event Messages reach on_error on every subscribed ID and leave CRO ownership intact.
+TEST(ccp_s3_event_message_on_all_subscribed_ids_fires_on_error) {
   Fixture f;
-  unsigned calls = 0;
-  f.hub.add_on_daq_callback([&](uint8_t pid, std::vector<uint8_t> data) {
-    CHECK_EQ(pid, 0xFE);
-    CHECK(data == std::vector<uint8_t>({9, 8}));
-    ++calls;
+  unsigned daq = 0, errors = 0;
+  f.hub.add_on_daq_callback([&](uint8_t pid, std::vector<uint8_t>) {
+    CHECK_EQ(pid, 0xFD);
+    ++daq;
   });
-  for (uint32_t id : {0x701u, 0x702u, 0x703u})
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+    CHECK_EQ(cmd, 0xFE);
+    CHECK_EQ(rc, 9);
+    CHECK(f.hub.warning);
+    ++errors;
+  });
+  CHECK(f.hub.connect());
+  for (uint32_t id : {0x701u, 0x702u, 0x703u}) {
     f.sample({0xFE, 9, 8}, id);
-  CHECK_EQ(calls, 3u);
-  CHECK(f.port.sent.empty());
+    f.sample({0xFE}, id);  // Missing error code: invalid, no callback.
+    f.sample({0xFD, 9, 8}, id);
+  }
+  CHECK_EQ(daq, 3u);
+  CHECK_EQ(errors, 3u);
+  CHECK(f.hub.in_flight());
+  CHECK_EQ(f.port.sent.size(), 1u);
+  f.crm();
+  CHECK(f.hub.is_connected());
+}
+
+// #217: a GET_DAQ_SIZE first PID of FE (Event Message) or FF (CRM) is not a DAQ PID; the read fails at that
+// step, sends no DAQ configuration and only tears down.
+// Mutation: accept a first PID above 0xFD and continue with SET_DAQ_PTR.
+TEST(ccp_daq_read_refuses_non_daq_first_pid) {
+  for (uint8_t pid : {0xFE, 0xFF}) {
+    Fixture f;
+    unsigned done = 0;
+    CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
+      failed_step(r, "GET_DAQ_SIZE");
+      ++done;
+    }));
+    f.crm(0, {1, pid});
+    CHECK(f.hub.warning);
+    reason("is not a DAQ PID");
+    CHECK(!f.hub.collecting());
+    f.teardown();
+    CHECK_EQ(done, 1u);
+    CHECK_EQ(f.port.sent.size(), 3u);
+  }
 }
 
 // Mutation: accept wrong-ID samples, ignore anchors/DLC, or keep first instead of last valid values.
@@ -745,26 +923,48 @@ TEST(ccp_s3_daq_collection_failure_reasons) {
   }
 }
 
-// D4: as-is; a fix must invert this assertion, do not delete
-// Mutation: use the first PID in GET_DAQ_SIZE instead of unconditionally filtering for zero.
-TEST(ccp_s3_nonzero_first_pid_collect_timeout_as_is) {
+// D4 (fixed in #182): samples count on the first PID from the GET_DAQ_SIZE reply, not on PID 0.
+// Mutation: filter samples on PID 0 again, or ignore the reply's first PID byte.
+TEST(ccp_s3_nonzero_first_pid_counts_samples) {
   Fixture f;
+  auto req = f.request();
+  req.samples = 2;
   unsigned done = 0;
-  CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
-    failed_step(r, "collect_timeout");
-    CHECK_EQ(r.frames_seen, 0);
+  CHECK(f.hub.daq_read(req, [&](const ccp::DaqReadResult &r) {
+    CHECK(r.ok);
+    CHECK(r.failed_step == nullptr);
+    CHECK_EQ(r.frames_seen, 2);
+    CHECK(r.values == std::vector<std::vector<uint8_t>>{{43}});
     ++done;
   }));
   f.crm(0, {1, 0x30});  // GET_DAQ_SIZE: one ODT; first PID is 0x30.
   for (unsigned i = 0; i < 4; ++i)
     f.crm();
+  CHECK(f.hub.collecting());
+  f.sample({0x00, 41});  // PID 0 is not this list's PID.
   f.sample({0x30, 42});
   CHECK(f.hub.collecting());
   CHECK_EQ(f.port.sent.size(), 5u);
-  transport_now = 20;
-  f.hub.loop();
+  f.sample({0x30, 43});
   f.teardown();
   CHECK_EQ(done, 1u);
+}
+
+// D4: a positive GET_DAQ_SIZE reply without the first-PID byte fails that step instead of guessing.
+// Mutation: default the first PID to 0 when the reply is short.
+TEST(ccp_s3_short_daq_size_reply_fails_step) {
+  Fixture f;
+  unsigned done = 0;
+  CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "GET_DAQ_SIZE");
+    ++done;
+  }));
+  f.crm(0, {1});
+  CHECK(f.hub.warning);
+  reason("GET_DAQ_SIZE reply carries no first PID");
+  f.teardown();
+  CHECK_EQ(done, 1u);
+  CHECK_EQ(f.port.sent.size(), 3u);
 }
 
 // Mutation: treat listen-only plus switch-off as port down, or skip inject refusal logging.
@@ -780,9 +980,9 @@ TEST(ccp_s3_listen_only_switch_off_reaches_inject) {
   reason("CAN port cannot transmit");
 }
 
-// D3: as-is; a fix must invert this assertion, do not delete
+// D3 (fixed in #181 by refusing reentrant memory sequences): this trigger order stays as specified.
 // Mutation: move connected callback before response or the internal completion before triggers.
-TEST(ccp_s3_connect_callback_order_as_is) {
+TEST(ccp_s3_connect_callback_order) {
   Fixture f;
   std::vector<unsigned> order;
   f.hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
@@ -893,9 +1093,10 @@ TEST(ccp_s3_health_recovery_preserves_next_unused_counter) {
   }
 }
 
-// D8: as-is; a fix must invert this assertion, do not delete
-// Mutation: set a warning or emit an error on any daq_read refusal (except the undeclared-ID warning).
-TEST(ccp_s3_daq_refusals_do_not_report_sequence_errors_as_is) {
+// D8 (fixed in #182): every daq_read refusal logs its reason and sets the warning; none fires a
+// result callback or a synchronous on_error (port down still queues its deferred 0xFC).
+// Mutation: drop status_set_warning from any daq_read refusal, or emit an error on one.
+TEST(ccp_s3_daq_refusals_warn_without_sequence_errors) {
   const char *reasons[]{"collect_timeout must", "collect_timeout must", "was not registered",
                         "no fields configured", "field size must",      "no daq_anchor",
                         "allow_write is false", "already in flight",    "already in flight",
@@ -943,9 +1144,9 @@ TEST(ccp_s3_daq_refusals_do_not_report_sequence_errors_as_is) {
     CHECK_EQ(errors, 0u);
     CHECK_EQ(done, 0u);
     CHECK_EQ(f.port.sent.size(), sent);
-    CHECK_EQ_MSG(f.hub.warning, kind == 2, reasons[kind]);
+    CHECK_EQ_MSG(f.hub.warning, true, reasons[kind]);
     reason(reasons[kind], kind == 12 ? 'D' : 'W');
-    // Port-down refusal alone queues an error for loop(); the refusal itself sets no warning.
+    // Port-down refusal alone queues an error for loop().
     if (kind == 12) {
       f.hub.loop();
       CHECK_EQ(errors, 1u);
@@ -954,9 +1155,10 @@ TEST(ccp_s3_daq_refusals_do_not_report_sequence_errors_as_is) {
   }
 }
 
-// D8: as-is; a fix must invert this assertion, do not delete
-// Mutation: set the warning or emit on_error at read_memory's busy early return.
-TEST(ccp_s3_busy_read_memory_refusal_is_silent_as_is) {
+// D8 (fixed in #182): read_memory's busy refusal logs its reason and sets the warning, fires no
+// on_error, and the next positive CRM clears the warning.
+// Mutation: drop the busy refusal's log or warning, or emit on_error there.
+TEST(ccp_s3_busy_read_memory_refusal_warns_with_reason) {
   for (bool between_steps : {false, true}) {
     Fixture f;
     unsigned errors = 0, done = 0, refused = 0, first = 0;
@@ -967,8 +1169,9 @@ TEST(ccp_s3_busy_read_memory_refusal_is_silent_as_is) {
       ++refused;
       CHECK_EQ(errors, 0u);
       CHECK_EQ(done, 0u);
-      CHECK(!f.hub.warning);
-      CHECK(transport_logs.empty());
+      CHECK(f.hub.warning);
+      CHECK_EQ(transport_logs.size(), 1u);
+      reason("read_memory refused: a command or memory read is still in progress");
       CHECK_EQ(f.port.inject_calls, injects);
     };
     if (between_steps) {
@@ -988,31 +1191,36 @@ TEST(ccp_s3_busy_read_memory_refusal_is_silent_as_is) {
       CHECK(f.hub.connect());
       refuse();
       CHECK_EQ(f.port.inject_calls, 1u);
+      f.crm();
     }
+    CHECK(!f.hub.warning);
     CHECK_EQ(refused, 1u);
   }
 }
 
-// D8: as-is; a fix must invert this assertion, do not delete
-// Mutation: set the warning or emit on_error at write_memory's busy/write-gate early return.
-TEST(ccp_s3_busy_and_write_gate_memory_refusals_are_silent_as_is) {
-  for (bool busy : {false, true}) {
+// D8 (fixed in #182): write_memory's empty, busy and write-gate refusals log their reason and set
+// the warning; none sends, fires on_error or calls the write callback.
+// Mutation: drop a write_memory refusal's log or warning, or call its callback.
+TEST(ccp_s3_write_memory_early_refusals_warn_with_reason) {
+  const char *reasons[]{"write_memory refused: data is empty", "write_memory refused: a command is still in flight",
+                        "allow_write is false"};
+  for (unsigned kind = 0; kind < 3; ++kind) {
     Fixture f;
     unsigned errors = 0, done = 0;
     f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
-    if (busy)
+    if (kind == 1)
       CHECK(f.hub.connect());
-    else
+    if (kind == 2)
       f.hub.set_allow_write(false);
-    CHECK(!f.hub.write_memory(0, 0x1000, {1}, [&](bool) { ++done; }));
+    const std::vector<uint8_t> data = kind == 0 ? std::vector<uint8_t>{} : std::vector<uint8_t>{1};
+    CHECK(!f.hub.write_memory(0, 0x1000, data, [&](bool) { ++done; }));
+    f.hub.loop();
     CHECK_EQ(errors, 0u);
     CHECK_EQ(done, 0u);
-    CHECK(!f.hub.warning);
-    CHECK_EQ(f.port.inject_calls, busy ? 1u : 0u);
-    if (busy)
-      CHECK(transport_logs.empty());
-    else
-      reason("allow_write is false");
+    CHECK_EQ_MSG(f.hub.warning, true, reasons[kind]);
+    CHECK_EQ(f.port.inject_calls, kind == 1 ? 1u : 0u);
+    CHECK_EQ(transport_logs.size(), 1u);
+    reason(reasons[kind]);
   }
 }
 
@@ -1043,97 +1251,295 @@ TEST(ccp_s3_daq_write_gate_precedes_busy_reason) {
     CHECK(!f.hub.daq_read(f.request(), {}));
     reason("allow_write is false");
     CHECK_EQ(transport_logs.size(), 1u);
-    CHECK(!f.hub.warning);
+    CHECK(f.hub.warning);
     CHECK_EQ(f.port.inject_calls, injects);
   }
 }
 
-// D3: as-is; a fix must invert this assertion, do not delete
-// Mutation: run the internal step callback before on_response, or preserve the reentrant read's state.
-TEST(ccp_s3_read_during_write_upload_zero_as_is) {
+// D3 (fixed in #181): reject a read until the first write releases ownership.
+TEST(ccp_s3_read_during_write_is_refused) {
   Fixture f;
   unsigned reads = 0, writes = 0, errors = 0;
-  f.hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
-    if (cmd == ccp::SET_MTA && f.port.sent.size() == 1)
-      CHECK(f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++reads; }));
+  f.hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
+    CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++reads; }));
   });
-  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
-    CHECK_EQ(cmd, ccp::DNLOAD_6);
-    CHECK_EQ(rc, 0xFD);
-    ++errors;
-  });
+  f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
   CHECK(f.hub.write_memory(0, 0x1000, {1, 2, 3, 4, 5, 6}, [&](bool ok) {
-    CHECK(!ok);
+    CHECK(ok);
     ++writes;
   }));
   f.crm();
   CHECK_EQ(f.port.sent.size(), 2u);
-  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_MTA);
-  CHECK_EQ(writes, 1u);
-  CHECK_EQ(errors, 1u);
-  f.crm();
-  CHECK_EQ(f.port.sent.size(), 3u);
-  CHECK_EQ(f.port.sent.back().data[0], ccp::UPLOAD);
-  CHECK_EQ(f.port.sent.back().data[2], 0);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::DNLOAD_6);
+  CHECK_EQ(writes, 0u);
   f.crm();
   CHECK_EQ(reads, 0u);
   CHECK_EQ(writes, 1u);
-  CHECK_EQ(errors, 1u);
-  CHECK_EQ(f.port.sent.size(), 3u);
+  CHECK_EQ(errors, 0u);
+  CHECK_EQ(f.port.sent.size(), 2u);
 }
 
-// D3: as-is; a fix must invert this assertion, do not delete
-// Mutation: refuse overlapping writes while the first write still owns its callback.
-TEST(ccp_s3_reentrant_write_loses_first_callback_as_is) {
+// D3 (fixed in #181): preserve the first write and refuse the overlapping write.
+TEST(ccp_s3_reentrant_write_is_refused_first_callback_kept) {
   Fixture f;
   unsigned first = 0, second = 0, errors = 0;
-  f.hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
-    if (cmd == ccp::SET_MTA && f.port.sent.size() == 1)
-      CHECK(f.hub.write_memory(0, 0x2000, {7}, [&](bool ok) {
-        CHECK(!ok);
-        ++second;
-      }));
+  f.hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
+    CHECK(!f.hub.write_memory(0, 0x2000, {7}, [&](bool) { ++second; }));
   });
-  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
-    CHECK_EQ(cmd, ccp::DNLOAD);
-    CHECK_EQ(rc, 0xFD);
-    ++errors;
-  });
-  CHECK(f.hub.write_memory(0, 0x1000, {1}, [&](bool) { ++first; }));
+  f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
+  CHECK(f.hub.write_memory(0, 0x1000, {1}, [&](bool ok) {
+    CHECK(ok);
+    ++first;
+  }));
   f.crm();
-  CHECK_EQ(first, 0u);
-  CHECK_EQ(second, 1u);
-  CHECK_EQ(errors, 1u);
+  CHECK_EQ(first + second + errors, 0u);
   CHECK_EQ(f.port.sent.size(), 2u);
-  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_MTA);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::DNLOAD);
+  CHECK_EQ(f.port.sent.back().data[3], 1);
   f.crm();
   f.hub.loop();
-  CHECK_EQ(first, 0u);
-  CHECK_EQ(second, 1u);
+  CHECK_EQ(first, 1u);
+  CHECK_EQ(second + errors, 0u);
   CHECK_EQ(f.port.sent.size(), 2u);
 }
 
-// D2: as-is; a fix must invert this assertion, do not delete
-// Mutation: reserve the CRO slot throughout DAQ collection or retry teardown after a busy refusal.
-TEST(ccp_s3_busy_collection_teardown_is_not_replayed_as_is) {
+// D2 (fixed in #181): retry the refused stop after the busy slot clears; an acknowledged resend leaves
+// the read ok (#181 review B1).
+TEST(ccp_s3_busy_collection_teardown_is_resent) {
   Fixture f;
   unsigned done = 0;
   f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
-    failed_step(r, "teardown START_STOP_ALL");
+    CHECK(r.ok);
+    CHECK(r.failed_step == nullptr);
     ++done;
   });
   CHECK(f.hub.connect());
   f.sample({0, 42});
-  CHECK_EQ(done, 1u);
+  CHECK_EQ(done, 0u);
   CHECK_EQ(f.port.sent.size(), 6u);
-  CHECK_EQ(f.port.sent.back().data[0], ccp::CONNECT);
-  reason("cleanup failed at teardown START_STOP_ALL; ECU streaming may still be active");
-  reason("cleanup failed at teardown SET_S_STATUS; ECU streaming may still be active");
+  for (unsigned i = 0; i < 20; ++i)
+    f.hub.loop();
+  CHECK_EQ(f.port.inject_calls, 6u);
+  reason("teardown START_STOP_ALL deferred: command slot busy");
   f.crm();
+  f.hub.loop();
+  CHECK_EQ(f.port.sent.size(), 7u);
+  f.teardown();
+  CHECK_EQ(done, 1u);
+  CHECK_EQ(logged("cleanup failed"), 0u);
+  f.hub.loop();
+  CHECK_EQ(f.port.inject_calls, 8u);
+}
+
+// #181 review B1: a deferred step that is resent and then refused by the ECU or left unanswered
+// records the failure once, at that reply, and is not resent again.
+TEST(ccp_s3_busy_collection_resent_teardown_failure_reports) {
+  for (unsigned mode = 0; mode < 2; ++mode) {  // Negative reply, timeout.
+    Fixture f;
+    unsigned done = 0;
+    f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+      failed_step(r, "teardown START_STOP_ALL");
+      CHECK(f.hub.warning);
+      ++done;
+    });
+    CHECK(f.hub.connect());
+    f.sample({0, 42});
+    f.crm();
+    CHECK_EQ(logged("cleanup failed"), 0u);
+    f.hub.loop();
+    CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+    if (mode == 0) {
+      f.crm(0x33);
+    } else {
+      transport_now += 100;
+      f.hub.loop();
+    }
+    CHECK_EQ(logged("cleanup failed"), 1u);
+    CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);  // Transmitted: not replayed.
+    f.crm();
+    CHECK_EQ(done, 1u);
+    const auto injects = f.port.inject_calls;
+    for (unsigned i = 0; i < 20; ++i) {
+      transport_now += 100;
+      f.hub.loop();
+    }
+    CHECK_EQ(f.port.inject_calls, injects);
+    CHECK_EQ(logged("cleanup failed"), 1u);
+  }
+}
+
+// #181 review B2 (TX safety): a stop finished with 0xFC by a port-down edge may never have left the
+// queue; STOP is idempotent, so it is sent again after recovery before SET_S_STATUS. A status step
+// finished the same way is recorded and not resent.
+TEST(ccp_s3_port_down_during_stop_resends_stop) {
+  Fixture f;
+  unsigned done = 0;
+  f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "teardown SET_S_STATUS");
+    ++done;
+  });
+  f.sample({0, 42});
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  CHECK(f.hub.in_flight());
+  const auto sent = f.port.sent.size();
+  f.port.health_value = can_gateway::PortHealth::BUS_OFF;
+  for (unsigned i = 0; i < 20; ++i)
+    f.hub.loop();
+  CHECK(!f.hub.in_flight());
+  CHECK_EQ(f.port.sent.size(), sent);
+  CHECK_EQ(logged("cleanup failed"), 0u);
+  f.port.health_value = can_gateway::PortHealth::UP;
+  f.hub.loop();
+  CHECK_EQ(f.port.sent.size(), sent + 1);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  CHECK_EQ(f.port.sent.back().data[2], 0);
+  f.crm();
+  CHECK_EQ(f.port.sent.size(), sent + 2);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);
+  f.port.health_value = can_gateway::PortHealth::BUS_OFF;
+  f.hub.loop();
+  CHECK_EQ(done, 1u);
+  f.port.health_value = can_gateway::PortHealth::UP;
+  for (unsigned i = 0; i < 20; ++i)
+    f.hub.loop();
+  CHECK_EQ(f.port.sent.size(), sent + 2);
+  CHECK_EQ(logged("cleanup failed"), 1u);
+}
+
+// #181 review B3: allow_write turned off mid-read refuses SET_S_STATUS once; the read completes with
+// that failure instead of retrying and warning on every loop pass.
+TEST(ccp_s3_allow_write_off_mid_read_fails_status_once) {
+  Fixture f;
+  unsigned done = 0;
+  f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "teardown SET_S_STATUS");
+    CHECK(f.hub.warning);
+    ++done;
+  });
+  f.sample({0, 42});
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  f.hub.set_allow_write(false);
+  f.crm();  // The stop is ungated and acknowledged; the status step is a write.
+  CHECK_EQ(done, 1u);
+  const auto injects = f.port.inject_calls;
   for (unsigned i = 0; i < 20; ++i) {
     transport_now += 100;
     f.hub.loop();
   }
-  CHECK_EQ(f.port.inject_calls, 6u);
+  CHECK_EQ(f.port.inject_calls, injects);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  reason("allow_write is false");
+  reason("cleanup failed at teardown SET_S_STATUS");
   CHECK_EQ(done, 1u);
+}
+
+// #228: negative CONNECT must end the assumed session before on_error runs.
+TEST(ccp_negative_connect_clears_session) {
+  for (uint8_t code : {0x10, 0x32, 0x33}) {
+    Fixture f;
+    CHECK(f.hub.connect());
+    f.crm();
+    CHECK(f.hub.is_connected());
+    unsigned errors = 0, done = 0;
+    f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+      CHECK_EQ(cmd, ccp::CONNECT);
+      CHECK_EQ(rc, code);
+      CHECK(!f.hub.is_connected());
+      ++errors;
+    });
+    CHECK(f.hub.connect());
+    f.crm(code);
+    CHECK(!f.hub.is_connected());
+    CHECK(f.hub.connect_and([&](bool ok) {
+      CHECK(ok);
+      ++done;
+    }));
+    CHECK_EQ(f.port.sent.size(), 3u);
+    CHECK_EQ(done, 0u);
+    f.crm();
+    CHECK_EQ(done, 1u);
+    CHECK_EQ(errors, 1u);
+  }
+}
+
+// #227: each templated value is refused at full width, including zero samples.
+TEST(ccp_daq_action_rejects_wide_arguments) {
+  for (unsigned field = 0; field < 4; ++field) {
+    for (uint32_t value : {0u, 256u, 65536u, 0xFFFFFFFFu}) {
+      const bool invalid = field == 3 ? value == 0 || value > 65535 : value > (field < 2 ? 255u : 65535u);
+      if (!invalid)
+        continue;
+      Fixture f;
+      ccp::CcpDaqReadAction<> action;
+      action.set_parent(&f.hub);
+      action.set_list(field == 0 ? value : 0);
+      action.set_event(field == 1 ? value : 0);
+      action.set_prescaler(field == 2 ? value : 10);
+      action.set_samples(field == 3 ? value : 1);
+      action.set_dto_id(0x702);
+      action.set_collect_timeout(20);
+      action.set_require_anchor(false);
+      action.add_field(1, 0, 0x1000);
+      unsigned errors = 0;
+      f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
+      action.play();
+      CHECK_EQ(f.port.inject_calls, 0u);
+      CHECK_EQ(f.hub.counter(), 0);
+      CHECK(f.hub.warning);
+      CHECK_EQ(errors, 0u);
+      reason("outside");
+    }
+  }
+  Fixture zero;
+  auto req = zero.request();
+  req.samples = 0;
+  CHECK(!zero.hub.daq_read(req, {}));
+  CHECK(zero.hub.warning);
+  CHECK_EQ(zero.port.inject_calls, 0u);
+  reason("samples 0 outside 1-65535");
+
+  Fixture boundary;
+  ccp::CcpDaqReadAction<> action;
+  action.set_parent(&boundary.hub);
+  action.set_list(255);
+  action.set_event(255);
+  action.set_prescaler(65535);
+  action.set_samples(65535);
+  action.set_dto_id(0x702);
+  action.set_collect_timeout(20);
+  action.set_require_anchor(false);
+  action.add_field(1, 0, 0x1000);
+  action.play();
+  CHECK_EQ(boundary.port.sent.size(), 1u);
+  CHECK_EQ(boundary.port.sent.back().data[2], 255);
+  for (unsigned i = 0; i < 4; ++i)
+    boundary.crm();
+  CHECK_EQ(boundary.port.sent.back().data[0], ccp::START_STOP);
+  CHECK_EQ(boundary.port.sent.back().data[5], 255);
+  CHECK_EQ(boundary.port.sent.back().data[6], 255);
+  CHECK_EQ(boundary.port.sent.back().data[7], 255);
+}
+
+TEST(ccp_memory_sequences_refuse_overlap_during_read_response) {
+  for (bool write : {false, true}) {
+    Fixture f;
+    unsigned reads = 0, rejected_callbacks = 0;
+    f.hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
+      if (write)
+        CHECK(!f.hub.write_memory(0, 0x2000, {7}, [&](bool) { ++rejected_callbacks; }));
+      else
+        CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++rejected_callbacks; }));
+    });
+    CHECK(f.hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t> data) {
+      CHECK_EQ(data[0], 42);
+      ++reads;
+    }));
+    f.crm();
+    CHECK_EQ(f.port.sent.back().data[0], ccp::UPLOAD);
+    CHECK_EQ(f.port.sent.back().data[2], 1);
+    f.crm(0, {42});
+    CHECK_EQ(reads, 1u);
+    CHECK_EQ(rejected_callbacks, 0u);
+    CHECK_EQ(f.port.sent.size(), 2u);
+  }
 }

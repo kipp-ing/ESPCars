@@ -35,6 +35,7 @@ void CcpHub::loop() {
     ESP_LOGW(TAG, "CCP CRO 0x%03X: CAN port %s", static_cast<unsigned>(this->command_id_),
              can_gateway::port_health_str(health));
     this->status_set_warning();
+    this->connected_ = false;  // A CCP session does not survive the port going down.
     if (this->in_flight_)
       this->finish_(false, CCP_PORT_DOWN, nullptr, 0);
     if (this->daq_collecting_)
@@ -50,10 +51,12 @@ void CcpHub::loop() {
   if (this->in_flight_ && static_cast<int32_t>(now - this->deadline_) >= 0) {
     ESP_LOGW(TAG, "CCP 0x%03X response timeout for command 0x%02X", static_cast<unsigned>(this->response_id_),
              this->in_flight_command_);
+    this->connected_ = false;  // An unanswered command, CONNECT included, ends the assumed session.
     this->finish_(false, CCP_TIMEOUT, nullptr, 0);
   }
   if (this->daq_collecting_ && static_cast<int32_t>(now - this->daq_collect_deadline_) >= 0)
     this->complete_daq_read_("collect_timeout");
+  this->teardown_daq_read_();
 }
 
 void CcpHub::dump_config() {
@@ -75,6 +78,19 @@ bool CcpHub::write_allowed_(uint8_t command) const {
 #endif
   ESP_LOGW(TAG, "CCP write command 0x%02X refused: allow_write is false (or this binary was built without CCP writes)",
            command);
+  return false;
+}
+
+// Early request refusals: nothing is sent and no on_error fires; the warning stays until the next positive CRM.
+bool CcpHub::refuse_(const char *request, const char *reason) {
+  ESP_LOGW(TAG, "CCP %s refused: %s; nothing sent", request, reason);
+  this->status_set_warning();
+  return false;
+}
+bool CcpHub::refuse_range_(const char *request, const char *argument, uint32_t value, uint32_t min, uint32_t max) {
+  ESP_LOGW(TAG, "CCP %s refused: %s %" PRIu32 " outside %" PRIu32 "-%" PRIu32 "; nothing sent", request, argument,
+           value, min, max);
+  this->status_set_warning();
   return false;
 }
 
@@ -137,6 +153,8 @@ void CcpHub::finish_(bool success, uint8_t code, const uint8_t *data, uint8_t le
     if (command == DISCONNECT)
       this->connected_ = false;
   } else {
+    if (command == CONNECT)
+      this->connected_ = false;
     if (code == CCP_PORT_DOWN) {
       ESP_LOGD(TAG, "CCP command 0x%02X failed with return code 0x%02X", command, code);
     } else {
@@ -157,6 +175,12 @@ void CcpHub::on_frame(const can_gateway::FrameView &frame) {
       std::find(this->receive_ids_.begin(), this->receive_ids_.end(), frame.can_id) == this->receive_ids_.end())
     return;
   const Dto dto = decode_dto(frame.data, frame.dlc);
+  if (dto.kind == DtoKind::DTO_KIND_EVENT) {
+    ESP_LOGW(TAG, "CCP Event Message: ECU error 0x%02X", dto.data[0]);
+    this->status_set_warning();
+    this->error_callback_.call(CCP_EVENT_MARKER, dto.data[0]);
+    return;
+  }
   if (dto.kind == DtoKind::DTO_KIND_DAQ) {
     this->daq_callback_.call(dto.pid, std::vector<uint8_t>(dto.data, dto.data + dto.data_len));
     if (frame.can_id == this->daq_read_req_.dto_id)
@@ -187,9 +211,9 @@ bool CcpHub::get_seed(uint8_t resource) {
   c.data[2] = resource;
   return this->send_(c);
 }
-bool CcpHub::unlock(const uint8_t *key, uint8_t len) {
+bool CcpHub::unlock(const uint8_t *key, size_t len) {
   if (len > 6)
-    return false;
+    return this->refuse_range_("unlock", "key length", len, 0, 6);
   Cro c = command(UNLOCK, 0);
   if (key != nullptr)
     std::memcpy(c.data + 2, key, len);
@@ -205,10 +229,19 @@ bool CcpHub::dnload(const uint8_t *data, size_t len) {
   }
   return this->send_(ccp::dnload(0, data, static_cast<uint8_t>(len)));
 }
-bool CcpHub::dnload6(const uint8_t *data) { return data != nullptr && this->send_(ccp::dnload6(0, data)); }
-bool CcpHub::upload(uint8_t size) { return size > 0 && size <= CCP_MAX_TRANSFER && this->send_(ccp::upload(0, size)); }
-bool CcpHub::short_up(uint8_t size, uint8_t ext, uint32_t address) {
-  return size > 0 && size <= CCP_MAX_TRANSFER && this->send_(ccp::short_up(0, size, ext, address, this->byte_order_));
+bool CcpHub::dnload6(const uint8_t *data) {
+  return data != nullptr ? this->send_(ccp::dnload6(0, data)) : this->refuse_("dnload6", "no data");
+}
+// Range-check the full value before narrowing, so a templated 261 is refused, not sent as 5.
+bool CcpHub::upload(uint32_t size) {
+  if (size == 0 || size > CCP_MAX_TRANSFER)
+    return this->refuse_range_("upload", "size", size, 1, CCP_MAX_TRANSFER);
+  return this->send_(ccp::upload(0, static_cast<uint8_t>(size)));
+}
+bool CcpHub::short_up(uint32_t size, uint8_t ext, uint32_t address) {
+  if (size == 0 || size > CCP_MAX_TRANSFER)
+    return this->refuse_range_("short_up", "size", size, 1, CCP_MAX_TRANSFER);
+  return this->send_(ccp::short_up(0, static_cast<uint8_t>(size), ext, address, this->byte_order_));
 }
 bool CcpHub::select_cal_page() { return this->send_(command(SELECT_CAL_PAGE, 0)); }
 bool CcpHub::get_active_cal_page() { return this->send_(command(GET_ACTIVE_CAL_PAGE, 0)); }
@@ -239,21 +272,21 @@ bool CcpHub::program() { return this->send_(command(PROGRAM, 0)); }
 bool CcpHub::program6(const uint8_t *data) {
   Cro c = command(PROGRAM_6, 0);
   if (data == nullptr)
-    return false;
+    return this->refuse_("program6", "no data");
   std::memcpy(c.data + 2, data, 6);
   return this->send_(c);
 }
-bool CcpHub::diag_service(const uint8_t *data, uint8_t len) {
+bool CcpHub::diag_service(const uint8_t *data, size_t len) {
   if (len > 6)
-    return false;
+    return this->refuse_range_("diag_service", "data length", len, 0, 6);
   Cro c = command(DIAG_SERVICE, 0);
   if (data != nullptr)
     std::memcpy(c.data + 2, data, len);
   return this->send_(c);
 }
-bool CcpHub::action_service(const uint8_t *data, uint8_t len) {
+bool CcpHub::action_service(const uint8_t *data, size_t len) {
   if (len > 6)
-    return false;
+    return this->refuse_range_("action_service", "data length", len, 0, 6);
   Cro c = command(ACTION_SERVICE, 0);
   if (data != nullptr)
     std::memcpy(c.data + 2, data, len);
@@ -283,14 +316,18 @@ bool CcpHub::connect_and(std::function<void(bool)> callback) {
                      });
 }
 
-bool CcpHub::read_memory(uint8_t ext, uint32_t address, uint16_t len,
+bool CcpHub::read_memory(uint8_t ext, uint32_t address, uint32_t len,
                          std::function<void(std::vector<uint8_t>)> callback) {
-  if (len == 0 || this->in_flight_ || this->read_remaining_ != 0)
-    return false;
+  if (len == 0 || len > 0xFFFF)
+    return this->refuse_range_("read_memory", "length", len, 1, 0xFFFF);
+  if (this->in_flight_ || this->read_remaining_ != 0)
+    return this->refuse_("read_memory", "a command or memory read is still in progress");
+  if (!this->write_data_.empty())
+    return this->refuse_("read_memory", "a memory sequence is still in progress");
   this->read_callback_ = std::move(callback);
   this->read_data_.clear();
   this->read_data_.reserve(len);
-  this->read_remaining_ = len;
+  this->read_remaining_ = static_cast<uint16_t>(len);
   return this->send_sequence_(ccp::set_mta(0, 0, ext, address, this->byte_order_), [this](bool ok, uint8_t,
                                                                                           const uint8_t *, uint8_t) {
     if (!ok) {
@@ -330,8 +367,16 @@ void CcpHub::continue_read_(bool success, const uint8_t *data, uint8_t len) {
 }
 bool CcpHub::write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
                           std::function<void(bool)> callback) {
-  if (data.empty() || this->in_flight_ || !this->write_allowed_(DNLOAD))
+  if (data.empty())
+    return this->refuse_("write_memory", "data is empty");
+  if (this->in_flight_)
+    return this->refuse_("write_memory", "a command is still in flight");
+  if (this->read_remaining_ != 0 || !this->write_data_.empty())
+    return this->refuse_("write_memory", "a memory sequence is still in progress");
+  if (!this->write_allowed_(DNLOAD)) {
+    this->status_set_warning();
     return false;
+  }
   this->write_data_ = data;
   this->write_offset_ = 0;
   this->write_callback_ = std::move(callback);
@@ -374,8 +419,11 @@ bool CcpHub::send_sequence_(Cro cro, CommandCallback callback, bool user_visible
 }
 
 bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqReadResult &)> callback) {
+  if (req.samples == 0)
+    return this->refuse_range_("DAQ read", "samples", req.samples, 1, 0xFFFF);
   if (req.collect_timeout == 0 || req.collect_timeout > 0x7FFFFFFFU) {
     ESP_LOGW(TAG, "CCP DAQ read refused: collect_timeout must be 1-2147483647 ms");
+    this->status_set_warning();
     return false;
   }
   if (req.dto_id != this->response_id_ &&
@@ -387,22 +435,28 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
   }
   if (req.fields.empty()) {
     ESP_LOGW(TAG, "CCP DAQ read refused: no fields configured");
+    this->status_set_warning();
     return false;
   }
   for (const auto &field : req.fields) {
     if (field.size == 0) {
       ESP_LOGW(TAG, "CCP DAQ read refused: field size must be greater than zero");
+      this->status_set_warning();
       return false;
     }
   }
   if (req.require_anchor && !this->has_daq_anchor_()) {
     ESP_LOGW(TAG, "CCP DAQ read refused: require_anchor is true but no daq_anchor is configured");
+    this->status_set_warning();
     return false;
   }
-  if (!this->write_allowed_(WRITE_DAQ))
+  if (!this->write_allowed_(WRITE_DAQ)) {
+    this->status_set_warning();
     return false;
+  }
   if (this->in_flight_ || this->daq_read_active_) {
     ESP_LOGW(TAG, "CCP DAQ read refused: a CCP read is already in flight");
+    this->status_set_warning();
     return false;
   }
 
@@ -416,6 +470,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
   const uint16_t total = daq_total_size(layout.data(), layout.size());
   if (total > CCP_ODT_PAYLOAD) {
     ESP_LOGW(TAG, "CCP DAQ read refused: layout uses %u bytes but one ODT carries %u", total, CCP_ODT_PAYLOAD);
+    this->status_set_warning();
     return false;
   }
 
@@ -424,6 +479,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
   this->daq_collecting_ = false;
   this->daq_anchor_required_ = req.require_anchor && this->has_daq_anchor_();
   this->daq_requested_offset_ = requested_offset;
+  this->daq_first_pid_ = 0;
   this->daq_target_samples_ = req.samples;
   this->daq_read_req_ = req;
   this->daq_layout_ = std::move(layout);
@@ -433,11 +489,25 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
   this->daq_read_done_ = std::move(callback);
 
   if (!this->send_(ccp::get_daq_size(0, req.list, req.dto_id, this->byte_order_),
-                   [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
-                     if (!ok) {
+                   [this](bool ok, uint8_t, const uint8_t *data, uint8_t len) {
+                     if (!ok || len < 2) {
+                       if (ok) {
+                         ESP_LOGW(TAG, "CCP DAQ read failed: GET_DAQ_SIZE reply carries no first PID");
+                         this->status_set_warning();
+                       }
                        this->complete_daq_read_("GET_DAQ_SIZE");
                        return;
                      }
+                     // 0xFE is the Event Message, 0xFF the CRM: not DAQ PIDs (CCP 2.1 section 7.2.2, #217).
+                     if (data[1] > CCP_MAX_DAQ_PID) {
+                       ESP_LOGW(TAG, "CCP DAQ read failed: GET_DAQ_SIZE first PID 0x%02X is not a DAQ PID (0x00-0xFD)",
+                                data[1]);
+                       this->status_set_warning();
+                       this->complete_daq_read_("GET_DAQ_SIZE");
+                       return;
+                     }
+                     // CRM byte 4: the list's first PID, which ODT 0's DTOs carry (ASAM CCP 2.1 GET_DAQ_SIZE).
+                     this->daq_first_pid_ = data[1];
                      this->send_daq_step_(ccp::set_daq_ptr(0, this->daq_read_req_.list, 0, 0), "SET_DAQ_PTR",
                                           [this](bool ptr_ok, uint8_t, const uint8_t *, uint8_t) {
                                             if (!ptr_ok) {
@@ -447,6 +517,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
                                             this->continue_daq_write_(0);
                                           });
                    })) {
+    this->status_set_warning();  // Disabled, inject failure or port down (queued 0xFC): send_ logged why.
     this->daq_read_active_ = false;
     this->daq_read_done_ = {};
     this->daq_read_req_ = DaqReadRequest{};
@@ -501,7 +572,7 @@ void CcpHub::begin_daq_collect_() {
 }
 
 void CcpHub::handle_daq_frame_(const uint8_t *frame, uint8_t len) {
-  if (!this->daq_collecting_ || frame == nullptr || len == 0 || frame[0] != 0)
+  if (!this->daq_collecting_ || frame == nullptr || len == 0 || frame[0] != this->daq_first_pid_)
     return;
   this->daq_read_result_.frames_seen++;
   bool valid = true;
@@ -545,34 +616,77 @@ void CcpHub::complete_daq_read_(const char *failed_step) {
   if (this->daq_read_result_.failed_step == nullptr)
     this->daq_read_result_.failed_step = failed_step;
   this->daq_read_result_.ok = this->daq_read_result_.failed_step == nullptr;
+  this->daq_teardown_pending_ = START_STOP_ALL;
+  this->daq_teardown_deferred_ = false;
   this->teardown_daq_read_();
 }
 
 void CcpHub::teardown_daq_read_() {
-  const auto status = [this]() {
-    if (!this->send_(
-            ccp::set_s_status(0, 0),
-            [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
-              if (!ok)
-                this->fail_daq_teardown_("teardown SET_S_STATUS");
-              this->fire_daq_read_();
-            },
-            false)) {
-      this->fail_daq_teardown_("teardown SET_S_STATUS");
-      this->fire_daq_read_();
-    }
-  };
+  const uint8_t step = this->daq_teardown_pending_;
+  if (step == 0)
+    return;
+  const char *name = step == START_STOP_ALL ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS";
+  const Cro cro = step == START_STOP_ALL ? ccp::start_stop_all(0, 0) : ccp::set_s_status(0, 0);
+  // allow_write turned off mid-read is not transient: record the unsent step once and move on.
+  if (!this->write_allowed_(cro.data[0])) {
+    this->daq_teardown_pending_ = 0;
+    this->fail_daq_teardown_(name);
+    this->advance_daq_teardown_(step);
+    return;
+  }
+  // A busy slot, a disabled hub or a port that cannot transmit only defers the step; it is resent from
+  // loop(). Only a negative reply or a timeout to a sent step records a failure (#181 D2).
+  if (this->in_flight_) {
+    this->defer_daq_teardown_(name, "command slot busy");
+    return;
+  }
+  if (!this->enabled_) {
+    this->defer_daq_teardown_(name, "component disabled");
+    return;
+  }
+  const auto health = this->port_->tx_state();
+  if (health != can_gateway::PortHealth::UP) {
+    this->defer_daq_teardown_(name, can_gateway::port_health_str(health));
+    return;
+  }
+  // Clear before send_: a reply delivered inside send_ already queues the next step.
+  this->daq_teardown_pending_ = 0;
   if (!this->send_(
-          ccp::start_stop_all(0, 0),
-          [this, status](bool ok, uint8_t, const uint8_t *, uint8_t) {
+          cro,
+          [this, step, name](bool ok, uint8_t code, const uint8_t *, uint8_t) {
+            if (!ok && step == START_STOP_ALL && code == CCP_PORT_DOWN) {
+              // The stop may never have left the queue, and STOP is idempotent: keep it pending. A timeout
+              // or a negative reply means it was transmitted, and is not replayed.
+              this->daq_teardown_pending_ = START_STOP_ALL;
+              this->daq_teardown_deferred_ = false;
+              this->teardown_daq_read_();
+              return;
+            }
             if (!ok)
-              this->fail_daq_teardown_("teardown START_STOP_ALL");
-            status();
+              this->fail_daq_teardown_(name);
+            this->advance_daq_teardown_(step);
           },
           false)) {
-    this->fail_daq_teardown_("teardown START_STOP_ALL");
-    status();
+    this->daq_teardown_pending_ = step;
+    this->defer_daq_teardown_(name, "send refused");
   }
+}
+
+void CcpHub::advance_daq_teardown_(uint8_t step) {
+  if (step == START_STOP_ALL) {
+    this->daq_teardown_pending_ = SET_S_STATUS;
+    this->daq_teardown_deferred_ = false;
+    this->teardown_daq_read_();
+  } else {
+    this->fire_daq_read_();
+  }
+}
+
+void CcpHub::defer_daq_teardown_(const char *step, const char *reason) {
+  if (this->daq_teardown_deferred_)
+    return;
+  this->daq_teardown_deferred_ = true;
+  ESP_LOGW(TAG, "CCP DAQ %s deferred: %s; resent once the port and the command slot allow it", step, reason);
 }
 
 void CcpHub::fail_daq_teardown_(const char *step) {

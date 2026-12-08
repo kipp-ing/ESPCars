@@ -453,8 +453,10 @@ bool LINCommunication::self_test_restore_() {
   // After restoration returns no test-only header or response can start sending.
   memcpy(this->schedule_, this->self_test_schedule_backup_, sizeof(this->schedule_));
   memcpy(this->responses_, this->self_test_responses_backup_, sizeof(this->responses_));
-  for (uint8_t id = 0; id < 64; ++id)
+  for (uint8_t id = 0; id < 64; ++id) {
     this->lin_protocol_handler_->set_response_length(id, this->self_test_response_lengths_backup_[id]);
+    this->lin_protocol_handler_->set_self_test_length(id, 0);
+  }
   this->self_test_initialized_ = false;
   this->self_test_enabled_ = false;
   this->self_test_count_ = 0;
@@ -542,8 +544,7 @@ void LINCommunication::self_test_init_if_needed_() {
   memcpy(this->self_test_schedule_backup_, this->schedule_, sizeof(this->schedule_));
   memcpy(this->self_test_responses_backup_, this->responses_, sizeof(this->responses_));
 
-  // Preserve the existing self-test framing/cadence; only user response updates
-  // change derived lengths. Temporary action edits during a run are restored too.
+  // Temporary test lengths and action edits must not survive the run.
   for (uint8_t id = 0; id < 64; ++id)
     this->self_test_response_lengths_backup_[id] = this->lin_protocol_handler_->get_response_length(id);
 
@@ -598,6 +599,11 @@ void LINCommunication::self_test_init_if_needed_() {
                                  .missed_windows = 0,
                                  .min_interval_us = 0,
                                  .max_interval_us = 0};
+  }
+  // Publish framing only after all cases fit, so capacity failure leaves lengths intact.
+  for (const auto &c : CASES) {
+    this->lin_protocol_handler_->set_response_length(c.id, c.payload_len);
+    this->lin_protocol_handler_->set_self_test_length(c.id, c.payload_len);
   }
   this->self_test_count_ = case_count;
   this->self_test_start_time_us_ = esp_timer_get_time();

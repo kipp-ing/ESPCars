@@ -65,9 +65,9 @@ ExchangeResult exchange(uint16_t size, uint8_t block_size, uint8_t st_min_raw, u
   // Generous bound: 430 bytes at STmin 20 ms is ~1.3 s of simulated time.
   for (uint32_t step = 0; step < 200000; step++) {
     Frame f;
-    const TxAction ta = tx.poll(tx_cfg, now, &f);
+    const TxAction ta = tx.poll(tx_cfg, now, now * 1000u, &f);
     if (ta == TxAction::TX_ACTION_SEND_FRAME) {
-      tx.confirm_sent(tx_cfg, now);  // the host wire never refuses a frame
+      tx.confirm_sent(tx_cfg, now, now * 1000u);  // the host wire never refuses a frame
       r.frames++;
       Frame fc;
       const RxAction ra = rx.on_frame(rx_cfg, f.data, f.dlc, now, &fc);
@@ -228,40 +228,81 @@ TEST(tx_abort_then_begin_works) {
   CHECK(tx.abort(IsoTpError::PORT_DOWN));
   CHECK(tx.begin(data, 1, 1));
   CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 1);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &out), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 1, 1000);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &out), TxAction::TX_ACTION_COMPLETE);
 }
 
-TEST(tx_abort_with_error_preserves_done) {
+TEST(tx_abort_with_error_discards_done) {
   uint8_t buffer[32]{}, data[]{1};
   TxTransfer tx;
   Frame frame{};
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 0);
-  CHECK(!tx.abort(IsoTpError::PORT_DOWN));
-  CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &frame), TxAction::TX_ACTION_COMPLETE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 0, 0);
+  CHECK(tx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(tx.error(), IsoTpError::PORT_DOWN);
+  CHECK_EQ(tx.poll(cfg, 1, 1000, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK_EQ(tx.poll(cfg, 2, 2000, &frame), TxAction::TX_ACTION_NOTHING);
 }
-TEST(tx_abort_with_error_preserves_failed_cause) {
+TEST(tx_abort_with_error_replaces_failed_cause) {
   uint8_t buffer[32]{}, data[9]{};
   TxTransfer tx;
   Frame frame{};
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
-  tx.confirm_sent(cfg, 0);
+  CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+  tx.confirm_sent(cfg, 0, 0);
   PciInfo overflow{};
   overflow.status = FlowStatus::FLOW_STATUS_BUFFER_OVERFLOW;
   tx.on_flow_control(overflow, 1);
   CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
-  CHECK(!tx.abort(IsoTpError::PORT_DOWN));
-  CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_FAILED);
-  CHECK_EQ(tx.poll(cfg, 3, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK(tx.abort(IsoTpError::PORT_DOWN));
+  CHECK_EQ(tx.error(), IsoTpError::PORT_DOWN);
+  CHECK_EQ(tx.poll(cfg, 2, 2000, &frame), TxAction::TX_ACTION_NOTHING);
+  CHECK_EQ(tx.poll(cfg, 3, 3000, &frame), TxAction::TX_ACTION_NOTHING);
+}
+
+// D13: abort must discard the unconfirmed offer, independently of begin().
+TEST(tx_abort_discards_unconfirmed_frame) {
+  for (uint16_t size : {1, 9, 20}) {
+    uint8_t buffer[32]{}, data[20]{};
+    TxTransfer tx;
+    Frame frame{};
+    IsoTpConfig cfg;
+    tx.init(buffer, sizeof(buffer));
+    CHECK(tx.begin(data, size, 0));
+    CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+    if (size == 20) {
+      tx.confirm_sent(cfg, 0, 0);
+      PciInfo cts{};
+      cts.status = FlowStatus::FLOW_STATUS_CONTINUE;
+      tx.on_flow_control(cts, 0);
+      CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+    }
+    CHECK(tx.abort(IsoTpError::PORT_DOWN));
+    tx.confirm_sent(cfg, 1, 1000);  // A stale confirmation cannot revive an aborted transfer.
+    CHECK(!tx.is_busy());
+    CHECK_EQ(tx.poll(cfg, 1, 1000, &frame), TxAction::TX_ACTION_NOTHING);
+  }
+}
+
+// D13: begin must reset the offer even after the no-argument core abort.
+TEST(tx_begin_resets_pending_before_first_offer) {
+  for (uint16_t size : {1, 9}) {
+    uint8_t buffer[32]{}, data[9]{};
+    TxTransfer tx;
+    Frame frame{};
+    IsoTpConfig cfg;
+    tx.init(buffer, sizeof(buffer));
+    CHECK(tx.begin(data, size, 0));
+    CHECK_EQ(tx.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+    tx.abort();
+    CHECK(tx.begin(data, size, 21));
+    CHECK_EQ(tx.poll(cfg, 20, 20000, &frame), TxAction::TX_ACTION_SEND_FRAME);
+    CHECK_EQ(tx.error(), IsoTpError::NONE);
+  }
 }

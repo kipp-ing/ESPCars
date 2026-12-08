@@ -77,10 +77,10 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
   bool delivered = false;
   for (uint32_t step = 0; step < 100000 && !delivered; step++) {
     Frame f{};
-    const TxAction ta = tx.poll(tx_cfg, now, &f);
+    const TxAction ta = tx.poll(tx_cfg, now, now * 1000u, &f);
     FUZZ_CHECK(ta != TxAction::TX_ACTION_FAILED);
     if (ta == TxAction::TX_ACTION_NOTHING) {
-      now += 1 + st_min_to_ms(rx_cfg.st_min_raw);
+      now += 1 + (st_min_to_us(rx_cfg.st_min_raw) + 999) / 1000;
       continue;
     }
     if (ta == TxAction::TX_ACTION_COMPLETE)
@@ -93,7 +93,7 @@ void round_trip(const IsoTpConfig &base, uint8_t refuse_pattern, uint16_t len, c
       continue;
     }
     refused_last = false;
-    tx.confirm_sent(tx_cfg, now);
+    tx.confirm_sent(tx_cfg, now, now * 1000u);
     auto bytes = fuzz::exact_copy(f.data, f.dlc);
     Frame fc{};
     const RxAction ra = rx.on_frame(rx_cfg, bytes.get(), f.dlc, now, &fc);

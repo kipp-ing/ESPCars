@@ -42,7 +42,7 @@ this repository may name that project, its boards, MACs, IPs or captures
   default), and every invocation resolves into the tree (accepted / refused / running, with
   reason and age).
 - G6 The device can never be locked out by its own configuration: viewing (`/`,
-  `/api/v1/state`) never needs a login, and the optional `auth:` guards only the actions (§6).
+  `/api/v1/state`) never needs a login, and `auth:` is required for actions and guards only those writes (§6).
 
 **Non-goals (v1)**
 
@@ -101,7 +101,7 @@ portal:
   lang: en                     # optional en (default) | de; page render texts only (4.9)
   layout:                      # optional; static UI hints for the page (4.9)
     tabs: [ <tab>, ... ]
-  auth:                        # optional, also with actions; guards only POST actions
+  auth:                        # required with actions; guards only POST actions
     username: !secret web_username
     password: !secret web_password
   tree: [ <node>, ... ]        # required, >= 1 node; the children of the synthetic root
@@ -297,10 +297,10 @@ actions:
 
 - Exactly one entity key -> else error `an action needs exactly one of ...`.
 - `decimals` on a non-number action -> error.
-- Actions without `auth:` are valid. Codegen logs one config-time warning
-  (`actions are reachable without a login; access control is the network`), and
-  `dump_config` states `auth: none`. Access control for the device is the network it sits on
-  (AP password, protected LAN); `auth:` is an additional, optional layer for the actions only.
+- Actions require `auth:`. A config without it is rejected with instructions to add nonempty
+  `username` and `password` under `portal.auth`, or remove all `actions:` entries.
+  Viewing remains public. Keep the device on a protected network: Digest over plain HTTP
+  is not a guard against someone on the same network (§6).
 - A domain's control code compiles only when that domain exists in the build
   (`USE_SWITCH`, `USE_BUTTON`, `USE_SELECT`, `USE_NUMBER`).
 - The portal never changes an entity's own state logic (`restore_mode`, optimistic, etc.).
@@ -555,7 +555,7 @@ handlers on `web_server_base` (e.g. `captive_portal`) or to the server's 404.
 |---|---|---|---|
 | `/` | GET | never | 200 `text/html; charset=utf-8`, `Content-Encoding: gzip`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSP as before; 403 (origin, below) |
 | `/api/v1/state` | GET | never | 200 chunked JSON (`Cache-Control: no-store`), 204, 400, 404, 503 per §6.1; 403 (origin, below) |
-| `/api/v1/actions/<node>/<key>` | POST | only when `auth:` is set | §6.2; route not claimed when the build has no action |
+| `/api/v1/actions/<node>/<key>` | POST | required | §6.2; route not claimed when the build has no action |
 | AP-only routes | GET | never | §6.3; 403 (origin, below) |
 
 Every route the portal claims, GET or POST, first passes `web_server_base`'s origin policy (its
@@ -567,7 +567,27 @@ No GET route ever answers 401, whatever `auth:` says. With `auth:` set, a POST w
 credentials gets `401` with
 `WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce=..., opaque=...`, empty
 body, and **no side effect** (the tree and `seq` do not change). A valid Digest response
-(`curl --digest -u user:pass`) passes.
+(`curl --digest -u user:pass`) passes only if its echoed `uri` equals the complete request
+`req->uri` (including any query), its nonce was issued by this portal and remains live, and its
+8-digit hexadecimal `nc` is nonzero and strictly greater than the last successfully authenticated
+count for that nonce. The portal stores eight nonces in a fixed array for five minutes from
+issuance. A fresh challenge takes an empty or expired slot first, then the oldest never-used
+challenge, and evicts the oldest nonce that has already granted an action only when all eight
+slots hold one; unauthenticated requests therefore cannot evict a nonce in active use. Invalid
+requests receive a fresh challenge and cannot change the tree or `seq`. When the refusal is an
+unknown, expired or evicted nonce or a non-increasing `nc` and the digest itself verifies, the
+challenge carries `, stale=TRUE` ([RFC 7616 §3.3](https://www.rfc-editor.org/rfc/rfc7616#section-3.3)),
+so a browser retries with the new nonce instead of prompting again; after a reboot the first
+action likewise retries silently. Each refusal of a request that carried an `Authorization`
+header logs its reason at DEBUG (malformed header, URI mismatch, unknown/expired nonce, `nc` not
+increasing, credentials); the header-less first leg of the handshake logs nothing. A reverse
+proxy that rewrites the path or query breaks the URI binding and is unsupported.
+A build without configured/compiled authentication refuses every action with 401.
+
+`auth:` over plain HTTP is **not a guard against someone on the same network**. Digest
+`qop="auth"` does not authenticate the body or encrypt traffic: an observer can race an unused
+header with a changed value on the same route, or attack captured credentials offline. Use a
+protected network; path binding and replay tracking do not provide transport security.
 
 ### 6.1 State transport rules
 
@@ -590,21 +610,22 @@ Decoded NUL bytes in JSON keys/strings (including ignored fields) or form values
 
 Request body, one of:
 - `Content-Type: application/json`: `{"value": <bool|string|number>}`; for a button the body
-  may be empty or `{}`.
+  may be empty (whitespace only is allowed) or `{}`; any object key is `400 invalid_body`.
 - `Content-Type: application/x-www-form-urlencoded`: `value=<text>`; switch accepts
-  `true/false/on/off/1/0`, number a decimal, select the option text.
+  `true/false/on/off/1/0`, number a decimal, select the option text. A button accepts only a
+  zero-length form body; any field, including an unrelated key, is `400 invalid_body`.
 
 Body over 256 bytes -> refused `body_too_large`.
 
 | situation | HTTP | recorded in tree | response body |
 |---|---|---|---|
 | request origin rejected by `web_server_base` policy (before auth or dispatch) | 403 | no | server error response |
-| `auth:` set, credentials missing/invalid | 401 | no | empty |
+| credentials missing/invalid, mismatched URI, unknown/expired nonce or reused `nc` | 401 | no | empty |
 | unknown node or key | 404 | no | empty |
 | the portal's lock not obtained within 200 ms | 503 | no | empty |
 | action disabled | 409 | `refused` / `disabled` | result JSON |
 | previous invocation still `running` | 409 | no (the running result stays) | `{"error":"busy"}` |
-| body not parseable / no `value` (non-button) | 400 | `refused` / `invalid_body` | result JSON |
+| body not parseable / no `value` (non-button) / any key or nonempty form body (button) | 400 | `refused` / `invalid_body` | result JSON |
 | value of the wrong JSON type | 400 | `refused` / `wrong_type` | result JSON |
 | body too large | 400 | `refused` / `body_too_large` | result JSON |
 | number outside [min, max] or non-finite | 422 | `refused` / `out_of_range` | result JSON |
@@ -796,12 +817,12 @@ Tier legend: **py** pytest (schema/codegen/asset/tool), **host** `make -C tests/
 | PS-M2-01 | No `httpd_start` in `components/portal/`; the portal registers via `web_server_base` (`init()` + `add_handler_without_auth`) | py (grep), rev |
 | PS-M2-02 | `portal` + `web_server` in one config is rejected with the §4.8 message | py |
 | PS-M2-03 | `port:` reaches `web_server_base::set_port`; with `captive_portal` + `wifi: ap:` the config compiles | py (codegen) or cc |
-| PS-M2-04 | `auth:` emits `USE_WEBSERVER_AUTH` and `USE_WEBSERVER_AUTH_DIGEST`, no `auth:` emits neither; actions without `auth:` are **valid** (warning only); `auth:` with empty username or password rejected; `protect:` is rejected as an unknown key | py |
+| PS-M2-04 | `auth:` emits `USE_WEBSERVER_AUTH` and `USE_WEBSERVER_AUTH_DIGEST`, no `auth:` emits neither; actions without `auth:` are rejected with a migration error; `auth:` with empty username or password rejected; `protect:` is rejected as an unknown key | py |
 | PS-M2-05 | `canHandle()` claims exactly the three routes of §6 (POST route only when actions exist) while the AP is inactive, and additionally every GET except `/wifi`, `/config.json`, `/wifisave` while it is active | host (if the route matcher is in the core) or rev |
 | PS-M2-06 | On a board: `GET /api/v1/state` with the full test tree (> 4096 bytes) arrives with `Transfer-Encoding: chunked`, complete, and passes `script/portal_schema.py` | bench |
 | PS-M2-07 | On a board: httpd task stack high-water mark after serving the full state is >= 1024 bytes (logged at DEBUG by the portal) | bench |
 | PS-M2-08 | On a board: the §6.1 table (400 / 404 / 204 / 503-not-required) holds | bench; host for parsing |
-| PS-M2-09 | On a board with `auth:`: `GET /` and `GET /api/v1/state` without credentials 200; POST without credentials 401 with a Digest challenge and `seq` unchanged; POST with `curl --digest` 202. On a board without `auth:`: POST without credentials 202 | bench |
+| PS-M2-09 | On a board with `auth:`: `GET /` and `GET /api/v1/state` without credentials 200; POST without credentials 401 with a Digest challenge and `seq` unchanged; POST with `curl --digest` 202. A config with actions without `auth:` is rejected; a no-action image keeps GET public and has no POST route | bench |
 | PS-M2-10 | AP fallback (STA not reachable, AP up): `curl http://192.168.4.1/` returns the portal page; `/api/v1/state` validates and carries the `wifi_setup` link; `/wifi` returns the captive portal's WiFi page; `/config.json` returns its JSON | bench |
 | PS-M2-12 | Captive detection lands on the portal: with the AP up, `GET /generate_204`, `/hotspot-detect.html`, `/connecttest.txt` and an arbitrary path answer `302` with `Location: http://192.168.4.1/`; a phone joining the AP opens the portal page in its captive sheet; with the AP down those paths are not claimed and `links` is `[]` | bench (phone check optional, curl mandatory) |
 | PS-M2-13 | `links` emission: empty list without AP; the `wifi_setup` entry with AP; shape validated by `portal_schema` (rejecting cases for missing/empty fields and `href` without leading `/`); a change advances `seq` | host, py |
@@ -860,7 +881,7 @@ All four were decided by the owner on 2026-10-12.
 | # | question | decision |
 |---|---|---|
 | D1 | Busy POST (409) is not recorded in the tree | accepted: the running result stays visible |
-| D2 | Does viewing need a login? | no: `/` and `/api/v1/state` never need one; `auth:` is optional, also with actions, and guards only the POST route; `protect:` removed. Network access (AP password, protected LAN) is the access control |
+| D2 | Does viewing need a login? | no: `/` and `/api/v1/state` never need one; `auth:` is required with actions and guards only the POST route; `protect:` removed. Digest over plain HTTP is not a guard against someone on the same network (revised for #188, 2026-12-08) |
 | D3 | Who owns `/` while the AP is up? | the portal; the WiFi setup page stays at `/wifi`, the portal links to it, and captive detection is redirected to the portal (§6.3) |
 | D4 | Own httpd? | default stays `web_server_base`; the spec owner decides from bench numbers (§8) |
 
@@ -877,13 +898,11 @@ acceptance IDs they touch. The implementer and tester do not edit this file.
 
 ### 12.1 Status, scope, form
 
-- **Status:** v1, as-is. This section states what the code at `dedae38` does. It prescribes nothing
-  new and changes no rule of §1–§11. Where code, this spec, the
-  [ESPHome page](esphome.io/components/portal.mdx), [ARCHITECTURE.md](ARCHITECTURE.md) or a code
-  comment disagree, or where as-is behavior looks unsafe for TX, the requirement says
-  `(as-is, see D<n>)` and §12.9 lists the conflict. Nothing there is decided here. D1–D4 are taken by
-  §10 (decided); the divergences here start at D5. D5–D9 were closed by PR #216 (#189), so the open
-  ones start at D10.
+- **Status:** v1 baseline recorded the code at `dedae38`. The #187 and #188 fixes revise
+  PTL-ACT-1, PTL-ACT-6, PTL-ACT-9 and PTL-V-5, their acceptance and traceability below;
+  those source references follow HEAD. Other code references in this section remain pinned
+  to the baseline. D5–D9 were closed by PR #216 (#189); D10, D13 and D14 are removed after
+  implementation here, with hardware verification still pending in #187/#188.
 - **Scope:** every path by which the portal can cause a write or a bus transmission (§4.7, §6.2,
   origin guard, handler rules) first, then §4.8, §5 with §5.6, §6.1, §6.3 and the §9 acceptance
   criteria. §4.1–§4.6 and §4.9 appear only through their §9 rows; §7 only where the page itself
@@ -911,8 +930,8 @@ re-enables or disables every new CAN TX admission (rows (c)–(l)).
 
 | Path | Entity call | Trigger | Device-side gates |
 |---|---|---|---|
-| switch action | `turn_on()` / `turn_off()` | POST with a bool | origin policy, optional Digest `auth:`, validation, one pending slot |
-| button action | `press()` | POST, any or no body | same |
+| switch action | `turn_on()` / `turn_off()` | POST with a bool | origin policy, required Digest `auth:` with URI/nonce/count checks, validation, one pending slot |
+| button action | `press()` | POST, empty body or empty JSON object | same |
 | select action | `make_call().set_option(text).perform()` | POST with an option string | same, plus option list copied at setup |
 | number action | `make_call().set_value(x).perform()` | POST with a finite number | same, plus the sampled `min`/`max` |
 | page `before[]` | the four rows above, in order | the page, before a main action | each is an ordinary POST with the same gates |
@@ -922,9 +941,9 @@ bound to exactly one `switch`, `button`, `select` or `number` of the matching do
 the POST route `/api/v1/actions/<node>/<key>` only when the build declares at least one action.
 *Acceptance:* zero or two entity keys, an ID of the wrong domain and a missing ID are config errors;
 with no action declared, `match_route` returns `NONE` for every POST and `PORTAL_MAX_ACTIONS` is the
-floor 1.
-*Source:* `portal/__init__.py:603-635`, `:1566-1582`, `:1344-1346`; `portal/portal_core.h:2339-2342`;
-`portal/portal.cpp:512-518`.
+floor 1. Actions without `auth:` are config errors; an unauthenticated build fails closed.
+*Source (HEAD):* `portal/__init__.py:617-650`, `:1110-1129`, `:1364-1382`, `:1597-1615`;
+`portal/portal_core.h:2340-2369`; `portal/portal.cpp:517-521`, `:685-710`.
 *Rationale:* nothing is controllable by default (G5); a build with no `actions:` has no write path.
 
 **PTL-ACT-2** `perform_action_` shall be the only code that calls an entity, and it shall make exactly
@@ -960,19 +979,30 @@ WARN `no action dispatched`, and its body chunks never reach `handleBody`.
 buffered body; no `Origin` or an allowed one is dispatched.
 *Source:* `portal/portal.cpp:17-35`, `:217-218`; esphome `components/web_server_base/web_server_base.cpp:78-87`.
 
-**PTL-ACT-6** With `auth:` the action route shall require a Digest response that `web_server_idf`
-accepts (as-is, see D14) before anything else in `serve_action_`: a POST without one gets `401` with a fresh
-`WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce, opaque`, an empty body, and no
-record, no `seq` change, no slot, also for an unknown node/key (credentials are checked before
-the route, §6.2). Without `auth:` the route shall take no credentials; codegen shall log one
-warning `actions are reachable without a login` when actions exist. GET routes never check credentials.
-*Acceptance:* with `auth:`, POST without credentials → 401 and `seq` unchanged; with credentials →
-202; without `auth:` → 202 and exactly one warning at codegen.
-*Source:* `portal/portal.cpp:593-632`, `:720-723`; `portal/__init__.py:1352-1360`; esphome 2026.11.0
-`components/web_server_idf/web_server_idf.cpp` `check_digest_auth`.
-*Rationale:* the login guards only writes; viewing stays open (G6, §10 D2). See D10 for the
-unauthenticated default and D14 for what the Digest check does not cover (replay, request path,
-body).
+**PTL-ACT-6** The action route shall require a Digest response accepted by `web_server_idf`
+whose echoed `uri` equals `req->uri`, with `qop=auth`, a portal-issued unexpired nonce and a
+strictly increasing nonzero 8-hex-digit `nc`, before anything else in `serve_action_`.
+Duplicate security fields and malformed headers are refused. Only successful credential
+verification advances `nc`. Eight fixed slots expire five minutes after issuance; a new
+challenge replaces an empty or expired slot, else the oldest never-used one, else the oldest in
+use; the 64-bit clock prevents expiry from reviving at 32-bit uptime wrap. Failure gets `401` with a fresh
+`WWW-Authenticate: Digest realm="Login Required", qop="auth", nonce, opaque`, an empty body,
+no record, no `seq` change and no slot, also for an unknown node/key. Without configured or
+compiled auth, actions fail closed with 401. GET routes never check credentials. A refused
+nonce or count whose digest verifies appends `, stale=TRUE` to the challenge (RFC 7616 §3.3);
+a malformed header or mismatched URI never reaches the hash check and is never stale. Every
+refusal with an `Authorization` header logs its reason at DEBUG.
+*Acceptance:* missing credentials, mismatched URI, unknown/expired/evicted nonce or reused
+nonce/count → 401 with `seq` unchanged; valid credentials and increasing count → 202; a valid
+digest on an expired/unknown nonce or reused count → challenge with `stale=TRUE`, invalid
+credentials → without it; unauthenticated challenges do not evict a nonce in use; a header `uri`
+without the request's query string → 401.
+*Source (HEAD):* `portal/portal.cpp:608-692` (`parse_digest_fields`), `:700-737` (`authorized_`),
+`:740-766` (`find_live_nonce_`, `nonce_slot_for_challenge_`), `:769-805` (`send_unauthorized_`);
+`portal/portal.h:203-217` (`nonces_`); esphome 2026.11.0
+`components/web_server_idf/web_server_idf.cpp` `check_digest_auth` (unchanged).
+*Rationale:* viewing stays open (§10 D2); plain HTTP Digest does not protect against a peer
+on the same network, including a race using an unused header with a modified body (§6).
 
 **PTL-ACT-7** A POST whose `<node>/<key>` names no declared action shall get `404` with an empty
 body and no record, with `auth:` only once its credentials pass (PTL-ACT-6, §6.2 order); a path
@@ -991,12 +1021,13 @@ empty body and nothing recorded.
 NUL in a form value (`400 invalid_body`), unparseable JSON, a JSON NUL or a missing `value` on a
 non-button (`400 invalid_body`), wrong type (`400 wrong_type`), non-finite or outside the sampled
 `[min, max]` (`422 out_of_range`), not an option or longer than 63 bytes (`422 unknown_option`);
-otherwise `202`, recorded `running`/`queued`. A button accepts any parseable JSON object (empty
-body, `{}`, `{"value":false}`, `{"x":1}`) and any form body, ignores the value and presses
-(as-is, see D13); form switch values are `true/false/on/off` (case-insensitive) and `1/0`.
+otherwise `202`, recorded `running`/`queued`. A button shall accept only an empty body
+(whitespace allowed for JSON), an empty JSON object, or a zero-length form body; any JSON key
+or nonempty form body is `400 invalid_body`. Form switch values are `true/false/on/off`
+(case-insensitive) and `1/0`.
 *Acceptance:* each row of the §6.2 table yields its HTTP code and `why.code`; exactly 256 bytes is
 accepted, 257 is `body_too_large`; evaluation changes no sample.
-*Source:* `portal/portal_core.h:2132-2175`, `:2183-2263`; `portal/portal.cpp:748-771`.
+*Source (HEAD):* `portal/portal_core.h:2031-2118`, `:2199-2307`; `portal/portal.cpp:832-884`.
 
 **PTL-ACT-10** A value containing a decoded NUL (JSON key or string, including ignored fields, or a
 form value) shall be refused `invalid_body`, and an over-long text shall be refused with result
@@ -1072,11 +1103,12 @@ config that also has `web_server:` with the §4.8 message.
 naming the path. *Acceptance:* missing file rejected with its path; an existing relative path accepted.
 *Source:* `portal/__init__.py:820-832`.
 
-**PTL-V-5** `auth:` shall be optional also with actions, require a non-empty `username` and
+**PTL-V-5** `auth:` shall be required whenever any node declares actions, require a non-empty `username` and
 `password`, allow no other key (`protect:` does not exist), and emit `USE_WEBSERVER_AUTH` and
 `USE_WEBSERVER_AUTH_DIGEST` only when present.
-*Acceptance:* empty or missing credential rejected; defines present iff `auth:`.
-*Source:* `portal/__init__.py:812-817`, `:1142`, `:1352-1360`.
+*Acceptance:* actions without auth rejected with instructions to add username/password or remove
+actions; a read-only config needs no auth; empty or missing credential rejected; defines present iff `auth:`.
+*Source (HEAD):* `portal/__init__.py:826-831`, `:1119-1124`, `:1384-1387`.
 
 **PTL-V-6** The component shall consume 3 sockets (`socket.consume_sockets(3, "portal")`); the
 listening socket is `web_server_base`'s. *Acceptance:* a validated config registers 3 sockets for
@@ -1250,10 +1282,10 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-ACT-3 | `tests/portal/test_asset.py::test_entity_calls_are_not_made_from_the_request_handler` (scans `handleRequest`/`handleBody`/`canHandle`, `serve_action_` and the other request-side helpers, asserts each was found, and bans `perform_action_(`/`run_actions_(` there; resolves D12); `tests/host/test_glue_portal.cpp: portal_s4_declared_controls_dispatch_once_on_loop` (POST from a second thread → 202, entity unchanged and result `running`/`queued`; `loop()` → each of the four controls' calls runs on the loop thread while a helper thread can take the mutex, result `accepted`/`applied`) | covered |
 | PTL-ACT-4 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_busy_is_409_and_not_recorded`; `tests/host/test_glue_portal.cpp: portal_b2_form_nul_preserves_busy_result` (202 then 409 through the real handler, result stays `RUNNING`), `portal_s4_busy_preserves_first_command_and_calls_once` (409 `{"error":"busy"}`, state unchanged, exactly one entity call across two `loop()`s), `portal_s4_contended_loop_defers_pending_command_as_is` (a contended `loop()` defers the call to a later pass, §6.2 Execution), `portal_s4_disable_while_pending_overwrites_running_as_is` (a disable while pending records `refused`/`disabled` over `running` and the queued call still runs, §6.2 Execution) | covered |
 | PTL-ACT-5 | `tests/portal/test_origin_guard.py::test_portal_origin_policy_before_dispatch_and_body` (parametrized over the three policies; the probe request carries no method, so the verdict holds for GET and POST alike, §6) | covered |
-| PTL-ACT-6 | `tests/portal/test_codegen.py::test_actions_without_auth_generate_with_one_warning`, `::test_actions_with_auth_generate_without_that_warning`, `::test_no_actions_no_warning`, `::test_auth_emits_both_webserver_auth_defines`; `tests/host/test_glue_portal.cpp: portal_s4_action_route_requires_digest` (stub `authenticate()` false → 401, fresh Digest `WWW-Authenticate` per refusal, empty body, state and `seq` unchanged, no slot; with credentials → 202; GET never asks), `portal_s4_auth_precedes_unknown_route_as_is` (with `auth:`, an unknown route without credentials → 401, not 404, §6.2 order), `portal_s4_actions_without_auth_are_reachable_as_is` (as-is reproduction of D10 with auth compiled in but not configured, not acceptance), `portal_s4_digest_replay_is_not_detected_by_the_portal_as_is` (as-is reproduction of D14 on the portal side, not acceptance); `tests/host/test_glue_portal_no_auth.cpp: portal_s4_build_without_auth_support_reaches_actions_as_is` (as-is reproduction of D10 in a build without `USE_WEBSERVER_AUTH`, not acceptance) | partial. **GAP (bench)**: real Digest round trip (PS-M2-09, #143) and a replayed `Authorization` header against `web_server_idf` (D14). |
+| PTL-ACT-6 | `tests/host/test_glue_portal.cpp`: `portal_s4_action_route_requires_digest`, `portal_s4_auth_precedes_unknown_route_as_is`, inverted `portal_s4_actions_without_auth_are_refused` and `portal_s4_digest_replay_is_refused`; added `portal_digest_mismatched_uri_is_refused_before_authentication`, `portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it`, `portal_digest_unknown_expired_and_evicted_nonces_are_refused`, `portal_digest_malformed_or_ambiguous_replay_fields_are_refused`, `portal_digest_refused_nonce_with_valid_credentials_is_marked_stale`, `portal_digest_refusals_log_their_reason`, `portal_digest_new_challenges_prefer_expired_and_unused_slots`, `portal_digest_uri_binds_the_query_string`; `test_glue_portal_no_auth.cpp`: inverted `portal_s4_build_without_auth_support_refuses_actions`. | partial. **GAP (bench)**: real Digest round trip and replay against `web_server_idf`, including changed route/body and repeated nonce/count (#187; PS-M2-09, #143). |
 | PTL-ACT-7 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_malformed_action_paths_are_not_claimed`; `tests/host/test_glue_portal.cpp: portal_s4_unknown_actions_leave_tree_and_sequence_unchanged` | covered |
 | PTL-ACT-8 | `tests/portal/test_handler_rules.py::test_action_route_answers_503_without_recording_on_lock_timeout` (static); `tests/host/test_glue_portal.cpp: portal_s4_mutex_timeout_records_nothing` (mutex held by another thread: POST waits 200 ms → 503, empty body, no slot, state unchanged) | covered |
-| PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample`; `tests/host/test_glue_portal.cpp: portal_s4_button_ignores_value_as_is` (as-is reproduction of D13, not acceptance) | covered |
+| PTL-ACT-9 | `tests/host/test_portal_actions.cpp: actions_ps_m3_04_switch_json_accepts_bool`, `actions_ps_m3_04_wrong_json_type_is_400_wrong_type`, `actions_ps_m3_04_unparseable_or_missing_value_is_400_invalid_body`, `actions_ps_m3_04_button_accepts_empty_and_empty_object`, `actions_ps_m3_04_number_range_and_non_finite`, `actions_ps_m3_04_select_unknown_option_is_422`, `actions_ps_m3_04_body_over_256_bytes_is_400_body_too_large`, `actions_ps_m3_04_disabled_is_409_recorded_disabled`, `actions_ps_m3_04_busy_is_409_and_not_recorded`, `actions_ps_m3_04_form_body_per_control`, `actions_ps_m3_04_evaluation_has_no_side_effect_on_the_sample`; `tests/host/test_glue_portal.cpp: portal_s4_button_refuses_nonempty_objects_and_forms` (inverted #188 pin: keyed JSON and nonempty form bodies → 400, no press; empty and `{}` still press) | covered |
 | PTL-ACT-10 | `tests/host/test_portal_review_b2.cpp: portal_b2_json_nul_cannot_alias_key_or_select_option`, `portal_b2_oversized_utf8_request_does_not_echo_a_partial_character`, `portal_b2_form_decoder_rejects_nul_and_overflow_without_a_prefix`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` | covered |
 | PTL-ACT-11 | `tests/host/test_glue_portal.cpp: portal_b2_dynamic_select_overflow_is_disabled_without_partial_utf8`, `portal_b2_select_exact_byte_capacity_preserved`, `portal_b2_dynamic_select_state_overflow_is_unavailable`, `portal_s4_number_nan_is_disabled_with_reason`; `tests/host/test_portal_actions.cpp: actions_ps_m3_03_select_and_number_without_state_are_disabled_entity_unavailable`, `actions_ps_m3_03_switch_and_button_are_always_enabled` | covered |
 | PTL-ACT-12 | `tests/host/test_portal_actions.cpp: actions_ps_m3_03_result_is_emitted_per_5_5`, `actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`; `tests/host/test_glue_portal.cpp: portal_b2_decoded_form_nul_cannot_alias_select_option` (result JSON carries the code), `portal_s4_post_response_matches_next_snapshot` (exact `{"seq","node","key","result"}` with `age_ms` 0 and `no-store` for a refused and an accepted POST, `seq` equal to the next snapshot's, the snapshot's `age_ms` 250 after the stub clock advanced 250 ms, `accepted`/`applied` after `loop()`), `portal_s4_entity_ignored_call_still_reports_applied_as_is` (`accepted`/`applied` although the entity ignored the call, §5.5) | covered. The response's `result.age_ms = 0` (`portal/portal.cpp:797`) is defensive: the stored result never carries an age (it is computed on copy-out, `:475`), so deleting that line changes no output and no test can see it. |
@@ -1265,7 +1297,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-V-2 | `tests/portal/test_config_full.py::test_portal_with_web_server_is_rejected`, `::test_portal_without_web_server_loads_with_captive_portal_and_ap`; `tests/portal/test_codegen.py::test_web_server_base_is_loaded_and_web_server_is_not` | covered |
 | PTL-V-3 | `tests/portal/test_schema.py::test_ota_wedging_ports_are_rejected`, `::test_in_range_ports_are_accepted`, `::test_out_of_range_ports_are_rejected`; `tests/portal/test_codegen.py::test_port_reaches_web_server_base`, `::test_default_port_is_80` | covered |
 | PTL-V-4 | `tests/portal/test_config_full.py::test_missing_web_asset_is_rejected_naming_the_path`, `::test_existing_web_asset_is_accepted_relative_to_the_yaml` | covered |
-| PTL-V-5 | `tests/portal/test_schema.py::test_auth_is_optional_also_with_actions`, `::test_auth_empty_username_or_password_is_rejected`, `::test_auth_requires_both_credentials`, `::test_protect_key_no_longer_exists`; `tests/portal/test_codegen.py::test_auth_emits_both_webserver_auth_defines`, `::test_no_auth_means_no_auth_defines` | covered |
+| PTL-V-5 | `tests/portal/test_schema.py::test_auth_is_required_with_actions`, `::test_auth_empty_username_or_password_is_rejected`, `::test_auth_requires_both_credentials`, `::test_protect_key_no_longer_exists`; `tests/portal/test_codegen.py::test_auth_emits_both_webserver_auth_defines`, `::test_no_auth_means_no_auth_defines` | covered |
 | PTL-V-6 | `tests/portal/test_config_full.py::test_portal_registers_three_tcp_sockets` | covered |
 | PTL-V-7 | `tests/portal/test_codegen.py::test_feature_and_sizing_defines`, `::test_sizing_defines_are_at_least_one`; `tests/portal/test_review_b2.py::test_path_capacity_follows_longest_dotted_id` | covered |
 | PTL-V-8 | `tests/portal/test_schema.py::test_duplicate_action_key_on_one_node_is_rejected`, `::test_same_action_key_on_different_nodes_is_accepted`, `::test_bad_action_key_pattern_is_rejected`, `::test_action_label_is_required_and_non_empty`, `::test_decimals_on_a_non_number_action_is_rejected`, `::test_number_decimals_range`, `::test_empty_actions_list_is_rejected`; `tests/portal/test_review_b2.py::test_select_option_capacity_rejected`, `::test_select_option_capacity_accepted` | covered |
@@ -1311,12 +1343,12 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-M2-01 | `tests/portal/test_asset.py::test_no_own_httpd_in_the_component`, `::test_component_registers_via_web_server_base` | covered |
 | PTL-M2-02 | `tests/portal/test_config_full.py::test_portal_with_web_server_is_rejected` | covered |
 | PTL-M2-03 | `tests/portal/test_codegen.py::test_port_reaches_web_server_base`; `tests/portal/test_config_full.py::test_portal_without_web_server_loads_with_captive_portal_and_ap`; compile fixture `tests/components/portal/test.esp32-c6-idf.yaml` | covered |
-| PTL-M2-04 | `tests/portal/test_codegen.py::test_auth_emits_both_webserver_auth_defines`, `::test_no_auth_means_no_auth_defines`, `::test_actions_without_auth_generate_with_one_warning`; `tests/portal/test_config_full.py::test_actions_without_auth_are_accepted`; `tests/portal/test_schema.py::test_auth_empty_username_or_password_is_rejected`, `::test_protect_key_no_longer_exists` | covered |
+| PTL-M2-04 | `tests/portal/test_codegen.py::test_auth_emits_both_webserver_auth_defines`, `::test_no_auth_means_no_auth_defines`, `::test_actions_without_auth_fail_with_migration_error`; `tests/portal/test_config_full.py::test_actions_without_auth_are_rejected`; `tests/portal/test_schema.py::test_auth_empty_username_or_password_is_rejected`, `::test_protect_key_no_longer_exists` | covered |
 | PTL-M2-05 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_match_route_claims_exactly_the_three_routes`, `actions_ps_m2_05_malformed_action_paths_are_not_claimed`, `actions_ps_m2_05_ap_inactive_matcher_is_unchanged_by_the_ap_flag_default`, `actions_ps_m2_05_ap_active_claims_the_three_routes_plus_every_other_get_as_redirect` | covered |
 | PTL-M2-06 | — | **GAP (bench)**: chunked full state validates on a board (`tests/portal/BENCH.md`, #143). |
 | PTL-M2-07 | — | **GAP (bench)**: httpd stack high-water ≥ 1024 B after a full state (#143). |
 | PTL-M2-08 | host parsing as PTL-HTTP-3/4 | partial. **GAP (bench)**: the §6.1 table on a board (#143). |
-| PTL-M2-09 | — | **GAP (bench)**: GET open, POST 401 Digest with `seq` unchanged, `curl --digest` 202, no-auth image 202 (#143). |
+| PTL-M2-09 | — | **GAP (bench)**: GET open, POST 401 Digest with `seq` unchanged, `curl --digest` 202, no-action/no-auth image has no POST route (#143). |
 | PTL-M2-10 | — | **GAP (bench)**: AP fallback page, state with `wifi_setup`, `/wifi`, `/config.json` (#143). |
 | PTL-M2-11 | — | **GAP (bench)**: §8 numbers table is still `tbd`. |
 | PTL-M2-12 | `tests/host/test_portal_actions.cpp: actions_ps_m2_05_ap_active_claims_the_three_routes_plus_every_other_get_as_redirect`, `actions_ps_m2_12_post_is_never_redirected_and_the_action_route_keeps_working_in_ap_mode` | partial. **GAP (bench)**: 302 with `Location` on a board, AP up and down (#143). |
@@ -1348,20 +1380,19 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 
 ### 12.9 Divergences and open questions
 
-D1–D4 are the decided items of §10. Decided 2026-12-07 for this section: D14 is fixed in [#187](https://github.com/kipp-ing/ESPCars/issues/187); D10 (require `auth:` for actions) and D13 (refuse a valued button body) in [#188](https://github.com/kipp-ing/ESPCars/issues/188); D5–D9 were doc fixes, closed by [PR #216](https://github.com/kipp-ing/ESPCars/pull/216) ([#189](https://github.com/kipp-ing/ESPCars/issues/189)): the docs now state the code's behavior, and the items are removed. Related open issues, referenced and not re-filed:
+D1–D4 are the decided items of §10. D10 (require auth) and D13 (refuse keyed button bodies)
+were implemented for [#188](https://github.com/kipp-ing/ESPCars/issues/188), and D14 (URI binding
+and nonce replay tracking) for [#187](https://github.com/kipp-ing/ESPCars/issues/187), as approved
+2026-12-07 and confirmed 2026-12-08; those divergences and their as-is markers are removed.
+Both issues remain bench-pending until `verify.py` and the real HTTP checks pass.
+D5–D9 were doc fixes closed by [PR #216](https://github.com/kipp-ing/ESPCars/pull/216) (#189).
+Related open issues, referenced and not re-filed:
 [#83](https://github.com/kipp-ing/ESPCars/issues/83) (board run v1.5),
 [#137](https://github.com/kipp-ing/ESPCars/issues/137) (open ESPHome-review rows),
 [#143](https://github.com/kipp-ing/ESPCars/issues/143) (merged review fixes awaiting bench),
 [#64](https://github.com/kipp-ing/ESPCars/issues/64) (heap in the runtime path; `ActionBinding::options`
 is a `std::vector`, `portal/portal.h:153`).
 
-- **D10 (TX safety).** Without `auth:` every declared action is reachable by any client on the network
-  that passes the origin policy, and a request without an `Origin` header (`curl`) always passes; this
-  is only a codegen warning (`portal/__init__.py:1352-1357`), by decision §10 D2. No config rule stops
-  an action from binding the gateway switch or a button whose automation transmits; the ESPHome page
-  warns in prose (`docs/esphome.io/components/portal.mdx:163-167`). The default (no `actions:`) has
-  no write path, so no default is widened. Decided 2026-12-07: actions will require `auth:`,
-  tracked in [#188](https://github.com/kipp-ing/ESPCars/issues/188). Affects PTL-ACT-1, PTL-ACT-6.
 - **D11 (test text) — resolved.** PS-M1-04 says "only `switch_off` by default (v1.5)"; the test
   that claimed "the portal ships no providers" is now
   `tests/portal/test_registry.py::test_unknown_provider_is_rejected_naming_it`, and
@@ -1371,19 +1402,3 @@ is a `std::vector`, `portal/portal.h:153`).
   scanned only `handleRequest`, `handleBody` and `canHandle`; it now also scans `serve_action_` and
   the other request-side helpers, fails if one is not found, and bans `perform_action_(` and
   `run_actions_(` there. Affects PTL-ACT-3, PTL-M3-09.
-- **D13 (TX safety, doc).** §6.2 names only an empty body or `{}` for a button, but the code accepts
-  any parseable JSON object and any form body for a button, ignores the value and presses
-  (`portal/portal_core.h:2199-2204`, `:2228-2233`): `{"value":false}`, `{"x":1}` and form
-  `value=off` all answer 202 and press once. A client that sends "off" to a button whose automation
-  transmits gets a transmission. The body is not a TX gate (the origin policy and `auth:` are), and
-  the §12.2 table's "any or no body" agrees with the code. Decided 2026-12-07: refuse a valued button
-  body, tracked in [#188](https://github.com/kipp-ing/ESPCars/issues/188). Affects PTL-ACT-9.
-- **D14 (TX safety).** With `auth:` the only gate on an action POST is `request->authenticate(...)`
-  (`portal/portal.cpp:597`), and the portal adds no check of its own. In esphome 2026.11.0,
-  `web_server_idf/web_server_idf.cpp` `check_digest_auth` is stateless ("the nonce we issued is not
-  tracked"), hashes the `uri` the client echoes without comparing it to the request path, and with
-  `qop="auth"` leaves the body out of the hash; `AsyncWebServerRequest::requestAuthentication`
-  states that it "does not defend against replay". So one `Authorization` header captured over
-  plain HTTP authorizes any action route with any value, indefinitely. A portal-side mitigation
-  that stays external-component-safe would compare the echoed `uri` with `req->uri` and track
-  issued nonces and `nc`. Decided 2026-12-07: fix it, tracked in [#187](https://github.com/kipp-ing/ESPCars/issues/187). Affects PTL-ACT-6.

@@ -55,9 +55,11 @@ template<typename... Ts> void info(const char *, const char *format, Ts... args)
 static uint32_t millis() { return 2000; }
 using TaskHandle_t = std::thread::id;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return std::this_thread::get_id(); }
+static bool xPortInIsrContext() { return false; }
 static constexpr int ESP_OK = 0;
 static constexpr int TWAI_ERROR_ACTIVE = 0;
 static constexpr int TWAI_ERROR_BUS_OFF = 1;
+static constexpr int TWAI_ERROR_WARNING = 2, TWAI_ERROR_PASSIVE = 3;
 static constexpr int GPIO_NUM_NC = -1;
 static constexpr int GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
@@ -122,12 +124,13 @@ static int twai_node_recover(Node *) {
   ++recovery_calls;
   return ESP_OK;
 }
+static int transmit_result = ESP_OK;
 static int twai_node_transmit(Node *, twai_frame_t *frame, int timeout) {
   CHECK_EQ(timeout, 0);
   submitted_header = *frame;
   std::memcpy(submitted_payload, frame->buffer, frame->buffer_len);
   submissions++;
-  return ESP_OK;
+  return transmit_result;
 }
 static int twai_node_config_mask_filter(Node *, int, twai_mask_filter_config_t *filter) {
   filter_calls++;
@@ -165,6 +168,7 @@ struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<bool> *, uint8_t);
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
+  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
   void loop_(uint32_t);
   void handle_state_change_isr(const twai_state_change_event_data_t *);
   SnapshotRing<4> *snapshot_ring_ = nullptr;
@@ -348,6 +352,7 @@ namespace gateway_port_test {
 TEST(gateway_admission_counts_mounted_and_queued_together) {
   fail_step = 0;
   submissions = 0;
+  warning_text.clear();
   GatewayPort port;
   CanGateway gateway;
   gateway.ports_ = {&port};
@@ -361,6 +366,35 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
   CHECK_EQ(port.outstanding_.size(), 3);
   CHECK_EQ(port.inject_pool_.in_use(), 2);
   CHECK_EQ(submissions, 2);
+  // The occupancy gate refused before the driver was called: the queue is full.
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty())
+    CHECK(warning_text.back().find("inject failed (tx queue full)") != std::string::npos);
+}
+
+// #171 (D9): the occupancy gate passed and the driver itself refused. The cause may
+// be a full driver queue or a node that is not ready, so the log names the
+// driver, not the queue. Inject counts nothing, as before.
+TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
+  fail_step = 0;
+  submissions = 0;
+  warning_text.clear();
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  transmit_result = -1;
+  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  transmit_result = ESP_OK;
+  CHECK_EQ(submissions, 1u);
+  CHECK_EQ(port.inject_pool_.in_use(), 0u);
+  CHECK_EQ(port.outstanding_.size(), 0u);
+  CHECK_EQ(port.counters_.injected.load(), 0u);
+  CHECK_EQ(warning_text.size(), 1u);
+  if (!warning_text.empty()) {
+    CHECK(warning_text.back().find("driver refused: queue full or not ready") != std::string::npos);
+    CHECK(warning_text.back().find("tx queue full") == std::string::npos);
+  }
 }
 }  // namespace gateway_port_test
 
@@ -761,5 +795,45 @@ TEST(gateway_loop_attempts_recovery_only_when_bus_off_and_due) {
   port.state_.store(3);  // ERROR_PASSIVE too.
   port.loop_(20200);
   CHECK_EQ(recovery_calls, 7u);
+}
+}  // namespace gateway_port_test
+
+namespace gateway_port_test {
+TEST(gateway_recovers_once_via_warning_or_passive) {
+  for (uint8_t intermediate : {TWAI_ERROR_WARNING, TWAI_ERROR_PASSIVE}) {
+    fail_step = 0;
+    GatewayPort port;
+    binary_sensor::BinarySensor sensor;
+    port.bus_off_sensor_ = &sensor;
+    std::atomic<bool> enabled{false};
+    CHECK(port.start_(nullptr, &enabled, 2));
+    port.running_.store(1);
+    twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
+    port.handle_state_change_isr(&event);
+    port.loop_(0);
+    port.loop_(100);  // Escalate backoff, so its reset window is observable.
+    CHECK_EQ(port.backoff_.current_delay_ms(), 200u);
+    event.new_sta = intermediate;
+    port.handle_state_change_isr(&event);
+    CHECK_EQ(port.health(), PortHealth::UP);
+    CHECK_EQ(port.recovered_callback_.calls, 0u);  // ISR only publishes state.
+    port.loop_(101);
+    CHECK_EQ(port.recovered_callback_.calls, 1u);
+    CHECK_EQ(port.counters_.recoveries.load(), 1u);
+    CHECK(sensor.samples == (std::vector<bool>{false, true, false}));
+    event.new_sta = intermediate == TWAI_ERROR_WARNING ? TWAI_ERROR_PASSIVE : TWAI_ERROR_WARNING;
+    port.handle_state_change_isr(&event);
+    port.loop_(102);
+    event.new_sta = TWAI_ERROR_ACTIVE;
+    port.handle_state_change_isr(&event);
+    port.loop_(103);
+    CHECK_EQ(port.recovered_callback_.calls, 1u);
+    CHECK_EQ(port.counters_.recoveries.load(), 1u);
+    CHECK_EQ(sensor.samples.size(), 3u);
+    port.loop_(10100);
+    CHECK_EQ(port.backoff_.current_delay_ms(), 200u);
+    port.loop_(10101);
+    CHECK_EQ(port.backoff_.current_delay_ms(), 100u);
+  }
 }
 }  // namespace gateway_port_test

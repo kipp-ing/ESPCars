@@ -253,36 +253,122 @@ TEST(isotp_spec_fc_outside_wait_changes_nothing) {
   CHECK_EQ(tp.messages_sent(), 1u);
 }
 
-TEST(isotp_spec_stmin_ticks_and_eight_frame_cap_as_is) {
-  // D3: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
+  // ITP-TX-6 (#183, D3): STmin runs in microseconds from CF n's end, held from its accept plus its
+  // worst-case wire time, not on loop-start ticks.
   for (unsigned raw = 0; raw <= 255; ++raw) {
-    const unsigned expected = raw <= 127 ? raw : (raw >= 0xF1 && raw <= 0xF9 ? 1 : 127);
-    CHECK_EQ(st_min_to_ms(static_cast<uint8_t>(raw)), expected);
+    const unsigned expected = raw <= 127 ? raw * 1000 : (raw >= 0xF1 && raw <= 0xF9 ? (raw - 0xF0) * 100 : 127000);
+    CHECK_EQ(st_min_to_us(static_cast<uint8_t>(raw)), expected);
   }
-  for (uint8_t raw : {0, 0xF5, 0x80}) {
+  // Worst case with stuffing: 132 bits standard, 157 extended, for 8 data bytes.
+  CHECK_EQ(frame_wire_us(false, 8, 125000), 1056u);
+  CHECK_EQ(frame_wire_us(true, 8, 125000), 1256u);
+  CHECK_EQ(frame_wire_us(false, 8, 500000), 264u);
+  CHECK_EQ(frame_wire_us(false, 8, 1000000), 132u);
+  CHECK_EQ(frame_wire_us(false, 0, 125000), 416u);  // 34 + 8 stuff + 10 = 52 bits
+  CHECK_EQ(frame_wire_us(false, 8, 0), 0u);
+  CHECK_EQ(frame_wire_us(false, 8, 33333), 3961u);  // 3960.04 us rounds up, never down
+  // One loop pass whose snapshot reads start_ms while the clock reads now_ms + now_us.
+  auto pass_at = [](IsoTpProtocol &tp, uint32_t start_ms, uint32_t now_ms, uint32_t now_us) {
+    transport_snapshot = true;
+    transport_loop_start = start_ms;
+    transport_now = now_ms;
+    transport_now_us = now_us;
+    tp.loop();
+  };
+  auto pass_at_us = [&](IsoTpProtocol &tp, uint32_t us) { pass_at(tp, us / 1000, us / 1000, us % 1000); };
+  // (raw, port rate, CF 1 accepted at ms + us, loop start of that pass). The tick clock let CF 2 go on
+  // the pass whose start read STmin ticks (at least 1) after CF 1's: 1 us after CF 1 at 0xF5 (500 us),
+  // 999 us early at 0x14 and 0x80, and 15 ms early when CF 1's pass started 15 ms before isotp ran.
+  // Timing from the accept alone let CF 2 go before CF 1 had even left the wire at 0xF5 / 125 kbit/s.
+  struct Case {
+    uint8_t raw;
+    uint32_t bit_rate, cf1_ms, cf1_us, cf1_start_ms;
+    bool extended;  // a 29-bit CF is 25 bit times longer on the wire
+  };
+  for (const Case &c : {Case{0xF5, 125000, 0, 999, 0, false}, Case{0xF5, 500000, 0, 999, 0, false},
+                        Case{0x14, 125000, 0, 999, 0, false}, Case{0x14, 500000, 0, 999, 0, false},
+                        Case{0x80, 125000, 0, 999, 0, false}, Case{0x14, 125000, 15, 0, 0, false},
+                        Case{0xF5, 125000, 0, 999, 0, true}}) {
     transport_now = 0;
+    transport_now_us = 0;
     can_gateway::GatewayPort port;
-    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    port.bit_rate_value = c.bit_rate;
+    IsoTpProtocol tp(&port, 0x700, 0x708, c.extended);
     tp.setup();
     uint8_t data[100]{};
     CHECK(tp.send(data, sizeof(data)));
-    tp.loop();
-    receive(tp, {0x30, 0, raw});
-    tp.loop();
-    CHECK_EQ(port.sent.size(), raw == 0 ? 9u : 2u);
-    if (raw != 0) {
-      transport_now = raw == 0xF5 ? 0 : 126;
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 2u);
-      ++transport_now;
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 3u);
-    } else {
-      tp.loop();
-      CHECK_EQ(port.sent.size(), 15u);
-      CHECK_EQ(tp.messages_sent(), 1u);
-    }
+    pass_at(tp, 0, 0, 0);
+    CHECK_EQ(port.sent.size(), 1u);
+    receive(tp, {0x30, 0, c.raw});
+    pass_at(tp, c.cf1_start_ms, c.cf1_ms, c.cf1_us);
+    CHECK_EQ(port.sent.size(), 2u);  // the first CF after CTS is unpaced, the second waits
+    const uint32_t st = st_min_to_us(c.raw);
+    const uint32_t accepted = c.cf1_ms * 1000 + c.cf1_us;
+    const uint32_t tick = c.cf1_start_ms + (st + 999) / 1000;
+    // CF 1's latest end if it went straight to the wire, plus STmin.
+    const uint32_t due = accepted + frame_wire_us(c.extended, 8, c.bit_rate) + st;
+    pass_at(tp, tick, tick, 0);  // the old tick clock sent CF 2 here
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, accepted + st);  // STmin from the accept: CF 1 may still be on the wire
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, due - 1);
+    CHECK_EQ(port.sent.size(), 2u);
+    pass_at_us(tp, due);
+    CHECK_EQ(port.sent.size(), 3u);
   }
+  transport_snapshot = false;
+  transport_now_us = 0;
+  // STmin 0: no wire hold (the controller's FIFO keeps CFs in order); the eight-frame cap per loop
+  // pass is what bounds a CF burst.
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  port.bit_rate_value = 125000;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  uint8_t data[100]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 9u);
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 15u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+}
+
+TEST(isotp_spec_first_cf_after_each_cts_is_unpaced) {
+  // ITP-TX-6: the first CF after every CTS leaves at once, also when the FC arrives in the very
+  // pass that sent the last CF of the previous block, and in a second transfer on the same instance.
+  transport_now = 0;
+  transport_now_us = 0;
+  can_gateway::GatewayPort port;
+  port.bit_rate_value = 125000;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  uint8_t data[27]{};  // FF 6 + CF 7 + CF 7 | CF 7: two blocks at BS 2
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  receive(tp, {0x30, 2, 0x14});  // BS 2, STmin 20 ms
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);  // CF 1 unpaced, CF 2 held
+  transport_now = 30;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 3u);  // CF 2 ends block 1
+  receive(tp, {0x30, 2, 0x14});    // the block-end FC, same clock as CF 2's accept
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 4u);  // CF 3 leaves in that pass
+  CHECK_EQ(tp.messages_sent(), 1u);
+  // Transfer 2, still at the clock of transfer 1's last CF.
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 5u);
+  receive(tp, {0x30, 2, 0x14});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 6u);  // its first CF is unpaced too
+  if (port.sent.size() == 6u)
+    CHECK_EQ(port.sent[5].data[0], 0x21);
 }
 
 TEST(isotp_spec_refused_cf_retries_identically_and_stall_deadline) {
@@ -503,20 +589,47 @@ TEST(isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer) {
   CHECK_EQ(tp.messages_received(), 1u);
 }
 
-TEST(isotp_spec_rtr_ff_sends_fc_as_is) {
-  // D5: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_rtr_frames_are_ignored) {
+  // ITP-RX-9 (#183, D5): a remote frame on rx_id carries no payload, whatever its DLC, so no PCI
+  // type acts on it.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
   tp.setup();
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6}, true);
-  CHECK(tp.receiving());
+  CHECK(!tp.receiving());
+  CHECK(port.sent.empty());
+  receive(tp, {0x03, 0x62, 1, 2}, true);
+  CHECK_EQ(consumer.messages, 0u);
+  // An RTR CTS does not release a waiting sender.
+  const uint8_t data[20]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
   CHECK_EQ(port.sent.size(), 1u);
-  const uint8_t fc[]{0x30, 8, 0};
-  if (!port.sent.empty()) {
-    CHECK_BYTES(port.sent[0].data, fc, 3);
-    CHECK(!port.sent[0].rtr);
-  }
+  receive(tp, {0x30, 0, 0}, true);
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  // An RTR CF does not feed a reassembly that a data FF started.
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  CHECK(tp.receiving());
+  CHECK_EQ(port.sent.size(), 2u);
+  receive(tp, {0x21, 7, 8, 9}, true);
+  CHECK(tp.receiving());
+  CHECK_EQ(consumer.messages, 0u);
+  // The same frames as data frames still work, and nothing was counted or reported.
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 4u);
+  CHECK_EQ(consumer.sent, 1u);
+  receive(tp, {0x21, 7, 8, 9});
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(consumer.size, 9u);
+  CHECK_EQ(tp.frames_ignored(), 0u);
+  CHECK_EQ(tp.messages_received(), 1u);
+  CHECK_EQ(consumer.errors, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
 }
 
 TEST(isotp_spec_dispatch_filters_id_and_ide) {
@@ -874,8 +987,8 @@ TEST(isotp_spec_port_down_refusal_burst) {
   CHECK_EQ(port.inject_calls, 0u);
 }
 
-TEST(isotp_spec_eighth_frame_completion_deferred_as_is) {
-  // D11: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_eighth_frame_completion_same_pass) {
+  // D11: the frame budget limits sends, not completion delivery.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
@@ -889,8 +1002,9 @@ TEST(isotp_spec_eighth_frame_completion_deferred_as_is) {
   receive(tp, {0x30, 0, 0});
   tp.loop();
   CHECK_EQ(port.sent.size(), 9u);
-  CHECK_EQ(consumer.sent, 0u);
-  CHECK_EQ(tp.messages_sent(), 0u);
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+  CHECK(!tp.is_busy());
   tp.loop();
   CHECK_EQ(consumer.sent, 1u);
   CHECK_EQ(tp.messages_sent(), 1u);
@@ -901,8 +1015,43 @@ TEST(isotp_spec_eighth_frame_completion_deferred_as_is) {
   CHECK_EQ(port.sent.size(), 9u);
 }
 
-TEST(isotp_spec_zero_n_bs_fails_in_ff_pass_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_eighth_frame_completion_callback_resend_obeys_budget) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  struct Resender : Consumer {
+    IsoTpProtocol *protocol{nullptr};
+    void on_sent() override {
+      Consumer::on_sent();
+      CHECK(!protocol->is_busy());
+      if (sent == 1) {
+        const uint8_t next[]{0x3E, 0};
+        CHECK(protocol->send(next, sizeof(next)));
+      }
+    }
+  } consumer;
+  consumer.protocol = &tp;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  const uint8_t data[62]{};
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+  CHECK(tp.is_busy());
+  CHECK_EQ(port.offered.size(), 9u);  // FF + eight CFs; no offer of the callback's SF yet.
+  tp.loop();
+  CHECK_EQ(consumer.sent, 2u);
+  CHECK_EQ(tp.messages_sent(), 2u);
+  CHECK(!tp.is_busy());
+  CHECK_EQ(port.sent.size(), 10u);
+  CHECK_EQ(consumer.errors, 0u);
+}
+
+TEST(isotp_spec_zero_n_bs_below_config_floor_fails_in_ff_pass) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
@@ -922,8 +1071,8 @@ TEST(isotp_spec_zero_n_bs_fails_in_ff_pass_as_is) {
   CHECK_EQ(consumer.errors, 1u);
 }
 
-TEST(isotp_spec_zero_stall_only_fails_after_refusal_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_zero_stall_below_config_floor_fails_after_refusal) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   for (bool refuse : {false, true}) {
     transport_now = 0;
     can_gateway::GatewayPort port;
@@ -960,8 +1109,8 @@ TEST(isotp_spec_zero_stall_only_fails_after_refusal_as_is) {
   }
 }
 
-TEST(isotp_spec_zero_n_cr_requires_all_cfs_before_loop_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+TEST(isotp_spec_zero_n_cr_below_config_floor_needs_all_cfs_before_loop) {
+  // #183 D8: ITP-V14 rejects 0 ms at config time; this pins what a C++ caller that sets 0 still gets.
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
@@ -985,124 +1134,156 @@ TEST(isotp_spec_zero_n_cr_requires_all_cfs_before_loop_as_is) {
   CHECK_EQ(tp.transfers_failed(), 1u);
 }
 
-TEST(isotp_spec_parked_outcome_survives_down_edge_as_is) {
-  // D12: as-is; a fix must invert this assertion, do not delete
-  for (bool overflow : {false, true}) {
-    transport_now = 0;
-    can_gateway::GatewayPort port;
-    IsoTpProtocol tp(&port, 0x700, 0x708, false);
-    Consumer consumer;
-    tp.set_consumer(&consumer);
-    unsigned errors = 0;
-    tp.add_on_error_callback([&](IsoTpError e) {
-      CHECK_EQ(e, IsoTpError::OVERFLOW_REMOTE);
-      ++errors;
-    });
-    tp.setup();
-    const uint8_t data[62]{};
-    CHECK(tp.send(data, sizeof(data)));
-    tp.loop();
-    if (overflow) {
-      receive(tp, {0x32, 0, 0});
-    } else {
-      receive(tp, {0x30, 0, 0});
+TEST(isotp_spec_parked_outcome_aborted_at_down_edge) {
+  // D12: exercise parked DONE directly; D11 prevents the glue from leaving it after frame 8.
+  struct Protocol : IsoTpProtocol {
+    using IsoTpProtocol::IsoTpProtocol;
+    using IsoTpProtocol::tx_;
+  };
+  for (auto down :
+       {can_gateway::PortHealth::BUS_OFF, can_gateway::PortHealth::NOT_RUNNING, can_gateway::PortHealth::TX_OFF})
+    for (bool overflow : {false, true}) {
+      transport_now = 0;
+      can_gateway::GatewayPort port;
+      Protocol tp(&port, 0x700, 0x708, false);
+      Consumer consumer;
+      tp.set_consumer(&consumer);
+      unsigned errors = 0;
+      tp.add_on_error_callback([&](IsoTpError e) {
+        CHECK_EQ(e, IsoTpError::PORT_DOWN);
+        CHECK(!tp.is_busy());
+        ++errors;
+      });
+      tp.setup();
+      const uint8_t data[62]{};
+      CHECK(tp.send(data, sizeof(data)));
       tp.loop();
-    }
-    const auto frames = port.sent.size();
-    CHECK_EQ(frames, overflow ? 1u : 9u);
-    port.health_value = can_gateway::PortHealth::BUS_OFF;
-    for (unsigned i = 0; i < 5; ++i) {
+      if (overflow) {
+        receive(tp, {0x32, 0, 0});
+      } else {
+        receive(tp, {0x30, 0, 0});
+        IsoTpConfig cfg;
+        Frame frame{};
+        for (unsigned i = 0; i < 8; ++i) {
+          CHECK_EQ(tp.tx_.poll(cfg, 0, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
+          CHECK(port.inject(0x700, false, false, frame.data, frame.dlc));
+          tp.tx_.confirm_sent(cfg, 0, 0);
+        }
+      }
+      const auto frames = port.sent.size();
+      CHECK_EQ(frames, overflow ? 1u : 9u);
+      CHECK(tp.is_busy());
+      if (down == can_gateway::PortHealth::TX_OFF)
+        port.tx_enabled = false;
+      else
+        port.health_value = down;
+      for (unsigned i = 0; i < 5; ++i) {
+        tp.loop();
+        CHECK(!tp.is_busy());
+        CHECK_EQ(consumer.sent, 0u);
+        CHECK_EQ(consumer.errors, 1u);
+        CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+        CHECK_EQ(errors, 1u);
+        CHECK_EQ(tp.transfers_failed(), 1u);
+        CHECK_EQ(tp.messages_sent(), 0u);
+        CHECK_EQ(port.sent.size(), frames);
+      }
+      port.health_value = can_gateway::PortHealth::UP;
+      port.tx_enabled = true;
+      // A fresh request is accepted before the recovery pass, with no replay of the parked outcome.
+      clear_logs();
+      CHECK(tp.send(data, 2));
+      CHECK_EQ(logs('W', "already in flight"), 0u);
       tp.loop();
-      CHECK_EQ(consumer.sent, 0u);
-      CHECK_EQ(consumer.errors, 0u);
-      CHECK_EQ(errors, 0u);
-      CHECK_EQ(tp.transfers_failed(), 0u);
-      CHECK_EQ(tp.messages_sent(), 0u);
+      CHECK_EQ(consumer.sent, 1u);
+      CHECK_EQ(tp.messages_sent(), 1u);
+      CHECK_EQ(consumer.errors, 1u);
+      CHECK_EQ(errors, 1u);
+      CHECK_EQ(tp.transfers_failed(), 1u);
+      CHECK_EQ(port.sent.size(), frames + 1);
+      const uint8_t sf[]{2, 0, 0};
+      if (port.sent.size() > frames)
+        CHECK_BYTES(port.sent[frames].data, sf, sizeof(sf));
+      tp.loop();
+      CHECK_EQ(consumer.sent, 1u);
+      CHECK_EQ(consumer.errors, 1u);
+      CHECK_EQ(errors, 1u);
+      CHECK_EQ(port.sent.size(), frames + 1);
     }
-    port.health_value = can_gateway::PortHealth::UP;
-    clear_logs();
-    CHECK(!tp.send(data, 2));
-    CHECK_EQ(logs('W', "already in flight"), 1u);
-    CHECK_EQ(consumer.errors, 0u);
-    CHECK_EQ(errors, 0u);
-    CHECK_EQ(tp.transfers_failed(), 0u);
-    tp.loop();
-    CHECK_EQ(consumer.sent, overflow ? 0u : 1u);
-    CHECK_EQ(tp.messages_sent(), overflow ? 0u : 1u);
-    CHECK_EQ(consumer.errors, overflow ? 1u : 0u);
-    CHECK_EQ(errors, overflow ? 1u : 0u);
-    if (overflow)
-      CHECK_EQ(consumer.error, IsoTpError::OVERFLOW_REMOTE);
-    CHECK_EQ(tp.transfers_failed(), overflow ? 1u : 0u);
-    tp.loop();
-    CHECK_EQ(consumer.sent, overflow ? 0u : 1u);
-    CHECK_EQ(consumer.errors, overflow ? 1u : 0u);
-    CHECK_EQ(errors, overflow ? 1u : 0u);
-    CHECK_EQ(port.sent.size(), frames);
-  }
 }
 
-TEST(isotp_spec_stale_pending_recovery_callback_stalls_without_offer_as_is) {
-  // D13: as-is; a fix must invert this assertion, do not delete
-  for (bool stale : {false, true}) {
-    transport_now = 0;
-    transport_snapshot = true;
-    const auto pass = [](IsoTpProtocol &tp) {
-      transport_loop_start = transport_now;
-      tp.loop();
-    };
-    can_gateway::GatewayPort port;
-    IsoTpProtocol tp(&port, 0x700, 0x708, false);
-    Consumer consumer;
-    tp.set_consumer(&consumer);
-    tp.setup();
-    const uint8_t data[]{0x3E, 0};
-    std::vector<IsoTpError> errors;
-    bool retry = true;
-    bool tick = false;
-    tp.add_on_error_callback([&](IsoTpError e) {
-      errors.push_back(e);
-      if (!retry)
-        return;
-      if (tick)
-        ++transport_now;
-      const bool accepted = tp.send(data, sizeof(data));
-      CHECK_EQ(accepted, port.health_value == can_gateway::PortHealth::UP);
-    });
-    if (stale) {
-      CHECK(tp.send(data, sizeof(data)));
-      port.accept = false;
+TEST(isotp_spec_stale_pending_recovery_callback_offers_new_frame) {
+  // D13: a callback can begin after the loop-start snapshot, for both SF and FF.
+  for (size_t size : {2u, 8u})
+    for (bool stale : {false, true}) {
+      transport_now = 0;
+      transport_snapshot = true;
+      const auto pass = [](IsoTpProtocol &tp) {
+        transport_loop_start = transport_now;
+        tp.loop();
+      };
+      can_gateway::GatewayPort port;
+      IsoTpProtocol tp(&port, 0x700, 0x708, false);
+      Consumer consumer;
+      tp.set_consumer(&consumer);
+      tp.setup();
+      const uint8_t data[]{0x3E, 0, 1, 2, 3, 4, 5, 6};
+      std::vector<IsoTpError> errors;
+      bool retry = true;
+      bool tick = false;
+      tp.add_on_error_callback([&](IsoTpError e) {
+        errors.push_back(e);
+        if (!retry)
+          return;
+        if (tick)
+          ++transport_now;
+        const bool accepted = tp.send(data, size);
+        CHECK_EQ(accepted, port.health_value == can_gateway::PortHealth::UP);
+      });
+      if (stale) {
+        CHECK(tp.send(data, size));
+        port.accept = false;
+        pass(tp);
+        CHECK_EQ(port.offered.size(), 1u);
+      }
+      port.health_value = can_gateway::PortHealth::BUS_OFF;
+      transport_now = 10;
       pass(tp);
-      CHECK_EQ(port.offered.size(), 1u);
-    }
-    port.health_value = can_gateway::PortHealth::BUS_OFF;
-    transport_now = 10;
-    pass(tp);
-    if (!stale)
-      CHECK(!tp.send(data, sizeof(data)));
-    CHECK_EQ(errors.size(), stale ? 1u : 0u);
-    if (stale)
-      CHECK_EQ(errors[0], IsoTpError::PORT_DOWN);
-    port.accept = true;
-    port.health_value = can_gateway::PortHealth::UP;
-    tick = true;
-    transport_now = 20;
-    pass(tp);
-    CHECK_EQ(port.offered.size(), 1u);  // Only the old refused SF in the stale case.
-    CHECK_EQ(port.sent.size(), stale ? 0u : 1u);
-    CHECK_EQ(consumer.sent, stale ? 0u : 1u);
-    CHECK_EQ(errors.size(), stale ? 3u : 1u);
-    if (errors.size() == (stale ? 3u : 1u)) {
-      CHECK_EQ(errors[stale ? 1 : 0], IsoTpError::PORT_DOWN);
+      if (!stale)
+        CHECK(!tp.send(data, size));
+      CHECK_EQ(errors.size(), stale ? 1u : 0u);
       if (stale)
-        CHECK_EQ(errors[2], IsoTpError::TX_STALLED);
+        CHECK_EQ(errors[0], IsoTpError::PORT_DOWN);
+      port.accept = true;
+      port.health_value = can_gateway::PortHealth::UP;
+      tick = true;
+      transport_now = 20;
+      pass(tp);
+      CHECK_EQ(port.offered.size(), stale ? 2u : 1u);
+      CHECK_EQ(port.sent.size(), 1u);
+      CHECK_EQ(consumer.sent, size == 2 ? 1u : 0u);
+      CHECK_EQ(errors.size(), stale ? 2u : 1u);
+      for (auto error : errors)
+        CHECK_EQ(error, IsoTpError::PORT_DOWN);
+      CHECK_EQ(consumer.errors, stale ? 2u : 1u);
+      CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+      CHECK_EQ(tp.transfers_failed(), stale ? 2u : 1u);
+      if (!port.sent.empty()) {
+        if (size == 2) {
+          const uint8_t sf[]{2, 0x3E, 0};
+          CHECK_BYTES(port.sent[0].data, sf, sizeof(sf));
+        } else {
+          const uint8_t ff[]{0x10, 8, 0x3E, 0, 1, 2, 3, 4};
+          CHECK_BYTES(port.sent[0].data, ff, sizeof(ff));
+          receive(tp, {0x30, 0, 0});
+          pass(tp);
+          CHECK_EQ(port.sent.size(), 2u);
+          CHECK_EQ(consumer.sent, 1u);
+        }
+      }
+      retry = false;
+      transport_snapshot = false;
     }
-    CHECK_EQ(consumer.errors, stale ? 3u : 1u);
-    CHECK_EQ(consumer.error, stale ? IsoTpError::TX_STALLED : IsoTpError::PORT_DOWN);
-    CHECK_EQ(tp.transfers_failed(), stale ? 3u : 1u);
-    retry = false;
-    transport_snapshot = false;
-  }
 }
 
 TEST(isotp_spec_inflight_port_down_logs_one_warn_and_debug_failure) {

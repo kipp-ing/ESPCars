@@ -534,6 +534,8 @@ struct RouteCounters {
 /// is expected to climb on any bus the gateway transmits into a lower-id flood.
 struct PortCounters {
   std::atomic<uint32_t> injected{0};
+  /// Rejected before task APIs, TX state or logging; ISR writers only.
+  std::atomic<uint32_t> inject_isr_refusals{0};
   std::atomic<uint32_t> tx_fail{0};
   std::atomic<uint32_t> bus_err{0};
   std::atomic<uint32_t> err_events{0};
@@ -757,7 +759,7 @@ class RecoveryBackoff {
     return true;
   }
 
-  /// Port returned to error-active: recovery completed. The escalated delay is kept;
+  /// Port left bus-off for any non-bus-off state: recovery completed. The escalated delay is kept;
   /// the stable-period clock starts now.
   void on_recovered(uint32_t now_ms) {
     this->pending_ = false;

@@ -47,7 +47,7 @@ can_gateway:
       tx_pin: GPIO2
       rx_pin: GPIO3
       bit_rate: 500kbps
-      # V5: must cover the block size isotp grants (8) plus margin.
+      # V5: must cover the block sizes its isotp instances grant (8 + 4) plus 4.
       observe_queue_depth: 32
       # No routes: a diagnostic tester observes and sends, it never relays.
 

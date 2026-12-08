@@ -45,18 +45,22 @@ ccp:
   `SET_S_STATUS` also requires `true`: it can request STORE (save calibration to non-volatile memory at shutdown)
   or RESUME (save DAQ setup at shutdown and restart DAQ after power-up).
   DAQ reads need `allow_write: true` because they configure DAQ with `WRITE_DAQ`; this requirement already existed.
-  Gating the subsequent `SET_S_STATUS(0x82)` step therefore does not change measurement. DAQ start/stop remain ungated.
+  Gating the subsequent `SET_S_STATUS(0x82)` step therefore does not change measurement.
+  `ACTION_SERVICE`, `DIAG_SERVICE`, `UNLOCK`, `GET_SEED` and `TEST` also require `true`,
+  including through `ccp.raw` and C++ methods. `START_STOP`, `START_STOP_ALL` and `GET_DAQ_SIZE` remain ungated
+  because DAQ reads need them.
 - **daq_anchor** (*Optional*, mapping): Known bytes checked to establish a DAQ result's identity.
   - **address** (**Required**, int): 32-bit anchor memory address.
   - **ext** (*Optional*, int): Address extension, 0–255. Defaults to `0`.
   - **expect** (**Required**, byte list): Expected bytes, length 1–7.
 - **on_connected** (*Optional*, automation): Runs on successful connection.
 - **on_response** (*Optional*, automation): Runs for a successful command response.
-- **on_error** (*Optional*, automation): Runs on command failure. Negative replies also log command/return code and
+- **on_error** (*Optional*, automation): Runs on command failure or an ECU Event Message (PID `0xFE`).
+  Negative replies also log command/return code and
   set a warning without this automation; a positive reply clears it. Failed DAQ cleanup preserves a warning at
   completion.
-- **on_daq** (*Optional*, automation): Runs for each DTO that is not a command return message, including event
-  messages (see below).
+- **on_daq** (*Optional*, automation): Runs for DAQ packets with PID `0x00`–`0xFD`.
+  Event Messages use `on_error` (see below).
 - **on_daq_read** (*Optional*, automation): Runs when a bounded DAQ collection finishes.
 - All other options from [Component](/components/esphome/).
 
@@ -104,8 +108,20 @@ asynchronously from the next loop pass, including a refused `ccp.daq_read` initi
 notifications are queued; excess notifications are dropped with a DEBUG count. Return code `0xFD` reports a
 `ccp.read_memory` or `ccp.write_memory` step that could not be sent for another reason, for example a disabled hub or
 a frame the port refused; it fires synchronously, inside the action or response callback that issued the step.
-A refusal before the first step (busy, length 0, or the `allow_write` gate) fires no `on_error`.
-Nothing refused or dropped is re-sent after recovery, including DAQ teardown commands.
+A refusal before the first step (busy, empty data, a length outside 1–65535, or the `allow_write` gate) fires no
+`on_error`; it logs the reason and sets the component warning, which the next positive reply clears. Every refused
+`ccp.daq_read` also logs its reason and sets the warning.
+Refused DAQ teardown submissions are retained, logged once as deferred, and retried when the port, transmit switch,
+hub enabled gate and command slot allow them. The DAQ result waits for cleanup and preserves the first failure. A
+deferral alone does not fail the read: a deferred step that is acknowledged later leaves `ok` true. A timeout or
+negative reply to a sent teardown step sets `ok` false, and that step is not retried. A stop in flight when the port
+goes down is sent again after recovery. With `allow_write` turned off during a read, the status step is refused and
+the read completes with that failure. Other refused or dropped commands are not replayed.
+
+An ECU Event Message (PID `0xFE`) on any subscribed ID fires this trigger with `command=0xFE` and
+`return_code=data[0]`, the first byte after the PID. It logs and sets a warning without completing the pending
+command. An Event Message missing that byte is ignored. A negative `CONNECT` reply clears the connected state
+before this trigger runs, so the next `connect_and()` sends `CONNECT` again.
 
 ```yaml
 ccp:
@@ -123,10 +139,9 @@ ccp:
 ### `on_daq` Trigger
 
 Receives packet identifier `pid` and a byte vector `data`. The logging callback adds no commands.
-It runs for every frame on the response ID or a registered DAQ ID whose first byte is not `0xFF`. This includes
-`pid` `0xFE`, which [ASAM CCP 2.1](https://www.asam.net/standards/detail/mcd-1-ccp/) (§7.2.2) reserves for the
-event message, an asynchronous error report from the ECU; for it, `data[0]` is the ECU's error code. Data
-acquisition packets use `pid` `0x00`–`0xFD`.
+It runs for DAQ packets on the response ID or a registered DAQ ID, with `pid` `0x00`–`0xFD`.
+PID `0xFE`, reserved for the Event Message by CCP 2.1 §7.2.2, reports the ECU's error code through `on_error`
+as `command=0xFE, return_code=data[0]`; it never reaches `on_daq` or counts as a DAQ sample.
 
 ```yaml
 ccp:
@@ -258,7 +273,8 @@ then:
 **Configuration variables:**
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
-- **size** (**Required**, templatable int): Byte count, 1–5.
+- **size** (**Required**, templatable int): Byte count, 1–5. A templated value outside 1–5 is refused at runtime with
+  a warning, not truncated.
 
 ### `ccp.short_upload` Action
 
@@ -277,7 +293,8 @@ then:
 **Configuration variables:**
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
-- **size** (**Required**, templatable int): Byte count, 1–5.
+- **size** (**Required**, templatable int): Byte count, 1–5. A templated value outside 1–5 is refused at runtime with
+  a warning, not truncated.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit memory address.
 
@@ -304,7 +321,8 @@ then:
 Warning: this action transmits commands on the CAN bus.
 Select a calibration page; requires `allow_write: true`. This switches the calibration data page the ECU runs on,
 with ECU-defined effects. With `allow_write: false`, the action still validates and compiles, but is refused at runtime
-with a warning and no command is sent. Commission a transmit-capable port before use.
+with a logged warning (the component warning is not set) and no command is sent. Commission a transmit-capable
+port before use.
 
 ```yaml
 then:
@@ -336,11 +354,15 @@ then:
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit start address.
-- **length** (**Required**, templatable int): Bytes to read, 1–65535.
+- **length** (**Required**, templatable int): Bytes to read, 1–65535. A templated value outside that range is refused
+  at runtime with a warning, not truncated.
 
 ### `ccp.write_memory` Action
 
 Warning: this action transmits commands on the CAN bus.
+A new memory read or write is refused while either memory sequence is active, including from response callbacks.
+The original sequence and callback are preserved.
+
 Write a memory range; requires `allow_write: true`. Commission a transmit-capable port before use.
 
 ```yaml
@@ -357,7 +379,8 @@ then:
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit start address.
-- **data** (**Required**, templatable byte list): Bytes to write.
+- **data** (**Required**, templatable byte list): Bytes to write, at least one. An empty templated list is refused at
+  runtime with a warning.
 
 ### `ccp.start_daq` Action
 
@@ -396,7 +419,12 @@ then:
 Warning: this action transmits commands on the CAN bus.
 Configure and collect a bounded DAQ burst. Requires `allow_write: true` because it configures DAQ with `WRITE_DAQ`;
 this requirement already existed. With the default `require_anchor: true`, it also requires a configured `daq_anchor`.
-The anchor bytes plus all field bytes must fit seven bytes.
+The anchor bytes plus all field bytes must fit seven bytes. Samples count only when their packet identifier equals
+the first PID that the ECU's `GET_DAQ_SIZE` reply reports for `list`.
+Templated `list`, `event`, `prescaler` and `samples` retain 32-bit values until their range checks;
+zero samples or an out-of-range value logs the argument and range, sets the warning and sends nothing.
+The PID is supplied by the ECU; there is no YAML PID setting. A first PID above `0xFD` ends the read at
+`GET_DAQ_SIZE` before any DAQ configuration is sent.
 
 ```yaml
 then:

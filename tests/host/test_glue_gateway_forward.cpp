@@ -32,9 +32,13 @@ static constexpr const char *TAG = "gateway-test";
 static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
 static uint32_t millis() { return 2000; }
 static uint32_t esp_timer_get_time() { return 1234; }
-static int xTaskGetCurrentTaskHandle() { return 1; }
+static unsigned task_queries = 0;
+static int xTaskGetCurrentTaskHandle() {
+  ++task_queries;
+  return 1;
+}
 static bool in_isr = false;
-[[maybe_unused]] static bool xPortInIsrContext() { return in_isr; }
+static bool xPortInIsrContext() { return in_isr; }
 static std::vector<std::string> warnings;
 template<typename... Ts> void capture_warning(const char *, const char *format, Ts... args) {
   char text[256];
@@ -144,6 +148,7 @@ struct GatewayPort {
   void handle_tx_done_isr(const twai_tx_done_event_data_t *);
   void reclaim_orphan_(TxSlot *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
+  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
   ~GatewayPort() {
     delete observe_ring_;
     delete subscribed_set_;
@@ -322,6 +327,40 @@ TEST(gateway_forward_normalizes_data_dlc_but_preserves_rtr_dlc) {
   }
 }
 
+// #171 (D19): the driver leaves an RTR frame's buffer untouched, so the receive
+// buffer still holds an earlier frame's bytes (the stub writes all 8 to stand
+// in for them). The observation record (on_frame's source) and the RX log tap
+// must carry zeros for an RTR frame and keep its DLC, on the forward, shed and
+// route-less receive paths alike.
+TEST(gateway_rtr_observation_and_log_tap_carry_no_stale_bytes) {
+  for (int path = 0; path < 3; ++path) {
+    for (uint8_t dlc : {2, 8, 15}) {
+      Fixture f;
+      incoming.dlc = dlc;
+      incoming.rtr = true;
+      if (path == 1)
+        f.enabled.store(false);  // shed: retrieved into the staging frame
+      if (path == 2)
+        f.source.route_out_ = nullptr;  // route-less port
+      f.source.handle_rx_isr();
+      CHECK_EQ(f.route.counters_.forwarded.load(), path == 0 ? 1u : 0u);
+      const uint8_t clamped = dlc > 8 ? 8 : dlc;
+      FrameRecord observed{};
+      CHECK(f.source.observe_ring_->pop(observed));
+      CHECK(observed.rtr);
+      CHECK_EQ(observed.dlc, clamped);
+      TapRecord tap{};
+      CHECK(f.logs.pop(tap));
+      CHECK(tap.flags & TAP_FLAG_RTR);
+      CHECK_EQ(tap.dlc, clamped);
+      for (int byte = 0; byte < 8; ++byte) {
+        CHECK_EQ(observed.data[byte], 0u);
+        CHECK_EQ(tap.data[byte], 0u);
+      }
+    }
+  }
+}
+
 TEST(gateway_forward_refusal_filter_and_failed_retrieve_release_slot) {
   for (int mode = 0; mode < 3; ++mode) {
     Fixture f;
@@ -386,23 +425,28 @@ TEST(gateway_tx_done_taps_success_only) {
   }
 }
 
-TEST(gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is) {
+TEST(gateway_hook_inject_is_refused_with_loop_task_handle) {
   Fixture f;
   f.source.isr_frame_hook_ = [](void *ctx, uint32_t, uint32_t, bool, bool, uint8_t, const uint8_t *) {
     auto &f = *static_cast<Fixture *>(ctx);
     // The host driver invokes the hook through the real RX ISR body. Its
     // current-task boundary deliberately returns the recorded loop task, as a
-    // hardware ISR interrupting that task can. D1: no separate ISR-context gate.
-    // #157: the fix must invert to CHECK(!inject) and submissions == 1; do not delete.
+    // hardware ISR interrupting that task can. The ISR gate must run first.
     CHECK(xPortInIsrContext());
-    CHECK(f.dest.inject(0x456, false, false, nullptr, 0));
+    unsigned queries_before = task_queries;
+    CHECK(!f.dest.inject(0x456, false, false, nullptr, 0));
+    CHECK_EQ(task_queries, queries_before);
   };
   in_isr = true;
   f.source.handle_rx_isr();
   in_isr = false;
-  CHECK_EQ(f.dest.counters_.injected.load(), 1u);
+  CHECK_EQ(f.dest.counters_.injected.load(), 0u);
+  CHECK_EQ(f.dest.counters_.inject_isr_refusals.load(), 1u);
+  CHECK_EQ(f.dest.inject_pool_.in_use(), 0u);
+  CHECK_EQ(f.dest.outstanding_.size(), 1u);  // only the legitimate forward
   CHECK_EQ(f.route.counters_.forwarded.load(), 1u);
-  CHECK_EQ(submissions, 2u);
+  CHECK_EQ(submissions, 1u);
+  CHECK(warnings.empty());
 }
 
 TEST(gateway_statistics_build_never_offloads_a_filter) {

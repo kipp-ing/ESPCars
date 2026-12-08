@@ -18,6 +18,18 @@ The next valid transfer starts with a cleared receive error.
 `max_message_size`. Static lists and UTF-8 strings are checked during configuration;
 lambda payloads are checked at their full length at runtime before any transmission.
 
+The C++ consumer's `on_sent()` and `messages_sent` are updated in the same loop
+pass that accepts the final frame, including frame 8 of the pass. Acceptance by
+`inject` does not mean the frame has been acknowledged on the wire. A send queued
+from `on_sent()` starts transmitting on the next pass.
+
+A port-down or transmit-switch-off edge clears the outgoing transfer, including
+any DONE or FAILED outcome still awaiting delivery, and reports `PORT_DOWN` once
+for that transfer. Recovery delivers no stale success or original failure and
+allows a fresh send before the first recovered loop pass. A refused outgoing
+frame's stall timer is cleared on abort and on a new send, so a recovery error
+callback can send an SF or FF without inheriting that timer.
+
 A refused flow-control frame is retried only while it belongs to the current
 transfer. Completion, failure, timeout or a replacement SF/FF cancels it; receive
 timeout is checked before retrying. Refused overflow notifications retain their
@@ -39,6 +51,32 @@ other tester's transfer
 ([ISO-TP flow control](https://uds.readthedocs.io/en/latest/pages/knowledge_base/can.html)).
 Two testers on one identifier pair therefore conflict: give each its own pair, or
 observe the other tester from a `listen_only` port, which sends no flow control.
+
+Remote (RTR) frames on `rx_id` are ignored before decoding, whatever their DLC,
+as can_gateway's decode entities do: an RTR never starts or feeds a reassembly,
+releases a waiting sender or triggers flow control, and is not counted.
+
+As sender, the instance spaces consecutive frames by at least the STmin the peer's
+flow control requests. ISO 15765-2 measures STmin from the end of one frame to the
+start of the next, and isotp learns no transmit-complete time, so it estimates the
+end: the moment `inject` accepted the previous frame plus that frame's worst-case
+time on the wire, with bit stuffing, at the port's `bit_rate` (132 bit times for a
+full frame with an 11-bit ID, 157 with a 29-bit ID: 1056 µs at 125 kbit/s, 264 µs
+at 500 kbit/s). It times this in microseconds, so the 100–900 µs encodings are
+honored exactly rather than rounded to a millisecond tick. The first consecutive
+frame after each flow control is not delayed. STmin 0 holds nothing, and at most
+8 frames leave per loop pass. One case remains: if the previous frame waits in the
+gateway's transmit queue behind other traffic, or for the bus, it ends later than
+estimated, and the next frame can follow it by less than STmin, short by that wait.
+
+`block_size` is a burst every instance on a port can receive in the same loop
+pass, so the port's `observe_queue_depth` must be at least the sum of `block_size`
+over all `isotp` instances on that port, plus 4. The depth tops out at 128; past
+that, lower `block_size` or split the instances across ports. `n_bs_timeout`, `n_cr_timeout`
+and `tx_stall_timeout` must each be at least `1ms`; 0 ms would expire in the pass
+that arms the timer. Timers are checked once per loop pass, so with a real ECU a
+`1ms` timeout expires on the next pass; set timeouts well above the loop period
+plus the ECU's response time.
 
 PCI-only consecutive frames are ignored and counted in `frames_ignored`; they do
 not consume sequence numbers, grant another block or restart N_Cr. This follows

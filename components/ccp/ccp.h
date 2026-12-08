@@ -60,12 +60,12 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool get_ccp_version(uint8_t desired_main = 2, uint8_t desired_release = 1);
   bool exchange_id();
   bool get_seed(uint8_t resource);
-  bool unlock(const uint8_t *key, uint8_t len);
+  bool unlock(const uint8_t *key, size_t len);
   bool set_mta(uint8_t mta, uint8_t ext, uint32_t address);
   bool dnload(const uint8_t *data, size_t len);
   bool dnload6(const uint8_t *data);
-  bool upload(uint8_t size);
-  bool short_up(uint8_t size, uint8_t ext, uint32_t address);
+  bool upload(uint32_t size);
+  bool short_up(uint32_t size, uint8_t ext, uint32_t address);
   bool select_cal_page();
   bool get_active_cal_page();
   bool get_daq_size(uint8_t list, uint32_t dto_id);
@@ -81,10 +81,10 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool clear_memory();
   bool program();
   bool program6(const uint8_t *data);
-  bool diag_service(const uint8_t *data, uint8_t len);
-  bool action_service(const uint8_t *data, uint8_t len);
+  bool diag_service(const uint8_t *data, size_t len);
+  bool action_service(const uint8_t *data, size_t len);
   bool raw(const uint8_t *cro, size_t len);
-  bool read_memory(uint8_t ext, uint32_t address, uint16_t len, std::function<void(std::vector<uint8_t>)> callback);
+  bool read_memory(uint8_t ext, uint32_t address, uint32_t len, std::function<void(std::vector<uint8_t>)> callback);
   bool write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
                     std::function<void(bool)> callback = {});
   bool daq_read(const DaqReadRequest &req, std::function<void(const DaqReadResult &)> callback);
@@ -106,10 +106,13 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   }
 
  protected:
+  template<typename... Ts> friend class CcpDaqReadAction;
   using CommandCallback = std::function<void(bool, uint8_t, const uint8_t *, uint8_t)>;
   bool send_(Cro cro, CommandCallback callback = {}, bool user_visible = true, uint8_t *refusal_code = nullptr);
   bool send_sequence_(Cro cro, CommandCallback callback, bool user_visible = true);
   bool write_allowed_(uint8_t command) const;
+  bool refuse_(const char *request, const char *reason);
+  bool refuse_range_(const char *request, const char *argument, uint32_t value, uint32_t min, uint32_t max);
   bool has_daq_anchor_() const { return !this->daq_anchor_expect_.empty(); }
   void finish_(bool success, uint8_t code, const uint8_t *data, uint8_t len);
   void fail_sequence_();
@@ -121,6 +124,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void handle_daq_frame_(const uint8_t *frame, uint8_t len);
   void complete_daq_read_(const char *failed_step);
   void teardown_daq_read_();
+  void advance_daq_teardown_(uint8_t step);
+  void defer_daq_teardown_(const char *step, const char *reason);
   void fail_daq_teardown_(const char *step);
   void fire_daq_read_();
   can_gateway::GatewayPort *port_;
@@ -154,8 +159,11 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool daq_read_active_{false};
   bool daq_collecting_{false};
   bool daq_cleanup_failed_{false};
+  uint8_t daq_teardown_pending_{0};
+  bool daq_teardown_deferred_{false};
   bool daq_anchor_required_{false};
   uint8_t daq_requested_offset_{0};
+  uint8_t daq_first_pid_{0};
   uint16_t daq_target_samples_{0};
   uint32_t daq_collect_deadline_{0};
   DaqReadResult daq_read_result_{};
@@ -195,13 +203,13 @@ template<typename... Ts> class CcpSetMtaAction : public Action<Ts...>, public Pa
 };
 template<typename... Ts> class CcpUploadAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  TEMPLATABLE_VALUE(uint8_t, size) void play(const Ts &...x) override {
+  TEMPLATABLE_VALUE(uint32_t, size) void play(const Ts &...x) override {
     this->parent_->upload(this->size_.value(x...));
   }
 };
 template<typename... Ts> class CcpShortUploadAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  TEMPLATABLE_VALUE(uint8_t, size)
+  TEMPLATABLE_VALUE(uint32_t, size)
   TEMPLATABLE_VALUE(uint8_t, ext) TEMPLATABLE_VALUE(uint32_t, address) void play(const Ts &...x) override {
     this->parent_->short_up(this->size_.value(x...), this->ext_.value(x...), this->address_.value(x...));
   }
@@ -230,7 +238,7 @@ template<typename... Ts> class CcpSelectCalPageAction : public Action<Ts...>, pu
 template<typename... Ts> class CcpReadMemoryAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
   TEMPLATABLE_VALUE(uint8_t, ext)
-  TEMPLATABLE_VALUE(uint32_t, address) TEMPLATABLE_VALUE(uint16_t, length) void play(const Ts &...x) override {
+  TEMPLATABLE_VALUE(uint32_t, address) TEMPLATABLE_VALUE(uint32_t, length) void play(const Ts &...x) override {
     this->parent_->read_memory(this->ext_.value(x...), this->address_.value(x...), this->length_.value(x...), {});
   }
 };
@@ -260,22 +268,42 @@ template<typename... Ts> class CcpDaqAction : public Action<Ts...>, public Paren
 };
 template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
-  TEMPLATABLE_VALUE(uint8_t, list)
+  TEMPLATABLE_VALUE(uint32_t, list)
   TEMPLATABLE_VALUE(uint32_t, dto_id)
-  TEMPLATABLE_VALUE(uint8_t, event)
-  TEMPLATABLE_VALUE(uint16_t, prescaler)
-  TEMPLATABLE_VALUE(uint16_t, samples)
+  TEMPLATABLE_VALUE(uint32_t, event)
+  TEMPLATABLE_VALUE(uint32_t, prescaler)
+  TEMPLATABLE_VALUE(uint32_t, samples)
   TEMPLATABLE_VALUE(uint32_t, collect_timeout)
   TEMPLATABLE_VALUE(bool, require_anchor)
   void add_field(uint8_t size, uint8_t ext, uint32_t address) { this->fields_.push_back(DaqField{size, ext, address}); }
   void play(const Ts &...x) override {
+    const uint32_t list = this->list_.value(x...);
+    const uint32_t event = this->event_.value(x...);
+    const uint32_t prescaler = this->prescaler_.value(x...);
+    const uint32_t samples = this->samples_.value(x...);
+    if (list > 0xFF) {
+      this->parent_->refuse_range_("DAQ read", "list", list, 0, 0xFF);
+      return;
+    }
+    if (event > 0xFF) {
+      this->parent_->refuse_range_("DAQ read", "event", event, 0, 0xFF);
+      return;
+    }
+    if (prescaler > 0xFFFF) {
+      this->parent_->refuse_range_("DAQ read", "prescaler", prescaler, 0, 0xFFFF);
+      return;
+    }
+    if (samples == 0 || samples > 0xFFFF) {
+      this->parent_->refuse_range_("DAQ read", "samples", samples, 1, 0xFFFF);
+      return;
+    }
     DaqReadRequest req{};
     req.fields = this->fields_;
-    req.list = this->list_.value(x...);
+    req.list = static_cast<uint8_t>(list);
     req.dto_id = this->dto_id_.value(x...);
-    req.event = this->event_.value(x...);
-    req.prescaler = this->prescaler_.value(x...);
-    req.samples = this->samples_.value(x...);
+    req.event = static_cast<uint8_t>(event);
+    req.prescaler = static_cast<uint16_t>(prescaler);
+    req.samples = static_cast<uint16_t>(samples);
     req.collect_timeout = this->collect_timeout_.value(x...);
     req.require_anchor = this->require_anchor_.value(x...);
     this->parent_->daq_read(req, {});

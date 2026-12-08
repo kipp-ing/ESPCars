@@ -2027,7 +2027,7 @@ struct JsonValue {
 };
 
 /// Finds `"value"` in a flat JSON object. Returns false if the body is not a JSON object.
-/// `empty_ok` reports a body of only whitespace (valid for a button).
+/// `empty` reports whitespace only or an empty object (the only valid button JSON bodies).
 inline bool parse_json_body(const char *body, size_t len, JsonValue *out, bool *empty) {
   Cursor c{body, body + len};
   c.skip_ws();
@@ -2039,6 +2039,7 @@ inline bool parse_json_body(const char *body, size_t len, JsonValue *out, bool *
   c.p++;
   c.skip_ws();
   if (!c.done() && *c.p == '}') {
+    *empty = true;
     c.p++;
   } else {
     for (;;) {
@@ -2212,6 +2213,8 @@ inline ActionOutcome evaluate_action_json(const ActionDef &def, const ActionSamp
   if (!detail::parse_json_body(body == nullptr ? "" : body, body_len, &jv, &empty))
     return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
   if (def.control == Control::CONTROL_BUTTON) {
+    if (!empty)
+      return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
     ActionOutcome o;
     o.verdict = Verdict::VERDICT_ACCEPT;
     o.http = 202;
@@ -2241,6 +2244,8 @@ inline ActionOutcome evaluate_action_text(const ActionDef &def, const ActionSamp
   if (text != nullptr && decoded_len != SIZE_MAX && std::memchr(text, '\0', decoded_len) != nullptr)
     return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
   if (def.control == Control::CONTROL_BUTTON) {
+    if (body_len != 0 || has_value)
+      return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
     ActionOutcome o;
     o.verdict = Verdict::VERDICT_ACCEPT;
     o.http = 202;

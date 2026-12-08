@@ -45,6 +45,7 @@ namespace {
 void reset() {
   linbus_test::installed = linbus_test::fail_write = linbus_test::fail_task = linbus_test::fail_mutex = false;
   linbus_test::param_calls = linbus_test::pin_calls = linbus_test::deletes = 0;
+  linbus_test::fail_init_at = 0;
   linbus_test::raw_gpio_writes = 0;
   linbus_test::task_created = {};
   linbus_test::now_us = 1'000'000;
@@ -551,6 +552,9 @@ TEST(linbus_listener_with_action_entries_never_transmits) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_LISTENER);
+  // Deliberately seed a response despite listener YAML rejecting responses.
+  // The listener's TX gate must also protect a stored entry reached through C++.
+  bus.add_response(0x12, {9, 8}, true);
   // Configure a schedule too: commander_send's refusal must not be vacuous.
   bus.add_schedule_item(0x12, 1);
   bus.setup();
@@ -658,9 +662,10 @@ TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
     const auto n = linbus_test::write_count;
     h.commander_send();
     if (!break_failure) {
-      CHECK_EQ(linbus_test::write_count, n + 3);
+      // A failed sync write aborts the header: break and sync were attempted, no PID byte follows.
+      CHECK_EQ(linbus_test::write_count, n + 2);
       CHECK_EQ(linbus_test::writes[n].bytes[0], 0);
-      CHECK_EQ(linbus_test::writes[n + 2].bytes[0], 0x3C);  // PID still attempted after failed sync.
+      CHECK_EQ(linbus_test::writes[n + 1].bytes[0], 0x55);
     }
     CHECK_EQ(linbus_test::baud, 19200);
     CHECK_EQ(linbus_test::last_tx_wait, 20);
@@ -672,29 +677,42 @@ TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
     CHECK(bus.lin_comm_->schedule_[slot].sent_once);
     CHECK_EQ(h.schedule_scan_next_, slot + 1);
   }
+  // After the aborted header the next due slot sends a whole header, counted once as a request.
+  linbus_test::fail_write_at = UINT32_MAX;
+  const auto stats = h.get_statistics();
+  const auto n = linbus_test::write_count;
+  CHECK_EQ(h.commander_send(), 0x3D);
+  CHECK_EQ(linbus_test::write_count, n + 3);
+  CHECK_EQ(linbus_test::writes[n + 1].bytes[0], 0x55);
+  CHECK_EQ(linbus_test::writes[n + 2].bytes[0], 0x7D);
+  CHECK_EQ(h.echo_count_, 3);
+  CHECK_EQ(h.get_statistics().commander_requests_total, stats.commander_requests_total + 1);
+  CHECK_EQ(h.get_statistics().commander_send_failures_total, stats.commander_send_failures_total);
+  CHECK_EQ(h.schedule_scan_next_, 3u);
 }
 
-TEST(linbus_responder_answers_new_action_id_and_ignores_absent_id) {
+TEST(linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
   bus.setup();
-  // as-is, D1/#155
+  LinRespondData before[LIN_MAX_RESPONSES];
+  memcpy(before, bus.lin_comm_->responses_, sizeof(before));
   bus.update_response(0x12, {1, 2});
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
-  header(h, 0x12);  // No header was transmitted locally.
-  CHECK_EQ(linbus_test::write_count, 1);
-  CHECK_EQ(linbus_test::writes[0].len, 3);
-  const uint8_t expected[] = {1, 2, 0x6A};  // enhanced PID 0x92 + 1 + 2
-  CHECK_BYTES(linbus_test::writes[0].bytes.data(), expected, 3);
-  CHECK_EQ(h.echo_count_, 3);
-  CHECK_EQ(h.get_statistics().id_requests_answered_total, 1);
+  header(h, 0x12);
   h.on_inter_byte_timeout();
   header(h, 0x13);
-  CHECK_EQ(linbus_test::write_count, 1);
+  CHECK_EQ(linbus_test::write_count, 0);
+  CHECK_EQ(h.echo_count_, 0);
+  CHECK_EQ(h.get_statistics().id_requests_answered_total, 0);
+  CHECK(bus.warning);
+  CHECK_EQ(log_count("not configured under responses"), 1);
+  CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(bus.lin_comm_->responses_),
+              sizeof(before));
 }
 
-TEST(linbus_refused_id_and_full_table_preserve_publications) {
+TEST(linbus_refused_out_of_range_and_unconfigured_ids_preserve_publications) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
@@ -708,7 +726,7 @@ TEST(linbus_refused_id_and_full_table_preserve_publications) {
     bus.update_response(id, {7, 8});
     CHECK(bus.warning);
     char reason[80];
-    snprintf(reason, sizeof(reason), "Failed to update response for LIN ID 0x%02X", id);
+    snprintf(reason, sizeof(reason), "Cannot update response for ID 0x%02X: not configured under responses", id);
     CHECK_EQ(log_count(reason), 1);
     CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(bus.lin_comm_->responses_),
                 sizeof(before));
@@ -718,17 +736,18 @@ TEST(linbus_refused_id_and_full_table_preserve_publications) {
   }
 }
 
-TEST(linbus_oversized_update_logs_without_component_warning_as_is) {
+TEST(linbus_oversized_update_logs_and_sets_component_warning) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
   bus.add_response(0x12, {1, 2}, true);
   bus.setup();
   const auto before = bus.lin_comm_->responses_[0];
+  bus.warning = false;
   bus.update_response(0x12, std::vector<uint8_t>(9, 7));
   CHECK_EQ(log_count("data too long (9 bytes, max 8)"), 1);
-  // D12: as-is; a fix must invert this assertion, do not delete
-  CHECK(!bus.warning);
+  // Like every other refusal (LIN-TX-6): refused, logged and the component warning set.
+  CHECK(bus.warning);
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
               reinterpret_cast<const uint8_t *>(&before), sizeof(before));
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
@@ -782,7 +801,7 @@ TEST(linbus_incomplete_self_test_warns_in_component_loop) {
   }
 }
 
-TEST(linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is) {
+TEST(linbus_self_test_overrides_stale_lengths_and_restores_on_stop) {
   // No-hint control, then shorter derived and explicit payload lengths for ID 0.
   for (unsigned hint = 0; hint < 5; ++hint) {
     reset();
@@ -812,16 +831,26 @@ TEST(linbus_self_test_stale_lengths_prevent_pass_through_framing_as_is) {
       bus.loop();
     }
     LinDiscoveredId got{};
-    CHECK_EQ(comm.get_response_4id(0, &got), hint == 0);
-    CHECK_EQ(h.get_statistics().checksum_errors_total, hint == 0 ? 0 : 2);
-    CHECK_EQ(h.get_statistics().frames_received_total, hint == 0 ? 18 : 16);
-    CHECK_EQ(comm.self_test_stats_[0].seen_updates, hint == 0 ? 2 : 0);
-    if (hint == 0) {
-      CHECK(comm.self_test_passed());
-    } else {
-      CHECK_EQ(h.expected_frame_bytes_(0), length + 1);
-      // D11: as-is; a fix must invert this assertion, do not delete
-      CHECK(!comm.self_test_passed());
+    CHECK(comm.get_response_4id(0, &got));
+    CHECK_EQ(h.get_statistics().checksum_errors_total, 0);
+    CHECK_EQ(h.get_statistics().frames_received_total, 18);
+    CHECK_EQ(comm.self_test_stats_[0].seen_updates, 2);
+    CHECK_EQ(h.expected_frame_bytes_(0), 4);
+    CHECK(comm.self_test_passed());
+    bus.run_self_test(false);
+    CHECK(!comm.self_test_passed());
+    CHECK_EQ(h.expected_frame_bytes_(0), hint == 0 ? -1 : length + 1);
+    CHECK_EQ(h.get_response_length(0), hint == 1 || hint == 2 ? length : 0);
+    CHECK_EQ(h.rx_expected_len_[0], hint == 3 || hint == 4 ? length : 0);
+    // Restored boundaries must actually decode the user's short frames again.
+    if (hint != 0) {
+      header(h, 0);
+      uint8_t data[] = {0x42, 0x42};
+      for (uint8_t i = 0; i < length; ++i)
+        h.receive_decode(data[i], 0);
+      h.receive_decode(h.calculate_checksum(0, data, length), 0);
+      CHECK_EQ(h.state_, READ_STATE_BREAK);
+      CHECK_EQ(h.get_statistics().frames_received_total, 19);
     }
   }
 }
@@ -838,7 +867,7 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
     memcpy(before, comm.responses_, sizeof(before));
     bus.run_self_test(true);
     bus.loop();
-    CHECK(!bus.warning);  // as-is, D2: silently ignored outside commander mode.
+    CHECK(!bus.warning);  // Config rejects the action here (#175); the runtime gate stays a quiet no-op.
     CHECK(!comm.self_test_initialized_);
     CHECK(!comm.self_test_passed());
     CHECK_EQ(comm.self_test_count_, 0);
@@ -851,7 +880,7 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
   }
 }
 
-TEST(linbus_cs_is_written_once_across_loops_and_actions) {
+TEST(linbus_cs_is_unchanged_across_loops_and_actions) {
   reset();
   esphome::InternalGPIOPin cs;
   cs.inverted = true;
@@ -861,12 +890,15 @@ TEST(linbus_cs_is_written_once_across_loops_and_actions) {
   bus.add_response(0x12, {1, 2}, true);
   bus.setup();
   CHECK_EQ(linbus_test::write_count, 0);
+  // Setup writes disabled (before and after pin setup), then enabled; nothing after setup touches CS.
+  const unsigned setup_writes = cs.writes;
+  CHECK_EQ(setup_writes, 3);
   bus.update_response(0x12, {3, 4});
   bus.run_self_test(true);
   for (unsigned i = 0; i < 10; ++i)
     bus.loop();
   bus.run_self_test(false);
-  CHECK_EQ(cs.writes, 1);
+  CHECK_EQ(cs.writes, setup_writes);
   CHECK(!cs.physical);
   CHECK_EQ(linbus_test::write_count, 0);
 }
@@ -956,7 +988,7 @@ TEST(linbus_checksum_vectors_fallback_and_rejected_frame_storage) {
   bus.set_mode(LIN_MODE_LISTENER);
   bus.add_response(0x12, {0xFF, 2}, false);
   bus.add_rx_hint(0x12, 0, 0);
-  bus.add_rx_hint(0x12, 0, 1);  // later hint wins over response and earlier hint (D10)
+  bus.add_rx_hint(0x12, 0, 1);  // runtime: later hint wins; config rejects two different hints (#175)
   bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   uint8_t data[] = {0xFF, 0x02};  // forces end-around carry
@@ -1088,6 +1120,7 @@ TEST(linbus_failed_header_warning_logs_only_on_total_change) {
 TEST(linbus_all_error_classes_fire_once_per_pass_for_every_trigger) {
   reset();
   Bus bus;
+  bus.add_response(0x13, {1}, true);
   bus.setup();
   LinErrorTrigger a, b;
   std::vector<std::string> first, second;
@@ -1450,4 +1483,142 @@ TEST(linbus_runtime_mutex_wait_contract) {
   comm.self_test_restore_();
   CHECK(waits == std::vector<TickType_t>(8, portMAX_DELAY));
   linbus_test::taking = {};
+}
+
+TEST(linbus_cs_first_driven_level_is_disabled) {
+  for (bool inverted : {false, true}) {
+    for (bool held : {false, true}) {
+      reset();
+      struct CS : esphome::InternalGPIOPin {
+        bool set_up = false;
+        std::vector<std::pair<bool, bool>> writes_seen;  // {after setup(), physical level}
+        void setup() override { set_up = true; }
+        void digital_write(bool value) override {
+          esphome::InternalGPIOPin::digital_write(value);
+          writes_seen.emplace_back(set_up, physical);
+        }
+      } cs;
+      cs.inverted = inverted;
+      cs.held = held;
+      Bus bus;
+      bus.set_cs_pin(&cs);
+      bus.setup();
+      CHECK(!bus.is_failed());
+      CHECK(cs.writes_seen.size() >= 2);
+      // A free pad is written before setup() makes it an output; a held pad keeps its latch until setup().
+      CHECK_EQ(cs.writes_seen[0].first, held);
+      CHECK_EQ(cs.writes_seen[0].second, inverted);  // physical level of the disabled state
+      // Every write up to the final enable keeps the transceiver disabled.
+      for (size_t i = 0; i + 1 < cs.writes_seen.size(); ++i)
+        CHECK_EQ(cs.writes_seen[i].second, inverted);
+      CHECK_EQ(cs.writes_seen.back().second, !inverted);
+    }
+  }
+}
+
+TEST(linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure) {
+  for (bool inverted : {false, true}) {
+    for (unsigned failure = 0; failure < 7; ++failure) {
+      reset();
+      struct CS : esphome::InternalGPIOPin {
+        unsigned enables = 0;
+        void digital_write(bool value) override {
+          if (value) {
+            CHECK(linbus_test::installed);
+            CHECK_EQ(linbus_test::pin_calls, 1);
+            // Enabled before the worker exists, so its first header never meets a disabled transceiver.
+            CHECK_EQ(linbus_test::task_creations, 0);
+            ++enables;
+          }
+          esphome::InternalGPIOPin::digital_write(value);
+        }
+      } cs;
+      linbus_test::task_created = [&cs](void *) { CHECK_EQ(cs.physical, !cs.inverted); };
+      cs.inverted = inverted;
+      // Begin enabled: even an init failure must explicitly disable the transceiver.
+      cs.physical = !inverted;
+      struct TX : esphome::InternalGPIOPin {
+        CS *cs = nullptr;
+        void setup() override { CHECK_EQ(cs->physical, cs->inverted); }
+      } tx;
+      tx.cs = &cs;
+      linbus_test::installed = failure == 1;
+      linbus_test::fail_mutex = failure == 2;
+      linbus_test::fail_init_at = failure >= 3 && failure <= 5 ? failure - 2 : 0;
+      linbus_test::fail_task = failure == 6;
+      Bus bus;
+      bus.set_cs_pin(&cs);
+      bus.set_tx_pin(&tx);
+      bus.setup();
+      CHECK_EQ(bus.is_failed(), failure != 0);
+      CHECK_EQ(cs.physical, failure == 0 ? !inverted : inverted);
+      if (failure != 0)
+        CHECK(bus.lin_comm_ == nullptr);
+      if (failure >= 1 && failure <= 5)
+        CHECK_EQ(cs.enables, 0);
+      // A worker start failure enabled CS once and disabled it again; success enables it once.
+      if (failure == 0 || failure == 6)
+        CHECK_EQ(cs.enables, 1);
+    }
+  }
+}
+
+TEST(linbus_configured_response_can_clear_and_reenable_without_authorizing_test_ids) {
+  for (auto mode : {LIN_MODE_COMMANDER, LIN_MODE_RESPONDER, LIN_MODE_LISTENER}) {
+    reset();
+    Bus bus;
+    bus.set_mode(mode);
+    bus.add_response(0x3F, {1, 2}, true);
+    bus.setup();
+    bus.update_response(0x3F, {});
+    bus.update_response(0x3F, {3, 4});
+    CHECK(!bus.warning);
+    auto &h = *bus.lin_comm_->lin_protocol_handler_;
+    header(h, 0x3F);
+    CHECK_EQ(linbus_test::write_count, mode == LIN_MODE_LISTENER ? 0 : 1);
+    h.on_inter_byte_timeout();
+    bus.run_self_test(true);
+    bus.loop();
+    LinRespondData before[LIN_MAX_RESPONSES];
+    memcpy(before, bus.lin_comm_->responses_, sizeof(before));
+    bus.update_response(0x3C, {9});  // A test response is not a configured response.
+    CHECK(bus.warning);
+    CHECK_EQ(log_count("not configured under responses"), 1);
+    CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(bus.lin_comm_->responses_),
+                sizeof(before));
+    bus.run_self_test(false);
+    bus.warning = false;
+    bus.update_response(0x3C, {9});
+    CHECK(bus.warning);
+  }
+}
+
+TEST(linbus_self_test_length_install_serializes_with_header) {
+  reset();
+  Bus bus;
+  bus.add_response(0, {0x42}, true);
+  bus.add_rx_hint(0, 1, -1);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  std::promise<void> reached_lock, allow_lock;
+  auto allowed = allow_lock.get_future();
+  const auto main_thread = std::this_thread::get_id();
+  linbus_test::before_take = [&] {
+    if (std::this_thread::get_id() != main_thread) {
+      reached_lock.set_value();
+      allowed.wait();
+    }
+  };
+  std::thread worker([&] { header(h, 0); });
+  reached_lock.get_future().wait();
+  bus.run_self_test(true);
+  bus.loop();
+  allow_lock.set_value();
+  worker.join();
+  linbus_test::before_take = {};
+  CHECK_EQ(linbus_test::write_count, 1);
+  CHECK_EQ(linbus_test::writes[0].len, 4);
+  CHECK_EQ(h.current_frame_bytes_, 4);
+  bus.run_self_test(false);
+  CHECK_EQ(h.expected_frame_bytes_(0), 2);
 }

@@ -315,7 +315,26 @@ def test_send_for_other_instance_on_listen_only_port_accepted(set_core_config):
 
 
 @pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
-def test_zero_timeouts_accepted_as_is(set_core_config, key):
-    # D8: as-is; a fix must invert this assertion, do not delete
+def test_v14_zero_timeouts_rejected(set_core_config, key):
+    # #183 D8: 0 ms expires in the pass that arms the timer, so V14 requires at least 1 ms.
     setup_c6(set_core_config)
-    assert validate(isotp(**{key: "0ms"}))[key].total_milliseconds == 0
+    with pytest.raises(cv.Invalid, match=f"'{key}' must be at least 1ms") as err:
+        validate(isotp(**{key: "0ms"}))
+    assert err.value.path == [key]
+
+
+@pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
+def test_v14_one_ms_timeouts_accepted(set_core_config, key):
+    setup_c6(set_core_config)
+    assert validate(isotp(**{key: "1ms"}))[key].total_milliseconds == 1
+
+
+@pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
+def test_v14_timeout_keeps_its_type_for_the_language_schema(key):
+    # The upstream dumper sees through cv.All, not through a closure: without the base validator in
+    # front, the key dumps with no type (no 'extends: core.positive_time_period_milliseconds').
+    from esphome.components.isotp import CONFIG_SCHEMA
+
+    schema = next(v for v in CONFIG_SCHEMA.validators if isinstance(v, cv.Schema))
+    validator = next(v for k, v in schema.schema.items() if str(k) == key)
+    assert validator.validators[0] is cv.positive_time_period_milliseconds

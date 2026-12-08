@@ -112,6 +112,8 @@ class LinBusComponent : public Component {
   LinMode mode_{LIN_MODE_COMMANDER};
 
   LINCommunication *lin_comm_{nullptr};
+  // Configured IDs remain authorized after an empty-data clear; self-test cannot add IDs here.
+  uint64_t configured_response_ids_{0};
 
   // Temporary storage for configuration (applied in setup())
   struct ScheduleItem {

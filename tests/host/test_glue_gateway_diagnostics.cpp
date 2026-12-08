@@ -107,6 +107,26 @@ TEST(gateway_diagnostics_last_frame_throttle_and_format) {
   CHECK_EQ(text.samples.back(), std::string("0x102 [0]"));
 }
 
+// #171 / CG-V48: with on_frame (subscribe_all) the ISR skips the set, so the
+// surplus is observed; the boot WARN must not claim otherwise.
+TEST(gateway_diagnostics_subscription_overflow_on_frame_port_is_silent_and_dispatches) {
+  Port port;
+  unsigned accepted = 0, surplus = 0, all = 0;
+  auto callback = [](void *ctx, const FrameView &) { ++*static_cast<unsigned *>(ctx); };
+  for (uint32_t id = 0; id < 128; id++)
+    port.subscribe(id, false, callback, &accepted);
+  port.subscribe(128, false, callback, &surplus);
+  port.subscribe_all(callback, &all);
+  logs.clear();
+  port.build_observation_(nullptr);
+  CHECK_EQ(matching("extra IDs will not be observed"), 0u);
+  uint8_t data[8]{};
+  port.observe_frame_(128, false, false, 1, data);
+  port.drain_observations_();
+  CHECK_EQ(surplus, 1u);
+  CHECK_EQ(all, 1u);
+}
+
 TEST(gateway_diagnostics_subscription_overflow_warns_and_never_dispatches) {
   Port port;
   unsigned accepted = 0, surplus = 0;
@@ -150,6 +170,46 @@ TEST(gateway_diagnostics_trigger_observes_route_and_drain_is_bounded) {
   CHECK_EQ(calls, 5u);
   drained.drain_observations_();
   CHECK_EQ(calls, 5u);
+}
+
+// #171 (D19): an RTR frame's receive buffer holds stale bytes from an earlier frame.
+// on_frame gets zeros for them, with the RTR flag and the DLC kept; a data
+// frame still gets its bytes and zero padding.
+TEST(gateway_diagnostics_on_frame_rtr_gets_zero_data_and_keeps_dlc) {
+  Port port;
+  CanGatewayFrameTrigger trigger(&port);
+  port.build_observation_(nullptr);
+  struct Fired {
+    uint32_t id;
+    CanGatewayFrameData data;
+    uint8_t dlc;
+    bool extended, rtr;
+  };
+  std::vector<Fired> fired;
+  trigger.fired = [&](uint32_t id, CanGatewayFrameData data, uint8_t dlc, bool extended, bool rtr) {
+    fired.push_back({id, data, dlc, extended, rtr});
+  };
+  const uint8_t stale[8]{0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44};
+  port.observe_frame_(0x7DF, false, true, 8, stale);
+  port.observe_frame_(0x18DAF110, true, true, 3, stale);
+  port.observe_frame_(0x100, false, false, 2, stale);
+  port.drain_observations_();
+  CHECK_EQ(fired.size(), 3u);
+  if (fired.size() == 3) {
+    CHECK(fired[0].rtr);
+    CHECK_EQ(fired[0].dlc, 8u);
+    CHECK(fired[1].rtr && fired[1].extended);
+    CHECK_EQ(fired[1].dlc, 3u);
+    for (int frame = 0; frame < 2; ++frame)
+      for (int byte = 0; byte < 8; ++byte)
+        CHECK_EQ(fired[frame].data.bytes[byte], 0u);
+    CHECK(!fired[2].rtr);
+    CHECK_EQ(fired[2].dlc, 2u);
+    CHECK_EQ(fired[2].data.bytes[0], 0xDEu);
+    CHECK_EQ(fired[2].data.bytes[1], 0xADu);
+    for (int byte = 2; byte < 8; ++byte)
+      CHECK_EQ(fired[2].data.bytes[byte], 0u);
+  }
 }
 
 TEST(gateway_diagnostics_bus_off_callbacks_once_per_edge) {

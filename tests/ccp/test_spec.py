@@ -159,11 +159,20 @@ def test_daq_action_defaults_and_layout_edges(set_core_config) -> None:
             )
 
 
-# D9: as-is; a fix must invert this assertion, do not delete
-# Mutation: impose a non-empty bound on static write_memory data.
-def test_empty_static_write_memory_validates_as_is(set_core_config) -> None:
+# D9 (fixed in #182): CCP-V-10, an empty static write_memory data list is a config error.
+# Mutation: drop the min=1 bound on write_memory data.
+def test_empty_static_write_memory_rejected(set_core_config) -> None:
+    from esphome.core import Lambda
+
     setup_c6(set_core_config)
-    config = automation.ACTION_REGISTRY["ccp.write_memory"].schema(
-        {"id": "bms_ccp", "ext": 0, "address": 0x1000, "data": []}
-    )
-    assert config["data"] == []
+    schema = automation.ACTION_REGISTRY["ccp.write_memory"].schema
+    with pytest.raises(
+        cv.Invalid, match="write_memory data must contain at least 1 byte"
+    ) as err:
+        schema({"id": "bms_ccp", "ext": 0, "address": 0x1000, "data": []})
+    assert err.value.path == ["data"]
+    for data in ([1], Lambda("return {};")):
+        assert (
+            schema({"id": "bms_ccp", "ext": 0, "address": 0x1000, "data": data})["data"]
+            == data
+        )

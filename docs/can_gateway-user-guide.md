@@ -172,9 +172,9 @@ For raw access to every frame regardless of ID, `on_frame:` on a port is a
 sniffer, not a decode entity — it fires with `can_id`, `data` (an owning
 eight-byte value), `dlc`, `extended`, and `rtr` bound as lambda variables.
 Each automation retains its own bytes across `delay:` actions, without a
-payload heap allocation. Read only `dlc` bytes. Existing `data[i]` expressions
-and calls taking `const uint8_t *` still work; a separately retained pointer
-borrows the value's lifetime:
+payload heap allocation. Read only `dlc` bytes; an RTR frame keeps its `dlc`
+but its `data` is all zeros. Existing `data[i]` expressions and calls taking
+`const uint8_t *` still work; a separately retained pointer borrows the value's lifetime:
 
 ```yaml
 can_gateway:
@@ -196,6 +196,12 @@ without ESPHome filters publish only when the decoded value changes. With
 `filters:` configured, every valid sample enters the filter chain, subject
 to an explicitly configured numeric/text `throttle:`. This lets timeout,
 window and sample-count filters observe a steady signal.
+
+Every key a port subscribes shares one budget of 128 distinct
+`can_id`/`use_extended_id` pairs: its decode entities (all three platforms),
+each isotp `rx_id` (uds included) and its ccp hub's receive IDs. Entities on
+one ID share a slot. More is a config error (V48), unless the port has
+`on_frame`, which observes every frame.
 
 ### 3.3 Bridge two buses — `routes:` and filters
 
@@ -383,6 +389,11 @@ aggregate with ~100 IDs) rather than one very fast one.
 
 ### 3.5 Bus-off recovery
 
+The first loop-observed transition out of bus-off counts as recovery, including
+ERROR_WARNING or ERROR_PASSIVE. It fires `on_recovered` once, clears the bus-off
+sensor, increments `recoveries` and starts the backoff reset window. A later
+transition to ERROR_ACTIVE does not count again.
+
 No YAML tunes the recovery schedule — it's a fixed exponential backoff (100
 ms doubling to a 3.2 s cap, `gateway_core.h`'s `RecoveryBackoff`) that only
 resets to the base delay after the bus has stayed healthy for 10 s, so a
@@ -507,10 +518,10 @@ anything was lost from the bus itself.
 
 `log_tap: true` on a port arms a dedicated RX-ISR ring for `sd_logger`'s
 native tap (S2) — every frame the port receives, forwarded, filtered or
-**shed**, lands in the file with a capture-time stamp. `log_tap_queue_depth`
-(gateway-level, default 1024, 64–8192) sizes the single ring type every
-armed port instantiates — sized by default for one SD write-latency spike
-(~280 ms at 90% load on a 500 kbps segment):
+**shed**, lands in the file with a capture-time stamp (an RTR frame as its `r`
+flag and DLC zero bytes, at most 8). `log_tap_queue_depth` (gateway-level, default 1024,
+64–8192) sizes the single ring type every armed port instantiates — sized by
+default for one SD write-latency spike (~280 ms at 90% load on a 500 kbps segment):
 
 ```yaml
 can_gateway:
@@ -636,10 +647,21 @@ The C++ `GatewayPort::inject()` API is main-loop-task only. Port startup
 records ESPHome's owning task before allocating the TWAI interrupts on that
 pinned core. Calls from other FreeRTOS tasks return `false` with a throttled
 warning before acquiring slots or submitting TX; callers must hand work to
-the main loop. Calls from ISRs are unsupported. This keeps the forwarding
-and TX-completion ISRs free of additional locks. A direct RX ISR hook must
+the main loop. Calls from ISRs return `false` before task APIs or TX state
+access, increment the port's `inject_isr_refusals` counter (reported in the
+statistics `TX ownership` line) and do not log. This
+keeps the forwarding and TX-completion ISRs free of additional locks. A direct RX ISR hook must
 be registered before port setup and keeps hardware filter offload disabled,
 so it receives route-rejected IDs too.
+
+Runtime rewrite writers (`can_gateway.set_patch`, `can_gateway.set_signal` and
+`RulePatch::set_byte`, `set_can_id`, `set_signal`, `commit`) also enforce the
+main-loop task captured during codegen rule initialization, on the forwarding
+ISR's core. A foreign task cannot stage or publish a patch and gets a warning
+at most once per second per rule; an ISR call is refused without logging. That
+refusal is a backstop only: the writers are not IRAM-resident, so an ISR hook
+must not call them.
+`set_signal` returns `false` on refusal; the void writers leave state unchanged.
 
 ### `sensor: platform: can_gateway` — two shapes
 
@@ -687,7 +709,11 @@ switch is a transmit switch: off refuses every new CAN frame admission on
 every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
 flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
 continue, and up to `tx_queue_depth` frames per port already admitted can
-still go out (ESP-IDF 5.5.6 has no TX flush). On a dual-core ESP32, an RX
+still transmit, retry or replay after bus-off recovery (ESP-IDF 5.5.6 has no
+TX flush). Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
+ACKing peer the retry duration is unbounded, even after switch-off. A bus
+without an ACKing peer is outside the design envelope (F-069, #161); the bound
+is on the number of admitted frames, not their retries. On a dual-core ESP32, an RX
 interrupt that is already past the switch check when the switch turns off
 can still forward one frame per route; that frame joins the same residue. Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers
@@ -760,6 +786,8 @@ and the log.
 | `max_frames_per_loop (N) cannot exceed observe_queue_depth (M)` | raise `observe_queue_depth` or lower `max_frames_per_loop` |
 | `'<action>' needs a 'port': more than one port is declared, so it cannot be inferred` | `can_gateway.send`/`inject` with no `port:` on a gateway with 2 ports |
 | `bus_load on port '<id>' is not supported: the port is a route destination only, and bus_load is offered only on a route source or on a port without routes` | `bus_load` diagnostic sensor on a port that is a route's `to` and no route's `from`. V24 keeps the gauge off such a port by design, although the port does receive; remove the sensor from it |
+| `port '<id>' subscribes N distinct CAN IDs for its decode entities, isotp and ccp, but a port without on_frame observes at most 128` | the port's decode entities (sensor, binary_sensor and text_sensor together), isotp `rx_id`s (uds included) and ccp hub receive IDs (`response_id`, `daq_ids`, literal `ccp.daq_read` `dto_id`s) name more than 128 distinct `can_id`/`use_extended_id` pairs. Owners of one ID share a slot; each listed ID names its owners. The IDs listed after "A surplus over the cap" are a surplus, not necessarily the ones the runtime would have dropped. Drop subscribers until 128 IDs remain, or move some to another port (V48). A port with `on_frame` observes every frame and is exempt |
+| `Port N: inject failed (driver refused: queue full or not ready)` | the TWAI driver refused an inject that had passed the gateway's own queue check — a full driver queue or a node that is not ready. The inject came from a `send` action, a `cyclic_sends` entry, or an isotp, uds or ccp frame. `tx queue full` in that place means the gateway's own check refused it before the driver was called. Neither counts in `tx_full`; check the port's state and TX load |
 | `sna (N) does not fit this W-bit signal` | `sna:` value wider than the signal itself — give the raw unsigned bit pattern, not a filtered/signed one |
 | a decode sensor never publishes | check the frame is actually ≥ `offset+length`/`bit_offset+bit_length` bytes — a too-short frame is skipped, not zero-filled; confirm with a `last_frame` text sensor or `on_frame:` sniffer first |
 | `Port N stats: ... err_events` climbing but `bus_err` staying flat | expected — `err_events` counts every raw controller error flag including benign arbitration loss on a bus this port transmits into; `bus_err` (genuine TEC/REC movement) is the one to actually watch |

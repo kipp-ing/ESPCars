@@ -30,6 +30,8 @@ Two shapes are accepted: a signal with `can_id`, or diagnostics with exactly one
 - **route_id** (*Optional*, [ID](/guides/configuration-types/#id)): Route; required for route diagnostics and mutually
   exclusive with port diagnostics.
 - **can_id** (*Optional*, int): Required for signal decode; identifier in the selected 11-bit or 29-bit range.
+  A port's decode entities, isotp `rx_id` and ccp receive IDs share at most 128 distinct identifiers; more is
+  a configuration error, unless the port has `on_frame`.
 - **use_extended_id** (*Optional*, boolean): Decode 29-bit identifiers. Defaults to `false`.
 - **offset** (*Optional*, int): Byte offset, 0–7; required with byte `length`, mutually exclusive with bit position.
 - **length** (*Optional*, int): Byte length; schema accepts 1–8 but final position validation limits numeric decode
@@ -50,7 +52,7 @@ Two shapes are accepted: a signal with `can_id`, or diagnostics with exactly one
   decoded signals publish from reception instead.
 - **forwarded** (*Optional*, sensor): Route frames forwarded.
 - **filtered** (*Optional*, sensor): Route frames dropped by rules.
-- **tx_full** (*Optional*, sensor): Route forwards shed because the destination queue is full.
+- **tx_full** (*Optional*, sensor): Route forwards dropped: the destination queue was full or its driver refused them.
 - **bus_off** (*Optional*, sensor): Route forwards shed while the destination is bus-off.
 - **disabled** (*Optional*, sensor): Route forwards shed while forwarding is disabled.
 - **injected** (*Optional*, sensor): Port frames submitted through the inject/send path.

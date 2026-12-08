@@ -79,6 +79,25 @@ static bool IRAM_ATTR on_error_cb(twai_node_handle_t handle, const twai_error_ev
 }
 
 // ---------------------------------------------------------------------------
+// RulePatch: loop-task writer gate
+// ---------------------------------------------------------------------------
+
+bool RulePatch::writer_context_() {
+  // Never log or query the interrupted task from an ISR.
+  if (xPortInIsrContext())
+    return false;
+  if (xTaskGetCurrentTaskHandle() == this->loop_task_)
+    return true;
+  uint32_t now = millis();
+  uint32_t last = this->last_writer_warn_ms_.load(std::memory_order_relaxed);
+  if ((last == WRITER_WARN_NEVER || now - last >= 1000) &&
+      this->last_writer_warn_ms_.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+    ESP_LOGW(TAG, "Rule 0x%" PRIX32 ": rewrite requires ESPHome main-loop task", this->match_id_);
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // GatewayRoute
 // ---------------------------------------------------------------------------
 
@@ -111,7 +130,7 @@ void GatewayRoute::add_rule(uint32_t match_id, uint32_t match_mask, uint8_t flag
   }
 
   if (patch != nullptr) {
-    patch->init_(data, declared_mask);
+    patch->init_(data, declared_mask, match_id);
     entry.banks = patch->banks_ptr_();
   } else {
     entry.static_patch = data;
@@ -180,7 +199,9 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gatew
   config.io_cfg.quanta_clk_out = GPIO_NUM_NC;
   config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
   config.bit_timing.bitrate = this->bit_rate_;
-  config.fail_retry_cnt = -1;  // -1 = retry until ACKed; IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n)
+  // Keep unlimited retries: a bus without an ACKing peer is outside the design
+  // envelope (F-069, #161). IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n).
+  config.fail_retry_cnt = -1;
   config.tx_queue_depth = this->tx_queue_depth_;
   config.intr_priority = interrupt_priority;
   config.flags.enable_listen_only = this->listen_only_;
@@ -270,7 +291,18 @@ bool GatewayPort::read_error_counters(uint16_t &tec, uint16_t &rec) const {
   return true;
 }
 
-bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
+bool IRAM_ATTR GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
+  // An ISR reports the interrupted task handle. Refuse before task APIs, logging
+  // or any TX state access; the counter is safe even in a cache-off ISR. Only
+  // this guard is IRAM; the body below runs in task context from flash.
+  if (xPortInIsrContext()) {
+    count(this->counters_.inject_isr_refusals);
+    return false;
+  }
+  return this->inject_task_(can_id, extended, rtr, data, len);
+}
+
+bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
   const char *fail_reason = nullptr;
   InjectRefusal refusal = inject_gate(
       xTaskGetCurrentTaskHandle() == this->loop_task_, this->node_ != nullptr && !this->listen_only_,
@@ -336,8 +368,9 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       portENTER_CRITICAL(&this->mux_);
       bool bus_off = this->is_bus_off();
       bool tx_enabled = this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed);
-      bool accepted = false;
+      bool accepted = false, driver_called = false;
       if (!bus_off && tx_enabled && this->outstanding_.size() < this->tx_queue_depth_) {
+        driver_called = true;
         accepted = twai_node_transmit(this->node_, &slot.frame, 0) == ESP_OK;
         if (accepted)
           this->outstanding_.push(&slot);
@@ -346,7 +379,10 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
       if (!accepted) {
         this->inject_pool_.release(slot_index);
         refusal = !tx_enabled ? InjectRefusal::TX_OFF : (bus_off ? InjectRefusal::BUS_OFF : InjectRefusal::NONE);
-        fail_reason = refusal != InjectRefusal::NONE ? inject_refusal_str(refusal) : "tx queue full";
+        // Only the occupancy gate proves a full queue; a refusal past it may be a node not ready (#171).
+        fail_reason = refusal != InjectRefusal::NONE
+                          ? inject_refusal_str(refusal)
+                          : (driver_called ? "driver refused: queue full or not ready" : "tx queue full");
       } else {
         count(this->counters_.injected);
         return true;
@@ -386,7 +422,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
       if (this->bus_off_sensor_ != nullptr)
         this->bus_off_sensor_->publish_state(true);
 #endif
-    } else if (was_bus_off && state == static_cast<uint8_t>(TWAI_ERROR_ACTIVE)) {
+    } else if (was_bus_off) {
       ESP_LOGI(TAG, "Port %u: recovered", this->index_);
       count(this->counters_.recoveries);
       this->backoff_.on_recovered(now_ms);
@@ -516,7 +552,7 @@ void GatewayPort::build_observation_(GatewayRoute *route_out) {
   // subscribers registered at codegen; const afterward.
   this->subscribed_set_ = new SubscribedSet<CAN_GATEWAY_MAX_OBSERVE_IDS>();  // NOLINT(cppcoreguidelines-owning-memory)
   for (const auto &sub : this->subscribers_) {
-    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended)) {
+    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended) && !this->observe_all_) {
       ESP_LOGW(TAG, "Port %u: over %u subscribed IDs; extra IDs will not be observed", this->index_,
                CAN_GATEWAY_MAX_OBSERVE_IDS);
     }
@@ -580,9 +616,10 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
   portEXIT_CRITICAL(&this->mux_);
   ESP_LOGI(TAG,
            "Port %u TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32
-           ", outstanding %u, inject_pool_used %u",
+           ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32,
            this->index_, this->counters_.untracked_completions.load(std::memory_order_relaxed),
-           this->counters_.double_release_refusals.load(std::memory_order_relaxed), tracked, inject_used);
+           this->counters_.double_release_refusals.load(std::memory_order_relaxed), tracked, inject_used,
+           this->counters_.inject_isr_refusals.load(std::memory_order_relaxed));
   this->log_seeded_ = true;
   this->last_log_rx_bits_ = rx;
   this->last_log_tx_bits_ = tx;
@@ -779,8 +816,8 @@ void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool 
   record.rtr = rtr;
   record.dlc = dlc;
   record.reserved = 0;
-  for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)
-    record.data[i] = i < dlc ? data[i] : 0;
+  for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)  // RTR: dlc only, its buffer bytes are stale (#171)
+    record.data[i] = !rtr && i < dlc ? data[i] : 0;
   if (this->observe_ring_->push(record)) {
     count(this->counters_.observed);
   } else {

@@ -231,8 +231,11 @@ uint8_t LinProtocolHandler::commander_send() {
         if (sent) {
           uint8_t sync = 0x55;
           sent = this->serial_->write_bytes(&sync, 1);
+        }
+        if (sent) {
+          // Only after a written sync: a PID without it would put a malformed header on the wire.
           uint8_t pid = this->calculate_pid_(id);
-          sent = this->serial_->write_bytes(&pid, 1) && sent;
+          sent = this->serial_->write_bytes(&pid, 1);
         }
       }
       if (sent) {
@@ -325,7 +328,9 @@ void LinProtocolHandler::set_rx_checksum_mode(uint8_t id, bool enhanced) {
 }
 
 int LinProtocolHandler::expected_frame_bytes_(uint8_t id) const {
-  uint8_t len = this->rx_expected_len_[id & 0x3F];
+  uint8_t len = this->self_test_lengths_[id & 0x3F];
+  if (len == 0)
+    len = this->rx_expected_len_[id & 0x3F];
   if (len == 0)
     len = this->get_response_length(id & 0x3F);
   if (len == 0)

@@ -126,10 +126,10 @@ can_gateway:
 ### `on_frame` Trigger
 
 Runs under a port for every received frame. Arguments are `can_id`, `data` (an owning eight-byte value), `dlc`,
-`extended` and `rtr`. Access only `dlc` bytes. Delayed actions retain their own payload copy without a payload
-heap allocation. `data[i]` and calls taking `const uint8_t *` remain supported; separately retained pointers
-borrow the value's lifetime. This subscribes to all IDs,
-so a busy bus can overflow the observation ring if the main loop cannot drain it.
+`extended` and `rtr`. Access only `dlc` bytes; an RTR frame keeps its `dlc` but its `data` is all zeros. Delayed
+actions retain their own payload copy without a payload heap allocation. `data[i]` and calls taking
+`const uint8_t *` remain supported; separately retained pointers borrow the value's lifetime. This subscribes to
+all IDs, so a busy bus can overflow the observation ring if the main loop cannot drain it.
 
 ```yaml
 can_gateway:
@@ -177,7 +177,9 @@ can_gateway:
 
 ### `on_recovered` Trigger
 
-Runs after controller recovery. No callback arguments are provided.
+Runs once on the first loop-observed transition out of bus-off, including ERROR_WARNING or
+ERROR_PASSIVE. Clears the bus-off sensor, increments `recoveries` and starts the backoff reset window;
+a later transition to ERROR_ACTIVE does not fire it again. No callback arguments are provided.
 
 ```yaml
 can_gateway:
@@ -245,6 +247,8 @@ then:
 
 Warning: this operation transmits on the CAN bus or changes subsequently transmitted frames.
 Atomically update already-declared rule byte/identifier patches. It affects subsequent forwarded frames.
+Writers enforce the ESPHome main-loop task: a foreign task is refused with a warning at most once
+per second per rule; ISR calls are refused without logging. Refusal leaves the patch unchanged.
 
 ```yaml
 then:
@@ -267,6 +271,7 @@ then:
 
 Warning: this operation transmits on the CAN bus or changes subsequently transmitted frames.
 Update one exactly matching declared signal; converts physical values to saturated raw bits.
+The same main-loop-task enforcement and refusal behavior as `can_gateway.set_patch` applies.
 
 ```yaml
 then:
@@ -344,11 +349,19 @@ Warning: routes and enabled cyclic senders transmit on the CAN bus, beginning at
 Configure transmit-capable ports only after passive observation. The gateway transmit switch gates all new CAN
 frame admissions, including forwarding, send actions, cyclic senders and isotp/uds/ccp. Controller ACK/error frames
 continue, and up to `tx_queue_depth` frames per port already admitted can still transmit, retry or replay after
-bus-off recovery. Cyclic intervals have a main-loop floor
+bus-off recovery. Retries remain unlimited (`fail_retry_cnt = -1`): without an ACKing peer,
+retry duration is unbounded even after switch-off. A bus without an ACKing peer is outside the design
+envelope (F-069, #161); the frame-count bound does not bound retries.
+
+The C++ `GatewayPort::inject()` entry point refuses ISR callers before task APIs or TX state access,
+returns `false`, increments `inject_isr_refusals` and does not log. Foreign-task calls are refused
+with a throttled warning; hand work to the ESPHome main-loop task.
+
+Cyclic intervals have a main-loop floor
 of roughly 16 ms, so a requested short interval is not a timing guarantee.
 
 The periodic `statistics.log_interval` log includes `untracked_completions`,
-`double_release_refusals`, `outstanding` and `inject_pool_used` per port, plus
+`double_release_refusals`, `outstanding`, `inject_pool_used` and `inject_isr_refusals` per port, plus
 `forward_pool_used` per route. After traffic stops and recovery finishes, all
 occupancies must drain to zero; retained entries expose missing callbacks or
 slot leaks. An untracked callback increments both the untracked and refusal

@@ -7,6 +7,7 @@ import APIRef from '@components/APIRef.astro';
 
 The `isotp` component reassembles classic CAN messages on a [CAN Gateway](/components/can_gateway/) port.
 It supports ESP32 with ESP-IDF only; the gateway rejects ESP32-C5. The maximum message length is 4095 bytes.
+Remote (RTR) frames on `rx_id` are ignored, whatever their DLC: they start no transfer and trigger no flow control.
 
 `isotp.send` is a configuration error on a `listen_only` port because the action transmits.
 
@@ -49,17 +50,21 @@ The identifiers here are fictional. Configure the referenced port separately as 
   Frames with another address are ignored for SF, FF, CF and FC, without granting flow control or changing a transfer.
 - **max_message_size** (*Optional*, int): Reassembly buffer, 8–4095 bytes. Defaults to `256`.
 - **block_size** (*Optional*, int): Consecutive frames granted per flow-control block, 1–255. Defaults to `8`.
-  The port's observation queue must hold at least this many frames plus four.
+  The port's `observe_queue_depth` must be at least the `block_size` of every `isotp` instance on that port,
+  summed, plus four; the error names each instance. The depth tops out at 128; past that, lower `block_size` or split
+  the instances across ports.
 - **st_min** (*Optional*, [Time](/guides/configuration-types/#time)): Requested separation, whole milliseconds 0–127 or
   100–900 µs in 100 µs steps.
   Defaults to `0ms`.
 - **padding** (*Optional*, int): Optional padding byte. Omission sends unpadded frames.
-- **n_bs_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for peer flow control. Defaults to
-  `1000ms`.
-- **n_cr_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for the next consecutive frame.
-  Defaults to `1000ms`.
-- **tx_stall_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Maximum stalled transmit duration.
-  Defaults to `1000ms`.
+- **n_bs_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for peer flow control, at least
+  `1ms`. Defaults to `1000ms`.
+- **n_cr_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for the next consecutive frame,
+  at least `1ms`. Defaults to `1000ms`.
+- **tx_stall_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Maximum stalled transmit duration,
+  at least `1ms`. Defaults to `1000ms`.
+  The timeouts are checked once per loop pass, so with a real ECU `1ms` expires on the next pass; set them well above
+  the loop period plus the ECU's response time.
 - **on_message** (*Optional*, automation): Runs after a complete message arrives.
 - **on_error** (*Optional*, automation): Runs after a transport failure.
 - All other options from [Component](/components/esphome/).
@@ -98,7 +103,10 @@ Receives the `IsoTpError` enum as `x`.
 `PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
 is down or the can_gateway transmit switch is off. The error does not tell bus-off, a stopped controller and the
 switch apart; the instance's WARN line at the down edge names the cause (`bus-off`, `transmit switched off`, …).
-Refusal errors arrive asynchronously from the next loop pass.
+Refusal errors arrive asynchronously from the next loop pass. A down edge also discards a TX completion or
+failure still awaiting delivery and reports `PORT_DOWN` once for it; the original outcome is not delivered
+after recovery. A fresh send can be accepted before the first recovered loop pass and starts with a cleared
+stall timer, including when issued from an error callback.
 Nothing refused or dropped is sent later. With the switch off, single-frame messages are still delivered;
 first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
@@ -126,6 +134,18 @@ isotp:
 
 Warning: this action transmits on the CAN bus; receiving multi-frame replies also transmits flow control.
 Use an explicitly commissioned transmit-capable port for this action.
+
+The `messages_sent` counter and the C++ consumer's `on_sent()` update in the same loop pass that accepts the
+final frame, including frame 8. This means acceptance by `inject`, not acknowledgement on the wire.
+A new send queued by `on_sent()` starts transmitting on the next pass.
+
+A multi-frame message waits for the ECU's flow control and spaces its consecutive frames by at least the STmin the
+ECU requests, including 100–900 µs values. ISO 15765-2 measures STmin from the end of one frame to the start of the
+next, so the wait runs from the moment the previous frame was accepted for transmission plus its worst-case time on
+the wire at the port's `bit_rate` (1056 µs at 125 kbit/s, 264 µs at 500 kbit/s for a full frame with an 11-bit ID).
+The first consecutive frame after each flow control is not delayed. If the previous frame waits in the gateway's
+transmit queue behind other traffic, or for the bus (a frame in progress, lost arbitration, a retransmission), it
+ends later than estimated, and the next one can follow it by less than STmin, short by that wait.
 
 ```yaml
 then:

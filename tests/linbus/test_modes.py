@@ -162,3 +162,89 @@ def test_request_sensor_alias_generates_identical_code(set_core_config):
     legacy = generate("master_requests")
     assert legacy == generate("commander_requests")
     assert "lin0->set_commander_requests_sensor(requests);" in legacy
+
+
+def _in_button_if(actions):
+    """A button whose on_press holds the actions inside an ``if: then:``."""
+    return "button", [{"on_press": [{"if": {"then": [a]}} for a in actions]}]
+
+
+def _in_script(actions):
+    """The actions at the top level of a script."""
+    return "script", [{"id": "run_it", "then": actions}]
+
+
+def _in_interval_repeat(actions):
+    """The actions inside a ``repeat:`` in an interval."""
+    return "interval", [{"then": [{"repeat": {"count": 2, "then": actions}}]}]
+
+
+# Each host, with the config path to its first action.
+HOSTS = {
+    "button_if": (_in_button_if, ["button", 0, "on_press", 0, "if", "then", 0]),
+    "script": (_in_script, ["script", 0, "then", 0]),
+    "interval_repeat": (
+        _in_interval_repeat,
+        ["interval", 0, "then", 0, "repeat", "then", 0],
+    ),
+}
+
+
+def _final_validate_with_actions(
+    set_component_config, configs, index, actions, host=_in_button_if
+):
+    """Publish validated instances plus a ``host`` component holding ``actions``."""
+    from esphome import automation
+    from esphome.components.linbus import FINAL_VALIDATE_SCHEMA
+
+    run = automation.ACTION_REGISTRY["linbus.run_self_test"].schema
+    validated = [validate(c) for c in configs]
+    set_component_config("linbus", validated)
+    set_component_config(
+        *host([{"linbus.run_self_test": run(action)} for action in actions])
+    )
+    return FINAL_VALIDATE_SCHEMA(validated[index])
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("mode", ["responder", "listener", "slave"])
+@pytest.mark.parametrize("enable", [True, False])
+def test_run_self_test_action_requires_commander(
+    set_core_config, set_component_config, mode, enable, host
+):
+    """The action, like the self_test key, is a config error off commander (#175 D2).
+
+    The error carries the action's absolute config path, at any nesting depth.
+    """
+    setup_esp32(set_core_config)
+    config = instance(BASE, mode=mode)
+    build, path = HOSTS[host]
+    with pytest.raises(
+        cv.Invalid,
+        match=r"linbus\.run_self_test targets linbus 'lin0'.*requires mode: commander",
+    ) as err:
+        _final_validate_with_actions(
+            set_component_config,
+            [config],
+            0,
+            [{"id": "lin0", "enable": enable}],
+            build,
+        )
+    assert err.value.path == [cv.ROOT_CONFIG_PATH, *path, "linbus.run_self_test"]
+
+
+def test_run_self_test_action_checks_only_its_target(
+    set_core_config, set_component_config
+):
+    """A commander's action validates and does not taint a listener next to it."""
+    from .common import LIN1
+
+    setup_esp32(set_core_config)
+    configs = [instance(LIN0), LIN1]
+    actions = [{"id": "lin0"}, {"id": "lin0", "enable": False}]
+    for index in (0, 1):
+        assert _final_validate_with_actions(
+            set_component_config, configs, index, actions
+        )
+    with pytest.raises(cv.Invalid, match="'lin1' in mode: listener"):
+        _final_validate_with_actions(set_component_config, configs, 1, [{"id": "lin1"}])
