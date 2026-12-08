@@ -5,6 +5,8 @@ single polling component. Declaring one sensor per platform entry would work too
 that talks to several ECUs would then carry a PollingComponent per counter per ECU.
 """
 
+from __future__ import annotations
+
 import esphome.codegen as cg
 from esphome.components import sensor
 import esphome.config_validation as cv
@@ -13,6 +15,7 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_TOTAL_INCREASING,
 )
+from esphome.types import ConfigType
 
 from . import IsoTpProtocol, isotp_ns
 
@@ -57,7 +60,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await cg.register_parented(var, config[CONF_ISOTP_ID])

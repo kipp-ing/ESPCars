@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace esphome::isotp {
@@ -20,7 +21,8 @@ namespace esphome::isotp {
 /// Non-owning view of one reassembled message.
 ///
 /// Small and trivially copyable on purpose: it is passed by value into YAML automation lambdas,
-/// where a std::vector would cost a heap allocation per message.
+/// where a std::vector would cost a heap allocation per message. It must stay this small: at
+/// 8 bytes on the 32-bit targets it fits any std::function small-buffer optimisation.
 struct MessageView {
   const uint8_t *data;
   uint16_t size;
@@ -94,8 +96,12 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
   bool is_busy() const { return this->tx_.is_busy(); }
 
-  /// True while a multi-frame message is mid-reassembly on our rx_id. Diagnostic P2 bounds
-  /// the start of a response; N_Cr bounds each inter-frame gap and reports stalls via on_error.
+  /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
+  /// this to time P2 correctly: P2 bounds the START of a response (ISO 14229), and a long
+  /// answer paced at STmin legitimately runs far past it. A client must not expire its P2
+  /// deadline while this is true, or it kills every response longer than one flow-control
+  /// block. A stalled transfer cannot hide behind this: N_Cr bounds every inter-frame gap and
+  /// reports on_error.
   bool receiving() const { return this->rx_.is_busy(); }
 
   // -- YAML automation hooks ---------------------------------------------------------------

@@ -161,7 +161,7 @@ void IsoTpProtocol::loop() {
     } else if (action == TxAction::TX_ACTION_FAILED) {
       this->report_error_(this->tx_.error());
     }
-    break;  // NOTHING, COMPLETE and FAILED all end this loop iteration's transmit work.
+    break;  // TX_ACTION_NOTHING, TX_ACTION_COMPLETE and TX_ACTION_FAILED all end this loop's transmit work.
   }
 }
 

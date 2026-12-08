@@ -352,8 +352,9 @@ class TxTransfer {
           return TxAction::TX_ACTION_NOTHING;
         // Work out this frame's sequence number WITHOUT committing it. The CAN layer may refuse
         // the frame, and B12 requires the next poll to re-offer exactly the same one; because
-        // sequence_ has not moved, re-encoding here is idempotent. Committing early was a real
-        // bug: one refused inject() would make the ECU see a gap and abort with WRONG_SEQUENCE.
+        // sequence_ has not moved, re-encoding here is idempotent. Committing before the CAN
+        // layer accepts the frame would let one refused inject() open a sequence gap, which the
+        // ECU aborts with WRONG_SEQUENCE.
         this->pending_sequence_ = static_cast<uint8_t>((this->sequence_ + 1) & 0x0F);
         this->pending_take_ =
             encode_consecutive_frame(cfg, this->buffer_ + this->sent_, static_cast<uint16_t>(this->size_ - this->sent_),
@@ -371,7 +372,7 @@ class TxTransfer {
     return TxAction::TX_ACTION_NOTHING;
   }
 
-  /// Confirm that the frame handed out by the last SEND_FRAME was accepted by the CAN layer.
+  /// Confirm that the frame handed out by the last TX_ACTION_SEND_FRAME was accepted by the CAN layer.
   ///
   /// Deliberately separate from poll(): can_gateway's inject() returns false when its queue is
   /// full or the port is bus-off, and that is a "try again next loop", not an error. Until this
@@ -436,9 +437,9 @@ class TxTransfer {
 
   /// Record a failure. Deliberately returns nothing: a failure detected while handling an
   /// incoming frame (a peer OVERFLOW flow control, say) has no caller to return an action to, so
-  /// it parks in State::STATE_FAILED and the next poll() delivers it. Previously this set State::STATE_IDLE
-  /// and returned an action that on_flow_control() discarded, so a remote overflow aborted the
-  /// transfer without ever telling anyone.
+  /// it parks in State::STATE_FAILED and the next poll() delivers it. Returning an action here
+  /// instead would let on_flow_control() discard it, and a remote overflow would abort the
+  /// transfer without telling anyone.
   void fail_(IsoTpError error) {
     this->error_ = error;
     this->state_ = State::STATE_FAILED;
@@ -454,10 +455,10 @@ class TxTransfer {
   /// Hand a frame to the caller, and police B12.
   ///
   /// The stall timer starts when a frame is FIRST offered and restarts whenever a different frame
-  /// is offered, so it measures how long the CAN layer has been refusing *this* frame. Timing
-  /// from the last successful send instead was a real bug: a legal exchange where the ECU sends
-  /// FC WAIT and then CONTINUE later than tx_stall_timeout_ms would fail with TX_STALLED even
-  /// though nothing was ever refused.
+  /// is offered, so it measures how long the CAN layer has been refusing *this* frame. It must not
+  /// time from the last successful send: a legal exchange where the ECU sends FC WAIT and then
+  /// CONTINUE later than tx_stall_timeout_ms would then fail with TX_STALLED even though nothing
+  /// was ever refused.
   TxAction offer_(const IsoTpConfig &cfg, uint32_t now_ms, Pending kind) {
     if (this->pending_ != kind) {
       this->pending_ = kind;

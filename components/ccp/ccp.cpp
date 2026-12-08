@@ -2,6 +2,7 @@
 #include "ccp.h"
 
 #include <algorithm>
+#include <cinttypes>
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"

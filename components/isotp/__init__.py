@@ -290,9 +290,7 @@ async def to_code(config: ConfigType) -> None:
         config[CONF_USE_EXTENDED_ID],
     )
     # The instance's id, so every line it logs says which instance said it. The component is
-    # MULTI_CONF and the bench tester runs two instances as a matter of course; an unnamed
-    # "transfer failed" cannot be attributed, which cost the uds side a whole diagnosis of a
-    # bug that was never a bug (HANDOVER-uds.md §6c).
+    # MULTI_CONF, and an unnamed "transfer failed" cannot be attributed to an instance.
     cg.add(var.set_log_name(str(config[CONF_ID])))
     await cg.register_component(var, config)
 
