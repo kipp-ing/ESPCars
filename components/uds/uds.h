@@ -382,7 +382,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
 /// One polling component serves every counter rather than one per sensor: they are read together,
 /// and a config that talks to several ECUs would otherwise carry a PollingComponent per counter
 /// per ECU.
-class UdsDiagnostics : public PollingComponent, public Parented<UdsHub> {
+class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
  public:
   void update() override;
   void dump_config() override;

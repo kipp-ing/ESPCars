@@ -1592,13 +1592,10 @@ TEST(uds_hub_logs_name_each_hub_and_dump_found_state) {
 }
 
 TEST(uds_diagnostics_publish_only_changed_counters) {
-  class Diagnostics : public UdsDiagnostics {
-   public:
-    void attach(UdsHub *hub) { this->parent_ = hub; }
-  } diagnostics;
+  UdsDiagnostics diagnostics;
   MiniRig r;
   r.hub.setup();
-  diagnostics.attach(&r.hub);
+  diagnostics.set_parent(&r.hub);
   sensor::Sensor sensors[9];
   diagnostics.set_requests_sent_sensor(&sensors[0]);
   diagnostics.set_responses_accepted_sensor(&sensors[1]);
