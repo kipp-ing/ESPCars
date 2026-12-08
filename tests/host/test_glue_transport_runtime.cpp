@@ -146,6 +146,11 @@ TEST(ccp_runtime_teardown_refusal_reports_failure_once) {
   });
   port.accept = false;  // Stop reply arrives; SET_S_STATUS submission fails.
   reply(hub, port);
+  CHECK_EQ(calls, 0u);
+  port.accept = true;
+  hub.loop();
+  CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
+  reply(hub, port);
   CHECK_EQ(calls, 1u);
 }
 
@@ -164,7 +169,14 @@ TEST(ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure) {
           CHECK(result.failed_step != nullptr);
         },
         fail_at == 0);
-    if (fail_at != 0) {
+    if (fail_at == 0) {
+      CHECK_EQ(calls, 0u);
+      port.accept = true;
+      hub.loop();
+      CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
+      reply(hub, port);
+      reply(hub, port);
+    } else {
       if (fail_at == 2)
         reply(hub, port);  // Stop succeeds; status times out.
       transport_now = 101;
@@ -976,7 +988,7 @@ TEST(ccp_port_down_fails_in_flight_once) {
   CHECK(hub.warning);
   CHECK_EQ(port.sent.size(), 1u);
 }
-TEST(ccp_port_down_aborts_daq_collect_no_teardown_after_recovery) {
+TEST(ccp_port_down_aborts_daq_collect_teardown_after_recovery) {
   can_gateway::GatewayPort port;
   ccp::CcpHub hub(&port);
   hub.set_allow_write(true);
@@ -996,14 +1008,21 @@ TEST(ccp_port_down_aborts_daq_collect_no_teardown_after_recovery) {
   port.health_value = PortHealth::BUS_OFF;
   for (int i = 0; i < 20; i++)
     hub.loop();
-  CHECK_EQ(done, 1u);
+  CHECK_EQ(done, 0u);
   CHECK_EQ(errors, 0u);
   CHECK_EQ(port.sent.size(), sent);
   CHECK(hub.warning);
   port.health_value = PortHealth::UP;
   hub.loop();
   hub.loop();
-  CHECK_EQ(port.sent.size(), sent);
+  CHECK_EQ(port.sent.size(), sent + 1);
+  CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
+  reply(hub, port);
+  CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
+  reply(hub, port);
+  CHECK_EQ(done, 1u);
+  hub.loop();
+  CHECK_EQ(port.sent.size(), sent + 2);
   CHECK_EQ(errors, 0u);
 }
 TEST(ccp_port_down_daq_step_in_flight_reports_only_that_step) {
@@ -1031,12 +1050,15 @@ TEST(ccp_port_down_daq_step_in_flight_reports_only_that_step) {
     for (unsigned i = 0; i < 20; ++i)
       hub.loop();
     CHECK_EQ(errors, 1u);
-    CHECK_EQ(done, 1u);
+    CHECK_EQ(done, 0u);
     CHECK_EQ(port.inject_calls, calls);
     port.health_value = PortHealth::UP;
     hub.loop();
     CHECK_EQ(errors, 1u);
-    CHECK_EQ(port.inject_calls, calls);
+    CHECK_EQ(port.inject_calls, calls + 1);
+    reply(hub, port);
+    reply(hub, port);
+    CHECK_EQ(done, 1u);
   }
 }
 TEST(ccp_port_down_refused_followups_are_silent) {
@@ -1047,8 +1069,9 @@ TEST(ccp_port_down_refused_followups_are_silent) {
     hub.register_receive_id(0x702);
     unsigned errors = 0, done = 0;
     hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
-    hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
-      port.health_value = PortHealth::BUS_OFF;  // After completion, before the next submission.
+    hub.add_on_response_callback([&](uint8_t cmd, uint8_t, std::vector<uint8_t>) {
+      if (cmd == ccp::SET_MTA || cmd == ccp::GET_DAQ_SIZE)
+        port.health_value = PortHealth::BUS_OFF;  // After completion, before the next submission.
     });
     if (kind == 0) {
       CHECK(hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t>) { ++done; }));
@@ -1066,13 +1089,19 @@ TEST(ccp_port_down_refused_followups_are_silent) {
     reply(hub, port);
     for (unsigned i = 0; i < 20; ++i)
       hub.loop();
-    CHECK_EQ(done, kind == 0 ? 0u : 1u);  // Failed memory reads discard the success callback.
+    CHECK_EQ(done, kind == 1 ? 1u : 0u);  // Failed memory reads discard the success callback.
     CHECK_EQ(errors, 0u);
     CHECK_EQ(port.inject_calls, 1u);
     port.health_value = PortHealth::UP;
     hub.loop();
     CHECK_EQ(errors, 0u);
-    CHECK_EQ(port.inject_calls, 1u);
+    CHECK_EQ(port.inject_calls, kind == 2 ? 2u : 1u);
+    if (kind == 2) {
+      reply(hub, port);
+      reply(hub, port);
+      CHECK_EQ(done, 1u);
+      CHECK_EQ(errors, 0u);
+    }
   }
 }
 TEST(ccp_resumes_after_recovery) {
@@ -1520,7 +1549,7 @@ TEST(ccp_switch_off_refuses_and_fails_in_flight_no_replay) {
   CHECK_EQ(port.sent.size(), 1u);
 }
 
-TEST(ccp_switch_off_daq_no_teardown_after_on) {
+TEST(ccp_switch_off_daq_teardown_after_on) {
   can_gateway::GatewayPort port;
   ccp::CcpHub hub(&port);
   hub.set_allow_write(true);
@@ -1540,14 +1569,21 @@ TEST(ccp_switch_off_daq_no_teardown_after_on) {
   port.tx_enabled = false;
   for (int i = 0; i < 20; i++)
     hub.loop();
-  CHECK_EQ(done, 1u);
+  CHECK_EQ(done, 0u);
   CHECK_EQ(errors, 0u);
   CHECK_EQ(port.sent.size(), sent);
   CHECK(hub.warning);
   port.tx_enabled = true;
   hub.loop();
   hub.loop();
-  CHECK_EQ(port.sent.size(), sent);
+  CHECK_EQ(port.sent.size(), sent + 1);
+  CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
+  reply(hub, port);
+  CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
+  reply(hub, port);
+  CHECK_EQ(done, 1u);
+  hub.loop();
+  CHECK_EQ(port.sent.size(), sent + 2);
   CHECK_EQ(errors, 0u);
 }
 TEST(ccp_switch_off_cause_once_per_transition) {

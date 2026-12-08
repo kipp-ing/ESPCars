@@ -27,6 +27,11 @@ script:
       - ccp.daq_read:
           id: bms_ccp
           dto_id: !lambda "return 0x704;"
+          # #227: all four values compile through the uint32_t lambda path.
+          list: !lambda "return 0;"
+          event: !lambda "return 0;"
+          prescaler: !lambda "return 10;"
+          samples: !lambda "return 1;"
           fields:
             - {address: 0x10203060, size: 1}
           require_anchor: false

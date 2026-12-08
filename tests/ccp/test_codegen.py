@@ -197,3 +197,36 @@ def test_templated_size_and_length_generate_wide_lambdas(
         f"sized_action->set_{key}([]() -> uint32_t {{\n    return 261;\n}});"
         in generated
     )
+
+
+@pytest.mark.parametrize("key", ["list", "event", "prescaler", "samples"])
+def test_daq_read_generates_wide_lambdas(set_core_config, key: str) -> None:
+    from esphome import automation
+    from esphome.components import ccp
+
+    setup_c6(set_core_config)
+    config = validate(hub())
+    CORE.register_variable(config["can_gateway_id"], cg.MockObj("diag_bus", "->"))
+    CORE.component_ids.add(str(config["id"]))
+    CORE.add_job(ccp.to_code, config)
+    entry = automation.ACTION_REGISTRY["ccp.daq_read"]
+    action = entry.schema(
+        {
+            "id": "bms_ccp",
+            key: Lambda("return 65536;"),
+            "fields": [{"address": 0x1000, "size": 1}],
+        }
+    )
+    CORE.add_job(
+        entry.coroutine_fun,
+        action,
+        ID("daq_action", is_declaration=True, type=entry.type_id),
+        cg.TemplateArguments(),
+        [],
+    )
+    CORE.flush_tasks()
+    generated = "\n".join(str(statement) for statement in CORE.main_statements)
+    assert (
+        f"daq_action->set_{key}([]() -> uint32_t {{\n    return 65536;\n}});"
+        in generated
+    )
