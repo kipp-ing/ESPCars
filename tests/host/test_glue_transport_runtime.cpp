@@ -134,15 +134,16 @@ TEST(ccp_runtime_teardown_negative_reply_reports_failure) {
   }
 }
 
-TEST(ccp_runtime_teardown_refusal_reports_failure_once) {
+// #181 review B1: a refused status step is deferred, not failed; the acknowledged resend leaves the read ok.
+TEST(ccp_runtime_teardown_refusal_defers_without_failure) {
   can_gateway::GatewayPort port;
   ccp::CcpHub hub(&port);
   hub.set_allow_write(true);
   unsigned calls = 0;
   collect(hub, port, [&](const ccp::DaqReadResult &result) {
     calls++;
-    CHECK(!result.ok);
-    CHECK(result.failed_step != nullptr);
+    CHECK(result.ok);
+    CHECK(result.failed_step == nullptr);
   });
   port.accept = false;  // Stop reply arrives; SET_S_STATUS submission fails.
   reply(hub, port);
@@ -165,8 +166,9 @@ TEST(ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure) {
         hub, port,
         [&](const ccp::DaqReadResult &result) {
           calls++;
-          CHECK(!result.ok);
-          CHECK(result.failed_step != nullptr);
+          // A refused stop that is resent and acknowledged is no failure (#181 review B1).
+          CHECK_EQ(result.ok, fail_at == 0);
+          CHECK_EQ(result.failed_step == nullptr, fail_at == 0);
         },
         fail_at == 0);
     if (fail_at == 0) {
@@ -185,7 +187,7 @@ TEST(ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure) {
         reply(hub, port);  // Stop times out; status succeeds.
     }
     CHECK_EQ(calls, 1u);
-    CHECK(hub.warning);
+    CHECK_EQ(hub.warning, fail_at != 0);
     hub.loop();
     CHECK_EQ(calls, 1u);
   }

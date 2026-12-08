@@ -218,15 +218,23 @@ sends only the teardown.
 
 **CCP-TX-14** Every end of a DAQ read (sample count reached, collect timeout, failed setup step,
 port down) shall send the teardown `START_STOP_ALL(0)` then `SET_S_STATUS(0)`, the second regardless
-of the first's result; a refused submission shall remain pending and retry from `loop()` when the
-port, switch, enabled gate and command slot permit it. The DAQ read stays active and its callback
-waits until cleanup finishes. A refusal, negative reply or timeout marks the result failed, logs
-that the ECU may still stream, sets the warning and keeps the first failed step. Only refused
-submissions are retried; transmitted negative or timed-out steps are never resent.
+of the first's result; a submission refused for a transient reason (busy command slot, hub disabled,
+port down, switch off, inject refused) shall remain pending, log one "teardown … deferred" WARNING
+and retry from `loop()` when the port, switch, enabled gate and command slot permit it. The deferral
+alone records no failure. The DAQ read stays active and its callback waits until cleanup finishes.
+A negative reply or a timeout to a sent step marks the result failed, logs that the ECU may still
+stream, sets the warning and keeps the first failed step; such a step is never resent. A
+`START_STOP_ALL` finished with `0xFC` by a port-down edge stays pending and is sent again after
+recovery, before `SET_S_STATUS`: it may never have left the queue, and the stop is idempotent. A
+`SET_S_STATUS` the write gate refuses (`allow_write` turned off during the read) is not transient:
+it is recorded as failed once and the read completes.
 *Acceptance:* a busy slot, disabled hub, down port or switch off defers the stop; after recovery
-stop/status are sent in order and the callback fires once, with `ok == false` and the first failure.
-A refused status step alone is retried without resending the stop. No completed teardown is replayed.
-*Source (HEAD):* `ccp/ccp.cpp:606-622`; `ccp/ccp.cpp:624-659`; `ccp/ccp.cpp:661-668`; `ccp/ccp.cpp:670-686`.
+stop/status are sent in order and the callback fires once, with `ok == true` unless a setup step,
+the collection or a sent teardown step failed. A resent step that gets a negative reply or times out
+gives `ok == false` with that step. A refused status step alone is retried without resending the
+stop. A port-down edge during the stop resends the stop, then the status step. No completed or
+transmitted-and-failed teardown step is replayed.
+*Source (HEAD):* `ccp/ccp.cpp:606-622`; `ccp/ccp.cpp:624-690`; `ccp/ccp.cpp:692-699`; `ccp/ccp.cpp:701-717`.
 *Rationale:* a teardown that is not sent leaves the ECU transmitting DAQ DTOs.
 
 **CCP-TX-15** `connect_and(cb)` shall call `cb(true)` without sending only while the hub is marked
@@ -249,8 +257,9 @@ teardown remains pending until enabled again (CCP-TX-14).
 *Acceptance:* a disabled hub sends nothing for a direct command or a sequence; a sequence refused
 through `send_sequence_` reports `on_error(cmd, 0xFD)`; `daq_read` refusals report no
 synchronous error and set the warning (CCP-TX-12); after `enabled: true`, pending cleanup is sent
-from `loop()` and its callback fires once after stop/status finish.
-*Source (HEAD):* `ccp/ccp.h:47`; `ccp/ccp.cpp:97-138`; `ccp/ccp.cpp:624-659`.
+from `loop()` and its callback fires once after stop/status finish, with no failure for the
+deferral itself (CCP-TX-14).
+*Source (HEAD):* `ccp/ccp.h:47`; `ccp/ccp.cpp:97-138`; `ccp/ccp.cpp:624-690`.
 
 ## 4. Receive (CCP-RX)
 
@@ -352,12 +361,13 @@ after snapshotting and emptying the queue, and log the dropped count at DEBUG.
 follow-ups, DAQ setup steps and teardown shall queue nothing and fire no `on_error`.
 *Acceptance:* a port going down between a CRM and the next follow-up yields no `on_error`, one
 inject call total while down; after recovery, only a pending DAQ teardown may send.
-*Source (HEAD):* `ccp/ccp.cpp:407-419`; `ccp/ccp.cpp:531-536`; `ccp/ccp.cpp:624-659`.
+*Source (HEAD):* `ccp/ccp.cpp:407-419`; `ccp/ccp.cpp:531-536`; `ccp/ccp.cpp:624-690`.
 
 **CCP-HLT-4** On the loop pass that first sees the port leave UP, the hub shall log the cause once
 at WARNING, set the warning, finish a CRO in flight with `0xFC` (logged at DEBUG, `on_error` once,
 sequence released) and end a collecting DAQ read with `port_down`; its teardown remains pending
-while down, and the DAQ result waits for cleanup.
+while down, and the DAQ result waits for cleanup. A `START_STOP_ALL` teardown step in flight at the
+edge stays pending and is sent again after recovery (CCP-TX-14).
 *Acceptance:* 20 `loop()` passes while down yield one port-health WARNING, one `on_error(cmd, 0xFC)`
 for an in-flight command, and no frame beyond those sent before the edge; cleanup resumes when UP.
 *Source (HEAD):* `ccp/ccp.cpp:22-60`; `ccp/ccp.cpp:140-168`; `ccp/ccp.cpp:606-622`.
@@ -367,7 +377,7 @@ shall replay no in-flight CRO, user command or memory follow-up. The sole except
 DAQ teardown submission (CCP-TX-14), which is sent when the gates and command slot permit it.
 *Acceptance:* recovery without pending cleanup sends nothing; recovery with pending cleanup sends
 only stop/status in order, using the next unused counters, and fires the DAQ result once.
-*Source (HEAD):* `ccp/ccp.cpp:22-60`; `ccp/ccp.cpp:624-659`.
+*Source (HEAD):* `ccp/ccp.cpp:22-60`; `ccp/ccp.cpp:624-690`.
 *Rationale:* cleanup stops ECU streaming from an already requested DAQ read; other work is not replayed.
 
 **CCP-HLT-6** A memory-sequence send refused inside `send_sequence_` for a reason other than port
@@ -459,10 +469,11 @@ at runtime (CCP-TX-4).
 local timeout code `0xFE`, the port-down edge and queued `0xFC` refusals from `CcpHub::loop()`; `on_error(cmd, 0xFD)` synchronously inside
 the action or callback that issued the refused sequence; `on_daq` inside the drain; `on_daq_read`
 in whichever context the last transmitted teardown step completes: the drain for a CRM, `loop()`
-for a timeout or a port-down edge; refused submissions delay this trigger until cleanup finishes (R4 → #124).
+for a timeout, a port-down edge or a write-gate refusal of the status step; refused submissions
+delay this trigger until cleanup finishes (R4 → #124).
 *Acceptance:* by construction; an automation in any of them that issues a CCP action runs before
 the triggering call returns.
-*Source (HEAD):* `ccp/ccp.cpp:22-60`; `ccp/ccp.cpp:140-168`; `ccp/ccp.cpp:170-194`; `ccp/ccp.cpp:670-686`.
+*Source (HEAD):* `ccp/ccp.cpp:22-60`; `ccp/ccp.cpp:140-168`; `ccp/ccp.cpp:170-194`; `ccp/ccp.cpp:701-717`.
 
 **CCP-STAT-2** On a CRM, the hub shall clear `in_flight_`, then fire `on_response` (success) or
 `on_error` (failure), then `on_connected` for a positive CONNECT, then the step's internal
@@ -522,7 +533,7 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-TX-11 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_write_refusal_completes_once_and_recovers`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refusal_code_survives_completion_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_write_seven_bytes_wire_and_callback`, `ccp_s3_write_memory_early_refusals_warn_with_reason`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_reentrant_write_is_refused_first_callback_kept`; `tests/host/test_glue_ccp_spec.cpp: ccp_memory_sequences_refuse_overlap_during_read_response` | covered; D3 regression inverted |
 | CCP-TX-12 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_collect_timeout_rejected_before_tx`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_undeclared_daq_id_refuses_before_tx_and_write_gate_stays_closed`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusal_reasons_and_warning`, `ccp_s3_daq_collect_timeout_precedes_undeclared_id_warning`, `ccp_s3_daq_undeclared_id_precedes_no_fields_warning`, `ccp_s3_daq_remaining_refusal_order_pairs`, `ccp_s3_daq_write_gate_precedes_busy_reason` (all 26 pairs that can fail together; no fields excludes a zero-size field or an overfull layout with a valid anchor), `ccp_s3_daq_refusals_warn_without_sequence_errors` (every refusal, the `send_` ones included); `tests/host/test_glue_ccp_spec.cpp: ccp_daq_action_rejects_wide_arguments` | covered |
 | CCP-TX-13 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (five setup replies, then collection); `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_daq_step_in_flight_reports_only_that_step` (five steps); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_wire_parameters`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_failures_keep_first_step`, `ccp_s3_short_daq_size_reply_fails_step`, `ccp_s3_nonzero_first_pid_counts_samples`; `tests/host/test_glue_ccp_spec.cpp: ccp_daq_read_refuses_non_daq_first_pid` | covered |
-| CCP-TX-14 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_teardown_negative_reply_reports_failure`, `ccp_runtime_teardown_refusal_reports_failure_once`, `ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure`, `ccp_b2_collect_timeout_maximum_across_clock_wrap`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_teardown_failure_matrix_resends_refused_only`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_busy_collection_teardown_is_resent` | covered; D2 regression inverted |
+| CCP-TX-14 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_teardown_negative_reply_reports_failure`, `ccp_runtime_teardown_refusal_defers_without_failure`, `ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure`, `ccp_b2_collect_timeout_maximum_across_clock_wrap`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_teardown_failure_matrix_resends_refused_only`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_busy_collection_teardown_is_resent` (deferred then acknowledged: `ok`), `ccp_s3_busy_collection_resent_teardown_failure_reports` (resent step negative or timed out: failed once), `ccp_s3_port_down_during_stop_resends_stop`, `ccp_s3_allow_write_off_mid_read_fails_status_once` | covered; D2 regression inverted |
 | CCP-TX-15 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_connect_busy_preserves_first_callback`, `ccp_b2_connect_refusal_recovers_and_callback_can_reenter`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_connected_cleared_by_port_down_and_timeouts`; `tests/host/test_glue_ccp_spec.cpp: ccp_negative_connect_clears_session` | covered |
 | CCP-TX-16 | `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_start_stop_actions_without_write_permission`; `tests/ccp/test_codegen.py::test_start_stop_daq_generated_modes` | covered |
 | CCP-TX-17 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_initial_refusal_releases_state`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_disable_during_daq_defers_teardown`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_sequence_refusal_reports_reason_synchronously`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusals_warn_without_sequence_errors` | covered; D2 regression inverted |
@@ -539,7 +550,7 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-HLT-1 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refuses_before_counter_and_reports_fc`, `ccp_switch_off_refuses_before_counter`, `ccp_port_down_direct_refusals_report_once_per_request`, `ccp_switch_off_cause_once_per_transition` (DEBUG per refusal) | covered. Bench re-check #142. |
 | CCP-HLT-2 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refusal_queue_is_bounded_and_preserves_commands`, `ccp_port_down_reentrant_refusal_is_deferred_and_recovers`, `ccp_switch_off_reentrant_refusal_is_deferred_and_recovers`, `ccp_port_down_refusal_code_survives_completion_callback` | covered |
 | CCP-HLT-3 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refused_followups_are_silent`, `ccp_port_down_daq_step_in_flight_reports_only_that_step`, `ccp_port_down_daq_read_reports_one_deferred_error`, `ccp_port_down_refuses_before_counter_and_reports_fc` | covered |
-| CCP-HLT-4 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_fails_in_flight_once`, `ccp_switch_off_refuses_and_fails_in_flight_no_replay`, `ccp_port_down_aborts_daq_collect_teardown_after_recovery`, `ccp_switch_off_daq_teardown_after_on`, `ccp_cause_once_per_transition`, `ccp_switch_off_cause_once_per_transition` | covered. Bench re-check #142. |
+| CCP-HLT-4 | `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_fails_in_flight_once`, `ccp_switch_off_refuses_and_fails_in_flight_no_replay`, `ccp_port_down_aborts_daq_collect_teardown_after_recovery`, `ccp_switch_off_daq_teardown_after_on`, `ccp_cause_once_per_transition`, `ccp_switch_off_cause_once_per_transition`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_port_down_during_stop_resends_stop` | covered. Bench re-check #142. |
 | CCP-HLT-5 | `tests/host/test_glue_transport_runtime.cpp: ccp_resumes_after_recovery`, `ccp_switch_off_refuses_and_fails_in_flight_no_replay`, `ccp_port_down_aborts_daq_collect_teardown_after_recovery`, `ccp_switch_off_daq_teardown_after_on`, `ccp_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_health_recovery_preserves_next_unused_counter` | covered. Bench re-check #142. |
 | CCP-HLT-6 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_initial_refusal_releases_state`, `ccp_runtime_read_continuation_refusal_completes_once_and_reenters`, `ccp_runtime_write_refusal_completes_once_and_recovers`, `ccp_sequence_refusal_code_survives_health_flip_after_send_check`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_sequence_refusal_reports_reason_synchronously`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusals_warn_without_sequence_errors`, `ccp_s3_busy_read_memory_refusal_warns_with_reason`, `ccp_s3_write_memory_early_refusals_warn_with_reason` | covered |
 | CCP-HLT-7 | `tests/host/test_glue_ccp_spec.cpp: ccp_s3_listen_only_switch_off_reaches_inject` | covered |
@@ -577,8 +588,12 @@ retired.
   `START_STOP_ALL` and `GET_DAQ_SIZE` stay ungated for DAQ reads. CCP-TX-4/5 and their §8 rows updated.
 - **D2 (fixed, #181; bench-pending).** Refused DAQ stop/status submissions stay pending until the
   TX gates and command slot permit them. Cleanup holds the DAQ request and delays its callback,
-  preserving the first failure. Transmitted negative/time-out steps are not replayed.
-  CCP-TX-14/17, CCP-HLT-3/4/5 and their §8 rows updated.
+  preserving the first failure. A deferral alone is no failure: a deferred step that is resent and
+  acknowledged leaves the read `ok`; only a negative reply or a timeout to a sent step records one.
+  Transmitted negative/time-out steps are not replayed. A stop finished with `0xFC` by a port-down
+  edge is the exception: it may never have left the queue and is idempotent, so it is sent again.
+  A status step the write gate refuses mid-read fails once instead of retrying.
+  CCP-TX-14/17, CCP-HLT-3/4/5, CCP-STAT-1 and their §8 rows updated.
 - **D3 (fixed, #181; bench-pending).** A new memory read or write is refused while either sequence
   is active, including during response/connected triggers; the original callback and data survive.
   CCP-TX-10/11, CCP-STAT-2 and their §8 rows updated. Related: #124 (callback ordering unchanged).

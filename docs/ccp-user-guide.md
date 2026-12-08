@@ -41,13 +41,18 @@ outside 1–65535, or the `allow_write` gate) fires no `on_error` and calls no
 callback; it logs the reason and sets the component warning. Every `ccp.daq_read`
 refusal also logs its reason and sets the warning; only a port-down refusal reports
 `on_error` (`0xFC`, from the next loop pass). Read callbacks remain success-only.
-DAQ cleanup sends `START_STOP_ALL(0)` then `SET_S_STATUS(0)`. A refused submission
-is retained and retried from `loop()` once the port, transmit switch, enabled gate
-and command slot allow it. The DAQ request stays active and its result callback
-waits for cleanup; no second DAQ read can replace it. A refusal, timeout or negative
-reply makes the result unsuccessful, logs that the ECU may still stream and keeps
-the first failed step. Transmitted steps that time out or receive a negative reply
-are not retried. Other refused commands and memory follow-ups are not replayed.
+DAQ cleanup sends `START_STOP_ALL(0)` then `SET_S_STATUS(0)`. A submission refused
+because the command slot is busy, the hub is disabled, or the port or transmit switch
+is down is retained, logged once as deferred, and retried from `loop()` once they
+allow it. The DAQ request stays active and its result callback waits for cleanup; no
+second DAQ read can replace it. The deferral alone does not fail the read: a deferred
+step that is sent later and acknowledged leaves `ok` true. A timeout or negative reply
+to a sent step makes the result unsuccessful (`ok` false), logs that the ECU may still
+stream and keeps the first failed step; that step is not retried. A stop that was in
+flight when the port went down is sent again after recovery, because it may never have
+left the queue. Turning `allow_write` off during a read refuses the status step: the
+read then completes with that failure. Other refused commands and memory follow-ups
+are not replayed.
 
 A new `read_memory` or `write_memory` is refused while either memory sequence is
 active, including from `on_response` or `on_connected`. The refusal logs its reason,

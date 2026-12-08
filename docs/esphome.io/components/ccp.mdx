@@ -111,9 +111,12 @@ a frame the port refused; it fires synchronously, inside the action or response 
 A refusal before the first step (busy, empty data, a length outside 1–65535, or the `allow_write` gate) fires no
 `on_error`; it logs the reason and sets the component warning, which the next positive reply clears. Every refused
 `ccp.daq_read` also logs its reason and sets the warning.
-Refused DAQ teardown submissions are retained and retried when the port, transmit switch, hub enabled gate and
-command slot allow them. The DAQ result waits for cleanup and preserves the first failure. Transmitted teardown
-steps that time out or receive a negative reply are not retried; other refused or dropped commands are not replayed.
+Refused DAQ teardown submissions are retained, logged once as deferred, and retried when the port, transmit switch,
+hub enabled gate and command slot allow them. The DAQ result waits for cleanup and preserves the first failure. A
+deferral alone does not fail the read: a deferred step that is acknowledged later leaves `ok` true. A timeout or
+negative reply to a sent teardown step sets `ok` false, and that step is not retried. A stop in flight when the port
+goes down is sent again after recovery. With `allow_write` turned off during a read, the status step is refused and
+the read completes with that failure. Other refused or dropped commands are not replayed.
 
 An ECU Event Message (PID `0xFE`) on any subscribed ID fires this trigger with `command=0xFE` and
 `return_code=data[0]`, the first byte after the PID. It logs and sets a warning without completing the pending

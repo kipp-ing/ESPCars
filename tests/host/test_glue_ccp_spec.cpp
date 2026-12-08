@@ -75,6 +75,13 @@ void reason(const char *text, char level = 'W') {
       ++found;
   CHECK_EQ(found, 1u);
 }
+unsigned logged(const char *text) {
+  unsigned found = 0;
+  for (const auto &line : transport_logs)
+    if (line.find(text) != std::string::npos)
+      ++found;
+  return found;
+}
 void failed_step(const ccp::DaqReadResult &r, const char *expected) {
   CHECK(!r.ok);
   CHECK(r.failed_step != nullptr);
@@ -576,7 +583,9 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
       unsigned calls = 0;
       CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
         failed_step(r, names[step]);
-        CHECK(f.hub.warning);
+        // Mode 2's teardown is only deferred, then acknowledged: its positive CRMs clear the warning
+        // (CCP-STAT-3, #181 review B1). The negative teardown replies of modes 0 and 1 keep it set.
+        CHECK_EQ(f.hub.warning, mode != 2);
         ++calls;
       }));
       for (unsigned i = 0; i < step - (mode == 2 ? 1 : 0); ++i)
@@ -610,15 +619,22 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
   }
 }
 
-// D2 (fixed in #181): retry only refused submissions, never negative or timed-out replies.
+// D2 (fixed in #181): retry only refused submissions, never negative or timed-out replies. A refused
+// step that is resent and acknowledged is no failure; a transmitted step that fails is recorded.
 TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
   for (unsigned mode = 0; mode < 3; ++mode) {
     for (unsigned step = 0; step < 2; ++step) {
       Fixture f;
       unsigned done = 0;
       f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
-        failed_step(r, step == 0 ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS");
-        CHECK(f.hub.warning);
+        if (mode == 0) {
+          CHECK(r.ok);
+          CHECK(r.failed_step == nullptr);
+          CHECK(!f.hub.warning);
+        } else {
+          failed_step(r, step == 0 ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS");
+          CHECK(f.hub.warning);
+        }
         ++done;
       });
       if (mode == 0 && step == 0)
@@ -644,8 +660,10 @@ TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
         f.hub.loop();
       }
       if (step == 0)
-        f.crm(0x33);  // First failure survives a later negative status reply.
+        f.crm(mode == 0 ? 0 : 0x33);  // First failure survives a later negative status reply.
       CHECK_EQ(done, 1u);
+      CHECK_EQ(logged("deferred"), mode == 0 ? 1u : 0u);
+      CHECK_EQ(logged("cleanup failed"), mode == 0 ? 0u : (step == 0 ? 2u : 1u));
       const auto injects = f.port.inject_calls;
       CHECK_EQ(injects, mode == 0 ? 8u : 7u);
       for (unsigned i = 0; i < 20; ++i) {
@@ -732,12 +750,14 @@ TEST(ccp_s3_daq_start_stop_actions_without_write_permission) {
   }
 }
 
-// D2 (fixed in #181): disabling preserves collection and defers cleanup until enabled.
+// D2 (fixed in #181): disabling preserves collection and defers cleanup until enabled; the deferral
+// alone is no failure (#181 review B1).
 TEST(ccp_s3_disable_during_daq_defers_teardown) {
   Fixture f;
   unsigned done = 0;
   CHECK(f.hub.daq_read(f.request(), [&](const ccp::DaqReadResult &r) {
-    failed_step(r, "teardown START_STOP_ALL");
+    CHECK(r.ok);
+    CHECK(r.failed_step == nullptr);
     CHECK_EQ(r.frames_seen, 1);
     ++done;
   }));
@@ -755,6 +775,8 @@ TEST(ccp_s3_disable_during_daq_defers_teardown) {
   f.sample({0, 42});
   CHECK_EQ(done, 0u);
   CHECK_EQ(f.port.inject_calls, 5u);
+  reason("teardown START_STOP_ALL deferred: component disabled");
+  CHECK_EQ(logged("cleanup failed"), 0u);
   action.set_enabled(true);
   action.play();
   f.hub.loop();
@@ -1281,12 +1303,14 @@ TEST(ccp_s3_reentrant_write_is_refused_first_callback_kept) {
   CHECK_EQ(f.port.sent.size(), 2u);
 }
 
-// D2 (fixed in #181): retry the refused stop after the busy slot clears.
+// D2 (fixed in #181): retry the refused stop after the busy slot clears; an acknowledged resend leaves
+// the read ok (#181 review B1).
 TEST(ccp_s3_busy_collection_teardown_is_resent) {
   Fixture f;
   unsigned done = 0;
   f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
-    failed_step(r, "teardown START_STOP_ALL");
+    CHECK(r.ok);
+    CHECK(r.failed_step == nullptr);
     ++done;
   });
   CHECK(f.hub.connect());
@@ -1296,13 +1320,117 @@ TEST(ccp_s3_busy_collection_teardown_is_resent) {
   for (unsigned i = 0; i < 20; ++i)
     f.hub.loop();
   CHECK_EQ(f.port.inject_calls, 6u);
+  reason("teardown START_STOP_ALL deferred: command slot busy");
   f.crm();
   f.hub.loop();
   CHECK_EQ(f.port.sent.size(), 7u);
   f.teardown();
   CHECK_EQ(done, 1u);
+  CHECK_EQ(logged("cleanup failed"), 0u);
   f.hub.loop();
   CHECK_EQ(f.port.inject_calls, 8u);
+}
+
+// #181 review B1: a deferred step that is resent and then refused by the ECU or left unanswered
+// records the failure once, at that reply, and is not resent again.
+TEST(ccp_s3_busy_collection_resent_teardown_failure_reports) {
+  for (unsigned mode = 0; mode < 2; ++mode) {  // Negative reply, timeout.
+    Fixture f;
+    unsigned done = 0;
+    f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+      failed_step(r, "teardown START_STOP_ALL");
+      CHECK(f.hub.warning);
+      ++done;
+    });
+    CHECK(f.hub.connect());
+    f.sample({0, 42});
+    f.crm();
+    CHECK_EQ(logged("cleanup failed"), 0u);
+    f.hub.loop();
+    CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+    if (mode == 0) {
+      f.crm(0x33);
+    } else {
+      transport_now += 100;
+      f.hub.loop();
+    }
+    CHECK_EQ(logged("cleanup failed"), 1u);
+    CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);  // Transmitted: not replayed.
+    f.crm();
+    CHECK_EQ(done, 1u);
+    const auto injects = f.port.inject_calls;
+    for (unsigned i = 0; i < 20; ++i) {
+      transport_now += 100;
+      f.hub.loop();
+    }
+    CHECK_EQ(f.port.inject_calls, injects);
+    CHECK_EQ(logged("cleanup failed"), 1u);
+  }
+}
+
+// #181 review B2 (TX safety): a stop finished with 0xFC by a port-down edge may never have left the
+// queue; STOP is idempotent, so it is sent again after recovery before SET_S_STATUS. A status step
+// finished the same way is recorded and not resent.
+TEST(ccp_s3_port_down_during_stop_resends_stop) {
+  Fixture f;
+  unsigned done = 0;
+  f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "teardown SET_S_STATUS");
+    ++done;
+  });
+  f.sample({0, 42});
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  CHECK(f.hub.in_flight());
+  const auto sent = f.port.sent.size();
+  f.port.health_value = can_gateway::PortHealth::BUS_OFF;
+  for (unsigned i = 0; i < 20; ++i)
+    f.hub.loop();
+  CHECK(!f.hub.in_flight());
+  CHECK_EQ(f.port.sent.size(), sent);
+  CHECK_EQ(logged("cleanup failed"), 0u);
+  f.port.health_value = can_gateway::PortHealth::UP;
+  f.hub.loop();
+  CHECK_EQ(f.port.sent.size(), sent + 1);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  CHECK_EQ(f.port.sent.back().data[2], 0);
+  f.crm();
+  CHECK_EQ(f.port.sent.size(), sent + 2);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);
+  f.port.health_value = can_gateway::PortHealth::BUS_OFF;
+  f.hub.loop();
+  CHECK_EQ(done, 1u);
+  f.port.health_value = can_gateway::PortHealth::UP;
+  for (unsigned i = 0; i < 20; ++i)
+    f.hub.loop();
+  CHECK_EQ(f.port.sent.size(), sent + 2);
+  CHECK_EQ(logged("cleanup failed"), 1u);
+}
+
+// #181 review B3: allow_write turned off mid-read refuses SET_S_STATUS once; the read completes with
+// that failure instead of retrying and warning on every loop pass.
+TEST(ccp_s3_allow_write_off_mid_read_fails_status_once) {
+  Fixture f;
+  unsigned done = 0;
+  f.setup_daq(f.request(), [&](const ccp::DaqReadResult &r) {
+    failed_step(r, "teardown SET_S_STATUS");
+    CHECK(f.hub.warning);
+    ++done;
+  });
+  f.sample({0, 42});
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  f.hub.set_allow_write(false);
+  f.crm();  // The stop is ungated and acknowledged; the status step is a write.
+  CHECK_EQ(done, 1u);
+  const auto injects = f.port.inject_calls;
+  for (unsigned i = 0; i < 20; ++i) {
+    transport_now += 100;
+    f.hub.loop();
+  }
+  CHECK_EQ(f.port.inject_calls, injects);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
+  reason("allow_write is false");
+  reason("cleanup failed at teardown SET_S_STATUS");
+  CHECK_EQ(done, 1u);
 }
 
 // #228: negative CONNECT must end the assumed session before on_error runs.

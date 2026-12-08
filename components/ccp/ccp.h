@@ -124,6 +124,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   void handle_daq_frame_(const uint8_t *frame, uint8_t len);
   void complete_daq_read_(const char *failed_step);
   void teardown_daq_read_();
+  void advance_daq_teardown_(uint8_t step);
+  void defer_daq_teardown_(const char *step, const char *reason);
   void fail_daq_teardown_(const char *step);
   void fire_daq_read_();
   can_gateway::GatewayPort *port_;
@@ -158,7 +160,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool daq_collecting_{false};
   bool daq_cleanup_failed_{false};
   uint8_t daq_teardown_pending_{0};
-  bool daq_teardown_refused_{false};
+  bool daq_teardown_deferred_{false};
   bool daq_anchor_required_{false};
   uint8_t daq_requested_offset_{0};
   uint8_t daq_first_pid_{0};

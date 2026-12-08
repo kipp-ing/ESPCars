@@ -617,7 +617,7 @@ void CcpHub::complete_daq_read_(const char *failed_step) {
     this->daq_read_result_.failed_step = failed_step;
   this->daq_read_result_.ok = this->daq_read_result_.failed_step == nullptr;
   this->daq_teardown_pending_ = START_STOP_ALL;
-  this->daq_teardown_refused_ = false;
+  this->daq_teardown_deferred_ = false;
   this->teardown_daq_read_();
 }
 
@@ -626,36 +626,67 @@ void CcpHub::teardown_daq_read_() {
   if (step == 0)
     return;
   const char *name = step == START_STOP_ALL ? "teardown START_STOP_ALL" : "teardown SET_S_STATUS";
-  // Retain only the unsent cleanup step. User commands and transmitted failures are never replayed.
-  const auto refused = [this, name]() {
-    if (!this->daq_teardown_refused_) {
-      this->fail_daq_teardown_(name);
-      this->daq_teardown_refused_ = true;
-    }
-  };
-  if (this->in_flight_ || !this->enabled_ || this->port_->tx_state() != can_gateway::PortHealth::UP) {
-    refused();
+  const Cro cro = step == START_STOP_ALL ? ccp::start_stop_all(0, 0) : ccp::set_s_status(0, 0);
+  // allow_write turned off mid-read is not transient: record the unsent step once and move on.
+  if (!this->write_allowed_(cro.data[0])) {
+    this->daq_teardown_pending_ = 0;
+    this->fail_daq_teardown_(name);
+    this->advance_daq_teardown_(step);
     return;
   }
-  const Cro cro = step == START_STOP_ALL ? ccp::start_stop_all(0, 0) : ccp::set_s_status(0, 0);
+  // A busy slot, a disabled hub or a port that cannot transmit only defers the step; it is resent from
+  // loop(). Only a negative reply or a timeout to a sent step records a failure (#181 D2).
+  if (this->in_flight_) {
+    this->defer_daq_teardown_(name, "command slot busy");
+    return;
+  }
+  if (!this->enabled_) {
+    this->defer_daq_teardown_(name, "component disabled");
+    return;
+  }
+  const auto health = this->port_->tx_state();
+  if (health != can_gateway::PortHealth::UP) {
+    this->defer_daq_teardown_(name, can_gateway::port_health_str(health));
+    return;
+  }
+  // Clear before send_: a reply delivered inside send_ already queues the next step.
+  this->daq_teardown_pending_ = 0;
   if (!this->send_(
           cro,
-          [this, step, name](bool ok, uint8_t, const uint8_t *, uint8_t) {
+          [this, step, name](bool ok, uint8_t code, const uint8_t *, uint8_t) {
+            if (!ok && step == START_STOP_ALL && code == CCP_PORT_DOWN) {
+              // The stop may never have left the queue, and STOP is idempotent: keep it pending. A timeout
+              // or a negative reply means it was transmitted, and is not replayed.
+              this->daq_teardown_pending_ = START_STOP_ALL;
+              this->daq_teardown_deferred_ = false;
+              this->teardown_daq_read_();
+              return;
+            }
             if (!ok)
               this->fail_daq_teardown_(name);
-            if (step == START_STOP_ALL) {
-              this->daq_teardown_pending_ = SET_S_STATUS;
-              this->daq_teardown_refused_ = false;
-              this->teardown_daq_read_();
-            } else {
-              this->fire_daq_read_();
-            }
+            this->advance_daq_teardown_(step);
           },
           false)) {
-    refused();
-    return;
+    this->daq_teardown_pending_ = step;
+    this->defer_daq_teardown_(name, "send refused");
   }
-  this->daq_teardown_pending_ = 0;
+}
+
+void CcpHub::advance_daq_teardown_(uint8_t step) {
+  if (step == START_STOP_ALL) {
+    this->daq_teardown_pending_ = SET_S_STATUS;
+    this->daq_teardown_deferred_ = false;
+    this->teardown_daq_read_();
+  } else {
+    this->fire_daq_read_();
+  }
+}
+
+void CcpHub::defer_daq_teardown_(const char *step, const char *reason) {
+  if (this->daq_teardown_deferred_)
+    return;
+  this->daq_teardown_deferred_ = true;
+  ESP_LOGW(TAG, "CCP DAQ %s deferred: %s; resent once the port and the command slot allow it", step, reason);
 }
 
 void CcpHub::fail_daq_teardown_(const char *step) {
