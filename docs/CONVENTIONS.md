@@ -48,6 +48,8 @@ script/check.sh                                      # pytest + clang-format + c
 make -C tests/host                                   # host C++ tests (~10 s)
 .venv/bin/python script/check_docs.py                 # loaded schema → MDX key coverage
 .venv/bin/python script/build_codeowners.py --check   # generated owner rules are current
+.venv/bin/python script/ci_custom.py --list-checks    # active custom checks and count
+.venv/bin/python script/check_language_schema.py      # pinned upstream dump in a temporary tree
 .venv/bin/python script/test_build_components.py config tests/components/<c>/<t>.yaml    # fast, run always
 .venv/bin/python script/test_build_components.py compile tests/components/<c>/<t>.yaml   # minutes, run when C++ changed
 ```
@@ -151,7 +153,18 @@ When in doubt, call it bench-pending.
   pin and automation options are covered by links to their upstream references.
   Deprecated aliases count. Key names in examples/comments alone do not count.
   Missing/unknown keys, missing platform pages and stale owner rules fail.
-- Only no-commit-to-branch remains advisory in `check.sh` and CI: the commit-time
+- The language-schema gate (`script/check_language_schema.py`) copies installed
+  ESPHome and overlays this tree's components in a temporary directory, then runs
+  the checksum-verified upstream dumper from the pinned tag unchanged. Exceptions,
+  missing component dumps or missing hub/platform CONFIG_SCHEMA entries fail.
+  Q4 currently reports four omitted CONFIG_SCHEMA entries: can_gateway's sensor,
+  binary_sensor and text_sensor platforms, and uds.sensor. They use function
+  dispatchers that upstream does not extract. The gate is report-only in
+  `check.sh` and CI's validate job (cg#10 in #135, uds#10 in #133) until those findings are resolved.
+  It fetches the script from GitHub; offline, pass
+  `--upstream-script <copy-of-script/build_language_schema.py-from-the-pinned-tag>`.
+  An ESPHome pin bump must re-read that script and update `SCRIPT_HASHES` too.
+- The no-commit-to-branch hook also remains advisory in `check.sh` and CI: the commit-time
   hook rejects `main`, including legitimate post-merge CI runs on that branch.
 - Merge with a merge commit, as the history does.
 - If PRs stop getting runs: this repo got its first run ever only from a manual

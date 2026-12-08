@@ -48,6 +48,10 @@ fi
 echo "== esphome config =="
 "$PY" script/test_build_components.py config > /dev/null
 
+# Report-only until cg#10 (#135) and uds#10 (#133) register schema extractors for four platforms.
+echo "== upstream language-schema dump (report-only) =="
+"$PY" script/check_language_schema.py --report-only
+
 # All clean source/configuration hooks block locally and in CI.
 # clang-tidy analyzes available local builds and skips missing/stale targets.
 # The dedicated CI clang-tidy job requires all builds with --strict.

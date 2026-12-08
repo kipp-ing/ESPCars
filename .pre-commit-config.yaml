@@ -60,4 +60,4 @@ repos:
         name: ci-custom (external components)
         entry: python script/ci_custom.py
         language: system
-        files: ^components/
+        files: ^(components/|tests/components/.*\.yaml$)

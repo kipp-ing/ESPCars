@@ -15,13 +15,20 @@ from esphome.components.esp32.const import (
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BAUD_RATE,
+    CONF_CS_PIN,
+    CONF_DATA,
     CONF_HARDWARE_UART,
     CONF_ID,
+    CONF_INTERVAL,
     CONF_INVERTED,
+    CONF_LENGTH,
     CONF_LOGGER,
     CONF_MODE,
     CONF_NUMBER,
+    CONF_ON_ERROR,
+    CONF_RX_PIN,
     CONF_TRIGGER_ID,
+    CONF_TX_PIN,
 )
 
 CONF_UART = "uart"
@@ -55,22 +62,15 @@ UpdateResponseAction = linbus_ns.class_("UpdateResponseAction", automation.Actio
 RunSelfTestAction = linbus_ns.class_("RunSelfTestAction", automation.Action)
 
 # Configuration constants
-CONF_CS_PIN = "cs_pin"
 CONF_SCHEDULE = "schedule"
 CONF_RESPONSES = "responses"
 CONF_RX_IDS = "rx_ids"
 CONF_LIN_ID = "lin_id"
-CONF_INTERVAL = "interval"
-CONF_DATA = "data"
 CONF_CHECKSUM = "checksum"
-CONF_LENGTH = "length"
 CONF_SELF_TEST = "self_test"
 CONF_ENABLE = "enable"
 CONF_UART_PORT = "uart_port"
-CONF_TX_PIN = "tx_pin"
-CONF_RX_PIN = "rx_pin"
 CONF_ON_FRAME = "on_frame"
-CONF_ON_ERROR = "on_error"
 CONF_LINBUS_ID = "linbus_id"
 
 # A LIN data frame carries 1..8 data bytes (LIN 2.1 §2.2.3). The `length` hint is that data
