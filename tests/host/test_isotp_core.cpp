@@ -66,40 +66,40 @@ ExchangeResult exchange(uint16_t size, uint8_t block_size, uint8_t st_min_raw, u
   for (uint32_t step = 0; step < 200000; step++) {
     Frame f;
     const TxAction ta = tx.poll(tx_cfg, now, &f);
-    if (ta == TxAction::SEND_FRAME) {
+    if (ta == TxAction::TX_ACTION_SEND_FRAME) {
       tx.confirm_sent(tx_cfg, now);  // the host wire never refuses a frame
       r.frames++;
       Frame fc;
       const RxAction ra = rx.on_frame(rx_cfg, f.data, f.dlc, now, &fc);
-      if (ra == RxAction::SEND_FLOW_CONTROL) {
+      if (ra == RxAction::RX_ACTION_SEND_FLOW_CONTROL) {
         r.fc_count++;
         if (drop_fc_after == 0 || r.fc_count <= drop_fc_after) {
           const PciInfo info = decode_pci(tx_cfg, fc.data, fc.dlc);
           tx.on_flow_control(info, now);
         }
-      } else if (ra == RxAction::MESSAGE_COMPLETE) {
+      } else if (ra == RxAction::RX_ACTION_MESSAGE_COMPLETE) {
         r.complete = true;
         r.delivered = rx.size();
         r.bytes_ok = r.delivered == size && std::memcmp(rx.data(), msg.data(), size) == 0;
         r.elapsed_ms = now - 1000;
         return r;
-      } else if (ra == RxAction::FAILED) {
+      } else if (ra == RxAction::RX_ACTION_FAILED) {
         r.rx_error = rx.error();
         return r;
       }
-    } else if (ta == TxAction::COMPLETE) {
+    } else if (ta == TxAction::TX_ACTION_COMPLETE) {
       // Single frames complete on the TX side in the same step the RX delivers;
       // reaching here means the RX did not deliver, which the checks will show.
-    } else if (ta == TxAction::FAILED) {
+    } else if (ta == TxAction::TX_ACTION_FAILED) {
       r.tx_error = tx.error();
       // Keep polling the receiver's clock so its own timeout is also observable.
     }
     const RxAction rp = rx.poll(rx_cfg, now);
-    if (rp == RxAction::FAILED) {
+    if (rp == RxAction::RX_ACTION_FAILED) {
       r.rx_error = rx.error();
       return r;
     }
-    if (ta == TxAction::FAILED)
+    if (ta == TxAction::TX_ACTION_FAILED)
       return r;
     now += 1;
   }
@@ -211,7 +211,7 @@ TEST(rx_abort_with_error_only_when_receiving) {
   CHECK(!rx.abort(IsoTpError::PORT_DOWN));
   CHECK_EQ(rx.error(), IsoTpError::NONE);
   const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
-  CHECK_EQ(rx.on_frame(cfg, ff, 8, 0, &out), RxAction::SEND_FLOW_CONTROL);
+  CHECK_EQ(rx.on_frame(cfg, ff, 8, 0, &out), RxAction::RX_ACTION_SEND_FLOW_CONTROL);
   CHECK(rx.abort(IsoTpError::PORT_DOWN));
   CHECK(!rx.is_busy());
   CHECK_EQ(rx.error(), IsoTpError::PORT_DOWN);
@@ -228,9 +228,9 @@ TEST(tx_abort_then_begin_works) {
   CHECK(tx.abort(IsoTpError::PORT_DOWN));
   CHECK(tx.begin(data, 1, 1));
   CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::SEND_FRAME);
+  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_SEND_FRAME);
   tx.confirm_sent(cfg, 1);
-  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 1, &out), TxAction::TX_ACTION_COMPLETE);
 }
 
 TEST(tx_abort_with_error_preserves_done) {
@@ -240,12 +240,12 @@ TEST(tx_abort_with_error_preserves_done) {
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::SEND_FRAME);
+  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
   tx.confirm_sent(cfg, 0);
   CHECK(!tx.abort(IsoTpError::PORT_DOWN));
   CHECK_EQ(tx.error(), IsoTpError::NONE);
-  CHECK_EQ(tx.poll(cfg, 1, &frame), TxAction::COMPLETE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::NOTHING);
+  CHECK_EQ(tx.poll(cfg, 1, &frame), TxAction::TX_ACTION_COMPLETE);
+  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_NOTHING);
 }
 TEST(tx_abort_with_error_preserves_failed_cause) {
   uint8_t buffer[32]{}, data[9]{};
@@ -254,14 +254,14 @@ TEST(tx_abort_with_error_preserves_failed_cause) {
   IsoTpConfig cfg;
   tx.init(buffer, sizeof(buffer));
   CHECK(tx.begin(data, sizeof(data), 0));
-  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::SEND_FRAME);
+  CHECK_EQ(tx.poll(cfg, 0, &frame), TxAction::TX_ACTION_SEND_FRAME);
   tx.confirm_sent(cfg, 0);
   PciInfo overflow{};
-  overflow.status = FlowStatus::BUFFER_OVERFLOW;
+  overflow.status = FlowStatus::FLOW_STATUS_BUFFER_OVERFLOW;
   tx.on_flow_control(overflow, 1);
   CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
   CHECK(!tx.abort(IsoTpError::PORT_DOWN));
   CHECK_EQ(tx.error(), IsoTpError::OVERFLOW_REMOTE);
-  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::FAILED);
-  CHECK_EQ(tx.poll(cfg, 3, &frame), TxAction::NOTHING);
+  CHECK_EQ(tx.poll(cfg, 2, &frame), TxAction::TX_ACTION_FAILED);
+  CHECK_EQ(tx.poll(cfg, 3, &frame), TxAction::TX_ACTION_NOTHING);
 }

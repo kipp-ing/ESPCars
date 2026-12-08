@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
-from esphome import automation
+from collections.abc import Callable
+from typing import Any
+
+from esphome import automation, core
 import esphome.codegen as cg
 from esphome.components.can_gateway import (
     CONF_LISTEN_ONLY,
@@ -24,6 +27,7 @@ from esphome.const import (
     CONF_SIZE,
 )
 import esphome.final_validate as fv
+from esphome.types import ConfigType, TemplateArgsType
 
 CODEOWNERS = ["@kipp-ing"]
 DEPENDENCIES = ["can_gateway"]
@@ -75,25 +79,25 @@ CONF_COLLECT_TIMEOUT = "collect_timeout"
 CONF_REQUIRE_ANCHOR = "require_anchor"
 
 
-def _can_id(value):
+def _can_id(value: Any) -> int:
     value = cv.hex_uint32_t(value)
     if value > 0x7FF:
         raise cv.Invalid("must be an 11-bit CAN identifier (0x000..0x7FF)")
     return value
 
 
-def _byte_order(value):
+def _byte_order(value: Any) -> str:
     return cv.one_of("little", "big", lower=True)(value)
 
 
-def _response_timeout(value):
+def _response_timeout(value: Any) -> core.TimePeriodMilliseconds:
     value = cv.positive_time_period_milliseconds(value)
     if value.total_milliseconds > MAX_DEADLINE_TIMEOUT:
         raise cv.Invalid("response_timeout must be at most 2147483647 ms")
     return value
 
 
-def _payload_bytes(limit):
+def _payload_bytes(limit: int) -> Callable[[Any], Any]:
     return cv.templatable(
         cv.All(
             cv.ensure_list(cv.hex_uint8_t),
@@ -140,7 +144,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     """One CCP master owns a port, avoiding independent strict-response slots on it."""
     hubs = fv.full_config.get().get("ccp", [])
     this_id = str(config[CONF_ID])
@@ -171,7 +175,7 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     port = await cg.get_variable(config[CONF_CAN_GATEWAY_ID])
     var = cg.new_Pvariable(config[CONF_ID], port)
     await cg.register_component(var, config)
@@ -250,15 +254,15 @@ _HUB = {cv.Required(CONF_ID): cv.use_id(CcpHub)}
 _BYTES = cv.templatable(cv.ensure_list(cv.hex_uint8_t))
 
 
-def _U8(default=None):
+def _U8(default: Any = None) -> Callable[[Any], Any]:
     return cv.templatable(cv.int_range(min=0, max=0xFF))
 
 
-def _U16():
+def _U16() -> Callable[[Any], Any]:
     return cv.templatable(cv.int_range(min=0, max=0xFFFF))
 
 
-def _U32():
+def _U32() -> Callable[[Any], Any]:
     return cv.templatable(cv.int_range(min=0, max=0xFFFFFFFF))
 
 
@@ -271,7 +275,7 @@ DAQ_FIELD_SCHEMA = cv.Schema(
 )
 
 
-def _daq_fields_fit(fields):
+def _daq_fields_fit(fields: list[ConfigType]) -> list[ConfigType]:
     total = sum(field[CONF_SIZE] for field in fields)
     if total > CCP_ODT_PAYLOAD:
         raise cv.Invalid(
@@ -301,7 +305,12 @@ DAQ_READ_SCHEMA = cv.Schema(
 )
 
 
-async def _action(config, action_id, template_arg, cls):
+async def _action(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    cls: cg.MockObjClass,
+) -> cg.MockObj:
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_ID])
     return var
@@ -310,7 +319,12 @@ async def _action(config, action_id, template_arg, cls):
 @automation.register_action(
     "ccp.connect", CcpConnectAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_connect(config, action_id, template_arg, args):
+async def ccp_connect(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _action(config, action_id, template_arg, CcpConnectAction)
 
 
@@ -322,7 +336,12 @@ async def ccp_connect(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_disconnect(config, action_id, template_arg, args):
+async def ccp_disconnect(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpDisconnectAction)
     cg.add(var.set_end(await cg.templatable(config[CONF_END], args, bool)))
     return var
@@ -331,14 +350,24 @@ async def ccp_disconnect(config, action_id, template_arg, args):
 @automation.register_action(
     "ccp.get_version", CcpGetVersionAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_version(config, action_id, template_arg, args):
+async def ccp_version(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _action(config, action_id, template_arg, CcpGetVersionAction)
 
 
 @automation.register_action(
     "ccp.exchange_id", CcpExchangeIdAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_exchange_id(config, action_id, template_arg, args):
+async def ccp_exchange_id(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _action(config, action_id, template_arg, CcpExchangeIdAction)
 
 
@@ -355,7 +384,12 @@ async def ccp_exchange_id(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_set_mta(config, action_id, template_arg, args):
+async def ccp_set_mta(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpSetMtaAction)
     cg.add(var.set_mta(await cg.templatable(config[CONF_MTA], args, cg.uint8)))
     cg.add(var.set_ext(await cg.templatable(config[CONF_EXT], args, cg.uint8)))
@@ -371,7 +405,12 @@ async def ccp_set_mta(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_upload(config, action_id, template_arg, args):
+async def ccp_upload(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpUploadAction)
     cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint8)))
     return var
@@ -390,7 +429,12 @@ async def ccp_upload(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_short_upload(config, action_id, template_arg, args):
+async def ccp_short_upload(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpShortUploadAction)
     cg.add(var.set_size(await cg.templatable(config[CONF_SIZE], args, cg.uint8)))
     cg.add(var.set_ext(await cg.templatable(config[CONF_EXT], args, cg.uint8)))
@@ -398,7 +442,13 @@ async def ccp_short_upload(config, action_id, template_arg, args):
     return var
 
 
-async def _data_action(config, action_id, template_arg, args, cls):
+async def _data_action(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+    cls: cg.MockObjClass,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, cls)
     if cg.is_template(config[CONF_DATA]):
         cg.add(
@@ -419,14 +469,24 @@ async def _data_action(config, action_id, template_arg, args, cls):
     cv.Schema({**_HUB, cv.Required(CONF_DATA): _payload_bytes(5)}),
     synchronous=True,
 )
-async def ccp_download(config, action_id, template_arg, args):
+async def ccp_download(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _data_action(config, action_id, template_arg, args, CcpDownloadAction)
 
 
 @automation.register_action(
     "ccp.select_cal_page", CcpSelectCalPageAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_select_page(config, action_id, template_arg, args):
+async def ccp_select_page(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _action(config, action_id, template_arg, CcpSelectCalPageAction)
 
 
@@ -443,7 +503,12 @@ async def ccp_select_page(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_read_memory(config, action_id, template_arg, args):
+async def ccp_read_memory(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpReadMemoryAction)
     cg.add(var.set_ext(await cg.templatable(config[CONF_EXT], args, cg.uint8)))
     cg.add(var.set_address(await cg.templatable(config[CONF_ADDRESS], args, cg.uint32)))
@@ -464,7 +529,12 @@ async def ccp_read_memory(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def ccp_write_memory(config, action_id, template_arg, args):
+async def ccp_write_memory(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _data_action(
         config, action_id, template_arg, args, CcpWriteMemoryAction
     )
@@ -476,7 +546,12 @@ async def ccp_write_memory(config, action_id, template_arg, args):
 @automation.register_action(
     "ccp.start_daq", CcpDaqAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_start_daq(config, action_id, template_arg, args):
+async def ccp_start_daq(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpDaqAction)
     cg.add(var.set_start(await cg.templatable(True, args, bool)))
     return var
@@ -485,7 +560,12 @@ async def ccp_start_daq(config, action_id, template_arg, args):
 @automation.register_action(
     "ccp.stop_daq", CcpDaqAction, cv.Schema(_HUB), synchronous=True
 )
-async def ccp_stop_daq(config, action_id, template_arg, args):
+async def ccp_stop_daq(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpDaqAction)
     cg.add(var.set_start(await cg.templatable(False, args, bool)))
     return var
@@ -494,7 +574,12 @@ async def ccp_stop_daq(config, action_id, template_arg, args):
 @automation.register_action(
     "ccp.daq_read", CcpDaqReadAction, DAQ_READ_SCHEMA, synchronous=True
 )
-async def ccp_daq_read(config, action_id, template_arg, args):
+async def ccp_daq_read(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpDaqReadAction)
     if not cg.is_template(config[CONF_DTO_ID]):
         parent = await cg.get_variable(config[CONF_ID])
@@ -527,7 +612,12 @@ async def ccp_daq_read(config, action_id, template_arg, args):
     cv.Schema({**_HUB, cv.Required(CONF_DATA): _payload_bytes(8)}),
     synchronous=True,
 )
-async def ccp_raw(config, action_id, template_arg, args):
+async def ccp_raw(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     return await _data_action(config, action_id, template_arg, args, CcpRawAction)
 
 
@@ -537,7 +627,12 @@ async def ccp_raw(config, action_id, template_arg, args):
     cv.Schema({**_HUB, cv.Required(CONF_ENABLED): cv.templatable(cv.boolean)}),
     synchronous=True,
 )
-async def ccp_enabled(config, action_id, template_arg, args):
+async def ccp_enabled(
+    config: ConfigType,
+    action_id: core.ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     var = await _action(config, action_id, template_arg, CcpSetEnabledAction)
     cg.add(var.set_enabled(await cg.templatable(config[CONF_ENABLED], args, bool)))
     return var
