@@ -72,8 +72,6 @@ jobs:
       matrix: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -94,8 +92,6 @@ jobs:
       matrix: ${{ fromJSON(needs.component-targets.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -110,10 +106,7 @@ jobs:
           path: |
             ~/.platformio
             ~/.esphome-idf
-          key: pio-${{ runner.os }}-${{ matrix.config }}-${{ hashFiles('requirements_test.txt') }}
-          restore-keys: |
-            pio-${{ runner.os }}-${{ matrix.config }}-
-            pio-${{ runner.os }}-
+          key: toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
       - name: Compile
         id: build
         env:
@@ -122,13 +115,13 @@ jobs:
           python script/test_build_components.py compile "$CONFIG"
           python -c 'import os; from script.test_build_components import node_name; print("node=" + node_name(os.environ["CONFIG"]))' >> "$GITHUB_OUTPUT"
       - name: Check clang-tidy and report per-target findings
-        # All discovered targets have zero findings; report_only is false for each.
-        continue-on-error: ${{ matrix.report_only }}
+        # All discovered targets have zero findings and block on regressions.
         env:
           CONFIG: ${{ matrix.config }}
         run: python script/clang_tidy.py --strict "$CONFIG"
       # Reuse the already-linked head images: size-delta compiles only the base.
       - name: Save head ELF for size comparison
+        continue-on-error: true
         if: >-
           always() && steps.build.outcome == 'success' &&
           (matrix.config == 'tests/components/can_gateway/test.esp32-c6-idf.yaml' ||
@@ -210,7 +203,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -228,12 +220,11 @@ jobs:
           path: |
             ~/.platformio
             ~/.esphome-idf
-          key: size-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
-          restore-keys: pio-${{ runner.os }}-
-      - name: Compile merge-base and compare with head
+          key: toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}
+      - name: Compile base-branch tip and compare with merge commit
         run: |
           set -euo pipefail
-          size_base=$(git merge-base HEAD origin/main)
+          size_base=$(git rev-parse HEAD^1)
           mkdir -p .esphome/size-base
           git archive "$size_base" | tar -x -C .esphome/size-base
           {
@@ -281,7 +272,7 @@ jobs:
   required-checks:
     name: Required checks
     if: always()
-    needs: [validate, host-tests, host-tsan, component-targets, compile, clang-format, upstream-lint, clang-tidy, size-delta, ha-integration]
+    needs: [validate, host-tests, host-tsan, component-targets, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
     runs-on: ubuntu-latest
     steps:
       # One stable context for branch protection to require, instead of

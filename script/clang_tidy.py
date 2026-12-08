@@ -5,8 +5,8 @@ Requires requirements_test.txt + requirements_lint.txt and an `esphome compile`
 for each analyzed target. Unavailable builds are skipped; --strict makes them
 tool errors (for CI). Findings are unique (path, line, column, check, message) across
 TUs/targets; a diagnostic naming multiple checks counts once for each check.
---summary hides individual findings. Known REPORT_ONLY_TARGETS are advisory in
-CI and lint_report; --report-only tolerates findings, never compiler/tool errors.
+--summary hides individual findings. All targets block in CI and lint_report;
+--report-only tolerates findings, never compiler/tool errors.
 Exit codes: 0 clean/advisory, 1 findings, 2 tool errors.
 
 Options ported from esphome/esphome script/clang-tidy at
@@ -42,8 +42,6 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TARGETS = tuple(component_tests.list_targets(root=ROOT))
-# Every compile fixture is clean and blocking.
-REPORT_ONLY_TARGETS = frozenset()
 # GCC-only options excluded by upstream's clang_options (ESP-IDF subset).
 OMIT_FLAGS = frozenset(
     (
@@ -513,15 +511,14 @@ def print_counts(
                 for name, count in sorted(counts.items()):
                     output.write(f"| {name} | {count} |\n")
                 output.write("\n")
-            output.write("| Target | Count | Mode |\n|---|---:|---|\n")
+            output.write("| Target | Count |\n|---|---:|\n")
             for target in targets:
                 count = (
                     len(per_target[target]) if target in per_target else "unavailable"
                 )
                 if target in failed_targets:
                     count = f"{count} (partial: tool error)"
-                mode = "report-only" if target in REPORT_ONLY_TARGETS else "blocking"
-                output.write(f"| {target} | {count} | {mode} |\n")
+                output.write(f"| {target} | {count} |\n")
             output.write("\n")
             output.write(
                 f"Total: **{len(findings)}**; tool errors: **{len(errors)}**.\n"
@@ -563,14 +560,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.matrix:
         print(
-            json.dumps(
-                {
-                    "include": [
-                        {"config": target, "report_only": target in REPORT_ONLY_TARGETS}
-                        for target in DEFAULT_TARGETS
-                    ]
-                }
-            )
+            json.dumps({"include": [{"config": target} for target in DEFAULT_TARGETS]})
         )
         return 0
     if args.list_targets:
@@ -671,14 +661,6 @@ def main(argv=None):
         per_target,
         failed_targets,
     )
-    blocking = set().union(
-        *(
-            value
-            for target, value in per_target.items()
-            if target not in REPORT_ONLY_TARGETS
-        )
-    )
-    print(f"  BLOCKING TOTAL: {len(blocking)}")
     return 2 if errors else int(bool(findings) and not args.report_only)
 
 

@@ -7,7 +7,7 @@ import pytest
 from script import size_delta
 
 
-def elf32(directory, *, machine=243, extra=0):
+def elf32(directory, *, machine=243, extra=0, array_kind=14):
     """Minimal ELF32 with code/data, BSS, RTC, padding and a heap-end marker."""
     directory.mkdir(parents=True, exist_ok=True)
     sections = [
@@ -19,6 +19,7 @@ def elf32(directory, *, machine=243, extra=0):
         (".iram0.text", 1, 6, 32),
         (".flash.text", 1, 6, 64),
         (".flash.rodata", 1, 2, 16),
+        (".flash.init_array", array_kind, 3, 8),
         (".rtc.data", 1, 3, 4),
         (".dram0.heap_start", 8, 3, 8000),
         (".iram0.text_end", 8, 3, 4),
@@ -69,11 +70,14 @@ def elf32(directory, *, machine=243, extra=0):
 
 
 @pytest.mark.parametrize("machine", [94, 243])
+@pytest.mark.parametrize("array_kind", [14, 15, 16])
 def test_static_ram_excludes_rtc_padding_and_heap_but_flash_includes_initialized_ram(
-    tmp_path, machine
+    tmp_path, machine, array_kind
 ):
-    size = size_delta.read_sizes(elf32(tmp_path, machine=machine))
-    assert (size.dram, size.iram, size.flash) == (64, 40, 136)
+    size = size_delta.read_sizes(
+        elf32(tmp_path, machine=machine, array_kind=array_kind)
+    )
+    assert (size.dram, size.iram, size.flash) == (64, 40, 144)
 
 
 @pytest.mark.parametrize("extra", [-8, 0, 100000])
@@ -91,7 +95,7 @@ def test_cli_growth_shrinkage_and_summary_are_measurements_not_failures(
     )
     output = capsys.readouterr().out
     assert f"| demo | DRAM | 64 | {64 + extra} | {extra:+d} |" in output
-    assert f"| demo | FLASH | 136 | {136 + extra} | {extra:+d} |" in output
+    assert f"| demo | FLASH | 144 | {144 + extra} | {extra:+d} |" in output
     assert "| demo | IRAM | 40 | 40 | +0 |" in output
     assert summary.read_text() == "Existing summary\n\n" + output
 

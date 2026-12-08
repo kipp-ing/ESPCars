@@ -205,8 +205,7 @@ def report(tool, files, config):
         print(result.stdout, end="")
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
-        match = re.search(r"  BLOCKING TOTAL: (\d+)", result.stdout)
-        return int((match or re.search(r"  TOTAL: (\d+)", result.stdout))[1])
+        return int(re.search(r"  TOTAL: (\d+)", result.stdout)[1])
     result = run([sys.executable, "script/ci_custom.py"])
     print(result.stdout, end="")
     if result.returncode not in (0, 1) or result.stderr:

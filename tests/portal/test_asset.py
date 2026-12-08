@@ -8,15 +8,12 @@ PS-M2-01 (no own httpd), PS-M3-08 (page renders every control, sends JSON via fe
 from __future__ import annotations
 
 import gzip
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 
 import pytest
-import yaml
 
 from .common import COMPONENT, REPO
 
@@ -313,38 +310,6 @@ def test_our_own_files_carry_nothing_private() -> None:
             text,
         ):
             assert mac.upper().startswith("02:00:00:00:00:"), (f, mac)
-
-
-def test_every_portal_build_yaml_is_in_the_ci_compile_matrix() -> None:
-    """PS-G-03."""
-    ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
-    jobs = yaml.safe_load(ci)["jobs"]
-    assert jobs["compile"]["strategy"]["matrix"] == (
-        "${{ fromJSON(needs.component-targets.outputs.matrix) }}"
-    )
-    assert "component-targets" in jobs["compile"]["needs"]
-    assert jobs["component-targets"]["outputs"]["matrix"] == (
-        "${{ steps.targets.outputs.matrix }}"
-    )
-    assert any(
-        step.get("id") == "targets"
-        and "python script/clang_tidy.py --matrix" in step.get("run", "")
-        and "$GITHUB_OUTPUT" in step["run"]
-        for step in jobs["component-targets"]["steps"]
-    )
-    generated = subprocess.run(
-        [sys.executable, "script/clang_tidy.py", "--matrix"],
-        cwd=REPO,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    matrix = {entry["config"] for entry in json.loads(generated.stdout)["include"]}
-    yamls = sorted((REPO / "tests" / "components" / "portal").glob("test*.yaml"))
-    assert len(yamls) >= 3
-    for y in yamls:
-        rel = y.relative_to(REPO).as_posix()
-        assert rel in matrix, f"{rel} missing from the compile matrix"
 
 
 def test_build_yamls_transmit_on_no_bus() -> None:

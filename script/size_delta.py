@@ -2,8 +2,8 @@
 """Compare static DRAM, IRAM and flash bytes in two ESP-IDF build directories.
 
 Reads firmware.elf (also inside build/ or .pioenvs/<node>/). Flash is the sum
-of allocated PROGBITS sections, matching esp-idf-size's image size; initialized
-RAM therefore counts in both RAM and flash. DRAM includes data, bss and noinit;
+of allocated PROGBITS and INIT_ARRAY/FINI_ARRAY/PREINIT_ARRAY sections;
+initialized RAM therefore counts in both RAM and flash. DRAM includes data, bss and noinit;
 IRAM includes vectors, text and any IRAM data/bss. Linker end/heap markers and
 padding dummy sections are excluded. RTC RAM and runtime heap/stack usage are outside
 these static internal-RAM totals. C6 DRAM and IRAM share physical SRAM.
@@ -49,7 +49,12 @@ def read_sizes(directory):
                 continue
             size = section["sh_size"]
             name = section.name
-            if section["sh_type"] == "SHT_PROGBITS":
+            if section["sh_type"] in (
+                "SHT_PROGBITS",
+                "SHT_INIT_ARRAY",
+                "SHT_FINI_ARRAY",
+                "SHT_PREINIT_ARRAY",
+            ):
                 flash += size
             if re.fullmatch(r"\.dram\d+\.(data|bss|noinit)(\..*)?|\.noinit", name):
                 dram += size

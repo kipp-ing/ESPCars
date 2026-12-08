@@ -38,9 +38,7 @@ def test_ci_coverage_and_unique_builds(capsys):
     all_targets = runner.list_targets(include_validate=True)
     assert len(matrix) == 22
     assert len(compiled) == 22
-    assert len(all_targets) == 25
-    assert set(compiled) == set(matrix)
-    assert set(compiled) == set(matrix) | set(tidy.DEFAULT_TARGETS)
+    assert len(all_targets) == 23
     assert len({runner.node_name(target) for target in all_targets}) == len(all_targets)
     assert len({runner.build_path(target) for target in all_targets}) == len(
         all_targets

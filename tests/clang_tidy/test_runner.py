@@ -511,7 +511,9 @@ def test_ci_targets_and_blocking_wiring(capsys):
     runs = "\n".join(step.get("run", "") for step in job["steps"])
     assert job["needs"] == "compile"
     assert 'test "${{ needs.compile.result }}" = success' in runs
-    assert {"compile", "component-targets"} <= set(jobs["required-checks"]["needs"])
+    assert {"compile", "component-targets", "host-tsan"} <= set(
+        jobs["required-checks"]["needs"]
+    )
     discovery = jobs["component-targets"]
     assert not discovery.get("continue-on-error", False)
     assert discovery["outputs"]["matrix"] == "${{ steps.targets.outputs.matrix }}"
@@ -530,10 +532,10 @@ def test_ci_targets_and_blocking_wiring(capsys):
     assert tidy.main(["--matrix"]) == 0
     matrix = json.loads(capsys.readouterr().out)["include"]
     assert [entry["config"] for entry in matrix] == list(tidy.DEFAULT_TARGETS)
-    assert all(entry["report_only"] is False for entry in matrix)
+    assert all(set(entry) == {"config"} for entry in matrix)
     for step in compile_job["steps"]:
-        if "script/clang_tidy.py --strict" in step.get("run", ""):
-            assert step["continue-on-error"] == "${{ matrix.report_only }}"
+        if step.get("uses") == "actions/upload-artifact@v4":
+            assert step["continue-on-error"] is True
         else:
             assert not step.get("continue-on-error", False)
     runs = "\n".join(step.get("run", "") for step in compile_job["steps"])
@@ -865,14 +867,11 @@ def test_stamp_for_another_target_is_stale(tree):
     assert error.value.reason == "stale"
 
 
-def test_q5_matrix_covers_every_compile_fixture_and_only_measured_exceptions(capsys):
+def test_q5_matrix_covers_every_compile_fixture(capsys):
     assert tidy.main(["--matrix"]) == 0
     matrix = json.loads(capsys.readouterr().out)["include"]
     assert [entry["config"] for entry in matrix] == tidy.component_tests.list_targets()
-    assert {
-        entry["config"] for entry in matrix if entry["report_only"]
-    } == tidy.REPORT_ONLY_TARGETS
-    assert set(tidy.DEFAULT_TARGETS) >= tidy.REPORT_ONLY_TARGETS
+    assert all(set(entry) == {"config"} for entry in matrix)
     assert not any("/validate" in entry["config"] for entry in matrix)
 
 
@@ -890,22 +889,19 @@ def test_q5_per_target_counts_deduplicate_within_target_not_across_targets(
             {shared, extra} if directory == dbs["two"].parent else {shared}
         ),
     )
-    monkeypatch.setattr(tidy, "REPORT_ONLY_TARGETS", {"two"})
     assert tidy.main(["one", "two", "--summary"]) == 1
     output = capsys.readouterr().out
     assert "    one: 1\n" in output
     assert "    two: 2\n" in output
     assert "  TOTAL: 2\n" in output
-    assert "  BLOCKING TOTAL: 1\n" in output
 
 
 @pytest.mark.parametrize("broken", [False, True])
-def test_q5_advisory_counts_do_not_hide_findings_or_tool_errors(
+def test_q5_counts_do_not_hide_findings_or_tool_errors(
     tree, monkeypatch, capsys, broken
 ):
     db = database(tree)
     monkeypatch.setattr(tidy, "locate_database", lambda target: db)
-    monkeypatch.setattr(tidy, "REPORT_ONLY_TARGETS", {"advisory"})
     finding = tidy.Finding("components/demo/demo.cpp", 2, 1, "check-a", "details")
 
     def run(*args):
@@ -914,24 +910,19 @@ def test_q5_advisory_counts_do_not_hide_findings_or_tool_errors(
         return {finding}
 
     monkeypatch.setattr(tidy, "run_tidy", run)
-    assert tidy.main(["advisory", "--summary"]) == (2 if broken else 1)
+    assert tidy.main(["target", "--summary"]) == (2 if broken else 1)
     output = capsys.readouterr().out
     assert f"  TOTAL: {0 if broken else 1}\n" in output
-    assert "  BLOCKING TOTAL: 0\n" in output
     assert ("partial: tool error" in output) == broken
 
 
-def test_q5_local_lint_gates_clean_targets_while_reporting_advisory_findings(
-    monkeypatch, capsys
-):
+def test_q5_local_lint_counts_all_findings(monkeypatch, capsys):
     monkeypatch.setattr(
         lint_report,
         "run",
-        lambda *args: subprocess.CompletedProcess(
-            args, 0, "  TOTAL: 2\n  BLOCKING TOTAL: 0\n", ""
-        ),
+        lambda *args: subprocess.CompletedProcess(args, 0, "  TOTAL: 2\n", ""),
     )
-    assert lint_report.report("clang-tidy", {}, {}) == 0
+    assert lint_report.report("clang-tidy", {}, {}) == 2
     assert "  TOTAL: 2\n" in capsys.readouterr().out
 
 
@@ -948,7 +939,7 @@ def test_q5_ci_shares_discovery_and_builds_head_once():
         for step in compile_job["steps"]
         if "script/clang_tidy.py --strict" in step.get("run", "")
     )
-    assert tidy_step["continue-on-error"] == "${{ matrix.report_only }}"
+    assert not tidy_step.get("continue-on-error", False)
     build_step = next(
         step for step in compile_job["steps"] if step.get("id") == "build"
     )
@@ -959,13 +950,39 @@ def test_q5_ci_shares_discovery_and_builds_head_once():
         if step.get("uses") == "actions/upload-artifact@v4"
     )
     assert artifact["with"]["include-hidden-files"] is True
+    assert artifact["continue-on-error"] is True
     size_job = jobs["size-delta"]
     assert size_job["continue-on-error"] is True
     size_runs = "\n".join(step.get("run", "") for step in size_job["steps"])
-    assert "git merge-base HEAD origin/main" in size_runs
+    assert "size_base=$(git rev-parse HEAD^1)" in size_runs
     assert (
         "cd .esphome/size-base && python script/test_build_components.py compile"
         in size_runs
     )
     assert "size-head-$node" in size_runs
-    assert "size-delta" in jobs["required-checks"]["needs"]
+    assert "size-delta" not in jobs["required-checks"]["needs"]
+    for name in ("component-targets", "compile", "size-delta"):
+        checkout = next(
+            step
+            for step in jobs[name]["steps"]
+            if step.get("uses") == "actions/checkout@v4"
+        )
+        assert "ref" not in checkout.get("with", {})
+        if name == "size-delta":
+            assert checkout["with"]["fetch-depth"] == 0
+    caches = [
+        next(
+            step["with"]
+            for step in jobs[name]["steps"]
+            if step.get("uses") == "actions/cache@v4"
+        )
+        for name in ("compile", "size-delta")
+    ]
+    assert caches[0] == caches[1]
+    assert caches[0]["key"] == (
+        "toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}"
+    )
+    assert set(caches[0]["path"].splitlines()) == {
+        "~/.platformio",
+        "~/.esphome-idf",
+    }

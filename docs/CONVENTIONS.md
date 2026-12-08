@@ -147,17 +147,23 @@ When in doubt, call it bench-pending.
   clang-tidy analyzes available builds and skips missing/stale targets; CI's
   compile matrix uses `--strict` on every compile fixture (including variants
   and classic ESP32). Every target has zero findings and blocks both the local
-  lint runner and CI; the shared report-only exception list is empty.
+  lint runner and CI.
   Successful runner compile/codegen writes per-target source hashes to
   `.esphome/build/<node>/espcars-build-stamp.json` (already covered by `.gitignore`'s
   `.esphome/` rule), so checkout mtime changes are harmless; unstamped builds use
   the legacy mtime fallback.
-- The report-only `size-delta` job reuses three head ELFs from the compile
-  matrix and builds their merge-base with `main`: can_gateway C6, linbus
-  classic ESP32, and sd_logger C6. Reusing the head avoids three additional
-  compiles; PlatformIO and native IDF/ccache are cached. Its summary gives
+- The compile/tidy matrix and target discovery use the default checkout ref,
+  the PR merge commit on pull requests, just like validation and host tests.
+  The report-only `size-delta` job reuses three merge-commit ELFs from that
+  matrix and builds its first parent (the current base-branch tip): can_gateway
+  C6, linbus classic ESP32, and sd_logger C6. The delta measures what merging
+  the PR changes. Reusing the head avoids three additional compiles; all compile
+  legs and size-delta share one OS/requirements-keyed cache for PlatformIO and
+  native IDF/ccache. ELF uploads tolerate failures, and size-delta is excluded
+  from Required checks. Its summary gives
   static DRAM (data/bss/noinit), IRAM (vectors/code/data), and flash bytes with
-  signed deltas; initialized RAM also occupies flash. C6 DRAM and IRAM share
+  signed deltas; flash includes allocated PROGBITS and init/fini/preinit arrays,
+  so initialized RAM also occupies flash. C6 DRAM and IRAM share
   SRAM. Runtime heap/stack usage and RTC RAM are excluded. Fixture/compiler changes
   can affect the totals; this is a fixed-config comparison, not a component-only
   attribution. Missing builds are reported as unavailable, never as zero.
