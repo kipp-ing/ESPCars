@@ -9,7 +9,7 @@
 ///
 /// The hazard it exists to contain:
 ///
-///     can_gateway::TAP_FLAG_SHED == 0x04       "received but not forwarded"
+///     can_gateway::TAP_FLAG_SHED == 0x04       "dropped before forwarding was attempted"
 ///     sd_logger::REC_FLAG_TX     == 0x04       "this node transmitted it"
 ///
 /// Same bit, opposite meanings. So the two records are translated field by field and **never**

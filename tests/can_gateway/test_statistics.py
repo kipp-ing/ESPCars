@@ -68,8 +68,8 @@ def test_bus_load_is_a_port_sensor(set_core_config) -> None:
 def test_bus_load_requires_route_source_port(
     set_core_config, set_component_config
 ) -> None:
-    # A port that is not any route's source never receives through the
-    # gateway, so its bus_load gauge would only show the own-TX share.
+    # A port that is only a route destination is rejected by V24 (decision,
+    # #170). It does receive; the rule only narrows where bus_load is offered.
     from esphome.components.can_gateway import FINAL_VALIDATE_SCHEMA
 
     setup_c6(set_core_config)

@@ -189,8 +189,16 @@ script/sdlog.py head    L0000012.LOG                        # the file's own #sr
 script/sdlog.py check   L0000012.LOG                        # verdict: intact? anything dropped?
 script/sdlog.py check   --strict /Volumes/SD/*.LOG           # a whole card, fail on any #drop/#gap/no-#close
 script/sdlog.py extract L0000012.LOG --type C --label C1     # one interface as a plain decimal CSV
-script/sdlog.py extract L0000012.LOG --type C --shed         # every shed frame — the "why didn't it forward" hunt
+script/sdlog.py extract L0000012.LOG --type C --shed         # every shed frame: dropped before forwarding was attempted
 ```
+
+A **shed** frame (`s` flag) is one the gateway dropped before it attempted
+to forward it: the transmit switch was off, the destination port was in
+bus-off, or no route TX slot was free. It is not every frame that failed to
+cross. A frame the route's filter dropped is logged without the `s` flag,
+and so is a frame the destination refused late, after the attempt began.
+Late refusals stay visible through the route's `tx_full` counter
+(`can_gateway` user guide §5), which also counts the no-free-slot sheds.
 
 `check` answers the two questions that matter on a bench: **is the file
 intact**, and **did anything get dropped**. A missing `#close` as the last

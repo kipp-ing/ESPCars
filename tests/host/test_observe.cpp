@@ -1,5 +1,5 @@
 // Observation plane: ObserveRing (SPSC FIFO, sheds the newest on overflow),
-// SubscribedSet (the ISR membership test), dispatch_record and select_rx_mode.
+// SubscribedSet (the ISR membership test) and dispatch_record.
 //
 // Contract under test (gateway_core.h):
 //   - ObserveRing preserves arrival order and, unlike SnapshotRing, sheds the
@@ -258,7 +258,7 @@ TEST(subscribed_set_empty_contains_nothing) {
 }
 
 // ---------------------------------------------------------------------------
-// dispatch_record / select_rx_mode
+// dispatch_record
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -321,11 +321,4 @@ TEST(subscriber_matches_respects_frame_type) {
   FrameSubscriber all{0x123, false, true, nullptr, nullptr};
   CHECK_EQ(all.matches(0x999, true), true);
   CHECK_EQ(all.matches(0x000, false), true);
-}
-
-TEST(select_rx_mode_prefers_forwarding) {
-  CHECK_EQ(select_rx_mode(/*has_route=*/true, /*observes=*/false), RxReceiveMode::FORWARD_SLOT);
-  CHECK_EQ(select_rx_mode(true, true), RxReceiveMode::FORWARD_SLOT);
-  CHECK_EQ(select_rx_mode(false, true), RxReceiveMode::STAGING);
-  CHECK_EQ(select_rx_mode(false, false), RxReceiveMode::DISCARD);
 }

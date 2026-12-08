@@ -137,7 +137,7 @@ TEST(record_line_is_the_documented_shape) {
 }
 
 TEST(record_line_carries_the_shed_flag_that_this_file_exists_for) {
-  // A frame that was on the wire and was not forwarded — the Issue #1 signature (F1b).
+  // A frame dropped before forwarding was attempted — the Issue #1 signature (F1b).
   const SourceTable table = two_bus_table();
   const LogRecord rec = record_with(2, 0x1A2, REC_FLAG_EXTENDED | REC_FLAG_SHED, 8);
   const std::string out = line([&](char *b, size_t r) { return format_record(b, r, rec, 412388, table); });

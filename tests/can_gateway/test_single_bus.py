@@ -153,8 +153,8 @@ def test_v24_bus_load_on_route_source_accepted(
 def test_v24_bus_load_on_pure_destination_rejected(
     set_core_config, set_component_config
 ) -> None:
-    # port_b is only a route destination (a -> b), never a source: it does not
-    # receive through the gateway, so bus_load would be misleading.
+    # port_b is only a route destination (a -> b), never a source. V24 keeps
+    # bus_load off such a port by decision (#170), although the port receives.
     setup_c6(set_core_config)
     config = validate(gateway())
     with pytest.raises(cv.Invalid, match="route destination only"):

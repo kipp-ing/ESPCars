@@ -48,7 +48,7 @@ CanGatewayDecodeSensor = can_gateway_ns.class_("CanGatewayDecodeSensor", sensor.
 # Order defines the C++ `kind` index passed to set_counter_sensor(); it must
 # match the KindIndex enum in can_gateway.h exactly. Append only — inserting
 # would silently shift every later sensor onto the wrong counter. The order
-# is locked by a test in tests/component_tests/can_gateway/test_entities.py.
+# is locked by a test in tests/can_gateway/test_entities.py.
 ROUTE_COUNTERS = ("forwarded", "filtered", "tx_full", "bus_off", "disabled")
 PORT_COUNTERS = ("injected", "tx_fail", "bus_err", "recoveries")
 PORT_GAUGES = ("tec", "rec")
@@ -89,7 +89,7 @@ def _percent_schema() -> cv.Schema:
 
 
 def _validate_kinds(config: ConfigType) -> ConfigType:
-    """V8: sub-sensors must match the owner kind (route vs port)."""
+    """V8, sensor half: sub-sensors must match the owner kind (route vs port)."""
     configured = [kind for kind in ALL_KINDS if kind in config]
     if not configured:
         raise cv.Invalid("configure at least one counter or gauge sensor")

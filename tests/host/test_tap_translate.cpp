@@ -4,7 +4,7 @@
 // a log file that is perfectly well-formed and quietly wrong. A hardware run
 // sees `dropped == 0` and a plausible CSV and passes. The specific hazard:
 //
-//     can_gateway::TAP_FLAG_SHED == 0x04       "received but not forwarded"
+//     can_gateway::TAP_FLAG_SHED == 0x04       "dropped before forwarding was attempted"
 //     sd_logger::REC_FLAG_TX     == 0x04       "this node transmitted it"
 //
 // Same bit, opposite meanings — which is why the two records are translated

@@ -831,7 +831,7 @@ struct TapRecord {
   uint32_t can_id{0};
   uint8_t data[MAX_FRAME_DATA_LEN]{};
   uint8_t dlc{0};
-  uint8_t flags{0};     ///< bit0 extended, bit1 rtr, bit2 shed (received but not forwarded), bit3 tx
+  uint8_t flags{0};     ///< bit0 extended, bit1 rtr, bit2 shed (dropped pre-forward), bit3 tx
                         ///< (this node transmitted)
   uint8_t source{0};    ///< producer id: gateway port index for S2, or a linbus/user id (S1/S3)
   uint8_t reserved{0};  ///< pad the trailing byte quartet out; keeps the struct 4-byte aligned
@@ -1016,22 +1016,6 @@ inline void dispatch_record(const FrameSubscriber *subs, uint16_t count, const F
     if (subs[i].matches(record.can_id, record.extended))
       subs[i].fn(subs[i].ctx, view);
   }
-}
-
-/// How the RX ISR receives a frame on a port, decided once at setup (A12/B20), never per frame:
-///  - FORWARD_SLOT: the port has an outbound route — receive straight into the destination TX
-///    slot (the v0.5 zero-copy path, unchanged). Observation, if any, reads from that slot.
-///  - STAGING: no outbound route but a consumer observes — receive into the port's static RX
-///    staging frame (there is no TX slot to borrow).
-///  - DISCARD: no route and no consumer — nothing to do; the driver drops the frame.
-enum class RxReceiveMode : uint8_t { DISCARD = 0, FORWARD_SLOT = 1, STAGING = 2 };
-
-CAN_GATEWAY_CORE_INLINE RxReceiveMode select_rx_mode(bool has_route, bool observes) {
-  if (has_route)
-    return RxReceiveMode::FORWARD_SLOT;
-  if (observes)
-    return RxReceiveMode::STAGING;
-  return RxReceiveMode::DISCARD;
 }
 
 // ---------------------------------------------------------------------------------------------

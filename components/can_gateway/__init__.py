@@ -1,8 +1,8 @@
 """can_gateway: ISR-level CAN<->CAN gateway on the ESP32-C6 dual TWAI.
 
-Validation rules are numbered V1-V26: each validator's docstring below carries
-its number, and the component tests in tests/component_tests/can_gateway/
-reference the same numbers (test_v01_..., cfg-v01 section markers).
+Numbered validators (V1-V38; V13, V14, V30, V31 unused) carry their number in a
+docstring or comment, some validators carry none, and tests/can_gateway/ reuses the
+numbers (test_v01_..., cfg-v01 markers); docs/can_gateway-spec.md §5 lists all rules.
 
 v0.6 relaxes the two-port bridge into a component that is also a single-bus
 node: 1 or 2 ports (V17), routes optional (V18), plus a receive path to the
@@ -463,7 +463,7 @@ def _validate_port_count_for_variant(config: ConfigType) -> ConfigType:
 
 
 def _validate_gateway(config: ConfigType) -> ConfigType:
-    """V1/V17 (port count), V7/V18 (routes): cross-references between ports
+    """V17 (port count), V1/V7/V18 (routes): cross-references between ports
     and routes."""
     ports = config[CONF_PORTS]
     # V17: the component's data plane handles at most MAX_PORTS. The tighter,
@@ -1167,7 +1167,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
     full_config = fv.full_config.get()
     routes = config.get(CONF_ROUTES, [])
 
-    # At most one transmit switch (V8).
+    # At most one transmit switch (V8, switch half; the sensor half is in sensor.py).
     gateway_switches = [
         entry
         for entry in full_config.get("switch", [])
@@ -1234,8 +1234,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
                     f"{field[2]} in its modify.signals"
                 )
         elif action_name in (ACTION_SEND, ACTION_INJECT):
-            # V22: `port` may be omitted only when exactly one port is declared;
-            # resolve it to that port so codegen always has one.
+            # V22: `port` may be omitted only with exactly one port; resolve it to that.
             if CONF_PORT not in action:
                 if len(config[CONF_PORTS]) != 1:
                     raise cv.Invalid(
@@ -1243,16 +1242,17 @@ def _final_validate(config: ConfigType) -> ConfigType:
                         f"declared, so it cannot be inferred"
                     )
                 action[CONF_PORT] = config[CONF_PORTS][0][CONF_ID]
+            # V11: not listen-only.
             if str(action[CONF_PORT]) in listen_only_ports:
                 raise cv.Invalid(
                     f"cannot send on listen-only port '{action[CONF_PORT]}'"
                 )
 
-    # V24: bus_load measures the traffic the gateway receives and transmits on
-    # a port. A route source receives frames to forward; a single-bus / monitor
-    # port (no route) receives them for observation — both are meaningful. Only
-    # a pure route *destination* never receives through the gateway, so its
-    # gauge would show the own-TX share alone; reject that one case.
+    # V24: bus_load is offered on a route source and on a port without routes.
+    # A port that is only a route destination is rejected by decision (#170). It
+    # does receive: bus_load compiles statistics in, so rx_taps_active_() is true
+    # and the no-outbound-route RX branch counts every frame. The rule narrows
+    # where the gauge is offered; it does not guard a port that cannot receive.
     source_ports = {str(route[CONF_FROM]) for route in routes}
     dest_only_ports = {str(route[CONF_TO]) for route in routes} - source_ports
     for entry in full_config.get("sensor", []):
@@ -1264,9 +1264,9 @@ def _final_validate(config: ConfigType) -> ConfigType:
             and str(port_ref) in dest_only_ports
         ):
             raise cv.Invalid(
-                f"bus_load on port '{port_ref}' would only measure the "
-                f"gateway's own transmissions; the port is a route destination "
-                f"only, so received frames never reach the gateway"
+                f"bus_load on port '{port_ref}' is not supported: the port is a "
+                f"route destination only, and bus_load is offered only on a route "
+                f"source or on a port without routes"
             )
     return config
 
