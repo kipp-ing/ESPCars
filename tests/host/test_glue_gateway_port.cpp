@@ -55,9 +55,11 @@ template<typename... Ts> void info(const char *, const char *format, Ts... args)
 static uint32_t millis() { return 2000; }
 using TaskHandle_t = std::thread::id;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return std::this_thread::get_id(); }
+static bool xPortInIsrContext() { return false; }
 static constexpr int ESP_OK = 0;
 static constexpr int TWAI_ERROR_ACTIVE = 0;
 static constexpr int TWAI_ERROR_BUS_OFF = 1;
+static constexpr int TWAI_ERROR_WARNING = 2, TWAI_ERROR_PASSIVE = 3;
 static constexpr int GPIO_NUM_NC = -1;
 static constexpr int GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
@@ -792,5 +794,45 @@ TEST(gateway_loop_attempts_recovery_only_when_bus_off_and_due) {
   port.state_.store(3);  // ERROR_PASSIVE too.
   port.loop_(20200);
   CHECK_EQ(recovery_calls, 7u);
+}
+}  // namespace gateway_port_test
+
+namespace gateway_port_test {
+TEST(gateway_recovers_once_via_warning_or_passive) {
+  for (uint8_t intermediate : {TWAI_ERROR_WARNING, TWAI_ERROR_PASSIVE}) {
+    fail_step = 0;
+    GatewayPort port;
+    binary_sensor::BinarySensor sensor;
+    port.bus_off_sensor_ = &sensor;
+    std::atomic<bool> enabled{false};
+    CHECK(port.start_(nullptr, &enabled, 2));
+    port.running_.store(1);
+    twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
+    port.handle_state_change_isr(&event);
+    port.loop_(0);
+    port.loop_(100);  // Escalate backoff, so its reset window is observable.
+    CHECK_EQ(port.backoff_.current_delay_ms(), 200u);
+    event.new_sta = intermediate;
+    port.handle_state_change_isr(&event);
+    CHECK_EQ(port.health(), PortHealth::UP);
+    CHECK_EQ(port.recovered_callback_.calls, 0u);  // ISR only publishes state.
+    port.loop_(101);
+    CHECK_EQ(port.recovered_callback_.calls, 1u);
+    CHECK_EQ(port.counters_.recoveries.load(), 1u);
+    CHECK(sensor.samples == (std::vector<bool>{false, true, false}));
+    event.new_sta = intermediate == TWAI_ERROR_WARNING ? TWAI_ERROR_PASSIVE : TWAI_ERROR_WARNING;
+    port.handle_state_change_isr(&event);
+    port.loop_(102);
+    event.new_sta = TWAI_ERROR_ACTIVE;
+    port.handle_state_change_isr(&event);
+    port.loop_(103);
+    CHECK_EQ(port.recovered_callback_.calls, 1u);
+    CHECK_EQ(port.counters_.recoveries.load(), 1u);
+    CHECK_EQ(sensor.samples.size(), 3u);
+    port.loop_(10100);
+    CHECK_EQ(port.backoff_.current_delay_ms(), 200u);
+    port.loop_(10101);
+    CHECK_EQ(port.backoff_.current_delay_ms(), 100u);
+  }
 }
 }  // namespace gateway_port_test

@@ -56,6 +56,7 @@ write_mapped(
 )
 
 for name, marker in (
+    ("patch_context", "bool RulePatch::writer_context_()"),
     ("switch_write", "void CanGatewaySwitch::write_state("),
     ("port_start", "bool GatewayPort::start_("),
     ("offload", "void GatewayPort::try_hw_filter_offload_("),

@@ -89,9 +89,11 @@ struct TxSlot {
 
 /// Runtime-updatable patch handle for rules with an `id`.
 /// set_byte()/set_can_id()/set_signal() stage into the inactive bank; commit()
-/// publishes atomically. Loop context only; config validation guarantees only
-/// declared entries are touched, and the byte's codegen-fixed mask is
-/// re-applied on every stage.
+/// publishes atomically. Writers enforce the task captured by codegen init_()
+/// (the ESPHome main-loop task) and refuse ISR callers. The ISR refusal is a
+/// backstop, not IRAM safety: the writers live in flash, so an ISR hook must
+/// still not call them. Config validation guarantees only declared entries are
+/// touched, and the byte's codegen-fixed mask is re-applied on every stage.
 ///
 /// set_signal() is the one writer that changes the mask at runtime: a declared
 /// `modify.signals` field can be switched between "stamp this value" and
@@ -101,15 +103,17 @@ struct TxSlot {
 class RulePatch {
  public:
   void set_byte(uint8_t index, uint8_t value) {
-    if (index >= MAX_FRAME_DATA_LEN)
+    if (!this->writer_context_() || index >= MAX_FRAME_DATA_LEN)
       return;
     PatchData &staged = this->banks_.stage();
     staged.or_value[index] = value & static_cast<uint8_t>(~staged.and_mask[index]);
   }
   /// Stamp `raw` into a declared signal field (enabled) or restore pass-through
   /// for it (!enabled). Returns false when part of the field was not declared by
-  /// the rule; those bits are left alone.
+  /// the rule, or the caller is outside the loop task; undeclared bits are left alone.
   bool set_signal(uint8_t start_bit, uint8_t bit_len, bool big_endian, uint32_t raw, bool enabled) {
+    if (!this->writer_context_())
+      return false;
     uint8_t field[MAX_FRAME_DATA_LEN]{};
     uint8_t bits[MAX_FRAME_DATA_LEN]{};
     signal_encode(start_bit, bit_len, big_endian, raw, field, bits);
@@ -130,6 +134,8 @@ class RulePatch {
     return inside;
   }
   void set_can_id(uint32_t can_id) {
+    if (!this->writer_context_())
+      return;
     PatchData &staged = this->banks_.stage();
     // The rule's output frame type is fixed at codegen; mask runtime-staged
     // IDs to that type's width so a templated value can never make the
@@ -137,13 +143,19 @@ class RulePatch {
     // at validation time already.
     staged.new_can_id = can_id & (staged.new_extended ? MAX_EXTENDED_ID : MAX_STANDARD_ID);
   }
-  void commit() { this->banks_.commit(); }
+  void commit() {
+    if (this->writer_context_())
+      this->banks_.commit();
+  }
 
  protected:
   friend class GatewayRoute;
   /// `declared` = every payload bit the rule may ever touch (modify.data masks
   /// plus modify.signals fields, byte i at bits 8*i); set_signal() is confined to it.
   void init_(const PatchData &initial, uint64_t declared = 0) {
+    // GatewayRoute::add_rule runs during codegen construction on the loop task,
+    // before setup enables the forwarding interrupts. Immutable thereafter.
+    this->loop_task_ = xTaskGetCurrentTaskHandle();
     this->banks_.init(initial);
     for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)
       this->declared_[i] = static_cast<uint8_t>(declared >> (8 * i));
@@ -151,6 +163,10 @@ class RulePatch {
   const PatchBanks *banks_ptr_() const { return &this->banks_; }
 
  private:
+  bool writer_context_();
+
+  TaskHandle_t loop_task_{};
+  std::atomic<uint32_t> last_writer_warn_ms_{0};
   PatchBanks banks_;
   uint8_t declared_[MAX_FRAME_DATA_LEN]{};
 };
@@ -235,7 +251,9 @@ class GatewayPort {
   /// adding locks to the ISRs. `data` need only live until this call returns.
   /// Returns false (with a throttled warning) for a wrong task, unavailable
   /// port (listen-only, bus-off), exhausted slots, or a full TX queue.
-  bool inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len);
+  /// ISR callers return false and increment inject_isr_refusals without logging.
+  // IRAM keeps the early ISR refusal safe while the flash cache is off.
+  bool IRAM_ATTR inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len);
 
 #ifdef USE_CAN_GATEWAY_ISR_HOOK
   /// Register the optional direct RX hook before this port's setup() starts.
@@ -491,7 +509,6 @@ class GatewayPort {
   uint8_t tx_queue_depth_{8};
 
   twai_node_handle_t node_{nullptr};
-  TaskHandle_t loop_task_{nullptr};  // captured before allocating the TWAI interrupts
   bool hw_filter_engaged_{false};
   /// Written by on_state_change (ISR), read by the fast path (peer bus-off
   /// check) and the control plane (recovery).
@@ -507,6 +524,9 @@ class GatewayPort {
   const std::atomic<bool> *gateway_enabled_{nullptr};
   SlotPool<CAN_GATEWAY_INJECT_SLOTS> inject_pool_{};
   TxSlot inject_slots_[CAN_GATEWAY_INJECT_SLOTS]{};
+  // inject's task gate, captured before allocating the TWAI interrupts. Kept after
+  // the 8-aligned inject_slots_: before them it opens an alignment hole (Padding).
+  TaskHandle_t loop_task_{nullptr};
   std::atomic<uint32_t> last_inject_warn_ms_{0};
   std::atomic<uint32_t> last_inject_off_ms_{0};  // TX_OFF DEBUG throttle, separate from WARN
   /// Previous TEC/REC read, for deriving bus_err from their upward movement in
