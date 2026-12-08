@@ -402,7 +402,7 @@ TEST(state_name_covers_exactly_the_nine_non_down_tokens) {
   // convention. Enumerating every declared value and checking none renders "down" pins
   // that as a fact about the header, not a promise about behaviour.
   std::set<std::string> names;
-  for (uint8_t i = 0; i <= static_cast<uint8_t>(State::INCOMPATIBLE); i++)
+  for (uint8_t i = 0; i <= static_cast<uint8_t>(State::STATE_INCOMPATIBLE); i++)
     names.insert(state_name(static_cast<State>(i)));
   CHECK_EQ(names.size(), static_cast<size_t>(9));
   CHECK(names.count("down") == 0);
@@ -418,9 +418,9 @@ TEST(state_name_covers_exactly_the_nine_non_down_tokens) {
 }
 
 TEST(classification_name_matches_the_schemas_own_spelling) {
-  CHECK_EQ(std::string(classification_name(Classification::REAL)), std::string("real"));
-  CHECK_EQ(std::string(classification_name(Classification::SNA)), std::string("sna"));
-  CHECK_EQ(std::string(classification_name(Classification::IMPLAUSIBLE)), std::string("implausible"));
+  CHECK_EQ(std::string(classification_name(Classification::CLASSIFICATION_REAL)), std::string("real"));
+  CHECK_EQ(std::string(classification_name(Classification::CLASSIFICATION_SNA)), std::string("sna"));
+  CHECK_EQ(std::string(classification_name(Classification::CLASSIFICATION_IMPLAUSIBLE)), std::string("implausible"));
 }
 
 // --- ChunkWriter: framing -------------------------------------------------------------
@@ -722,7 +722,7 @@ TEST(resolve_never_published_value_makes_the_node_degraded) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
   CHECK(!r.age_known[0]);  // provenance.age_ms is null when the node has no known-age value
 }
 
@@ -735,7 +735,7 @@ TEST(resolve_nan_numeric_value_makes_the_node_degraded) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 TEST(resolve_positive_infinity_makes_the_node_degraded) {
@@ -747,7 +747,7 @@ TEST(resolve_positive_infinity_makes_the_node_degraded) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 TEST(resolve_text_overflow_value_must_not_leave_the_node_ok) {
@@ -769,7 +769,7 @@ TEST(resolve_text_overflow_value_must_not_leave_the_node_ok) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK(r.states[0] != State::OK);
+  CHECK(r.states[0] != State::STATE_OK);
 }
 
 TEST(resolve_any_one_absent_value_among_several_degrades_the_whole_node) {
@@ -781,7 +781,7 @@ TEST(resolve_any_one_absent_value_among_several_degrades_the_whole_node) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 TEST(resolve_value_older_than_budget_makes_the_node_stale) {
@@ -793,7 +793,7 @@ TEST(resolve_value_older_than_budget_makes_the_node_stale) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::STALE);
+  CHECK_EQ(r.states[0], State::STATE_STALE);
   CHECK(r.age_known[0]);
   // "stale_within_budget cannot fire" (contract §3): pin the structural consequence
   // directly -- a stale node's own reported age must itself exceed its own budget.
@@ -811,7 +811,7 @@ TEST(resolve_value_age_exactly_at_the_budget_is_still_ok_not_stale) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 TEST(resolve_value_one_ms_under_budget_is_ok) {
@@ -823,7 +823,7 @@ TEST(resolve_value_one_ms_under_budget_is_ok) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 TEST(resolve_value_one_ms_over_budget_is_stale) {
@@ -835,7 +835,7 @@ TEST(resolve_value_one_ms_over_budget_is_stale) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::STALE);
+  CHECK_EQ(r.states[0], State::STATE_STALE);
 }
 
 // --- resolve(): age semantics (v2) ---------------------------------------------------------------------
@@ -862,7 +862,7 @@ TEST(resolve_a_value_of_exactly_zero_is_ok_not_treated_as_absent) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
   CHECK(r.age_known[0]);
   CHECK_EQ(r.ages[0], 10u);
 }
@@ -881,7 +881,7 @@ TEST(resolve_distinguishes_republished_fresh_from_stopped_publishing) {
   bool fresh_known[1];
   Resolved fresh_r{fresh_states, fresh_ages, fresh_known, 1};
   resolve(fresh_snap, fresh_r);
-  CHECK_EQ(fresh_r.states[0], State::OK);
+  CHECK_EQ(fresh_r.states[0], State::STATE_OK);
 
   Snapshot stale_snap = make_snapshot(nodes, 1, stopped, 1);
   State stale_states[1];
@@ -889,7 +889,7 @@ TEST(resolve_distinguishes_republished_fresh_from_stopped_publishing) {
   bool stale_known[1];
   Resolved stale_r{stale_states, stale_ages, stale_known, 1};
   resolve(stale_snap, stale_r);
-  CHECK_EQ(stale_r.states[0], State::STALE);
+  CHECK_EQ(stale_r.states[0], State::STATE_STALE);
 }
 
 // --- resolve(): budget_ms may be null (v2) -------------------------------------
@@ -909,7 +909,7 @@ TEST(resolve_null_budget_node_with_a_huge_age_stays_ok_never_stale) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 TEST(resolve_null_budget_node_value_can_still_be_absent_for_never_published) {
@@ -921,7 +921,7 @@ TEST(resolve_null_budget_node_value_can_still_be_absent_for_never_published) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);  // node rollup rule 3, unaffected by budget_known
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);  // node rollup rule 3, unaffected by budget_known
 }
 
 TEST(resolve_null_budget_node_value_can_still_be_absent_for_nan) {
@@ -933,7 +933,7 @@ TEST(resolve_null_budget_node_value_can_still_be_absent_for_nan) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 // --- resolve(): a boolean can never age into stale (C7, D3 / R16 clause 4, contract ------
@@ -964,8 +964,8 @@ TEST(resolve_a_boolean_value_never_becomes_stale_even_with_a_known_budget_and_hu
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK(r.states[0] != State::STALE);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK(r.states[0] != State::STATE_STALE);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 TEST(classify_value_never_returns_stale_for_a_boolean_regardless_of_budget) {
@@ -974,7 +974,7 @@ TEST(classify_value_never_returns_stale_for_a_boolean_regardless_of_budget) {
   // regression in the per-value rule itself.
   ValueSample v = fresh_bool("ring_up", false, /*age_ms=*/0xFFFFFFFFu);  // as old as possible
   const detail::ValueVerdict verdict = detail::classify_value(v, /*node_budget_ms=*/1, /*budget_known=*/true);
-  CHECK(verdict.state != State::STALE);
+  CHECK(verdict.state != State::STATE_STALE);
 }
 
 // --- resolve(): unknown_when (§4) --------------------------------------------------
@@ -989,7 +989,7 @@ TEST(resolve_unknown_when_matching_value_reports_unknown) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::UNKNOWN);
+  CHECK_EQ(r.states[0], State::STATE_UNKNOWN);
 }
 
 TEST(resolve_unknown_when_non_matching_value_falls_through) {
@@ -1002,7 +1002,7 @@ TEST(resolve_unknown_when_non_matching_value_falls_through) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 // --- resolve(): the five per-node rules and child propagation ----------------------
@@ -1026,8 +1026,8 @@ TEST(resolve_child_degraded_upgrades_an_ok_parent) {
   bool known[2];
   Resolved r{states, ages, known, 2};
   resolve(pc.snapshot, r);
-  CHECK_EQ(r.states[1], State::DEGRADED);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[1], State::STATE_DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 TEST(resolve_child_degraded_upgrades_a_stale_parent_to_degraded) {
@@ -1046,8 +1046,8 @@ TEST(resolve_child_degraded_upgrades_a_stale_parent_to_degraded) {
   bool known[2];
   Resolved r{states, ages, known, 2};
   resolve(pc.snapshot, r);
-  CHECK_EQ(r.states[1], State::DEGRADED);
-  CHECK_EQ(r.states[0], State::DEGRADED);
+  CHECK_EQ(r.states[1], State::STATE_DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
 }
 
 TEST(resolve_child_degraded_does_not_upgrade_an_absent_parent) {
@@ -1061,8 +1061,8 @@ TEST(resolve_child_degraded_does_not_upgrade_an_absent_parent) {
   bool known[2];
   Resolved r{states, ages, known, 2};
   resolve(pc.snapshot, r);
-  CHECK_EQ(r.states[1], State::DEGRADED);
-  CHECK_EQ(r.states[0], State::ABSENT);  // not upgraded: severity 3 is not below DEGRADED(2)
+  CHECK_EQ(r.states[1], State::STATE_DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_ABSENT);  // not upgraded: severity 3 is not below DEGRADED(2)
 }
 
 TEST(resolve_child_degraded_does_not_upgrade_an_unknown_parent) {
@@ -1078,8 +1078,8 @@ TEST(resolve_child_degraded_does_not_upgrade_an_unknown_parent) {
   bool known[2];
   Resolved r{states, ages, known, 2};
   resolve(pc.snapshot, r);
-  CHECK_EQ(r.states[1], State::DEGRADED);
-  CHECK_EQ(r.states[0], State::UNKNOWN);  // not upgraded: severity 4 is not below DEGRADED(2)
+  CHECK_EQ(r.states[1], State::STATE_DEGRADED);
+  CHECK_EQ(r.states[0], State::STATE_UNKNOWN);  // not upgraded: severity 4 is not below DEGRADED(2)
 }
 
 TEST(resolve_ok_child_does_not_degrade_an_ok_parent) {
@@ -1093,8 +1093,8 @@ TEST(resolve_ok_child_does_not_degrade_an_ok_parent) {
   bool known[2];
   Resolved r{states, ages, known, 2};
   resolve(pc.snapshot, r);
-  CHECK_EQ(r.states[1], State::OK);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[1], State::STATE_OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
 // --- write_envelope(): the DOWN case (§4), the gate's single most important assertion --
@@ -1109,7 +1109,7 @@ TEST(write_envelope_never_emits_state_down_and_reports_unknown_no_rail_instrumen
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::UNKNOWN);
+  CHECK_EQ(r.states[0], State::STATE_UNKNOWN);
 
   char buf[4096];
   Capture cap;
@@ -1558,7 +1558,7 @@ TEST(write_envelope_boolean_true_renders_as_json_true_with_null_raw) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 
   char buf[4096];
   Capture cap;
@@ -1585,7 +1585,7 @@ TEST(write_envelope_boolean_false_renders_as_json_false_not_absent) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 
   char buf[4096];
   Capture cap;
@@ -1611,7 +1611,7 @@ TEST(write_envelope_never_published_boolean_is_sna_not_false) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::DEGRADED);  // rule 3: own value absent -> node degraded
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);  // rule 3: own value absent -> node degraded
 
   char buf[4096];
   Capture cap;
@@ -2255,7 +2255,7 @@ TEST(case12_absent_why_with_no_absent_fn_is_absent_exactly_as_before) {
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::ABSENT);
+  CHECK_EQ(r.states[0], State::STATE_ABSENT);
   CHECK(!r.age_known[0]);
 }
 
@@ -2272,7 +2272,7 @@ TEST(case13_absent_fn_returning_false_resolves_the_node_normally_and_emits_its_s
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
   // Resolves from its OWN values, not forced ABSENT by the (non-firing) predicate.
-  CHECK_EQ(r.states[0], State::OK);
+  CHECK_EQ(r.states[0], State::STATE_OK);
 
   char buf[4096];
   Capture cap;
@@ -2299,7 +2299,7 @@ TEST(case14_absent_fn_returning_true_forces_absent_with_series_null_even_though_
   bool known[1];
   Resolved r{states, ages, known, 1};
   resolve(snap, r);
-  CHECK_EQ(r.states[0], State::ABSENT);
+  CHECK_EQ(r.states[0], State::STATE_ABSENT);
 
   char buf[4096];
   Capture cap;
@@ -2415,8 +2415,8 @@ TEST(case15_series_legend_is_null_when_every_series_carrying_node_is_absent) {
   bool known[3];
   Resolved r{states, ages, known, 3};
   resolve(snap, r);
-  CHECK_EQ(r.states[1], State::ABSENT);
-  CHECK_EQ(r.states[2], State::ABSENT);
+  CHECK_EQ(r.states[1], State::STATE_ABSENT);
+  CHECK_EQ(r.states[2], State::STATE_ABSENT);
 
   // Direct unit check on the new (Snapshot, Resolved, root_index) signature.
   CHECK(!detail::subtree_has_series(snap, r, 0));
@@ -2452,8 +2452,8 @@ TEST(case15_series_legend_is_the_full_object_when_one_series_carrying_node_is_no
   bool known[3];
   Resolved r{states, ages, known, 3};
   resolve(snap, r);
-  CHECK_EQ(r.states[1], State::ABSENT);
-  CHECK(r.states[2] != State::ABSENT);
+  CHECK_EQ(r.states[1], State::STATE_ABSENT);
+  CHECK(r.states[2] != State::STATE_ABSENT);
 
   CHECK(detail::subtree_has_series(snap, r, 0));
 
