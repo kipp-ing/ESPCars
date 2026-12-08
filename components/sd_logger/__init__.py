@@ -5,7 +5,7 @@ action for now; native can_gateway/linbus taps are a later increment) and drains
 them to a FAT file from a dedicated writer task, so SD write-latency spikes never
 reach the CAN forwarding ISR or the LIN task. See docs/sd_logger-spec.md.
 
-Validation rules are numbered V1-V28 to match the sibling components' convention;
+Validation rules are numbered V1-V29 to match the sibling components' convention;
 each validator names its number, and the schema tests in tests/sd_logger/
 reference the same numbers. V10 is deferred; V7/V11/V12 arrived with the native
 can_gateway tap (M2), V13-V18 with write format v1 (spec §6), V19-V21 with card
@@ -835,7 +835,7 @@ def _validate_recovery(config: ConfigType) -> ConfigType:
     """V19/V20/V21/V28: the recovery block against the rest of the config.
 
     V19  `power_cycle: true` needs `card_power_pin:` — without a high-side switch there is
-         nothing to cycle, and remounting alone does not revive a wedged card.
+         nothing to cycle. A remount alone does not clear a wedged card; the in-band reset does (§7).
     V20  `max_delay` cannot sit below `initial_delay`, or the ladder would step backwards.
     V21  `format_if_mount_failed:` deliberately does not apply to retries; say so.
     V28  `max_busy_timeout` cannot sit below `busy_timeout`, for the same reason as V20.
@@ -844,8 +844,8 @@ def _validate_recovery(config: ConfigType) -> ConfigType:
     has_power_pin = CONF_CARD_POWER_PIN in config
 
     if CONF_POWER_CYCLE not in recovery:
-        # Cycle the card whenever there is a switch to do it with: that is the entire reason the
-        # switch is on the board (spec §7 H5), and a wedged card is the failure it addresses.
+        # Cycle the card whenever there is a switch to do it with: that is the reason the switch is
+        # on the board (spec §7 H5). A wedged card does not need it; the in-band reset revives one.
         recovery[CONF_POWER_CYCLE] = has_power_pin
     elif recovery[CONF_POWER_CYCLE] and not has_power_pin:
         raise cv.Invalid(

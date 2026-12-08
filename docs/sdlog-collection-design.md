@@ -73,6 +73,24 @@ you are trying to protect, and it costs a FAT sector write plus a data sector
 write for one bit of state. A rename is one directory-entry write and is
 power-cut atomic: either it happened or it did not.
 
+**The index changes before the card does.** The confirm handler runs on the
+httpd task, which may read chunk files but may not mutate the filesystem (§8).
+It queues a rename intent for the writer task and, once the intent is queued,
+marks the chunk CONFIRMED in the index straight away; the `200` answers the
+queued intent, not a finished rename. The writer renames `.LOG` → `.UPL` on its
+next pass, unless it defers the intent (the chunk is being served) or drops it
+(a stale mount generation, or the chunk is the open file), and sets CONFIRMED
+again, idempotently, after a rename that succeeded or found the file already
+gone (`ENOENT`). A rename that fails for any other reason is logged and not
+retried, and the chunk stays CONFIRMED over a file still named `.LOG`. Nothing
+lists or serves that file until the next mount: the boot or recovery scan
+re-indexes every `.LOG` as SEALED, so it is listed and served again, and a new
+confirm retries the rename. Until then, with retention enabled
+(`collection.enabled: true`), retention reclaims it when it deletes that chunk:
+the `.UPL` unlink finds nothing and the `.LOG` is unlinked instead. With
+retention disabled the file stays on the card as a `.LOG`. No logged data is
+lost either way, because the collector already has the bytes.
+
 **The order is fixed and only one order is safe:**
 
 ```
@@ -156,7 +174,7 @@ reach on `/sdlog/status`. Initialisation was needed; association was not.
 |---|---|
 | `GET /sdlog/index` | JSON: every SEALED chunk — name, seq, bytes, first/last `t_us`. OPEN and CONFIRMED are **not listed**. |
 | `GET /sdlog/f/<name>` | Raw bytes, `Content-Length` set, `Range` supported. SEALED only; 409 for the open file. |
-| `POST /sdlog/done/<name>` | The confirm. Renames SEALED → CONFIRMED. Idempotent. |
+| `POST /sdlog/done/<name>` | The confirm. Marks the chunk CONFIRMED in the index and queues the `.LOG` → `.UPL` rename for the writer (§3). Idempotent. |
 | `GET /sdlog/status` | Counters, card fill, oldest un-collected seq, discarded totals. |
 
 `Range` support is the retry story and it comes nearly free in the pull model: a
@@ -441,6 +459,10 @@ httpd allocation.
 ---
 
 ## 11. New validation rules (sketch, continuing from V21)
+
+This is the design sketch. The rules as built are stated in
+[sd_logger-spec.md §8](sd_logger-spec.md), which is authoritative where the two differ
+(for example V23: `max_file_seconds` is optional, a whole number in [1, 3600]).
 
 - **V22** a `collection:` block that asks for a **server** requires `wifi:` in the
   config. Two keys, because the block has two halves that fail separately:

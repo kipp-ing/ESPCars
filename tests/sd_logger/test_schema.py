@@ -4,7 +4,7 @@ V1/V8 pins must be distinct.
 V2   clock capped at the SD-over-SPI ceiling (20 MHz) on the C6.
 V3   vcc_monitor.adc_pin must be an ADC1 GPIO (0-6).
 V5   buffer_depth is a power of two in range.
-V6   sync_interval is a positive duration.
+V6   sync_interval is a non-negative duration; 0s syncs on every writer pass.
 V7   can_ports entries reference declared can_gateway ports.
 V11  tapped ports and their source tags are unique.
 V12  a tapped port has `log_tap: true` on the can_gateway side (final validate).
@@ -30,7 +30,7 @@ V25  collection.port must not collide with web_server's (final validate).
 V26  collection.max_chunks is in [16, 2048], defaulting to 256.
 V29  confine_bytes is a whole-sector, small FAT volume size.
 
-SDK  warn when CONFIG_WL_SECTOR_SIZE is absent or explicitly 4096, because then
+V32  warn when CONFIG_WL_SECTOR_SIZE is absent or explicitly 4096, because then
      FF_MAX_SS can make every FAT FIL carry a 4 KiB per-file cache.
 
 V10 is still deferred.
@@ -81,7 +81,7 @@ def test_v4_inconsistent_threshold_validates_as_is(set_core_config) -> None:
 
 
 def test_v10_immediate_fsync_validates_as_is(set_core_config) -> None:
-    # D6: as-is; a fix must invert this assertion, do not delete
+    # Documented behaviour (spec §8 V10, SDL-W-2; #194): accepted without a warning. Do not delete.
     setup_c6(set_core_config)
     config = validate(sd_logger())
     assert (
@@ -117,7 +117,7 @@ def test_v6_negative_sync_interval_rejected(set_core_config) -> None:
 def test_v6_zero_and_long_interval_without_warning_as_is(
     set_core_config, caplog, interval
 ) -> None:
-    # D3: as-is; a fix must invert this assertion, do not delete
+    # Documented behaviour (spec §8 V6, SDL-V6; #194): no value warns. Do not delete.
     setup_c6(set_core_config)
     result = validate(sd_logger(sync_interval=interval))
     assert result["sync_interval"].total_milliseconds == int(interval[:-1]) * 1000

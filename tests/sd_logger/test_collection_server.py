@@ -372,7 +372,7 @@ def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
 
 
 def test_sdl_w3_no_preallocation_as_is() -> None:
-    # D9: as-is; a fix must invert this assertion, do not delete
+    # Documented behaviour (spec §7 Layer A, SDL-W-3; #194): no pre-allocation. Do not delete.
     import re
 
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", _logger_source(), flags=re.DOTALL)

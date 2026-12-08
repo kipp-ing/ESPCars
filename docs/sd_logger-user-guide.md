@@ -444,7 +444,7 @@ exists and the card just fills.
 |---|---|
 | `GET /sdlog/index` | JSON: every SEALED chunk — name, seq, bytes. OPEN and CONFIRMED are never listed |
 | `GET /sdlog/f/<name>` | raw bytes, `Range` supported for resume; SEALED only, `409` for the still-open file |
-| `POST /sdlog/done/<name>` | the confirm — renames SEALED → CONFIRMED; idempotent |
+| `POST /sdlog/done/<name>` | the confirm — marks the chunk CONFIRMED and queues the `.LOG` → `.UPL` rename for the writer task; idempotent |
 | `GET /sdlog/status` | counters, card fill, oldest-un-collected seq, discarded totals (not used by `script/sdlog_collect.py` itself — a manual/monitoring endpoint) |
 
 The diagnostic `/sdlog/spitrace?clear=1` clears the displayed trace window and

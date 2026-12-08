@@ -2868,8 +2868,8 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
   // ring full are three different bottlenecks with three different fixes.
   // `card` first, because it is the one that explains a gap rather than a slowdown: everything it
   // counts was lost while there was no file at all, so this marker is the *only* record that the
-  // outage happened. It is deliberately the one baseline write_file_header_() does not reset —
-  // see the note there.
+  // outage happened. write_file_header_() resets no baseline, and for this one that is the
+  // whole point — see the note there.
   const uint32_t card_dropped = this->card_dropped_.load(std::memory_order_relaxed);
   if (card_dropped != this->marked_card_dropped_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
     this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "card", nullptr,
@@ -3387,8 +3387,8 @@ void SdLogger::drain_confirms_() {
   // `xQueueSendToFront()` then returns `errQUEUE_FULL`, the intent is dropped, and the index is left
   // CONFIRMED over a file still named `.LOG` — which retention's ENOENT branch reclaims **only if
   // retention is enabled**. `collection: {enabled: false, serve: true}` is a supported shape in
-  // which `retention_pass_()` returns before it ever looks, and that file is then never listed,
-  // never served and never reclaimed for the rest of the card's life.
+  // which `retention_pass_()` returns before it ever looks, and that file is then neither listed,
+  // served nor reclaimed until the next mount's scan re-indexes it as SEALED, to be listed again.
   //
   // Peeking is safe because this task is the queue's only consumer: nothing else can take the head
   // between the peek and the receive, and producers only ever append.
