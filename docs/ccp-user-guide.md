@@ -24,23 +24,41 @@ DAQ start/stop remain ungated.
 
 Response IDs and static `ccp.daq_read` DTO IDs register before the gateway freezes
 its receive filters. Only the response ID can complete a command; a DAQ read
-collects samples only on its requested DTO ID.
+collects samples only on its requested DTO ID, and only those whose PID equals the
+first PID that the ECU's `GET_DAQ_SIZE` reply reports for the list. A positive reply
+too short to carry that PID ends the read at `GET_DAQ_SIZE`.
 For a templated `dto_id`, predeclare its possible 11-bit values in the hub's
 `daq_ids` list (at most 2048 entries). An undeclared runtime ID is refused with a
 warning before any command is sent. Duplicate receive IDs register only once.
 
 A refused memory-sequence send releases the sequence immediately and reports
 `on_error` with local code `0xFD` (`CCP_SEND_REFUSED`); write-memory callbacks
-also receive `false`. A refusal before the first step (busy, length 0, or the
-`allow_write` gate) fires no `on_error`. Read callbacks remain success-only. DAQ cleanup still
-attempts each existing stop/status step once. A rejection, timeout or negative
-reply during cleanup makes the result unsuccessful, logs a warning that the ECU
-may still be streaming, and preserves the first failed step.
+also receive `false`. A refusal before the first step (busy, empty data, a length
+outside 1–65535, or the `allow_write` gate) fires no `on_error` and calls no
+callback; it logs the reason and sets the component warning. Every `ccp.daq_read`
+refusal also logs its reason and sets the warning; only a port-down refusal reports
+`on_error` (`0xFC`, from the next loop pass). Read callbacks remain success-only.
+DAQ cleanup still attempts each existing stop/status step once. A rejection,
+timeout or negative reply during cleanup makes the result unsuccessful, logs a
+warning that the ECU may still be streaming, and preserves the first failed step.
 
-`ccp.download` accepts 1–5 bytes and `ccp.raw` 1–8 bytes. Static payloads are
-validated during configuration; runtime payloads (including lambdas) are checked
-at their full length before conversion or transmission. A refused `connect_and()`
-leaves the in-flight caller's callback intact.
+`ccp.download` accepts 1–5 bytes, `ccp.raw` 1–8 bytes and `ccp.write_memory` at
+least one byte. Static payloads are validated during configuration; runtime payloads
+(including lambdas) are checked at their full length before conversion or
+transmission. Templated `size` and `length` values are range-checked before they
+are narrowed, so a lambda returning 261 for `ccp.upload` is refused rather than
+sent as `UPLOAD 5`. The `unlock`, `diag_service` and `action_service` methods
+count a payload's full length, so a 262-byte vector is refused rather than sent
+as 6 bytes. Nothing is sent on any of these refusals, and each logs its reason.
+An out-of-range size or length, an empty runtime `write_memory` payload, or a
+service or `unlock` payload over 6 bytes also sets the component warning. A
+refused `ccp.download` or `ccp.raw` payload only logs; it leaves the warning
+unchanged.
+
+`connect_and()` reports success without sending only while the hub is connected. A
+port that goes down, or a command (including `CONNECT`) that times out, ends the
+connected state, so the next `connect_and()` sends `CONNECT` again. A refused
+`connect_and()` leaves the in-flight caller's callback intact.
 
 `collect_timeout` is 1–2147483647 ms; `response_timeout` is at most 2147483647 ms.
 These limits keep signed deadline comparisons valid across clock wrap. An invalid
@@ -48,8 +66,9 @@ runtime collection timeout is refused before DAQ configuration sends anything.
 
 Negative command replies log the command and return code and set a component
 warning even without `on_error`. The next positive response clears the command
-warning. A failed DAQ cleanup still leaves a warning when the collection finishes,
-even if its final cleanup command succeeds.
+warning, and also a warning set by a refused request. A failed DAQ cleanup still
+leaves a warning when the collection finishes, even if its final cleanup command
+succeeds.
 
 Worked configurations are in `tests/components/ccp/common*.yaml`. Validate
 or compile them with `script/test_build_components.py` and the corresponding
