@@ -350,7 +350,7 @@ bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t
         // Only the occupancy gate proves a full queue; a refusal past it may be a node not ready (#171).
         fail_reason = refusal != InjectRefusal::NONE
                           ? inject_refusal_str(refusal)
-                          : (driver_called ? "driver refused (queue full or not ready)" : "tx queue full");
+                          : (driver_called ? "driver refused: queue full or not ready" : "tx queue full");
       } else {
         count(this->counters_.injected);
         return true;
@@ -520,7 +520,7 @@ void GatewayPort::build_observation_(GatewayRoute *route_out) {
   // subscribers registered at codegen; const afterward.
   this->subscribed_set_ = new SubscribedSet<CAN_GATEWAY_MAX_OBSERVE_IDS>();  // NOLINT(cppcoreguidelines-owning-memory)
   for (const auto &sub : this->subscribers_) {
-    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended)) {
+    if (!sub.all && !this->subscribed_set_->insert(sub.can_id, sub.extended) && !this->observe_all_) {
       ESP_LOGW(TAG, "Port %u: over %u subscribed IDs; extra IDs will not be observed", this->index_,
                CAN_GATEWAY_MAX_OBSERVE_IDS);
     }

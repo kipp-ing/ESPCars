@@ -238,6 +238,7 @@ counter once; the consumer runs before the automation.
 
 **ITP-RX-9** `on_frame` shall decode a remote (RTR) frame on `rx_id` like a data frame (as-is, see D5).
 *Acceptance:* an RTR FrameView whose bytes form a valid FF starts a reassembly and an FC.
+Through can_gateway an RTR now arrives with eight zero bytes (#171), so it decodes to nothing and sends no FC.
 *Source:* `isotp/isotp.cpp:44-69` (no `view.rtr` check).
 
 **ITP-RX-10** The TX and RX buffers, `max_message_size` bytes each, shall be allocated once in
@@ -506,7 +507,10 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
 - **D5 (TX safety).** `on_frame` does not check `view.rtr` (`isotp/isotp.cpp:44-69`); can_gateway's
   decode consumers skip RTR frames because "remote requests carry no payload, regardless of DLC"
   (`can_gateway/can_gateway.cpp:1140-1141`). An RTR on `rx_id` is decoded from bytes that are not frame
-  data and can start a reassembly that transmits an FC. Affects ITP-RX-9, ITP-TX-9.
+  data and can start a reassembly that transmits an FC. Affects ITP-RX-9, ITP-TX-9. Narrowed by #171:
+  can_gateway now zeroes an RTR's bytes before any observer sees them (`can_gateway/can_gateway.cpp:786-787`
+  at #171's HEAD), and a zero PCI is no valid frame (`isotp/isotp_core.h:212-219`), so through can_gateway no FC
+  goes out. A direct `FrameView` caller still reaches it, and `on_frame` still lacks the check; D5 stays open.
 - **D6 (documented in #184; behavior kept).** On a `listen_only` port the instance still
   reassembles multi-frame messages that another node's FC releases, and its own FCs are refused by
   `inject` with a rate-limited WARN (ITP-HLT-7). The ESPHome pages and ARCHITECTURE row (f) now say

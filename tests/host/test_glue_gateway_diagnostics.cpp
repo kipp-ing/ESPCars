@@ -107,6 +107,26 @@ TEST(gateway_diagnostics_last_frame_throttle_and_format) {
   CHECK_EQ(text.samples.back(), std::string("0x102 [0]"));
 }
 
+// #171 / CG-V48: with on_frame (subscribe_all) the ISR skips the set, so the
+// surplus is observed; the boot WARN must not claim otherwise.
+TEST(gateway_diagnostics_subscription_overflow_on_frame_port_is_silent_and_dispatches) {
+  Port port;
+  unsigned accepted = 0, surplus = 0, all = 0;
+  auto callback = [](void *ctx, const FrameView &) { ++*static_cast<unsigned *>(ctx); };
+  for (uint32_t id = 0; id < 128; id++)
+    port.subscribe(id, false, callback, &accepted);
+  port.subscribe(128, false, callback, &surplus);
+  port.subscribe_all(callback, &all);
+  logs.clear();
+  port.build_observation_(nullptr);
+  CHECK_EQ(matching("extra IDs will not be observed"), 0u);
+  uint8_t data[8]{};
+  port.observe_frame_(128, false, false, 1, data);
+  port.drain_observations_();
+  CHECK_EQ(surplus, 1u);
+  CHECK_EQ(all, 1u);
+}
+
 TEST(gateway_diagnostics_subscription_overflow_warns_and_never_dispatches) {
   Port port;
   unsigned accepted = 0, surplus = 0;

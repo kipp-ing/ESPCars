@@ -60,9 +60,9 @@ class GatewayPort;
 class GatewayRoute;
 
 #ifdef USE_CAN_GATEWAY_ISR_HOOK
-/// Direct RX-ISR frame sink. The consumer's Python emits
-/// USE_CAN_GATEWAY_ISR_HOOK with cg.add_define(); this is intentionally not an
-/// ESPHome-core define or a YAML option.
+/// Direct RX-ISR frame sink. For an RTR frame `data` is undefined (the driver copies no bytes): read `dlc` only.
+/// The consumer's Python emits USE_CAN_GATEWAY_ISR_HOOK with cg.add_define(); this is
+/// intentionally not an ESPHome-core define or a YAML option.
 using IsrFrameHook = void (*)(void *ctx, uint32_t t_us, uint32_t can_id, bool extended, bool rtr, uint8_t dlc,
                               const uint8_t *data);
 #endif

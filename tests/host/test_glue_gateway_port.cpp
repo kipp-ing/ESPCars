@@ -389,7 +389,7 @@ TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
   CHECK_EQ(port.counters_.injected.load(), 0u);
   CHECK_EQ(warning_text.size(), 1u);
   if (!warning_text.empty()) {
-    CHECK(warning_text.back().find("driver refused (queue full or not ready)") != std::string::npos);
+    CHECK(warning_text.back().find("driver refused: queue full or not ready") != std::string::npos);
     CHECK(warning_text.back().find("tx queue full") == std::string::npos);
   }
 }

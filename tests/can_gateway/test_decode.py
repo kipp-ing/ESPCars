@@ -436,6 +436,125 @@ def test_v48_long_surplus_list_is_truncated(
     assert err.value.msg.endswith("; and 2 more")
 
 
+def _isotp(rx_id, *, instance_id="tp", port_id="port_a", **extra):
+    from esphome.components.isotp import CONFIG_SCHEMA
+
+    return CONFIG_SCHEMA(
+        {"id": instance_id, "port_id": port_id, "tx_id": 0x7E0, "rx_id": rx_id, **extra}
+    )
+
+
+def _ccp_hub(*, port_id="port_a", **extra):
+    from esphome.components.ccp import CONFIG_SCHEMA
+
+    return CONFIG_SCHEMA({"id": "ecu_ccp", "can_gateway_id": port_id, **extra})
+
+
+def test_v48_decode_isotp_and_ccp_keys_share_the_cap(
+    set_core_config, set_component_config
+) -> None:
+    # Every subscribe_consumer() on the port fills one set: 125 decode keys,
+    # an isotp rx_id and the ccp hub's response_id plus one daq_id make 128.
+    config = _two_port_gateway(set_core_config)
+    common = {
+        "sensor": [_numeric(0x100 + i) for i in range(125)],
+        "isotp": [_isotp(0x7E8)],
+    }
+    _final_validate_decode(
+        config, set_component_config, **common, ccp=[_ccp_hub(daq_ids=[0x710])]
+    )
+    # A second daq_id is the 129th key. Before #223 r1 V48 counted only the 125
+    # decode keys, validated, and setup() dropped a key with one boot WARN.
+    with pytest.raises(cv.Invalid) as err:
+        _final_validate_decode(
+            config,
+            set_component_config,
+            **common,
+            ccp=[_ccp_hub(daq_ids=[0x710, 0x711])],
+        )
+    message = err.value.msg
+    assert "port 'port_a' subscribes 129 distinct CAN IDs" in message
+    assert "A surplus over the cap: 0x711: ccp hub 'ecu_ccp'" in message
+    assert list(err.value.path) == ["ports", 0]
+
+
+def test_v48_counts_a_literal_ccp_daq_read_dto_id_not_a_template(
+    set_core_config, set_component_config
+) -> None:
+    # ccp.daq_read registers a literal dto_id on its hub at codegen; a templated
+    # one is resolved at run time and registers nothing.
+    config = _two_port_gateway(set_core_config)
+    templated = {"ccp.daq_read": {"id": "ecu_ccp", "dto_id": cv.Lambda("return 1;")}}
+    platforms = {
+        "sensor": [_numeric(0x100 + i) for i in range(127)],
+        "ccp": [_ccp_hub()],
+    }
+    set_component_config("script", [{"id": "poll", "then": [templated]}])
+    _final_validate_decode(config, set_component_config, **platforms)
+    literal = {"ccp.daq_read": {"id": "ecu_ccp", "dto_id": 0x702}}
+    set_component_config("script", [{"id": "poll", "then": [templated, literal]}])
+    with pytest.raises(cv.Invalid, match=r"0x702: ccp hub 'ecu_ccp'"):
+        _final_validate_decode(config, set_component_config, **platforms)
+
+
+def test_v48_on_frame_port_is_exempt(set_core_config, set_component_config) -> None:
+    # on_frame sets observe_all_: the ISR skips the membership set and dispatch
+    # matches every subscriber by its ID, so keys past the cap still deliver.
+    from esphome.components.can_gateway import CONFIG_SCHEMA
+
+    setup_c6(set_core_config)
+    sniff = {"then": [{"lambda": cv.Lambda('ESP_LOGD("t", "%u", can_id);')}]}
+    config = CONFIG_SCHEMA(
+        gateway(ports=[{**PORT_A, "on_frame": sniff}, dict(PORT_B)], routes=[])
+    )
+    over = [_numeric(0x100 + i) for i in range(140)]
+    _final_validate_decode(
+        config, set_component_config, sensor=over, isotp=[_isotp(0x7E8)]
+    )
+    # port_b has no on_frame, so it is still capped.
+    over_b = [_numeric(0x100 + i, port_id="port_b") for i in range(129)]
+    with pytest.raises(cv.Invalid, match="port 'port_b'"):
+        _final_validate_decode(config, set_component_config, sensor=over + over_b)
+
+
+def test_v48_key_shared_by_decode_and_isotp_counts_once(
+    set_core_config, set_component_config
+) -> None:
+    config = _two_port_gateway(set_core_config)
+    sensors = [_numeric(0x100 + i) for i in range(127)]
+    sensors.append(_numeric(0x7E8, name="Late"))
+    _final_validate_decode(
+        config, set_component_config, sensor=sensors, isotp=[_isotp(0x7E8)]
+    )
+    # One more distinct key: the shared 0x7E8 is the surplus, both owners named.
+    sensors.insert(0, _numeric(0x0FF))
+    with pytest.raises(cv.Invalid) as err:
+        _final_validate_decode(
+            config, set_component_config, sensor=sensors, isotp=[_isotp(0x7E8)]
+        )
+    assert "0x7E8: sensor 'Late', isotp 'tp'" in err.value.msg
+
+
+def test_v48_key_shared_across_platforms_counts_once(
+    set_core_config, set_component_config
+) -> None:
+    # One frame decoded by a sensor, a binary_sensor and a text_sensor is one
+    # key. Entries without a can_id (diagnostics) and other platforms that
+    # happen to carry a can_id take none.
+    config = _two_port_gateway(set_core_config)
+    _final_validate_decode(
+        config,
+        set_component_config,
+        sensor=[
+            *(_numeric(0x100 + i) for i in range(128)),
+            {"platform": "can_gateway", "port_id": "port_a", "id": "load"},
+            {"platform": "template", "port_id": "port_a", "can_id": 0x7FF, "id": "t"},
+        ],
+        binary_sensor=[_bit(0x100), _bit(0x17F)],
+        text_sensor=[_enum(0x100)],
+    )
+
+
 @pytest.mark.parametrize(
     "label",
     ["first\nsecond", "tab\treturn\rcontrol\x01" + "7", '"quote"\\path', "Grüße"],

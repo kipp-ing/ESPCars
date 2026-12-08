@@ -97,7 +97,8 @@ to 8 (an RTR keeps its raw DLC), set `buffer_len` to agree, clear `trigger_time`
 `twai_node_transmit(dest, frame, 0)` only while the destination's `outstanding_` is below its
 `tx_queue_depth`. An accepted frame shall be pushed onto the destination's tracker and counted
 `forwarded`; a frame not handed over, or refused by the driver, shall release its slot and count
-`tx_full`. A failed retrieve counts nothing.
+`tx_full`. A failed retrieve counts nothing. Every driver refusal counts as `tx_full`, whatever
+its cause (full queue, node not ready); #171 kept this by decision.
 *Acceptance:* `forwarded + filtered + tx_full + bus_off + disabled` equals RX events on the
 source port minus failed forward-path retrieves; with the destination's tracker at depth, the
 driver is not called.
@@ -124,10 +125,12 @@ counter rises by one; real-thread SPSC tests show no torn record.
 **CG-ISR-10** The optional ISR hook (`USE_CAN_GATEWAY_ISR_HOOK`, emitted only by an external
 consumer) shall be registered before the port starts, receive every retrieved frame including
 route-rejected ones (it disables the hardware filter offload), and be IRAM-resident, bounded and
-log-free. Calling `inject` from it is unsupported and not blocked (as-is, see D1).
+log-free. Calling `inject` from it is unsupported and not blocked (as-is, see D1). For an RTR
+frame the hook's `data` is undefined (the driver copies no bytes into the receive buffer); a hook
+reads `dlc` only.
 *Acceptance:* with a hook set, `try_hw_filter_offload_` programs no filter and the hook sees an
 ID the route's single rule would reject; `__init__.py` never emits the define.
-*Source:* `can_gateway/can_gateway.h:57-63`, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
+*Source:* `can_gateway/can_gateway.h:57-63` *(HEAD, #171)*, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
 
 **CG-ISR-11** All TWAI ISRs of both ports shall run on the core of the task that ran
 `CanGateway::setup()` at the one YAML `interrupt_priority`, so they never preempt each other;
@@ -162,8 +165,9 @@ unsubscribed ID adds no record.
 *Source:* `can_gateway/can_gateway.cpp:516-523`, `:770-776`; `can_gateway/gateway_core.h:923-988`.
 
 **CG-RX-4** The observation record shall carry the wire frame before filtering and patching,
-with payload bytes at or beyond DLC set to zero. An RTR frame keeps its DLC, and all eight of
-its payload bytes shall be zero, because its receive buffer holds an earlier frame's bytes.
+with payload bytes at or beyond DLC set to zero. An RTR frame keeps its DLC (clamped to 8, as
+every record's is), and all eight of its payload bytes shall be zero, because its receive
+buffer holds an earlier frame's bytes.
 *Acceptance:* a record round-trips ID, flags, DLC and payload; bytes past DLC read 0. An RTR
 frame with DLC 8 over a non-zero buffer yields DLC 8 and eight zero bytes.
 *Source:* `can_gateway/can_gateway.cpp:780-790` *(HEAD, #171)*; `can_gateway/gateway_core.h:808-818`.
@@ -242,11 +246,11 @@ RTR call submits DLC 0.
 check `outstanding_.size() < tx_queue_depth`, call `twai_node_transmit` with timeout 0, and push
 the slot onto the tracker on acceptance; a refusal there shall release the slot and report
 `transmit switched off`, `bus off`, `tx queue full` (the occupancy check refused; no driver
-call) or `driver refused (queue full or not ready)` (the driver refused); an acceptance counts
+call) or `driver refused: queue full or not ready` (the driver refused); an acceptance counts
 `injected`, and a refusal counts nothing.
 *Acceptance:* a switch-off that lands between the early gate and the critical section is
 honored with no driver call; a full queue returns `false` without a driver call and logs
-`tx queue full`; a driver refusal returns `false` and logs `driver refused (queue full or not ready)`.
+`tx queue full`; a driver refusal returns `false` and logs `driver refused: queue full or not ready`.
 *Source:* `can_gateway/can_gateway.cpp:300-358` *(HEAD, #171)*.
 *Rationale:* reaching the driver while bus-off or full logs with interrupts masked (stall or abort), comment `:303-335`.
 
@@ -728,15 +732,22 @@ depth-1 port → 5.
 *TX:* the inject pool bounds how many injects can be in flight per port (row (d)).
 *Source:* `components/can_gateway/__init__.py:1277-1301`, `:1402-1418`
 
-**CG-V48** — The decode entities on one port (`sensor`, `binary_sensor` and `text_sensor` entries
-with a `can_id`, counted together) shall name at most 128 (`OBSERVE_MAX_IDS`) distinct
-(`can_id`, `use_extended_id`) keys. Entities that share a key share its slot, each port has its
-own cap, and `on_frame` takes none. Subscriptions from other components (isotp) are not counted
-here; past the cap they get CG-DEC-2's runtime WARN.
+**CG-V48** — The keys codegen subscribes on one port shall be at most 128 (`OBSERVE_MAX_IDS`)
+distinct (`can_id`, `use_extended_id`) keys, counted together across every owner: decode
+entities (`sensor`, `binary_sensor` and `text_sensor` entries with a `can_id`), each isotp
+instance's `rx_id` (uds rides on isotp), and the ccp hub's `response_id`, `daq_ids` and every
+literal `ccp.daq_read` `dto_id` (standard IDs; a templated `dto_id` registers nothing at codegen).
+Owners that share a key share its slot, and each port has its own cap. A port with `on_frame` is
+exempt: `subscribe_all()` sets `observe_all_`, the RX ISR then skips the membership set, and
+dispatch matches every subscriber by its ID, so keys past the cap still reach their consumers.
 *Acceptance:* 128 distinct keys across the three platforms validate, and so do 200 entities on
-128 keys. A 129th key → error at `ports[i]` naming the port, the count and the surplus IDs with
-their entities. 128 keys on each of two ports validate.
-*Source:* `components/can_gateway/__init__.py:1271`, `:1275-1313` *(HEAD, #171)*
+128 keys; a key shared by a decode entity and isotp, or across platforms, counts once. A 129th
+key from decode, isotp or ccp → error at `ports[i]` naming the port, the count and a surplus of
+IDs with their owners (entity, isotp instance, ccp hub). 128 keys on each of two ports validate.
+A port with `on_frame` validates past 128.
+*Source:* `components/can_gateway/__init__.py:1271`, `:1275-1359` *(HEAD, #171)*;
+`components/can_gateway/can_gateway.cpp:502-510`, `:774`; `components/isotp/__init__.py:303-305`;
+`components/ccp/__init__.py:183-185`, `:498-500`
 
 ## 6. Entities, decode, triggers, statistics
 
@@ -807,14 +818,19 @@ one ID are called in declaration order.
 *Source:* `components/can_gateway/sensor.py:185-187`; `binary_sensor.py:65-69`; `text_sensor.py:111-113`;
 `components/can_gateway/gateway_core.h:929-1018`; `components/can_gateway/can_gateway.cpp:492-542`
 
-**CG-DEC-2** — A port shall observe at most 128 distinct (ID, type) keys across its
-subscribers. Decode entities that need more than 128 keys on one port shall be a config error
-(CG-V48). Keys beyond 128 that reach setup anyway (other subscribers, such as isotp, are not
-counted at config time) shall log one WARN at setup and never be observed.
-*Acceptance:* 129 distinct decode IDs on one port → config error. 129 keys subscribed at runtime
-→ one WARN at boot, and the 129th key never dispatches. Duplicate IDs do not consume capacity.
-*Source:* `components/can_gateway/__init__.py:218-220`; `components/can_gateway/can_gateway.cpp:512-522`;
-`components/can_gateway/gateway_core.h:939-959`; `components/can_gateway/__init__.py:1271`, `:1275-1313` *(HEAD, #171)*
+**CG-DEC-2** — A port without `on_frame` shall observe at most 128 distinct (ID, type) keys
+across its subscribers. Keys that codegen subscribes (decode entities, isotp, ccp) past 128 on
+such a port shall be a config error (CG-V48). Keys beyond 128 that reach setup anyway (a direct
+C++ `subscribe()`, not counted at config time) shall log one WARN at setup and never be observed.
+On a port with `on_frame` the set does not filter (`observe_all_`): there is no WARN, and every
+subscriber, the surplus included, is dispatched.
+*Acceptance:* 129 distinct decode, isotp or ccp keys on a port without `on_frame` → config error.
+129 keys subscribed at runtime → one WARN at boot, and the 129th key never dispatches on a port
+without `on_frame`; with `on_frame`, no WARN and the 129th key dispatches. Duplicate IDs do not
+consume capacity.
+*Source:* `components/can_gateway/__init__.py:218-220`; `components/can_gateway/can_gateway.cpp:512-522`, `:774`;
+`components/can_gateway/gateway_core.h:939-959`; `components/can_gateway/__init__.py:1271`, `:1275-1359`,
+`components/can_gateway/can_gateway.cpp:523` *(HEAD, #171)*
 
 **CG-DEC-3** — A decode entity shall ignore RTR frames, and frames whose DLC does not cover
 every byte its signal touches. Neither updates the entity's change or throttle state.
@@ -893,7 +909,7 @@ from that port is marked observed.
 **CG-TRG-2** — `on_frame` shall run in the ESPHome main loop, inside the port's observation drain
 (at most `max_frames_per_loop` frames per port per loop pass). Its arguments are `can_id`, `data`,
 `dlc`, `extended` and `rtr`. `data` is an owning 8-byte copy that stays valid across `delay:`.
-For an RTR frame `dlc` is the received DLC and `data` is all zeros (CG-RX-4).
+For an RTR frame `dlc` is the received DLC (clamped to 8) and `data` is all zeros (CG-RX-4).
 *Acceptance:* generated code for a delayed `on_frame` uses
 `DelayAction<uint32_t, can_gateway::CanGatewayFrameData, uint8_t, bool, bool>`. A copied
 `CanGatewayFrameData` outlives its source. An RTR frame with DLC 8 and stale buffer bytes fires
@@ -994,8 +1010,8 @@ null.
 ISR timestamp (`esp_timer` µs, truncated to 32 bits), `can_id`, DLC, data, flags (extended,
 RTR, `SHED` only on the three early gates: switch off, destination bus-off, no route TX slot)
 and `source` = port index. This covers forwarded, filtered and shed frames, and frames on a
-route-less port even with no other consumer. An RTR record carries the received DLC and zero
-data bytes.
+route-less port even with no other consumer. An RTR record carries the received DLC (clamped
+to 8) and zero data bytes.
 *Acceptance:* a route-less port with only `log_tap` receives and records the frame. A frame shed
 with the switch off is recorded with `SHED`. An RTR frame over stale buffer bytes is recorded
 with its DLC and eight zero bytes, on the forward, shed and route-less paths.
@@ -1120,7 +1136,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-V45 | `tests/isotp/test_schema.py::test_send_on_listen_only_port_rejected`, `::test_passive_instance_on_listen_only_port_accepted`; `tests/uds/test_tx_gates.py::test_polled_binding_on_listen_only_transport_rejected`, `::test_request_actions_on_listen_only_transport_rejected`; `tests/ccp/test_schema.py::test_tx_action_on_listen_only_port_rejected`, `::test_passive_hub_on_listen_only_port_accepted` | covered |
 | CG-V46 | `tests/can_gateway/test_log_tap.py::test_log_tap_tx_queue_depth_defaults_and_accepts_a_small_ring`, `::test_log_tap_tx_queue_depth_rejects_an_unsafe_or_unbounded_size`; `tests/can_gateway/test_variants.py::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults` (tx_queue_depth 8); `tests/can_gateway/test_spec_gaps.py::test_v46_scalar_defaults_and_bounds`, `tests/can_gateway/test_spec_gaps.py::test_v46_port_flag_defaults` | covered |
 | CG-V47 | `tests/can_gateway/test_slot_sizing.py::test_default_queue_keeps_the_historic_floor`, `::test_tiny_queue_falls_back_to_the_minimum`, `::test_pool_follows_the_deepest_tx_queue`, `::test_cyclic_sends_still_raise_the_floor`, `::test_deepest_queue_wins_over_cyclic_count`; `tests/can_gateway/test_spec_gaps.py::test_v47_codegen_pool_defines` | covered |
-| CG-V48 | `tests/can_gateway/test_decode.py::test_v48_128_distinct_ids_across_platforms_accepted`, `::test_v48_129th_distinct_id_rejected_naming_port_and_entity`, `::test_v48_shared_ids_do_not_consume_capacity`, `::test_v48_cap_is_per_port`, `::test_v48_long_surplus_list_is_truncated` | covered |
+| CG-V48 | `tests/can_gateway/test_decode.py::test_v48_128_distinct_ids_across_platforms_accepted`, `::test_v48_129th_distinct_id_rejected_naming_port_and_entity`, `::test_v48_shared_ids_do_not_consume_capacity`, `::test_v48_cap_is_per_port`, `::test_v48_long_surplus_list_is_truncated`, `::test_v48_decode_isotp_and_ccp_keys_share_the_cap`, `::test_v48_counts_a_literal_ccp_daq_read_dto_id_not_a_template`, `::test_v48_on_frame_port_is_exempt`, `::test_v48_key_shared_by_decode_and_isotp_counts_once`, `::test_v48_key_shared_across_platforms_counts_once` | covered |
 | CG-ENT-1 | `tests/can_gateway/test_decode.py::test_byte_aligned_accepted`, `::test_binary_sensor_bit_accepted`, `::test_text_sensor_map_accepted`; `tests/can_gateway/test_entities.py::test_v08_route_counters_accepted`, `::test_v08_bus_off_binary_sensor_accepted`, `::test_v08_last_frame_text_sensor_accepted` | covered |
 | CG-ENT-2 | `tests/can_gateway/test_entities.py::test_sensor_kind_order_locked`, `::test_sensor_kind_order_matches_cpp_enum`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_hub_publishes_matching_counters` | covered |
 | CG-ENT-3 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observed_route_and_snapshot_disable_offload` | covered |
@@ -1128,7 +1144,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-ENT-5 | `tests/host/test_snapshot.cpp: snapshot_ring_returns_the_newest_not_the_oldest`, `snapshot_ring_second_read_without_a_push_is_false`; `tests/can_gateway/test_entities.py::test_v08_last_frame_text_sensor_accepted`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_last_frame_throttle_and_format` | covered |
 | CG-ENT-6 | `tests/can_gateway/test_entities.py::test_switch_defaults_unchanged`; `tests/host/test_glue_gateway_switch.cpp: gateway_switch_setup_priority_precedes_gateway` | covered |
 | CG-DEC-1 | `tests/host/test_observe.cpp: subscriber_matches_respects_frame_type`, `subscribed_set_keys_separate_standard_and_extended`, `dispatch_delivers_in_registration_order_to_matching_subscribers`; `tests/host/test_glue_gateway_rx.cpp: gateway_subscribe_after_start_is_refused` | covered |
-| CG-DEC-2 | `tests/host/test_observe.cpp: subscribed_set_reports_full_only_for_new_keys`, `subscribed_set_deduplicates_and_stays_searchable`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_subscription_overflow_warns_and_never_dispatches`; `tests/can_gateway/test_decode.py::test_v48_129th_distinct_id_rejected_naming_port_and_entity` | covered |
+| CG-DEC-2 | `tests/host/test_observe.cpp: subscribed_set_reports_full_only_for_new_keys`, `subscribed_set_deduplicates_and_stays_searchable`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_subscription_overflow_warns_and_never_dispatches`, `gateway_diagnostics_subscription_overflow_on_frame_port_is_silent_and_dispatches`; `tests/can_gateway/test_decode.py::test_v48_129th_distinct_id_rejected_naming_port_and_entity`, `::test_v48_decode_isotp_and_ccp_keys_share_the_cap`, `::test_v48_on_frame_port_is_exempt` | covered |
 | CG-DEC-3 | `tests/host/test_glue_gateway_decode.cpp: gateway_decode_rtr_after_data_never_publishes`; `tests/host/test_glue_gateway_decode.cpp: gateway_decode_short_frames_never_publish` | covered |
 | CG-DEC-4 | `tests/host/test_decode.cpp: decode_bytes_little_endian_vectors`, `decode_bytes_big_endian_vectors`, `decode_bits_vectors`, `decode_bits_motorola_vectors`, `decode_bits_motorola_byte_aligned_matches_extract_bytes`, `decode_byte_aligned_and_bit_forms_agree_where_they_overlap` | covered |
 | CG-DEC-5 | `tests/host/test_decode.cpp: decode_sign_extend_vectors`, `decode_sign_extend_composes_with_extraction` | covered |
@@ -1164,19 +1180,19 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
 
 - **D1 (TX safety, #157).** `inject`'s task gate passes in an ISR that preempted the loop task
   (`can_gateway/can_gateway.cpp:275-276`), and the driver accepts ISR callers (`:757`). The user
-  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:639`); the code does not
+  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:645`); the code does not
   block them, and the ISR hook (CG-ISR-10) runs in exactly that context. Affects CG-GATE-6, CG-ISR-10.
 - **D2 (TX safety, #161).** `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`): an
   admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
   guide says only that up to `tx_queue_depth` frames "can still go out"
-  (`docs/can_gateway-user-guide.md:689-690`), not that they retry without bound. Affects CG-TX-10.
+  (`docs/can_gateway-user-guide.md:695-696`), not that they retry without bound. Affects CG-TX-10.
 - **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
   (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
   (`can_gateway/gateway_core.h:34-36`). If the loop first sees `WARNING` or `PASSIVE` after a
   bus-off, no `recovered` line, no `on_recovered`, no `recoveries` count, the bus-off sensor stays
   `true`, and the backoff never starts its reset window (`gateway_core.h:761-773`), while
   dependents see `UP`. The user guide promises `on_recovered` on recovery
-  (`docs/can_gateway-user-guide.md:384-408`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
+  (`docs/can_gateway-user-guide.md:390-414`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
 - **D10 (TX safety, open question).** The rewrite writers `RulePatch::stage`/`commit` (`set_patch`,
   `set_signal`) are "loop context only" by comment (`can_gateway/gateway_core.h:140-145`) but are
   neither tagged in ARCHITECTURE's context-tag table nor enforced; a lambda on another task would
