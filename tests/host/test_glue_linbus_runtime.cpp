@@ -658,9 +658,10 @@ TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
     const auto n = linbus_test::write_count;
     h.commander_send();
     if (!break_failure) {
-      CHECK_EQ(linbus_test::write_count, n + 3);
+      // A failed sync write aborts the header: break and sync were attempted, no PID byte follows.
+      CHECK_EQ(linbus_test::write_count, n + 2);
       CHECK_EQ(linbus_test::writes[n].bytes[0], 0);
-      CHECK_EQ(linbus_test::writes[n + 2].bytes[0], 0x3C);  // PID still attempted after failed sync.
+      CHECK_EQ(linbus_test::writes[n + 1].bytes[0], 0x55);
     }
     CHECK_EQ(linbus_test::baud, 19200);
     CHECK_EQ(linbus_test::last_tx_wait, 20);
@@ -672,6 +673,18 @@ TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
     CHECK(bus.lin_comm_->schedule_[slot].sent_once);
     CHECK_EQ(h.schedule_scan_next_, slot + 1);
   }
+  // After the aborted header the next due slot sends a whole header, counted once as a request.
+  linbus_test::fail_write_at = UINT32_MAX;
+  const auto stats = h.get_statistics();
+  const auto n = linbus_test::write_count;
+  CHECK_EQ(h.commander_send(), 0x3D);
+  CHECK_EQ(linbus_test::write_count, n + 3);
+  CHECK_EQ(linbus_test::writes[n + 1].bytes[0], 0x55);
+  CHECK_EQ(linbus_test::writes[n + 2].bytes[0], 0x7D);
+  CHECK_EQ(h.echo_count_, 3);
+  CHECK_EQ(h.get_statistics().commander_requests_total, stats.commander_requests_total + 1);
+  CHECK_EQ(h.get_statistics().commander_send_failures_total, stats.commander_send_failures_total);
+  CHECK_EQ(h.schedule_scan_next_, 3u);
 }
 
 TEST(linbus_responder_answers_new_action_id_and_ignores_absent_id) {
@@ -718,17 +731,18 @@ TEST(linbus_refused_id_and_full_table_preserve_publications) {
   }
 }
 
-TEST(linbus_oversized_update_logs_without_component_warning_as_is) {
+TEST(linbus_oversized_update_logs_and_sets_component_warning) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_RESPONDER);
   bus.add_response(0x12, {1, 2}, true);
   bus.setup();
   const auto before = bus.lin_comm_->responses_[0];
+  bus.warning = false;
   bus.update_response(0x12, std::vector<uint8_t>(9, 7));
   CHECK_EQ(log_count("data too long (9 bytes, max 8)"), 1);
-  // D12: as-is; a fix must invert this assertion, do not delete
-  CHECK(!bus.warning);
+  // Like every other refusal (LIN-TX-6): refused, logged and the component warning set.
+  CHECK(bus.warning);
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
               reinterpret_cast<const uint8_t *>(&before), sizeof(before));
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
@@ -838,7 +852,7 @@ TEST(linbus_noncommander_self_test_installs_nothing) {
     memcpy(before, comm.responses_, sizeof(before));
     bus.run_self_test(true);
     bus.loop();
-    CHECK(!bus.warning);  // as-is, D2: silently ignored outside commander mode.
+    CHECK(!bus.warning);  // Config rejects the action here (#175); the runtime gate stays a quiet no-op.
     CHECK(!comm.self_test_initialized_);
     CHECK(!comm.self_test_passed());
     CHECK_EQ(comm.self_test_count_, 0);
@@ -956,7 +970,7 @@ TEST(linbus_checksum_vectors_fallback_and_rejected_frame_storage) {
   bus.set_mode(LIN_MODE_LISTENER);
   bus.add_response(0x12, {0xFF, 2}, false);
   bus.add_rx_hint(0x12, 0, 0);
-  bus.add_rx_hint(0x12, 0, 1);  // later hint wins over response and earlier hint (D10)
+  bus.add_rx_hint(0x12, 0, 1);  // runtime: later hint wins; config rejects two different hints (#175)
   bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   uint8_t data[] = {0xFF, 0x02};  // forces end-around carry

@@ -102,3 +102,88 @@ def test_unknown_port_id_is_not_an_error() -> None:
     """port_id already resolved at schema time, so a miss here means a shape we do not model."""
     config = {"port_id": "some_other_bus", "block_size": 8}
     assert _run_final_validate(config, 32) is config
+
+
+def _run_shared_port(instances: list[dict], observe_queue_depth: int, config: dict):
+    """Final-validate `config` with every entry of `instances` in the full config's isotp list."""
+    from esphome.components.isotp import _final_validate
+
+    full = _full_config(observe_queue_depth)
+    full["isotp"] = instances
+    token = fv.full_config.set(full)
+    try:
+        return _final_validate(config)
+    finally:
+        fv.full_config.reset(token)
+
+
+def _named(name: str, block_size: int, port_id: str = "diag_bus") -> dict:
+    return {"id": name, "port_id": port_id, "block_size": block_size}
+
+
+def test_v5_blocks_sum_over_instances_on_one_port() -> None:
+    """#183 D9: two instances that each fit alone overflow the ring together."""
+    first, second = _named("ecu_a", 8), _named("ecu_b", 8)
+    for config in (first, second):
+        with pytest.raises(cv.Invalid) as excinfo:
+            _run_shared_port([first, second], 12, config)
+        message = str(excinfo.value)
+        assert "ecu_a 8" in message and "ecu_b 8" in message  # names every instance
+        assert "at least 20 (it is 12)" in message
+        assert excinfo.value.path == ["block_size"]
+
+
+def test_v5_summed_blocks_at_the_boundary_accepted() -> None:
+    first, second = _named("ecu_a", 8), _named("ecu_b", 8)
+    for config in (first, second):
+        assert _run_shared_port([first, second], 20, config) is config
+
+
+def test_v5_instances_on_another_port_do_not_count() -> None:
+    mine, other = _named("ecu_a", 8), _named("ecu_b", 64, port_id="other_bus")
+    assert _run_shared_port([mine, other], 12, mine) is mine
+
+
+def test_v5_four_instances_need_the_sum_plus_margin() -> None:
+    """The compile fixture's shape: blocks 8, 16, 8 and 8 on one port need 44."""
+    instances = [_named("e", 8), _named("b", 16), _named("f", 8), _named("x", 8)]
+    with pytest.raises(cv.Invalid, match=r"\(e 8 \+ b 16 \+ f 8 \+ x 8\).*at least 44"):
+        _run_shared_port(instances, 32, instances[1])
+    assert _run_shared_port(instances, 44, instances[1]) is instances[1]
+
+
+def test_v5_a_copy_of_the_instance_is_not_counted_twice() -> None:
+    """Instances are matched by id, so an equal copy of this config is the same instance."""
+    first, second = _named("ecu_a", 8), _named("ecu_b", 8)
+    copy = dict(first)
+    assert _run_shared_port([first, second], 20, copy) is copy
+
+
+def test_v5_over_the_ring_ceiling_says_to_lower_or_split() -> None:
+    """Five blocks of 32 need 164, past can_gateway's 128: raising the depth cannot help."""
+    instances = [_named(f"e{i}", 32) for i in range(5)]
+    with pytest.raises(cv.Invalid) as excinfo:
+        _run_shared_port(instances, 128, instances[0])
+    message = str(excinfo.value)
+    assert "at least 164 (it is 128)" in message
+    assert "cannot exceed 128" in message
+    assert "split the instances across ports" in message
+    assert "Raise 'observe_queue_depth'" not in message
+
+
+def test_v5_within_the_ceiling_says_to_raise_the_depth() -> None:
+    instances = [_named("ecu_a", 8), _named("ecu_b", 8)]
+    with pytest.raises(
+        cv.Invalid, match="Raise 'observe_queue_depth' on the port"
+    ) as excinfo:
+        _run_shared_port(instances, 12, instances[0])
+    assert "cannot exceed" not in str(excinfo.value)
+
+
+def test_v5_ceiling_matches_can_gateway() -> None:
+    from esphome.components.can_gateway import PORT_SCHEMA
+    from esphome.components.isotp import OBSERVE_QUEUE_DEPTH_MAX
+
+    schema = PORT_SCHEMA.validators[0].schema
+    depth = next(v for k, v in schema.items() if str(k) == "observe_queue_depth")
+    assert depth.validators[-1].max == OBSERVE_QUEUE_DEPTH_MAX

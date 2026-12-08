@@ -10,7 +10,7 @@
 //      insert/erase, chunk duplication and splices of two inputs. Fixed seed and fixed
 //      iteration count, so a failure here reproduces bit for bit on any machine.
 //
-// It is not coverage guided; that is `make fuzz` (libFuzzer, CI report-only). Its job is to
+// It is not coverage guided; that is `make fuzz` (libFuzzer, CI blocking). Its job is to
 // keep each target honest on every push: the seeds still parse, the invariants still hold
 // near them, and every FUZZ_COUNTER the target declares was reached at least once.
 //

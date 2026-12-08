@@ -104,7 +104,9 @@ asynchronously from the next loop pass, including a refused `ccp.daq_read` initi
 notifications are queued; excess notifications are dropped with a DEBUG count. Return code `0xFD` reports a
 `ccp.read_memory` or `ccp.write_memory` step that could not be sent for another reason, for example a disabled hub or
 a frame the port refused; it fires synchronously, inside the action or response callback that issued the step.
-A refusal before the first step (busy, length 0, or the `allow_write` gate) fires no `on_error`.
+A refusal before the first step (busy, empty data, a length outside 1–65535, or the `allow_write` gate) fires no
+`on_error`; it logs the reason and sets the component warning, which the next positive reply clears. Every refused
+`ccp.daq_read` also logs its reason and sets the warning.
 Nothing refused or dropped is re-sent after recovery, including DAQ teardown commands.
 
 ```yaml
@@ -258,7 +260,8 @@ then:
 **Configuration variables:**
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
-- **size** (**Required**, templatable int): Byte count, 1–5.
+- **size** (**Required**, templatable int): Byte count, 1–5. A templated value outside 1–5 is refused at runtime with
+  a warning, not truncated.
 
 ### `ccp.short_upload` Action
 
@@ -277,7 +280,8 @@ then:
 **Configuration variables:**
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
-- **size** (**Required**, templatable int): Byte count, 1–5.
+- **size** (**Required**, templatable int): Byte count, 1–5. A templated value outside 1–5 is refused at runtime with
+  a warning, not truncated.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit memory address.
 
@@ -304,7 +308,8 @@ then:
 Warning: this action transmits commands on the CAN bus.
 Select a calibration page; requires `allow_write: true`. This switches the calibration data page the ECU runs on,
 with ECU-defined effects. With `allow_write: false`, the action still validates and compiles, but is refused at runtime
-with a warning and no command is sent. Commission a transmit-capable port before use.
+with a logged warning (the component warning is not set) and no command is sent. Commission a transmit-capable
+port before use.
 
 ```yaml
 then:
@@ -336,7 +341,8 @@ then:
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit start address.
-- **length** (**Required**, templatable int): Bytes to read, 1–65535.
+- **length** (**Required**, templatable int): Bytes to read, 1–65535. A templated value outside that range is refused
+  at runtime with a warning, not truncated.
 
 ### `ccp.write_memory` Action
 
@@ -357,7 +363,8 @@ then:
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): CCP hub identifier.
 - **ext** (**Required**, templatable int): Address extension byte.
 - **address** (**Required**, templatable int): 32-bit start address.
-- **data** (**Required**, templatable byte list): Bytes to write.
+- **data** (**Required**, templatable byte list): Bytes to write, at least one. An empty templated list is refused at
+  runtime with a warning.
 
 ### `ccp.start_daq` Action
 
@@ -396,7 +403,8 @@ then:
 Warning: this action transmits commands on the CAN bus.
 Configure and collect a bounded DAQ burst. Requires `allow_write: true` because it configures DAQ with `WRITE_DAQ`;
 this requirement already existed. With the default `require_anchor: true`, it also requires a configured `daq_anchor`.
-The anchor bytes plus all field bytes must fit seven bytes.
+The anchor bytes plus all field bytes must fit seven bytes. Samples count only when their packet identifier equals
+the first PID that the ECU's `GET_DAQ_SIZE` reply reports for `list`.
 
 ```yaml
 then:

@@ -15,12 +15,14 @@
 //   rest     ops, one control byte each; lo = ctl & 0x0F:
 //              0..8   a raw frame of dlc = lo bytes taken from the input (clipped); bits 4-5 pick
 //                     the ID {0x701, 0x702, 0x703, 0x704 (unregistered)}; bit 6 extended; bit 7 rtr;
-//              9, 15  a well-formed positive CRM for the last sent counter (the fixture's crm());
+//              9, 15  a well-formed positive CRM for the last sent counter, payload 1 0 3 4 5 (as a
+//                     GET_DAQ_SIZE reply: one ODT, first PID 0);
 //              10     a CRM for the last sent counter: [rc][5 payload bytes] from the input;
 //              11     advance the clock by next byte * 16 ms, then loop();
 //              12     GET_CCP_VERSION (refused while something is in flight);
 //              13     daq_read again with the same request;
-//              14     a DAQ sample on the DTO ID: [0x00][next byte % 8 bytes from the input].
+//              14     a DAQ sample on the DTO ID: [0x00][next byte % 8 bytes from the input]; it counts
+//                     only while the GET_DAQ_SIZE reply's first PID is 0 (op 9/15, or op 10 with byte 4 0).
 //
 // Invariants (abort on violation):
 //   - decode_dto: RESPONSE => len >= 3, in[0] == 0xFF, data == in + 3, data_len == len - 3,
@@ -32,8 +34,10 @@
 //   - on_frame: an extended, RTR or unregistered-ID frame triggers no callback and no TX; a DAQ
 //     callback carries pid == in[0] and exactly in[1..dlc); a response callback carries rc ==
 //     in[1] and exactly in[3..dlc); frames_seen rises by at most one per frame, only on the DTO
-//     ID; a completed DaqReadResult has anchor_ok <= frames_seen <= samples, and on ok one value
-//     per requested field with the field's size.
+//     ID and with the first PID from GET_DAQ_SIZE, which the harness takes itself from CRM byte 4
+//     of the positive reply to the GET_DAQ_SIZE it saw sent, never from the hub; a completed
+//     DaqReadResult has anchor_ok <= frames_seen <= samples, and on ok one value per requested
+//     field with the field's size.
 
 #include "fuzz_common.h"
 
@@ -70,6 +74,7 @@ struct Observed {
   unsigned daq{0}, responses{0}, errors{0}, completions{0};
   const uint8_t *frame{nullptr};
   uint8_t frame_len{0};
+  int first_pid{-1};  // The harness's own D4 oracle; -1 until a GET_DAQ_SIZE reply names one.
   ccp::DaqReadRequest req;
 };
 
@@ -119,6 +124,10 @@ void feed(ProbeHub &hub, can_gateway::GatewayPort &port, Observed &obs, uint32_t
   const Observed before = obs;
   const size_t sent_before = port.sent.size();
   const uint16_t seen_before = hub.frames_seen();
+  // A positive CRM for the GET_DAQ_SIZE just sent carries the list's first PID in CRM byte 4.
+  if (id == 0x701 && !extended && !rtr && dlc >= 5 && in[0] == ccp::CCP_RESPONSE_MARKER && in[1] == 0 &&
+      !port.sent.empty() && port.sent.back().data[0] == ccp::GET_DAQ_SIZE && in[2] == port.sent.back().data[1])
+    obs.first_pid = in[4];
   obs.frame = in.get();
   obs.frame_len = dlc;
   hub.on_frame({id, in.get(), dlc, extended, rtr});
@@ -132,7 +141,7 @@ void feed(ProbeHub &hub, can_gateway::GatewayPort &port, Observed &obs, uint32_t
   if (hub.frames_seen() != seen_before && obs.completions == before.completions) {
     FUZZ_HIT(ccp_daq_collected);
     FUZZ_CHECK(hub.frames_seen() == seen_before + 1);
-    FUZZ_CHECK(id == obs.req.dto_id && dlc >= 1 && in[0] == 0);
+    FUZZ_CHECK(id == obs.req.dto_id && dlc >= 1 && in[0] == obs.first_pid);
   }
 }
 
@@ -217,7 +226,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
       feed(hub, port, obs, IDS[(ctl >> 4) & 0x03], buf, static_cast<uint8_t>(got), (ctl & 0x40) != 0, (ctl & 0x80) != 0,
            anchor_offset, anchor, anchor_len);
     } else if (lo == 9 || lo == 15 || lo == 10) {
-      uint8_t crm[8] = {ccp::CCP_RESPONSE_MARKER, 0, last_ctr(port), 1, 2, 3, 4, 5};
+      uint8_t crm[8] = {ccp::CCP_RESPONSE_MARKER, 0, last_ctr(port), 1, 0, 3, 4, 5};
       if (lo == 10) {
         crm[1] = in.u8();
         for (int i = 3; i < 8; i++)

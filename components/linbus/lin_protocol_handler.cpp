@@ -231,8 +231,11 @@ uint8_t LinProtocolHandler::commander_send() {
         if (sent) {
           uint8_t sync = 0x55;
           sent = this->serial_->write_bytes(&sync, 1);
+        }
+        if (sent) {
+          // Only after a written sync: a PID without it would put a malformed header on the wire.
           uint8_t pid = this->calculate_pid_(id);
-          sent = this->serial_->write_bytes(&pid, 1) && sent;
+          sent = this->serial_->write_bytes(&pid, 1);
         }
       }
       if (sent) {

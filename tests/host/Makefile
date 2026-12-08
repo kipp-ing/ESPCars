@@ -20,7 +20,7 @@
 #   make -C tests/host bench      run the hot-path microbenchmarks (bench.cpp)
 #   make -C tests/host coverage   report-only clang coverage in build-cov (no sanitizers)
 #   make -C tests/host fuzz-smoke replay seed corpora + seeded mutations, ASan+UBSan, build-fuzz-smoke
-#   make -C tests/host fuzz       libFuzzer, clang only (CI report-only), build-fuzz; FUZZ_TIME=60 per target
+#   make -C tests/host fuzz       libFuzzer, clang only (CI blocking), build-fuzz; FUZZ_TIME=60 per target
 #   make -C tests/host fuzz-seeds regenerate the synthetic seed corpora under fuzz/corpus/
 #   script/coverage_py.sh         report-only Python coverage in coverage/python
 #   make -C tests/host clean
@@ -259,7 +259,7 @@ $(BENCH_BIN): bench.cpp $(CORE_DIR)/gateway_core.h $(LOGGER_DIR)/log_format.h $(
 #               and any FUZZ_COUNTER the target never reached.
 #   fuzz        with libFuzzer (-fsanitize=fuzzer; Apple clang has none, so CI/Linux only), each
 #               target FUZZ_TIME seconds from its corpus. New inputs go to $(BUILD)/corpus/<name>,
-#               crashes to $(BUILD)/artifacts/<name>/. Report-only in CI until it has zero findings.
+#               crashes to $(BUILD)/artifacts/<name>/. Blocking in CI since #211 (zero findings first).
 # Known production findings keep their reproducer in fuzz/crashes/<name>/; that directory is
 # never replayed by either target, so the blocking run stays green until the fix lands.
 # Adding a target: fuzz_<name>.cpp + fuzz/corpus/<name>/ (the wildcard picks both up), plus any
