@@ -176,9 +176,9 @@ inline Cro sized_u32(uint8_t code, uint8_t ctr, uint32_t size, ByteOrder order) 
   return out;
 }
 
-enum class DtoKind : uint8_t { INVALID, RESPONSE, DAQ };
+enum class DtoKind : uint8_t { DTO_KIND_INVALID, DTO_KIND_RESPONSE, DTO_KIND_DAQ };
 struct Dto {
-  DtoKind kind{DtoKind::INVALID};
+  DtoKind kind{DtoKind::DTO_KIND_INVALID};
   uint8_t return_code{0};
   uint8_t ctr{0};
   uint8_t pid{0};
@@ -190,7 +190,7 @@ inline Dto decode_dto(const uint8_t *data, uint8_t len) {
   if (data == nullptr || len == 0)
     return out;
   if (data[0] != CCP_RESPONSE_MARKER) {
-    out.kind = DtoKind::DAQ;
+    out.kind = DtoKind::DTO_KIND_DAQ;
     out.pid = data[0];
     out.data = data + 1;
     out.data_len = static_cast<uint8_t>(len - 1);
@@ -198,14 +198,16 @@ inline Dto decode_dto(const uint8_t *data, uint8_t len) {
   }
   if (len < 3)
     return out;
-  out.kind = DtoKind::RESPONSE;
+  out.kind = DtoKind::DTO_KIND_RESPONSE;
   out.return_code = data[1];
   out.ctr = data[2];
   out.data = data + 3;
   out.data_len = static_cast<uint8_t>(len - 3);
   return out;
 }
-inline bool matches_response(const Dto &dto, uint8_t ctr) { return dto.kind == DtoKind::RESPONSE && dto.ctr == ctr; }
+inline bool matches_response(const Dto &dto, uint8_t ctr) {
+  return dto.kind == DtoKind::DTO_KIND_RESPONSE && dto.ctr == ctr;
+}
 // SELECT_CAL_PAGE switches the active calibration page (ECU-defined effects), without writing memory.
 // SET_S_STATUS can request STORE (save calibration to non-volatile memory) or RESUME (save/restart DAQ).
 // CcpHub::daq_read() already requires allow_write via WRITE_DAQ before continue_daq_write_ sends SET_S_STATUS(0x82),

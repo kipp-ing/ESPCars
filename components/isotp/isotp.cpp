@@ -1,5 +1,7 @@
 #include "isotp.h"
 
+#include <cinttypes>
+
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -51,10 +53,10 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   const PciInfo info = decode_pci(this->cfg_, view.data, view.dlc);
   // Transmit switched off: reception continues, but only a Single Frame completes without our
   // flow control. First, Consecutive and Flow Control frames would start or feed TX work.
-  if (state == can_gateway::PortHealth::TX_OFF && info.type != PciType::SINGLE)
+  if (state == can_gateway::PortHealth::TX_OFF && info.type != PciType::PCI_TYPE_SINGLE)
     return;
 
-  if (info.type == PciType::FLOW_CONTROL) {
+  if (info.type == PciType::PCI_TYPE_FLOW_CONTROL) {
     // Belongs to the send machine. Its failure (a peer overflow) parks in the machine and is
     // reported from the next loop(), which is why on_flow_control() returns nothing.
     this->tx_.on_flow_control(info, millis());
@@ -62,14 +64,14 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   }
 
   // Accepted SF/FF replaces the old receive transfer, including its refused FC.
-  if (info.type == PciType::SINGLE || info.type == PciType::FIRST)
+  if (info.type == PciType::PCI_TYPE_SINGLE || info.type == PciType::PCI_TYPE_FIRST)
     this->has_pending_fc_ = false;
 
   Frame out{};
   const RxAction action = this->rx_.on_frame(this->cfg_, view.data, view.dlc, millis(), &out);
   switch (action) {
-    case RxAction::SEND_FLOW_CONTROL_FAILED:
-    case RxAction::SEND_FLOW_CONTROL:
+    case RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED:
+    case RxAction::RX_ACTION_SEND_FLOW_CONTROL:
       // Sent inline rather than deferred to the next loop tick: a deferred flow control frame
       // adds a whole loop period to every block, which on a long response is the difference
       // between a brisk transfer and a visibly slow one. inject() is loop context and short, and
@@ -80,18 +82,18 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
         this->has_pending_fc_ = true;
         this->pending_fc_started_ = millis();
       }
-      if (action == RxAction::SEND_FLOW_CONTROL_FAILED)
+      if (action == RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED)
         this->report_error_(this->rx_.error());
       break;
-    case RxAction::MESSAGE_COMPLETE:
+    case RxAction::RX_ACTION_MESSAGE_COMPLETE:
       this->has_pending_fc_ = false;
       this->deliver_message_();
       break;
-    case RxAction::FAILED:
+    case RxAction::RX_ACTION_FAILED:
       this->has_pending_fc_ = false;
       this->report_error_(this->rx_.error());
       break;
-    case RxAction::NOTHING:
+    case RxAction::RX_ACTION_NOTHING:
       break;
   }
 }
@@ -125,7 +127,7 @@ void IsoTpProtocol::loop() {
   const uint32_t now = App.get_loop_component_start_time();
 
   // Expire the transfer before retrying permission to send any more of it.
-  if (this->rx_.poll(this->cfg_, now) == RxAction::FAILED) {
+  if (this->rx_.poll(this->cfg_, now) == RxAction::RX_ACTION_FAILED) {
     this->has_pending_fc_ = false;
     this->report_error_(this->rx_.error());
   } else if (this->has_pending_fc_) {
@@ -144,7 +146,7 @@ void IsoTpProtocol::loop() {
   for (uint8_t i = 0; i < TX_FRAMES_PER_LOOP; i++) {
     Frame frame{};
     const TxAction action = this->tx_.poll(this->cfg_, now, &frame);
-    if (action == TxAction::SEND_FRAME) {
+    if (action == TxAction::TX_ACTION_SEND_FRAME) {
       // A refused frame is backpressure, not an error: without confirm_sent() the machine
       // re-offers the identical frame next time, sequence number and all.
       if (!this->inject_frame_(frame))
@@ -152,11 +154,11 @@ void IsoTpProtocol::loop() {
       this->tx_.confirm_sent(this->cfg_, now);
       continue;
     }
-    if (action == TxAction::COMPLETE) {
+    if (action == TxAction::TX_ACTION_COMPLETE) {
       this->messages_sent_++;
       if (this->consumer_ != nullptr)
         this->consumer_->on_sent();
-    } else if (action == TxAction::FAILED) {
+    } else if (action == TxAction::TX_ACTION_FAILED) {
       this->report_error_(this->tx_.error());
     }
     break;  // NOTHING, COMPLETE and FAILED all end this loop iteration's transmit work.

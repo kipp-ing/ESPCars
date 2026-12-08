@@ -62,9 +62,13 @@ def test_receiver_never_encodes_wait():
     core = _code(ROOT / "isotp_core.h")
     source = _code(ROOT / "isotp.cpp")
     rx = _body(core, "class RxTransfer")
-    assert "FlowStatus::WAIT" not in rx
-    assert "FlowStatus::WAIT" not in source
+    assert "FlowStatus::FLOW_STATUS_WAIT" not in rx
+    assert "FlowStatus::FLOW_STATUS_WAIT" not in source
     # All actual receiver encoder calls request CTS or OVFLW; no forwarding arbitrary status.
     calls = re.findall(r"encode_flow_control\(cfg,\s*FlowStatus::(\w+),", rx)
-    assert sorted(calls) == ["BUFFER_OVERFLOW", "CONTINUE", "CONTINUE"]
+    assert sorted(calls) == [
+        "FLOW_STATUS_BUFFER_OVERFLOW",
+        "FLOW_STATUS_CONTINUE",
+        "FLOW_STATUS_CONTINUE",
+    ]
     assert len(re.findall(r"\bencode_flow_control\s*\(", rx)) == 3

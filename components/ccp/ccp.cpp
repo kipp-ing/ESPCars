@@ -156,13 +156,13 @@ void CcpHub::on_frame(const can_gateway::FrameView &frame) {
       std::find(this->receive_ids_.begin(), this->receive_ids_.end(), frame.can_id) == this->receive_ids_.end())
     return;
   const Dto dto = decode_dto(frame.data, frame.dlc);
-  if (dto.kind == DtoKind::DAQ) {
+  if (dto.kind == DtoKind::DTO_KIND_DAQ) {
     this->daq_callback_.call(dto.pid, std::vector<uint8_t>(dto.data, dto.data + dto.data_len));
     if (frame.can_id == this->daq_read_req_.dto_id)
       this->handle_daq_frame_(frame.data, frame.dlc);
     return;
   }
-  if (!response_id || dto.kind != DtoKind::RESPONSE || !this->in_flight_ ||
+  if (!response_id || dto.kind != DtoKind::DTO_KIND_RESPONSE || !this->in_flight_ ||
       !matches_response(dto, this->in_flight_ctr_))
     return;
   this->finish_(dto.return_code == 0, dto.return_code, dto.data, dto.data_len);

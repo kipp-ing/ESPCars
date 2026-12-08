@@ -27,7 +27,7 @@
 | SF / FF / CF / FC | Single, First, Consecutive, Flow Control frame: PCI type nibble 0, 1, 2, 3 (`isotp/isotp_core.h:35-41`) |
 | AE byte | with `addressing: extended`, byte 0 of every frame: `target_address` on frames we send, `source_address` required on frames we accept (`isotp/isotp_core.h:145-147`, `:212-213`) |
 | capacity | data bytes per frame: SF 7, FF 6, CF 7; one less each with an AE byte (`isotp/isotp_core.h:133-141`) |
-| CTS / WAIT / OVFLW | FC flow status 0, 1, 2 (`FlowStatus::CONTINUE`, `WAIT`, `BUFFER_OVERFLOW`, `isotp/isotp_core.h:48-52`) |
+| CTS / WAIT / OVFLW | FC flow status 0, 1, 2 (`FlowStatus::FLOW_STATUS_CONTINUE`, `FLOW_STATUS_WAIT`, `FLOW_STATUS_BUFFER_OVERFLOW`, `isotp/isotp_core.h:48-52`) |
 | BS, STmin | block size and minimum CF separation carried in an FC; STmin raw `0x00`–`0x7F` ms, `0xF1`–`0xF9` 100–900 µs, rest reserved |
 | N_Bs | sender: wait for an FC after an FF or an exhausted block, `n_bs_timeout` (default 1000 ms) |
 | N_Cr | receiver: wait for the next CF, `n_cr_timeout` (default 1000 ms) |
