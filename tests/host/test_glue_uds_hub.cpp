@@ -120,10 +120,10 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
 }
 
 TEST(uds_hub_catalog_refusal_synchronous_as_is) {
-  // D6: as-is; a fix must invert this assertion, do not delete
+  // S4 D6 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-TX-11: a catalog-not-ready refusal and a raw request over isotp's capacity raise on_error
-  // inside the action itself, before it returns, not from the next loop pass. Only the timing is
-  // as-is: the reasons and the absent transmission are acceptance, asserted after loop passes by
+  // inside the action itself, before it returns, not from the next loop pass (#162 tracks the
+  // timing). The reasons and the absent transmission are asserted after loop passes by
   // uds_hub_unresolved_ecu_refuses_every_action and uds_hub_oversized_raw_fails_once_and_polling_progresses.
   Rig r;
   r.hub.set_ecu_name("missing");
@@ -1289,7 +1289,7 @@ TEST(uds_hub_denied_suspends_only_polled_group_as_is) {
 }
 
 TEST(uds_hub_busy_nrc_is_failure_as_is) {
-  // D2: as-is; a fix must invert this assertion, do not delete
+  // S4 D2 (#192): kept and documented; the `_as_is` name predates that decision
   for (uint8_t nrc : {0x21, 0x22, 0x10}) {
     MiniRig r(1000);
     r.hub.set_max_consecutive_failures(2);
@@ -1412,8 +1412,8 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
   r.answer({0x62, 0xD0, 0, 0xFF});  // INVALID row with text "SNA".
   r.tick(7);
   CHECK_EQ(state.state, std::string("SNA"));
-  // What this INVALID-row text does to decode_unmatched is pinned by
-  // uds_hub_invalid_row_text_not_unmatched_as_is (D13); here the counter is checked relative to it.
+  // What this INVALID-row text does to decode_unmatched (nothing) is pinned by
+  // uds_hub_invalid_row_text_not_unmatched_as_is; here the counter is checked relative to it.
   const uint32_t unmatched = r.hub.decode_unmatched();
   CHECK(r.hub.request_read("DT_Mini_Contactor_State"));
   r.tick(8);
@@ -1430,9 +1430,9 @@ TEST(uds_hub_text_ascii_hex_and_unmatched) {
 }
 
 TEST(uds_hub_invalid_row_text_not_unmatched_as_is) {
-  // D13: as-is; a fix must invert this assertion, do not delete
+  // S4 D13 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-RX-15: an INVALID scale row with text publishes the text and does not count
-  // decode_unmatched, although the comment in decode_text_ says it does.
+  // decode_unmatched, as the comment in decode_text_ says.
   MiniRig r;
   text_sensor::TextSensor state;
   r.hub.add_text_binding("DT_Mini_Contactor_State", "PRES_Mini_State", 0, 0, &state);
@@ -1501,7 +1501,7 @@ TEST(uds_hub_poll_table_deduplicates_minimum_and_skips_never) {
 }
 
 TEST(uds_hub_large_interval_retries_at_sixty_seconds_as_is) {
-  // D5: as-is; a fix must invert this assertion, do not delete
+  // S4 D5 (#192): kept and documented; the `_as_is` name predates that decision
   for (uint32_t interval : {30001u, 90000u}) {
     MiniRig r(interval);
     r.hub.setup();

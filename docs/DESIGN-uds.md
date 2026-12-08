@@ -179,8 +179,9 @@ size, or `embedded`), CRC and whether it matched the config-time value, format
 version, ECU qualifier with its request/response identifiers, group and field
 counts, how many groups are polled and at what intervals, and — one line per
 entity that failed to resolve — the name that is missing. A catalog that failed
-validation says so in one line with the reason, and the component then does
-nothing at all.
+validation says so in one ERROR line with the reason; the component then
+publishes every bound entity once as unavailable (`NaN` for a sensor, `""` for a
+text sensor), marks itself failed and never transmits.
 
 ## 4. Requests, responses, and what counts as an error
 
@@ -190,17 +191,24 @@ enforces the same rule one layer down.
 A response is accepted only when **all** of these hold, in order:
 
 1. It is a positive response: `resp[0] == req[0] + 0x40`.
-2. The identifier echo matches the request byte for byte. The echo is
-   **`req_len - 1` bytes** — every byte of the request after the SID — compared
-   against `resp[1 .. req_len-1]`. For SID 0x22 that is the two DID bytes; for
-   0x1A the one identifier byte; for a subfunction service the subfunction. The
-   rule is stated as a length rather than per-service so the catalog does not
-   have to carry an echo width, and it holds for the whole read family the
-   `SAFE_READ` flag admits. A stale answer to the *previous* request is
-   otherwise indistinguishable from a fresh one, and on a shared bus that is not
-   a theoretical concern.
-3. `len(resp) >= 1 + echo_len` — enough to *be* a response. That is the only
+2. `len(resp) >= 1 + echo_len` — enough to *be* a response. That is the only
    length that rejects.
+3. The identifier echo matches the request byte for byte: `resp[1 .. echo_len]`
+   against `req[1 .. echo_len]`. The echo width is a per-SID table in the
+   firmware (`echo_len`), so the catalog does not have to carry one:
+
+   | SID | echo_len | echoed bytes |
+   |---|---|---|
+   | `0x22` ReadDataByIdentifier | 2 | the DID |
+   | `0x1A`, `0x21` | 1 | the one-byte identifier |
+   | `0x19` ReadDTCInformation | 1 | the sub-function |
+   | any other, including the `SAFE_READ` SIDs `0x03`, `0x07`, `0x17` | 0 | none — only the SID guards the response |
+
+   The width is capped at `req_len - 1`, the bytes the request actually has. A
+   stale answer to the *previous* request is otherwise indistinguishable from a
+   fresh one, and on a shared bus that is not a theoretical concern; for the
+   echo-less SIDs that protection is absent. The table names only services whose
+   echo is known, because an invented echo rule would reject real ECUs.
 
 `resp_min_len` is **not** a fourth condition. A response at or above it needs no
 per-field bounds checks; below it the response is `RESP_VERDICT_PARTIAL` — the covered fields
@@ -217,10 +225,10 @@ correct reaction differs:
 | NRC | meaning | reaction |
 |---|---|---|
 | `0x78` | request correctly received, response pending | extend the deadline to the catalog's `p2_ext_ms`, keep waiting, bounded retries |
-| `0x21`, `0x22` | busy / conditions not correct | back off, retry later — not an error |
+| `0x21`, `0x22` | busy / conditions not correct | a failure, the same as "other": the request fails, a poll counts toward backoff and `max_consecutive_failures`, the warning is set and `on_error` "negative response" fires with the NRC |
 | `0x31` | request out of range | **permanent**: mark the group unsupported, stop polling it, log once |
 | `0x33`, `0x35` | security access denied | mark unsupported unless a session/security step is configured |
-| other | | count, back off |
+| other | | fail the request: count, back off, warning, `on_error` |
 
 `0x31` deserves its own row: polling a DID this ECU does not implement forever
 is how a diagnostic client makes itself a nuisance on a bus.
@@ -231,11 +239,15 @@ transport time, not P2. Once a response starts, ISO-TP's receive timeout bounds
 reassembly. Response timeouts are detected by UDS; transport failures arrive
 from `isotp` as `IsoTpError`. They feed the
 same per-group backoff (double from the group interval, capped at 60 s, reset on
-success). After `max_consecutive_failures` the group's entities publish `NaN`, so
+success), counted from the failure. The cap means any interval above 30 s backs
+off to 60 s at once, and stays there while the group keeps failing. With an
+interval above 60 s that is *sooner* than the healthy interval: a failing ECU is
+asked more often than a healthy one. Between 30 s and 60 s it is later than the
+interval. After `max_consecutive_failures` the group's entities publish `NaN`, so
 Home Assistant shows unavailable rather than a value that stopped being true.
 Failures set the hub's component warning; the next accepted positive response
 (including a partial response) clears it. Foreign/short responses and NRC 0x78
-do not clear it. Retry counts and exponential backoff are unchanged.
+do not clear it.
 
 ### 4.1 Decode in the callback, publish from `loop()`
 
@@ -264,6 +276,12 @@ happen somewhere.
 
 Note this also settles the MessageView lifetime rule in the only safe direction:
 the bytes are consumed inside the call, and nothing retains the pointer.
+
+The split covers entity state only, not errors. An NRC that fails or suspends the
+request (every class but a bounded `0x78`) and an isotp receive error that isotp
+reports from inside the drain finish the request there and fire the user's
+`on_error` automations from inside can_gateway's drain. Moving user automations
+out of other components' drains is [#124](https://github.com/kipp-ing/ESPCars/issues/124).
 
 ## 5. Scheduling
 

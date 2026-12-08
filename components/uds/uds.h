@@ -10,13 +10,13 @@
 ///
 /// **That split is the reason this class is shaped the way it is** (design §4.1).
 /// `IsoTpProtocol::deliver_message_()` calls its consumer from inside can_gateway's bounded
-/// observation drain, so `on_message()` may only parse and buffer. A single group's response
-/// decoded and published from there could push dozens of entity states through the API/MQTT/logger
-/// stack in one drain.
-/// So `on_message()` decodes into per-binding value slots and marks them dirty, and `loop()`
-/// publishes at most `UDS_PUBLISH_PER_LOOP` of them. The slots are `float`s, not a copy of the
-/// response: copying a wide response out would defer exactly as much work for ten times the RAM,
-/// and the decode would still have to happen somewhere.
+/// observation drain, so `on_message()` publishes no entity state: a group's response published
+/// from there could push dozens of states through the API/MQTT/logger stack in one drain. It
+/// decodes into per-binding `float` slots and marks them dirty; `loop()` publishes at most
+/// `UDS_PUBLISH_PER_LOOP` of them (a copy of the response would cost ten times the RAM). The split
+/// covers entity state only: an NRC that fails or suspends the request, and an isotp RX error that
+/// isotp raises inside the drain while a request is in flight, fire the user's `on_error` from inside
+/// it (as-is; #124). An N_Cr timeout comes from isotp's `loop()`; port-down refusals are deferred.
 ///
 /// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
 /// and never again — a diagnostic session runs for weeks and must not fragment the heap.
