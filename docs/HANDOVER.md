@@ -15,109 +15,176 @@ Closed milestones are deleted, not archived. Git history keeps them: this file
 at `0ace418` has the old work queue and the 2026-07 `can_gateway` findings
 ledger, and the retired three-C6 ring's configs and measurements are there too.
 
-## 0. Next session: optimize the drivers with esp_timing, one at a time
+## 0. Next session: on the M3 Ultra. Move the bench host first, then rebuild `can_gateway` with esp_timing
 
-Decided by Jan on 2026-12-08. **This repo optimizes ESPCars only.** esp_timing is a
-separate repo and a black-box measuring tool here: we use what it offers to make our
-drivers better, we never develop it, and tool friction goes to the esp_timing session
-as an exact error message ([#96](https://github.com/kipp-ing/ESPCars/issues/96)).
-Before any tooling work, name the driver it improves and when; without an answer, skip it.
+Jan, 2026-12-08: "ich brauche robuste schnelle Treiber. da sind wir noch nicht. wir
+zäumen das nicht von hinten auf. für das nächste Handover picken wir uns einen Treiber
+und optimieren den von Grund auf. mit esp_timing. inkl. heap und timing und effizienzen."
+The next session starts on the new host, an M3 Ultra.
 
-**Order, one driver at a time, with the next driver starting only after the previous one merges:**
+### 0.1 Move the bench host first, before any gate
 
-1. `can_gateway`: the hot path of every lap. Its rate (8.3 laps/s) is below the retired
-   firmware's, and the reason is still open
-   ([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
-2. `linbus`
-3. `isotp`
-4. `ccp`
-5. `uds`
-6. `portal`
-7. `sd_logger` last: no SD-capable board is on the rig (§1).
+The rig and everything that refers to the old host move together. Work through this
+list and fix what breaks. Record what changed here and in `tests/hil/HIL.md`.
 
-**Loop per driver**, kept lean, with the review depth matched to the risk:
+1. **Claude Code state** (not in this repo; copy it from the old host):
+   - `~/.claude/CLAUDE.md`
+   - `~/.claude/hooks/`: `block-fable.sh`, `block-steuerdaten.sh`, `worktrees.py`
+   - the hook wiring in `~/.claude/settings.json`
+   - this project's memory, `~/.claude/projects/-Users-jan-dev-repos-ESPCars/memory/`.
+     The directory name encodes the repo path: keep the clone at
+     `/Users/jan/dev/repos/ESPCars`, or rename the directory to match the new path.
+2. **Repos and tools.**
+   - Clone ESPCars, then `.venv` with the pinned requirements
+     (`pip install -r requirements_test.txt -r requirements_lint.txt`).
+   - `gh auth`, the Codex CLI, and git identity `kipp-ing`.
+   - Worktrees live in `~/dev/worktrees/ESPCars/<name>` (hook).
+3. **usb_pd fork, hard-coded path.** `tests/hil/cyan_power.yaml:4` pins
+   `/Users/jan/dev/repos/esphome-usb-pd/esphome/components`. Clone the fork at that
+   path, or do [#95](https://github.com/kipp-ing/ESPCars/issues/95) (E16: an env var)
+   now. Until #95 is done, CI compiles `ring-yellow` and `ring-purple` only.
+4. **Shared bench lock and esp_timing.**
+   - `~/.local/state/kipp-bench/` holds `bench.lock`, its `.mutex` and the read-only
+     clone `esp_timing-ro`.
+   - The lock is shared with the esp_timing session (esp-timing-38), so both sessions
+     move together. Re-create the clone at the current pin (§0.3) with its
+     `sh scripts/setup-bench.sh`.
+   - Tell esp_timing the new host via #96.
+5. **USB topology.** The location prefixes are host specific:
+   - rear rig hub `2-1.4.4.3.*` and front hub `2-1.4.4.2.*` (§2);
+   - `script/hil/ports.py:52` (`REAR_HUB`) and the fixtures in `tests/hil/test_rig_v2.py`.
 
-1. **Baseline:**
-   - Run esp_timing's routine ladder on the driver's ring board under one
-     `bench_lock.py run` session (crib below), and record `verify.py` laps/s.
-   - Raw captures stay outside the repo; PR bodies quote only the numbers and the
-     esp_timing SHA.
-2. Pick the **one largest cost** in the component profile, and open or name its issue.
-3. Make one change, with host tests (`make -C tests/host`, compile).
-   - Review by one reviewer; a TX path or a changed default needs two.
-4. Re-measure with the same commands. Merge only with `verify.py` exit 0 and the measured delta in the PR.
-5. Repeat while the profile still shows a clear cost, then move to the next driver.
+   Find the new prefixes by MAC with `ports.py --json`, never by port path. Then
+   update `ports.py`, its tests, §2 and `HIL.md` in one PR.
+6. **Re-test [#164](https://github.com/kipp-ing/ESPCars/issues/164)** (opening a
+   console reboots the board). It may behave differently on another host's USB stack.
+7. **Prove the move with one routine gate** (crib §4). The last gate on the old host
+   was green at 8.9 laps/s (§1). A green gate on the Ultra closes the move. On red,
+   diagnose with selftest before any verdict. Most bench failures were software or
+   configuration, not hardware.
 
-**esp_timing, as used today** (pin `045522a6`; esp_timing names any newer pin in #96):
+### 0.2 `can_gateway` from the ground up
 
-- ESPCars keeps its own read-only clone at `~/.local/state/kipp-bench/esp_timing-ro`.
-  It is detached at the pin and set up with its `sh scripts/setup-bench.sh`. Never
-  commit there, and never touch the esp_timing dev checkout.
-- The routine ladder is three `profile` runs: `--untraced`, then
-  `--component C --aggregate --lean --baseline <untraced dir>`, then
-  `--component C --lean`. Every run also takes `--board <MAC>` (Purple also
-  `--port <CP2102 port>`), `--esphome 'sh <clone>/scripts/esphome.sh'` (an absolute
-  path, because esp_timing splits it without a shell) and a new `--out` dir outside
-  the repo.
-- esp_timing honours our lock. Run it inside `bench_lock.py run`, which exports
-  `BENCH_LOCK_TOKEN`. While an `esp_timing/…` entry is held, every board refuses.
-- esp_timing writes `<yaml stem>.untraced.yaml` / `<yaml stem>.profile.yaml` beside
-  the YAML. Delete them, or move them out of the repo, after each run.
-- After a timing run, reflash the ring (`script/hil/flash.sh`) before `verify.py`.
-- Known limits: IRAM callbacks are not instrumented (TWAI RX ISR → forward latency
-  waits on esp_timing REQ-5, [#121](https://github.com/kipp-ing/ESPCars/issues/121)).
-  Heap and stack per phase come with esp_timing REQ-3
-  ([#118](https://github.com/kipp-ing/ESPCars/issues/118)), which is in progress there.
+**Driver:** `can_gateway`. It is the hot path of every lap, and isotp, uds, ccp and the
+sd_logger tap all ride on it. The order after it stays: `linbus`, `isotp`, `ccp`,
+`uds`, `portal`, `sd_logger` last (no SD-capable board on the rig). The next driver
+starts only after the previous one merges. **ESPCars optimizes drivers, not tooling.**
+esp_timing is a black box here: tool friction goes to its session as an exact error
+message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
 
-**Left from the robustness push** (tracking: [#196](https://github.com/kipp-ing/ESPCars/issues/196);
-Jan decided E1–E16 on 2026-12-08, which settle the open N items).
+**Before any code change:**
 
-**Bench gates run as trains** (Jan, 2026-12-08: budget 15 min per gate, cap 30):
-the ready PRs of a wave are merged in order onto one `train/<wave>` branch, which
-gets one routine gate (crib §4). On green they merge in that order, and main's tree
-must equal the verified tree. Bisect along PR boundaries only when red. No routine
-selftest or settle run: selftest is the diagnosis for a red gate.
+1. **Targets, agreed with Jan in chat.** "Robust and fast" needs numbers to be
+   checkable. Proposed axes:
+   - RX ISR and forward cost (p50/p99, from esp_timing REQ-5 stamps);
+   - zero heap allocation at runtime;
+   - stack headroom per task;
+   - drops and sheds under load;
+   - laps/s on the ring.
+2. **Spec re-pin for this driver only** (E15). Bring `docs/can_gateway-spec.md` and
+   ARCHITECTURE's can_gateway rows to HEAD, so the tests and cites describe the code
+   being rebuilt. The cites drifted in waves 1 and 2, for example the TX-gate-matrix
+   rows (e)–(l) `inject` cite.
+3. **Memory marks:** phase marks under `#ifdef ESPT_MEMORY_GAUGE` (§0.3).
+4. **Baseline (M3 [#120](https://github.com/kipp-ing/ESPCars/issues/120), this driver only):**
+   - the esp_timing ladder plus the memory gauge on the ring boards;
+   - `verify.py` laps/s;
+   - all recorded with the esp_timing SHA.
 
-- **Wave 1: merged 2026-12-08.** #222 linbus, #224 ccp, #225 isotp, #223 can_gateway.
-  The `train/w1` gate was green: 375 laps in 45 s (8.3/s), LIN 3.0 % / 2.0 %. It took
-  76 s under the lock. #225's CF-spacing measurement moved to #142 (H1).
-- **Wave 2: merged 2026-12-08.** #236 linbus, #232 isotp, #238 ccp, #234 uds,
-  #235 portal, #239 can_gateway, #237 sd_logger. They close 19 issues (E1–E16 in #196).
-  The `train/w2` gate was green: 400 laps (8.9/s), LIN 4.2 % / 3.8 %. It took 78 s
-  under the lock plus 152 s cold build outside. Main's tree equals `train/w2`.
-  Still open from it:
-  - #173 scope measurement;
-  - #233 (uds config-time refusal of session groups);
-  - #132 bench check of the can_gateway bus-off WARNING/PASSIVE recovery.
-- Next:
-  - #226 docs (#240);
-  - the fillers #106/#107/#108, #177, #95 (E16), Q6 C rows;
-  - the spec and cite re-pin (E15);
-  - phase 3 driver optimization with esp_timing, can_gateway first. esp_timing
-    REQ-ESPCARS-3 (#118, memory gauge per phase) is ready for it; report the first
-    Purple run in #96.
-- H1 (#132, #140–#145) is off the critical path: a separate session, no merge waits on it.
+   Raw captures stay outside the repo; PR bodies quote only the numbers.
+5. **Draft [#26](https://github.com/kipp-ing/ESPCars/pull/26)** (TX-idle suppression,
+   hardware filter offload, episode warnings): take its ideas into the plan or close it.
+   Its worktree `.claude/worktrees/perf-gateway-idle-notify` is on the old host only.
+6. **Open rate question [#89](https://github.com/kipp-ing/ESPCars/issues/89):** 8.3
+   laps/s is below the retired firmware's rate, and nobody knows why yet. The baseline
+   should answer it.
 
-## 1. State (2026-12-08)
+**Loop:**
+1. Take the largest cost in the profile.
+2. Make one change, with host tests and a compile.
+3. Review it: one reviewer, or two for a TX path or a changed default.
+4. Re-measure with the same commands.
+5. Merge only with `verify.py` exit 0 and the measured delta in the PR.
 
-- **The bench is blocked: no 12 V.** On 2026-12-08 at 07:45 the gate on main
-  `6e7cdda` failed at `rail`: Cyan read 2.55 V and Purple 4.36 V.
-  - Cyan's console shows the FUSB302 alive (`usb_pd: ev=fusb.id id=0x81`) and then
-    `ev=vbus on=false`. The rear USB-C PD source delivers no VBUS at all; a lost
-    contract would still show 5 V.
-  - Restore the source first, then rerun the crib below. No CAN reading was taken,
-    and no wiring verdict was given.
-  - The ring boards are on the quiet selftest images.
-- **The last green gate** ran on 2026-12-07 at the A5 head (#165, cb2c88c):
-  `verify.py --seconds 45 --min-laps 75` was ALL GREEN at about 8.9 laps/s, LIN
-  2.5 % / 2.4 % lost, with Cyan's rail at 11.89 V.
+Repeat while the profile still shows a clear cost. Plan the whole rebuild first, with
+multiple agents; Codex implements and Claude orchestrates, reviews and runs the gates.
+
+### 0.3 esp_timing: the reference, as of 2026-12-08
+
+- **esp_timing is the timing reference** (Jan, 2026-12-08). A scope or other hardware
+  measurement is planned only after esp_timing explicitly declines a question (a
+  REQ in #96).
+- **Pin.** The read-only clone is pinned at `045522a6`. REQ-3 is newer: pin the latest
+  esp_timing origin main whose subject is "add-memory-gauge 4.1/5.1: S3, C6, C5 memory
+  cells PASS".
+- **Routine ladder.** Three `profile` runs:
+  1. `--untraced`;
+  2. `--component C --aggregate --lean --baseline <untraced dir>`;
+  3. `--component C --lean`.
+
+  Every run takes `--board <MAC>` (Purple also `--port <CP2102 port>`),
+  `--esphome 'sh <clone>/scripts/esphome.sh'` (an absolute path) and a fresh `--out`
+  dir outside the repo.
+- **Memory gauge (REQ-3, done, [#118](https://github.com/kipp-ing/ESPCars/issues/118)).**
+  - Mark phases with `esphome::loop_metrics::memory_mark("name")` under
+    `#ifdef ESPT_MEMORY_GAUGE`. A name is a literal matching `[A-Za-z0-9_.-]{1,24}`,
+    at most 32 marks.
+  - Run `profile <yaml> --untraced --memory-tasks loopTask <tasks…> --board <MAC> …
+    --until <end line> --out <dir> [--memory-baseline base/memory.json]`.
+  - It writes `<dir>/memory.json` with free, min_free and largest block per mark, plus
+    the stack high-water per task.
+  - The gate policy breaches at min_free −1024 B, largest −2048 B and stack −128 B.
+    Exit codes: 4 breach, 5 not comparable, 3 end row missing.
+  - Classic ESP32 is compile-only on esp_timing's side. Report the first Purple run in #96.
+- **REQ-5 (IRAM-safe stamps in the TWAI RX ISR and at forward,
+  [#121](https://github.com/kipp-ing/ESPCars/issues/121))** is in progress at
+  esp_timing. `can_gateway`'s ISR path cannot be timed without it. If it is not ready,
+  start with the task-side costs (loop, inject, statistics, the rewrite writers) and the
+  memory gauge.
+- **REQ-7 (wire-to-wire observer) is parked.** Jan doesn't need an end-to-end latency.
+- **Run esp_timing inside `bench_lock.py run`.** It honours our lock (`BENCH_LOCK_TOKEN`).
+- **Clean up and reflash after each run.** Delete the `<stem>.untraced.yaml` /
+  `<stem>.profile.yaml` files it writes beside the YAML. Reflash the ring before
+  `verify.py`.
+
+### 0.4 How we work (decided 2026-12-08)
+
+- **Train PRs** (`docs/CONVENTIONS.md`, #241):
+  - Component PRs go into `train/<wave>`, get the fast CI tier, and are reviewed there.
+  - One train PR into main gets the full CI and the bench gate (`verify.py` exit 0,
+    result posted on it).
+  - `Closes #N` lines go in the train PR body.
+  - Libfuzzer and coverage run nightly.
+- **Bench gate budget:** 15 min, capped at 30.
+  - Build outside the lock; the lock covers upload and verify only.
+  - No routine selftest or settle run; selftest diagnoses a red gate.
+  - Measured on 2026-12-08: 76–78 s under the lock.
+- **Robustness push waves 1 and 2 are merged**: 11 PRs, 19 issues closed. Still open
+  from them:
+  - [#132](https://github.com/kipp-ing/ESPCars/issues/132): H1, including the bench
+    check of bus-off recovery via WARNING/PASSIVE;
+  - [#233](https://github.com/kipp-ing/ESPCars/issues/233): uds config-time refusal;
+  - [#196](https://github.com/kipp-ing/ESPCars/issues/196): tracking.
+
+  The small leftovers (#106/#107/#108, #177, #95, the Q6 C rows) are not on the
+  critical path. Do #95 during the move.
+
+## 1. State (2026-12-08, old host)
+
+- **The bench is green.** The 12 V is back. The wave-2 train gate (`train/w2`
+  `e6d34db`, the tree of main after #239) was ALL GREEN:
+  - 400 laps in 45 s (8.9 laps/s);
+  - LIN 4.2 % / 3.8 % lost, within the 10 % budget;
+  - Cyan's `rail_ok` passed.
+
+  The ring boards run those `ring-*` images.
   - The accepted baseline (2026-12-06) is **8.3 laps/s** at 125 kbit/s, with zero
     errors and LIN within the 10 % fault budget.
 - **Opening a bench console reboots the board**
   ([#164](https://github.com/kipp-ing/ESPCars/issues/164)). It shows as
   `rst:0x15` on the C5/C6 and as `POWERON_RESET` on Purple. A bench step that depends
   on uptime or on state since boot must keep one capture open from the flash on.
-  A second capture in the middle of the window restarts the board.
+  Re-test it on the Ultra.
 - **The C5 is still rejected by default.** Yellow builds only with the
   bench-only `allow_unverified_hal: true`; the silicon gate C2 and the enable
   step C3 are [#70](https://github.com/kipp-ing/ESPCars/issues/70).
@@ -125,11 +192,9 @@ selftest or settle run: selftest is the diagnosis for a red gate.
   USB-PD sink, so every `sd_logger` bench item waits for one (issues labelled
   `sd_logger` + `bench-pending`).
 - `verify.py` refuses unless this held session flashed all three matching
-  `ring-*.yaml` or all three matching `ring-perf-*.yaml` images. Selftest flashes
-  its quiet images by default; `--no-flash` requires this session's selftest
-  records. Nobody restores images on handback: the shared lock's `left` map
-  reports what the previous holder left. Bench lock acceptance B1–B3 (#100)
-  remains owed by the orchestrator.
+  `ring-*.yaml` or all three matching `ring-perf-*.yaml` images. Nobody restores
+  images on handback: the shared lock's `left` map reports what the previous holder
+  left. Bench lock acceptance B1–B3 (#100) is still owed by the orchestrator.
 
 ## 2. Cast
 
@@ -141,8 +206,8 @@ selftest or settle run: selftest is the diagnosis for a red gate.
 | Mr. White, timing-c5, timing-c6 | S3 `DC:54:75:E1:B2:8C`, C5 `14:C1:9F:8B:24:DC`, C6 `AC:EB:E6:D4:00:CC` | esp_timing's tool boards: `ports.py` refuses them; never flash or reset |
 | front hub (`2-1.4.4.2.*`) | `F0:F5:BD:0E:DD:50`, `20:6E:F1:0A:D1:E0` | foreign: never flash or reset |
 
-The rig is the rear Ugreen hub, `2-1.4.4.3.*`. timing-c5 differs from Yellow
-only in the last MAC byte.
+The rig is the rear Ugreen hub, `2-1.4.4.3.*` **on the old host**; the prefixes change on the
+M3 Ultra (§0.1 step 5). timing-c5 differs from Yellow only in the last MAC byte.
 
 ## 3. Topology
 
