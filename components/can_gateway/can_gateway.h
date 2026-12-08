@@ -152,10 +152,12 @@ class RulePatch {
   friend class GatewayRoute;
   /// `declared` = every payload bit the rule may ever touch (modify.data masks
   /// plus modify.signals fields, byte i at bits 8*i); set_signal() is confined to it.
-  void init_(const PatchData &initial, uint64_t declared = 0) {
+  /// `match_id` names the rule in the foreign-writer WARN.
+  void init_(const PatchData &initial, uint64_t declared = 0, uint32_t match_id = 0) {
     // GatewayRoute::add_rule runs during codegen construction on the loop task,
     // before setup enables the forwarding interrupts. Immutable thereafter.
     this->loop_task_ = xTaskGetCurrentTaskHandle();
+    this->match_id_ = match_id;
     this->banks_.init(initial);
     for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)
       this->declared_[i] = static_cast<uint8_t>(declared >> (8 * i));
@@ -165,8 +167,12 @@ class RulePatch {
  private:
   bool writer_context_();
 
+  /// Stamp value before the first WARN, so a refusal right after boot (millis() < 1000) still logs.
+  static constexpr uint32_t WRITER_WARN_NEVER = UINT32_MAX;
+
   TaskHandle_t loop_task_{};
-  std::atomic<uint32_t> last_writer_warn_ms_{0};
+  std::atomic<uint32_t> last_writer_warn_ms_{WRITER_WARN_NEVER};
+  uint32_t match_id_{0};
   PatchBanks banks_;
   uint8_t declared_[MAX_FRAME_DATA_LEN]{};
 };
@@ -252,8 +258,11 @@ class GatewayPort {
   /// Returns false (with a throttled warning) for a wrong task, unavailable
   /// port (listen-only, bus-off), exhausted slots, or a full TX queue.
   /// ISR callers return false and increment inject_isr_refusals without logging.
-  // IRAM keeps the early ISR refusal safe while the flash cache is off.
-  bool IRAM_ATTR inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len);
+  // Definition is IRAM_ATTR (in can_gateway.cpp, like the ISR entry points below;
+  // IRAM_ATTR's per-use section name forbids repeating it here). Only the ISR
+  // guard is in IRAM, so the refusal stays safe while the flash cache is off;
+  // the task-context body is inject_task_() in flash.
+  bool inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len);
 
 #ifdef USE_CAN_GATEWAY_ISR_HOOK
   /// Register the optional direct RX hook before this port's setup() starts.
@@ -364,6 +373,10 @@ class GatewayPort {
   /// route_out_ itself is only wired once every port is up. Non-const so an
   /// observing port can mark it observed (B25) before the filter-offload check.
   bool start_(GatewayRoute *route_out, const std::atomic<bool> *gateway_enabled, uint8_t interrupt_priority);
+  /// inject() past its IRAM ISR guard: task context only, flash-resident.
+  /// noinline keeps the body out of the IRAM caller.
+  __attribute__((noinline)) bool inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data,
+                                              uint8_t len);
   /// Program the hardware mask filter when the outbound rule set collapses
   /// onto it and no diagnostics consumer needs to see rejected frames.
   void try_hw_filter_offload_(const GatewayRoute *route);

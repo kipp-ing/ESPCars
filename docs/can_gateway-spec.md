@@ -134,7 +134,7 @@ reads `dlc` only.
 *Acceptance:* with a hook set, `try_hw_filter_offload_` programs no filter and the hook sees an
 ID the route's single rule would reject; `__init__.py` never emits the define.
 *Source:* `can_gateway/can_gateway.h:62-68` *(HEAD, #171)*, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
-*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:293-298`; `can_gateway/can_gateway.h:256`.
+*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:294-303` (IRAM guard; the task-context body `inject_task_` is flash-resident, `:305`); `can_gateway/can_gateway.h:265`, `:378-379`.
 
 **CG-ISR-11** All TWAI ISRs of both ports shall run on the core of the task that ran
 `CanGateway::setup()` at the one YAML `interrupt_priority`, so they never preempt each other;
@@ -242,7 +242,7 @@ touch bits outside the declared field.
 *Acceptance:* before `commit()` the ISR reader sees the old patch; after it the new one; no torn mix;
 a real foreign thread cannot stage bytes, IDs or signals, or publish a loop-staged patch.
 *Source:* `can_gateway/gateway_core.h:138-205`; `can_gateway/can_gateway.h:96-135`, `:1027-1089`.
-*Implementation (HEAD, #169):* `can_gateway/can_gateway.h:103-171`; `can_gateway/can_gateway.cpp:85-97`.
+*Implementation (HEAD, #169):* `can_gateway/can_gateway.h:103-178`; `can_gateway/can_gateway.cpp:85-98`.
 
 **CG-TX-5** `inject` shall build the frame with the ID masked to the 11- or 29-bit range, the
 payload clamped to 8 bytes, and an RTR frame sent with DLC 0 and no payload.
@@ -432,7 +432,7 @@ counter and leaves the inject pool and tracker unchanged; the statistics `TX own
 reports `inject_isr_refusals`.
 *Source:* `can_gateway/can_gateway.cpp:144`, `:275-276`.
 *Rationale:* the task handle in an ISR identifies the interrupted task, so it cannot prove loop context (row (m)).
-*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:293-304`; `can_gateway/gateway_core.h:535-539`.
+*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:294-310`; `can_gateway/gateway_core.h:535-539`.
 
 **CG-GATE-7** A refused task-context `inject` shall return `false`, count nothing and log at most
 once per second per port per class (ISR refusals follow CG-GATE-6): `TX_OFF` at DEBUG, every
@@ -441,7 +441,7 @@ so neither class masks the other; the reason strings are fixed.
 *Acceptance:* five switch-off refusals in one second give one DEBUG line; a WRONG_TASK or
 CANNOT_TRANSMIT refusal in the same second still gives a WARN line.
 *Source:* `can_gateway/can_gateway.cpp:355-371`; `can_gateway/gateway_core.h:77-93`.
-*ISR exception (HEAD, #157):* `can_gateway/can_gateway.cpp:293-298`.
+*ISR exception (HEAD, #157):* `can_gateway/can_gateway.cpp:294-303`.
 
 ## 5. Configuration rules
 
@@ -1202,5 +1202,5 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
 |---|---|---|
 | D1 (#157) | Resolved in code: reject ISR context before task APIs or TX state access, count `inject_isr_refusals`, return without logging. The hook regression is inverted. Hardware validation remains bench-pending. | CG-GATE-6, CG-GATE-7, CG-ISR-10 |
 | D2 (#161) | Resolved, Jan 2026-12-08: keep `fail_retry_cnt = -1`. A bus without an ACKing peer is outside the design envelope (F-069); retries of the bounded admitted residue have no duration bound there. ARCHITECTURE row (n), the code comment and user docs record this. No runtime change. | CG-TX-10 |
-| D3 (#167) | Resolved in code: every loop-observed BUS_OFF → non-bus-off edge counts as recovery once, including WARNING/PASSIVE, with callback, sensor and backoff effects. Host covers both intermediates. Hardware validation remains bench-pending. | CG-HLT-5 |
+| D3 (#167) | Resolved in code: every loop-observed BUS_OFF → non-bus-off edge counts as recovery once, including WARNING/PASSIVE, with callback, sensor and backoff effects. Host covers both intermediates. The IDF restarts queued TX only on a BUS_OFF → ACTIVE edge; no HAL path we know produces a direct BUS_OFF → WARNING edge (`esp_twai_onchip.c:281`, pinned IDF 5.5.6). Hardware validation remains bench-pending. | CG-HLT-5 |
 | D10 (#169) | Resolved, option 1 (Jan 2026-12-08): every RulePatch writer checks the task captured during codegen initialization on the main-loop task before staging/commit. Foreign tasks are refused with rate-limited WARN; ISR calls are refused without logging. ARCHITECTURE tags the writers loop-only; real-thread host cases prove refusal. Hardware validation remains bench-pending. | CG-TX-4 |

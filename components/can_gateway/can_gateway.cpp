@@ -90,8 +90,9 @@ bool RulePatch::writer_context_() {
     return true;
   uint32_t now = millis();
   uint32_t last = this->last_writer_warn_ms_.load(std::memory_order_relaxed);
-  if (now - last >= 1000 && this->last_writer_warn_ms_.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
-    ESP_LOGW(TAG, "rewrite requires ESPHome main-loop task");
+  if ((last == WRITER_WARN_NEVER || now - last >= 1000) &&
+      this->last_writer_warn_ms_.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+    ESP_LOGW(TAG, "Rule 0x%" PRIX32 ": rewrite requires ESPHome main-loop task", this->match_id_);
   }
   return false;
 }
@@ -129,7 +130,7 @@ void GatewayRoute::add_rule(uint32_t match_id, uint32_t match_mask, uint8_t flag
   }
 
   if (patch != nullptr) {
-    patch->init_(data, declared_mask);
+    patch->init_(data, declared_mask, match_id);
     entry.banks = patch->banks_ptr_();
   } else {
     entry.static_patch = data;
@@ -290,13 +291,18 @@ bool GatewayPort::read_error_counters(uint16_t &tec, uint16_t &rec) const {
   return true;
 }
 
-bool GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
+bool IRAM_ATTR GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
   // An ISR reports the interrupted task handle. Refuse before task APIs, logging
-  // or any TX state access; the counter is safe even in a cache-off ISR.
+  // or any TX state access; the counter is safe even in a cache-off ISR. Only
+  // this guard is IRAM; the body below runs in task context from flash.
   if (xPortInIsrContext()) {
     count(this->counters_.inject_isr_refusals);
     return false;
   }
+  return this->inject_task_(can_id, extended, rtr, data, len);
+}
+
+bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
   const char *fail_reason = nullptr;
   InjectRefusal refusal = inject_gate(
       xTaskGetCurrentTaskHandle() == this->loop_task_, this->node_ != nullptr && !this->listen_only_,

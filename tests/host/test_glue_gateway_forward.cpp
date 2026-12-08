@@ -148,6 +148,7 @@ struct GatewayPort {
   void handle_tx_done_isr(const twai_tx_done_event_data_t *);
   void reclaim_orphan_(TxSlot *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
+  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
   ~GatewayPort() {
     delete observe_ring_;
     delete subscribed_set_;

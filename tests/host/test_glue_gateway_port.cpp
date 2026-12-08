@@ -168,6 +168,7 @@ struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<bool> *, uint8_t);
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
+  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
   void loop_(uint32_t);
   void handle_state_change_isr(const twai_state_change_event_data_t *);
   SnapshotRing<4> *snapshot_ring_ = nullptr;

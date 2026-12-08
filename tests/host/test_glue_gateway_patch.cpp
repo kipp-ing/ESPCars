@@ -2,6 +2,7 @@
 #include "gateway_core.h"
 #include "harness.h"
 #include <atomic>
+#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -14,7 +15,8 @@ using TaskHandle_t = std::thread::id;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return std::this_thread::get_id(); }
 static thread_local bool in_isr = false;
 static bool xPortInIsrContext() { return in_isr; }
-static uint32_t millis() { return 2000; }
+static uint32_t now_ms = 2000;
+static uint32_t millis() { return now_ms; }
 static std::vector<std::string> warnings;
 template<typename... Ts> void patch_warn(const char *, const char *format, Ts... args) {
   char text[256];
@@ -362,6 +364,29 @@ TEST(rule_patch_foreign_writer_is_refused_while_loop_reads) {
   patch.set_byte(1, 0x33);
   patch.commit();
   CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[1], 0x33u);
+}
+
+TEST(rule_patch_first_foreign_refusal_after_boot_warns_once) {
+  // Boot-time clock: the "never warned" stamp must not swallow a refusal at t < 1000 ms.
+  TestPatch patch;
+  patch.init_(codegen_shape(), 0xFF00, 0x123);
+  warnings.clear();
+  now_ms = 500;
+  std::thread writer([&] {
+    patch.set_byte(1, 0xA5);
+    patch.commit();
+  });
+  writer.join();
+  now_ms = 900;  // still inside the first second: rate-limited, no second WARN
+  std::thread again([&] { patch.set_can_id(0x555); });
+  again.join();
+  now_ms = 2000;
+  CHECK_EQ(warnings.size(), 1u);
+  if (!warnings.empty()) {
+    CHECK(warnings[0].find("requires ESPHome main-loop task") != std::string::npos);
+    CHECK(warnings[0].find("0x123") != std::string::npos);  // names the rule
+  }
+  CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[1], 0x11u);
 }
 
 TEST(rule_patch_foreign_commit_cannot_publish_loop_stage) {
