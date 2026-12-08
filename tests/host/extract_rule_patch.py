@@ -10,6 +10,10 @@ source = MappedText.read(ROOT / "components/can_gateway/can_gateway.h")
 begin = source.index("class RulePatch {")
 end = source.index("\n};", begin) + 3
 body = source[begin:end]
+implementation = MappedText.read(ROOT / "components/can_gateway/can_gateway.cpp")
+method_begin = implementation.index("bool RulePatch::writer_context_() {")
+method_end = implementation.index("\n}", method_begin) + 2
+context_check = implementation[method_begin:method_end]
 if "void set_can_id" not in body or "void set_byte" not in body:
     raise ValueError("Extracted RulePatch is missing set_can_id or set_byte")
 write_mapped(
@@ -21,5 +25,7 @@ write_mapped(
     "namespace esphome::can_gateway {\n"
     "class GatewayRoute;  // friend target; never defined on the host\n"
     + body
+    + "\n"
+    + context_check
     + "\n}  // namespace esphome::can_gateway\n",
 )

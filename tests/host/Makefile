@@ -222,7 +222,7 @@ $(BUILD)/transport_observe_drain.inc $(BUILD)/transport_ccp_runtime.h $(BUILD)/t
 $(BUILD)/transport_runtime.h: generate_transport_runtime.py coverage_mapping.py $(CCP_DIR)/ccp.h $(CCP_DIR)/ccp.cpp $(CORE_DIR)/can_gateway.cpp $(ISOTP_DIR)/isotp.h $(ISOTP_DIR)/isotp.cpp | $(BUILD)
 	@python3 generate_transport_runtime.py "$(BUILD)"
 
-$(GEN): extract_rule_patch.py coverage_mapping.py $(CORE_DIR)/can_gateway.h | $(BUILD)
+$(GEN): extract_rule_patch.py coverage_mapping.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
 	@echo "  GEN   $@"
 	@python3 extract_rule_patch.py "$@"
 

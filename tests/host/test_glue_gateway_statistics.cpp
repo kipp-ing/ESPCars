@@ -56,6 +56,7 @@ TEST(gateway_statistics_periodic_lines_seed_and_interval) {
   port.tx_bits_ = 12500;
   tec = 6;
   rec = 7;
+  port.counters_.inject_isr_refusals.store(3);
   now_ms = 20000;
   gateway.loop();
   CHECK_EQ(matching("TX ownership"), 4u);
@@ -64,6 +65,7 @@ TEST(gateway_statistics_periodic_lines_seed_and_interval) {
   CHECK_EQ(matching("err_events"), 1u);
   CHECK_EQ(matching("tx_fail"), 1u);
   CHECK_EQ(matching("TEC 6, REC 7"), 1u);
+  CHECK_EQ(matching("inject_isr_refusals 3"), 1u);  // #157: the ISR refusal count is visible
   gateway.set_stats_log_interval(0);
   now_ms = 40000;
   gateway.loop();
