@@ -25,6 +25,8 @@ A decode entry contains `can_id` and `bit`; a diagnostics entry contains a neste
 
 - **port_id** (**Required**, [ID](/guides/configuration-types/#id)): Observed gateway port.
 - **can_id** (*Optional*, int): Required for decode; identifier fitting the selected frame type.
+  A port's decode entities (all three platforms together) name at most 128 distinct identifiers; more is a
+  configuration error.
 - **use_extended_id** (*Optional*, boolean): Decode 29-bit identifiers. Defaults to `false`.
 - **bit** (*Optional*, int): Required for decode; bit index 0–63, numbered as `byte × 8 + bit`.
 - **can_gateway_id** (*Optional*, [ID](/guides/configuration-types/#id)): Gateway hub for bus-off diagnostics; inferred

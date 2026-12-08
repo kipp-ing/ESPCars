@@ -322,6 +322,40 @@ TEST(gateway_forward_normalizes_data_dlc_but_preserves_rtr_dlc) {
   }
 }
 
+// #171 (D19): the driver leaves an RTR frame's buffer untouched, so the receive
+// buffer still holds an earlier frame's bytes (the stub writes all 8 to stand
+// in for them). The observation record (on_frame's source) and the RX log tap
+// must carry zeros for an RTR frame and keep its DLC, on the forward, shed and
+// route-less receive paths alike.
+TEST(gateway_rtr_observation_and_log_tap_carry_no_stale_bytes) {
+  for (int path = 0; path < 3; ++path) {
+    for (uint8_t dlc : {2, 8, 15}) {
+      Fixture f;
+      incoming.dlc = dlc;
+      incoming.rtr = true;
+      if (path == 1)
+        f.enabled.store(false);  // shed: retrieved into the staging frame
+      if (path == 2)
+        f.source.route_out_ = nullptr;  // route-less port
+      f.source.handle_rx_isr();
+      CHECK_EQ(f.route.counters_.forwarded.load(), path == 0 ? 1u : 0u);
+      const uint8_t clamped = dlc > 8 ? 8 : dlc;
+      FrameRecord observed{};
+      CHECK(f.source.observe_ring_->pop(observed));
+      CHECK(observed.rtr);
+      CHECK_EQ(observed.dlc, clamped);
+      TapRecord tap{};
+      CHECK(f.logs.pop(tap));
+      CHECK(tap.flags & TAP_FLAG_RTR);
+      CHECK_EQ(tap.dlc, clamped);
+      for (int byte = 0; byte < 8; ++byte) {
+        CHECK_EQ(observed.data[byte], 0u);
+        CHECK_EQ(tap.data[byte], 0u);
+      }
+    }
+  }
+}
+
 TEST(gateway_forward_refusal_filter_and_failed_retrieve_release_slot) {
   for (int mode = 0; mode < 3; ++mode) {
     Fixture f;

@@ -1,4 +1,4 @@
-"""Signal-decode schema tests (cfg-decode, cfg-v19/v20/v25/v29).
+"""Signal-decode schema tests (cfg-decode, cfg-v19/v20/v25/v29/v48).
 
 Decode entries live on the sensor / binary_sensor / text_sensor platforms and
 are told apart from the diagnostic entries by carrying a `can_id`.
@@ -10,7 +10,7 @@ import pytest
 
 from esphome import config_validation as cv
 
-from .common import PORT_A, gateway, setup_c6
+from .common import PORT_A, PORT_B, gateway, setup_c6
 
 
 def _decode_gateway(set_core_config):
@@ -305,6 +305,135 @@ def test_v29_sna_boolean_rejected(set_core_config) -> None:
     _decode_gateway(set_core_config)
     with pytest.raises(cv.Invalid, match="not a flag"):
         _sensor(_decode(offset=0, length=1, sna=True))
+
+
+# ---------------------------------------------------------------- cfg-v48
+
+
+def _two_port_gateway(set_core_config):
+    """A validated route-less two-port gateway (port_a, port_b)."""
+    from esphome.components.can_gateway import CONFIG_SCHEMA
+
+    setup_c6(set_core_config)
+    return CONFIG_SCHEMA(gateway(ports=[dict(PORT_A), dict(PORT_B)], routes=[]))
+
+
+def _final_validate_decode(gateway_config, set_component_config, **platforms):
+    """Plant the gateway and the decode platforms, then run final validation."""
+    from esphome.components.can_gateway import FINAL_VALIDATE_SCHEMA
+
+    set_component_config("can_gateway", gateway_config)
+    for name, entries in platforms.items():
+        set_component_config(name, entries)
+    return FINAL_VALIDATE_SCHEMA(gateway_config)
+
+
+def _numeric(can_id, **extra):
+    return {
+        "platform": "can_gateway",
+        **_sensor(_decode(can_id=can_id, offset=0, length=1, **extra)),
+    }
+
+
+def _bit(can_id, **extra):
+    return {
+        "platform": "can_gateway",
+        **_binary_sensor(_decode(can_id=can_id, bit=0, **extra)),
+    }
+
+
+def _enum(can_id, **extra):
+    entry = _decode(can_id=can_id, offset=0, length=1, map={1: "on"}, **extra)
+    return {"platform": "can_gateway", **_text_sensor(entry)}
+
+
+def test_v48_128_distinct_ids_across_platforms_accepted(
+    set_core_config, set_component_config
+) -> None:
+    # 126 + 1 + 1 = 128 distinct keys on one port: exactly the cap.
+    config = _two_port_gateway(set_core_config)
+    _final_validate_decode(
+        config,
+        set_component_config,
+        sensor=[_numeric(0x100 + i) for i in range(126)],
+        binary_sensor=[_bit(0x300)],
+        text_sensor=[_enum(0x301)],
+    )
+
+
+def test_v48_129th_distinct_id_rejected_naming_port_and_entity(
+    set_core_config, set_component_config
+) -> None:
+    # Before V48 this validated, warned once at boot and the 129th entity
+    # never published (#171, D18).
+    config = _two_port_gateway(set_core_config)
+    with pytest.raises(cv.Invalid) as err:
+        _final_validate_decode(
+            config,
+            set_component_config,
+            sensor=[_numeric(0x100 + i) for i in range(128)],
+            text_sensor=[_enum(0x18DAF110, use_extended_id=True, name="Late enum")],
+        )
+    message = err.value.msg
+    assert "port 'port_a'" in message
+    assert "129 distinct CAN IDs" in message
+    assert "at most 128" in message
+    assert "0x18DAF110 (extended): text_sensor 'Late enum'" in message
+    assert list(err.value.path) == ["ports", 0]
+
+
+def test_v48_shared_ids_do_not_consume_capacity(
+    set_core_config, set_component_config
+) -> None:
+    # 200 entities on 128 IDs: two signals of one frame share its slot, and
+    # standard 0x100 and extended 0x100 are two keys.
+    config = _two_port_gateway(set_core_config)
+    sensors = [_numeric(0x100 + i) for i in range(127)]
+    sensors += [_numeric(0x100 + i) for i in range(72)]
+    _final_validate_decode(
+        config,
+        set_component_config,
+        sensor=sensors,
+        binary_sensor=[_bit(0x100, use_extended_id=True)],
+    )
+    with pytest.raises(cv.Invalid, match="129 distinct CAN IDs"):
+        _final_validate_decode(
+            config,
+            set_component_config,
+            sensor=sensors,
+            binary_sensor=[_bit(0x100, use_extended_id=True), _bit(0x7FF)],
+        )
+
+
+def test_v48_cap_is_per_port(set_core_config, set_component_config) -> None:
+    config = _two_port_gateway(set_core_config)
+    port_a = [_numeric(0x100 + i) for i in range(128)]
+    port_b = [_numeric(0x100 + i, port_id="port_b") for i in range(128)]
+    _final_validate_decode(config, set_component_config, sensor=port_a + port_b)
+    with pytest.raises(cv.Invalid) as err:
+        _final_validate_decode(
+            config,
+            set_component_config,
+            sensor=port_a + port_b + [_numeric(0x7FF, port_id="port_b")],
+        )
+    assert "port 'port_b'" in str(err.value)
+    assert list(err.value.path) == ["ports", 1]
+
+
+def test_v48_long_surplus_list_is_truncated(
+    set_core_config, set_component_config
+) -> None:
+    config = _two_port_gateway(set_core_config)
+    with pytest.raises(cv.Invalid) as err:
+        _final_validate_decode(
+            config,
+            set_component_config,
+            sensor=[_numeric(0x100 + i) for i in range(138)],
+        )
+    # Ten over the cap: the first eight are named, the rest counted.
+    assert "0x187: sensor" in err.value.msg
+    assert "0x188" not in err.value.msg
+    assert err.value.msg.endswith("; and 2 more")
 
 
 @pytest.mark.parametrize(

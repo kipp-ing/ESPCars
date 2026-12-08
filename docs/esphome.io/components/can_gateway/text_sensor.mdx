@@ -30,6 +30,8 @@ Choose a last-frame snapshot, or a decode entry with `can_id` and a numeric-to-t
   for snapshots;
   omitted by default for decoded enums.
 - **can_id** (*Optional*, int): Required for enum decode; identifier fitting the selected frame type.
+  A port's decode entities (all three platforms together) name at most 128 distinct identifiers; more is a
+  configuration error.
 - **use_extended_id** (*Optional*, boolean): Use 29-bit identifiers for decode. Defaults to `false`.
 - **offset** (*Optional*, int): Required for decode; byte offset, 0–7.
 - **length** (*Optional*, int): Required for decode; 1–4 bytes after final position validation, within the payload.

@@ -1,6 +1,6 @@
 """can_gateway: ISR-level CAN<->CAN gateway on the ESP32-C6 dual TWAI.
 
-Numbered validators (V1-V38; V13, V14, V30, V31 unused) carry their number in a
+Numbered validators (V1-V38, V48; V13, V14, V30, V31 unused) carry their number in a
 docstring or comment, some validators carry none, and tests/can_gateway/ reuses the
 numbers (test_v01_..., cfg-v01 markers); docs/can_gateway-spec.md §5 lists all rules.
 
@@ -1268,7 +1268,49 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 f"route destination only, and bus_load is offered only on a route "
                 f"source or on a port without routes"
             )
+    _check_decode_id_capacity(config, full_config)
     return config
+
+
+_DECODE_PLATFORMS = ("sensor", "binary_sensor", "text_sensor")
+
+
+def _check_decode_id_capacity(config: ConfigType, full_config: ConfigType) -> None:
+    """V48: a port's decode entities fit its OBSERVE_MAX_IDS subscribed IDs.
+
+    The RX ISR observes at most OBSERVE_MAX_IDS distinct (can_id, extended) keys
+    per port; setup() drops the rest with one WARN, so an entity past the cap
+    would compile and never publish. As for V29, a silent no-op is worse than a
+    config error. Entities sharing a key share its slot. Counted in declaration
+    order, sensor, binary_sensor, then text_sensor.
+    """
+    keys_by_port: dict[str, dict[tuple[int, bool], list[str]]] = {}
+    for platform in _DECODE_PLATFORMS:
+        for entry in full_config.get(platform, []):
+            if entry.get("platform") != "can_gateway" or CONF_CAN_ID not in entry:
+                continue
+            key = (entry[CONF_CAN_ID], entry[CONF_USE_EXTENDED_ID])
+            label = f"{platform} '{entry.get('name') or entry[CONF_ID]}'"
+            port_keys = keys_by_port.setdefault(str(entry[CONF_PORT_ID]), {})
+            port_keys.setdefault(key, []).append(label)
+    for index, port_config in enumerate(config[CONF_PORTS]):
+        port_keys = keys_by_port.get(str(port_config[CONF_ID]), {})
+        if len(port_keys) <= OBSERVE_MAX_IDS:
+            continue
+        surplus = [
+            f"0x{can_id:X}{' (extended)' if extended else ''}: {', '.join(labels)}"
+            for (can_id, extended), labels in list(port_keys.items())[OBSERVE_MAX_IDS:]
+        ]
+        shown = "; ".join(surplus[:8])
+        if len(surplus) > 8:
+            shown += f"; and {len(surplus) - 8} more"
+        raise cv.Invalid(
+            f"decode entities on port '{port_config[CONF_ID]}' subscribe "
+            f"{len(port_keys)} distinct CAN IDs, but a port observes at most "
+            f"{OBSERVE_MAX_IDS}; entities past the cap would never publish. "
+            f"Over the cap: {shown}",
+            path=[CONF_PORTS, index],
+        )
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

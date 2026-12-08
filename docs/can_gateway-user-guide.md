@@ -172,9 +172,9 @@ For raw access to every frame regardless of ID, `on_frame:` on a port is a
 sniffer, not a decode entity — it fires with `can_id`, `data` (an owning
 eight-byte value), `dlc`, `extended`, and `rtr` bound as lambda variables.
 Each automation retains its own bytes across `delay:` actions, without a
-payload heap allocation. Read only `dlc` bytes. Existing `data[i]` expressions
-and calls taking `const uint8_t *` still work; a separately retained pointer
-borrows the value's lifetime:
+payload heap allocation. Read only `dlc` bytes; an RTR frame keeps its `dlc`
+but its `data` is all zeros. Existing `data[i]` expressions and calls taking
+`const uint8_t *` still work; a separately retained pointer borrows the value's lifetime:
 
 ```yaml
 can_gateway:
@@ -507,10 +507,10 @@ anything was lost from the bus itself.
 
 `log_tap: true` on a port arms a dedicated RX-ISR ring for `sd_logger`'s
 native tap (S2) — every frame the port receives, forwarded, filtered or
-**shed**, lands in the file with a capture-time stamp. `log_tap_queue_depth`
-(gateway-level, default 1024, 64–8192) sizes the single ring type every
-armed port instantiates — sized by default for one SD write-latency spike
-(~280 ms at 90% load on a 500 kbps segment):
+**shed**, lands in the file with a capture-time stamp (an RTR frame with its
+DLC and no data bytes). `log_tap_queue_depth` (gateway-level, default 1024,
+64–8192) sizes the single ring type every armed port instantiates — sized by
+default for one SD write-latency spike (~280 ms at 90% load on a 500 kbps segment):
 
 ```yaml
 can_gateway:
@@ -760,6 +760,8 @@ and the log.
 | `max_frames_per_loop (N) cannot exceed observe_queue_depth (M)` | raise `observe_queue_depth` or lower `max_frames_per_loop` |
 | `'<action>' needs a 'port': more than one port is declared, so it cannot be inferred` | `can_gateway.send`/`inject` with no `port:` on a gateway with 2 ports |
 | `bus_load on port '<id>' is not supported: the port is a route destination only, and bus_load is offered only on a route source or on a port without routes` | `bus_load` diagnostic sensor on a port that is a route's `to` and no route's `from`. V24 keeps the gauge off such a port by design, although the port does receive; remove the sensor from it |
+| `decode entities on port '<id>' subscribe N distinct CAN IDs, but a port observes at most 128` | the port's decode entities (sensor, binary_sensor and text_sensor together) name more than 128 distinct `can_id`/`use_extended_id` pairs. Entities on one ID share a slot; the IDs listed after "Over the cap" are the surplus. Drop decode entities until 128 IDs remain (V48) |
+| `Port N: inject failed (driver refused (queue full or not ready))` | the TWAI driver refused a `send` that had passed the gateway's own queue check — a full driver queue or a node that is not ready. `tx queue full` in that place means the gateway's own check refused it before the driver was called. Neither counts in `tx_full`; check the port's state and TX load |
 | `sna (N) does not fit this W-bit signal` | `sna:` value wider than the signal itself — give the raw unsigned bit pattern, not a filtered/signed one |
 | a decode sensor never publishes | check the frame is actually ≥ `offset+length`/`bit_offset+bit_length` bytes — a too-short frame is skipped, not zero-filled; confirm with a `last_frame` text sensor or `on_frame:` sniffer first |
 | `Port N stats: ... err_events` climbing but `bus_err` staying flat | expected — `err_events` counts every raw controller error flag including benign arbitration loss on a bus this port transmits into; `bus_err` (genuine TEC/REC movement) is the one to actually watch |

@@ -88,7 +88,11 @@ template<> struct LazyCallbackManager<void()> {
   }
 };
 template<typename... Ts> struct Trigger {
-  void trigger(Ts...) {}
+  std::function<void(Ts...)> fired;  // a test may record what the automation would get
+  void trigger(Ts... args) {
+    if (this->fired)
+      this->fired(args...);
+  }
 };
 using TaskHandle_t = void *;
 using portMUX_TYPE = int;

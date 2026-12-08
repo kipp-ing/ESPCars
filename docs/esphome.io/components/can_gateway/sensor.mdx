@@ -30,6 +30,8 @@ Two shapes are accepted: a signal with `can_id`, or diagnostics with exactly one
 - **route_id** (*Optional*, [ID](/guides/configuration-types/#id)): Route; required for route diagnostics and mutually
   exclusive with port diagnostics.
 - **can_id** (*Optional*, int): Required for signal decode; identifier in the selected 11-bit or 29-bit range.
+  A port's decode entities (all three platforms together) name at most 128 distinct identifiers; more is a
+  configuration error.
 - **use_extended_id** (*Optional*, boolean): Decode 29-bit identifiers. Defaults to `false`.
 - **offset** (*Optional*, int): Byte offset, 0–7; required with byte `length`, mutually exclusive with bit position.
 - **length** (*Optional*, int): Byte length; schema accepts 1–8 but final position validation limits numeric decode
