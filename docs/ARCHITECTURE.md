@@ -148,7 +148,7 @@ rule (target); the line below it is the as-is state.
 |---|---|---|---|
 | TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:191`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:63`) |
 | TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:942`); used `can_gateway/can_gateway.cpp:185` | range only |
-| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:388-401`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
+| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:424-437`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
@@ -194,10 +194,10 @@ Three facts follow from the table:
 
 | Row | Path | Trigger | Gates | Default |
 |---|---|---|---|---|
-| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:215-216` → `linbus/lin_protocol_handler.cpp:206-235`) | `mode: commander` (`linbus/__init__.py:279`); `schedule:` only in commander (`:214`); bus idle (`linbus/lin_protocol_handler.cpp:222`). No enable. | **on**: commander is the default |
+| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:215-216` → `linbus/lin_protocol_handler.cpp:206-238`) | `mode: commander` (`linbus/__init__.py:298`); `schedule:` only in commander (`:214`); bus idle (`linbus/lin_protocol_handler.cpp:222`). No enable. | **on**: commander is the default |
 | (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:52-70`) | listener refused at runtime (`:54`); `responses:` rejected in listener (`linbus/__init__.py:216`) | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:275-288` → `linbus/lin_communication.cpp:302-376`). That widens the TX set without config. Listener mode still refuses at (b). | → [#155](https://github.com/kipp-ing/ESPCars/issues/155) |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only (`linbus/__init__.py:219`; runtime `linbus/lin_communication.cpp:481`). Installs its own schedule and responses (`:526`), restores them after (`:445-459`). | off |
+| (c) | `linbus.update_response` | action | changes published data **and adds a new response ID at runtime** if one of 16 slots is free (`linbus/linbus.cpp:275-289` → `linbus/lin_communication.cpp:302-376`). That widens the TX set without config. Listener mode still refuses at (b). | → [#155](https://github.com/kipp-ing/ESPCars/issues/155) |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only: the `self_test:` key in config validation (`linbus/__init__.py:219`), the action in final validation (`linbus/__init__.py:466-474`), and at runtime (`linbus/lin_communication.cpp:481`). Installs its own schedule and responses (`:526`), restores them after (`:445-459`). | off |
 
 `mode: listener` transmits nothing.
 

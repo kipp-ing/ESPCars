@@ -337,3 +337,47 @@ def test_all_pin_role_conflicts_name_owner_and_path(
     my_key = left_role if index == 0 else right_role
     assert f"already used as {their_role} by linbus '{owner}'" in str(exc.value)
     assert exc.value.path == [my_key]
+
+
+def _hint(key, checksum, identifier=16):
+    result = {"lin_id": identifier, "checksum": checksum}
+    if key == "on_frame":
+        result["then"] = []
+    return result
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [("rx_ids", "on_frame"), ("on_frame", "on_frame")],
+)
+def test_conflicting_checksum_declarations_rejected(set_core_config, first, second):
+    """One ID, two different checksum declarations: rejected, both named (#175 D10)."""
+    setup_esp32(set_core_config)
+    hints = {first: [_hint(first, "classic")]}
+    hints.setdefault(second, []).append(_hint(second, "enhanced"))
+    second_index = len(hints[second]) - 1
+    with pytest.raises(cv.Invalid) as err:
+        validate(instance(LIN0, **hints))
+    message = str(err.value)
+    assert "conflicting checksum declarations for LIN ID 16" in message
+    assert f"{first}[0] declares classic" in message
+    assert f"{second}[{second_index}] declares enhanced" in message
+
+
+def test_identical_checksum_declarations_and_other_ids_stay_valid(set_core_config):
+    setup_esp32(set_core_config)
+    assert validate(
+        instance(
+            LIN0,
+            schedule=[{"lin_id": 16, "interval": "100ms", "length": 2}],
+            rx_ids=[_hint("rx_ids", "classic"), _hint("rx_ids", "enhanced", 17)],
+            on_frame=[
+                _hint("on_frame", "classic"),
+                {"lin_id": 16, "then": []},
+                _hint("on_frame", "classic"),
+                _hint("on_frame", "classic", 17) | {"checksum": "enhanced"},
+            ],
+            # A response's own checksum mode is not a hint and is not compared.
+            responses=[{"lin_id": 16, "data": [1, 2], "checksum": "enhanced"}],
+        )
+    )

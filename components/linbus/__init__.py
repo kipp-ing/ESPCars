@@ -1,6 +1,6 @@
 """LIN Bus component for ESPHome."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import logging
 from typing import Any
 
@@ -258,6 +258,25 @@ def _validate_lengths(config: ConfigType) -> ConfigType:
     return config
 
 
+def _validate_checksums(config: ConfigType) -> ConfigType:
+    # Setup applies the RX hints in config order, so of two different checksum
+    # declarations for one ID the later would silently win. Identical repeats agree.
+    checksums = {}
+    for key in (CONF_SCHEDULE, CONF_RX_IDS, CONF_ON_FRAME):
+        for index, item in enumerate(config.get(key, [])):
+            if CONF_CHECKSUM not in item:
+                continue
+            lin_id, checksum = item[CONF_LIN_ID], str(item[CONF_CHECKSUM])
+            first = checksums.setdefault(lin_id, (f"{key}[{index}]", checksum))
+            if first[1] != checksum:
+                raise cv.Invalid(
+                    f"conflicting checksum declarations for LIN ID {lin_id}: "
+                    f"{first[0]} declares {first[1]}, {key}[{index}] declares {checksum}",
+                    path=[key, index, CONF_CHECKSUM],
+                )
+    return config
+
+
 # Main configuration schema
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
@@ -310,6 +329,7 @@ CONFIG_SCHEMA = cv.All(
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_mode_config,
     _validate_lengths,
+    _validate_checksums,
 )
 
 
@@ -355,6 +375,22 @@ def _pin_identities(config: ConfigType) -> dict[tuple[tuple[str, str], ...], str
         if identity is not None:
             result[identity] = key
     return result
+
+
+def _run_self_test_actions(node: Any) -> Iterator[ConfigType]:
+    """Yield every validated ``linbus.run_self_test`` action config, at any nesting depth.
+
+    Actions have no final-validate hook of their own, and the gate they need is the
+    mode of the instance they target, so each instance looks for them instead.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "linbus.run_self_test" and isinstance(value, dict):
+                yield value
+            yield from _run_self_test_actions(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _run_self_test_actions(item)
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
@@ -425,6 +461,16 @@ def _final_validate(config: ConfigType) -> ConfigType:
                     f"GPIO{number} is already used as {key} by linbus "
                     f"'{other[CONF_ID]}'.",
                     path=[my_pins[identity]],
+                )
+
+    # The self_test key is gated in _validate_mode_config; the action needs the
+    # full config to find its target. Off commander it could only be a silent no-op.
+    if config[CONF_MODE] != MODE_COMMANDER:
+        for action in _run_self_test_actions(full_config):
+            if action.get(CONF_ID) == my_id:
+                raise cv.Invalid(
+                    f"linbus.run_self_test targets linbus '{my_id}' in mode: "
+                    f"{config[CONF_MODE]}; the self-test requires mode: commander"
                 )
 
     return config

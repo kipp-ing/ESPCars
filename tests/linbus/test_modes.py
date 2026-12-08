@@ -162,3 +162,59 @@ def test_request_sensor_alias_generates_identical_code(set_core_config):
     legacy = generate("master_requests")
     assert legacy == generate("commander_requests")
     assert "lin0->set_commander_requests_sensor(requests);" in legacy
+
+
+def _final_validate_with_actions(set_component_config, configs, index, actions):
+    """Publish validated instances plus a button whose on_press holds ``actions``."""
+    from esphome import automation
+    from esphome.components.linbus import FINAL_VALIDATE_SCHEMA
+
+    run = automation.ACTION_REGISTRY["linbus.run_self_test"].schema
+    validated = [validate(c) for c in configs]
+    set_component_config("linbus", validated)
+    set_component_config(
+        "button",
+        [
+            {
+                "on_press": [
+                    {"if": {"then": [{"linbus.run_self_test": run(action)}]}}
+                    for action in actions
+                ]
+            }
+        ],
+    )
+    return FINAL_VALIDATE_SCHEMA(validated[index])
+
+
+@pytest.mark.parametrize("mode", ["responder", "listener", "slave"])
+@pytest.mark.parametrize("enable", [True, False])
+def test_run_self_test_action_requires_commander(
+    set_core_config, set_component_config, mode, enable
+):
+    """The action, like the self_test key, is a config error off commander (#175 D2)."""
+    setup_esp32(set_core_config)
+    config = instance(BASE, mode=mode)
+    with pytest.raises(
+        cv.Invalid,
+        match=r"linbus\.run_self_test targets linbus 'lin0'.*requires mode: commander",
+    ):
+        _final_validate_with_actions(
+            set_component_config, [config], 0, [{"id": "lin0", "enable": enable}]
+        )
+
+
+def test_run_self_test_action_checks_only_its_target(
+    set_core_config, set_component_config
+):
+    """A commander's action validates and does not taint a listener next to it."""
+    from .common import LIN1
+
+    setup_esp32(set_core_config)
+    configs = [instance(LIN0), LIN1]
+    actions = [{"id": "lin0"}, {"id": "lin0", "enable": False}]
+    for index in (0, 1):
+        assert _final_validate_with_actions(
+            set_component_config, configs, index, actions
+        )
+    with pytest.raises(cv.Invalid, match="'lin1' in mode: listener"):
+        _final_validate_with_actions(set_component_config, configs, 1, [{"id": "lin1"}])
