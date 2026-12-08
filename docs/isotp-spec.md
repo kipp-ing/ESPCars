@@ -487,11 +487,11 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
 (uds synchronous `on_error`; outside isotp, whose refusals are deferred per ITP-HLT-4).
 
 - **D1 (documented in #184; behavior kept).** `ABORTED` is unreachable and nothing cancels an
-  in-flight transfer (ITP-TX-11). The enum comment (`isotp/isotp_core.h:66`) and the ESPHome page
-  now say so.
+  in-flight transfer (ITP-TX-11). The enum comment (`isotp/isotp_core.h:64` at HEAD) and the
+  ESPHome page now say so.
 - **D2 (documented in #184; behavior kept).** `PORT_DOWN` also reports a switch-off abort or
-  refusal. The enum comment (`isotp/isotp_core.h:67`) and the ESPHome page now name the switch and
-  point to the WARN line at the down edge for the cause.
+  refusal. The enum comment (`isotp/isotp_core.h:65` at HEAD) and the ESPHome page now name the
+  switch and point to the WARN line at the down edge for the cause.
 - **D3 (TX safety).** STmin is honored on whole-millisecond loop-start timestamps
   (`isotp/isotp.cpp:125`, `isotp/isotp_core.h:351`, `:395`), so two CFs can leave up to about 1 ms
   plus intra-pass jitter closer than requested; a 100–900 µs request becomes a 1 ms tick, which the
