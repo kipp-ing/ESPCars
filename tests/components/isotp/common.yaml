@@ -19,8 +19,9 @@ can_gateway:
       rx_pin: GPIO3
       tx_pin: GPIO2
       bit_rate: 500kbps
-      # V5: must cover block_size (8) plus margin.
-      observe_queue_depth: 32
+      # V5: must cover the block_size sum of every instance on this port
+      # (8 + 16 + 8 + 8 = 40) plus a margin of 4, so at least 44.
+      observe_queue_depth: 48
 
 isotp:
   # 11-bit normal addressing, a fictional powertrain request/response pair.

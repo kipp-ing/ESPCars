@@ -125,7 +125,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
  protected:
   /// At most this many frames leave per loop iteration, bounding the work one instance can do
-  /// (N3). STmin usually stops us sooner; this only bites when the peer granted STmin 0.
+  /// (N3). Any STmin longer than one offer stops us sooner; in practice this bites at STmin 0.
   static constexpr uint8_t TX_FRAMES_PER_LOOP = 8;
 
   bool inject_frame_(const Frame &frame);

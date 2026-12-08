@@ -40,6 +40,24 @@ other tester's transfer
 Two testers on one identifier pair therefore conflict: give each its own pair, or
 observe the other tester from a `listen_only` port, which sends no flow control.
 
+Remote (RTR) frames on `rx_id` are ignored before decoding, whatever their DLC,
+as can_gateway's decode entities do: an RTR never starts or feeds a reassembly,
+releases a waiting sender or triggers flow control, and is not counted.
+
+As sender, the instance spaces consecutive frames by at least the STmin the peer's
+flow control requests, timed in microseconds from the moment `inject` accepted the
+previous frame to the next offer, so the 100–900 µs encodings are honored exactly
+rather than rounded to a millisecond tick. The first consecutive frame after each
+flow control is not delayed, and with STmin 0 at most 8 frames leave per loop pass.
+`inject` acceptance is not the wire time: a frame that waits in the gateway's
+transmit queue can leave closer to the next one than STmin.
+
+`block_size` is a burst every instance on a port can receive in the same loop
+pass, so the port's `observe_queue_depth` must be at least the sum of `block_size`
+over all `isotp` instances on that port, plus 4. `n_bs_timeout`, `n_cr_timeout`
+and `tx_stall_timeout` must each be at least `1ms`; 0 ms would expire in the pass
+that arms the timer.
+
 PCI-only consecutive frames are ignored and counted in `frames_ignored`; they do
 not consume sequence numbers, grant another block or restart N_Cr. This follows
 [ISO 15765-2:2016](https://studylib.net/doc/27665798/iso-15765-2-2016), §10.4.3

@@ -7,6 +7,7 @@ import APIRef from '@components/APIRef.astro';
 
 The `isotp` component reassembles classic CAN messages on a [CAN Gateway](/components/can_gateway/) port.
 It supports ESP32 with ESP-IDF only; the gateway rejects ESP32-C5. The maximum message length is 4095 bytes.
+Remote (RTR) frames on `rx_id` are ignored, whatever their DLC: they start no transfer and trigger no flow control.
 
 `isotp.send` is a configuration error on a `listen_only` port because the action transmits.
 
@@ -49,17 +50,18 @@ The identifiers here are fictional. Configure the referenced port separately as 
   Frames with another address are ignored for SF, FF, CF and FC, without granting flow control or changing a transfer.
 - **max_message_size** (*Optional*, int): Reassembly buffer, 8–4095 bytes. Defaults to `256`.
 - **block_size** (*Optional*, int): Consecutive frames granted per flow-control block, 1–255. Defaults to `8`.
-  The port's observation queue must hold at least this many frames plus four.
+  The port's `observe_queue_depth` must be at least the `block_size` of every `isotp` instance on that port,
+  summed, plus four; the error names each instance.
 - **st_min** (*Optional*, [Time](/guides/configuration-types/#time)): Requested separation, whole milliseconds 0–127 or
   100–900 µs in 100 µs steps.
   Defaults to `0ms`.
 - **padding** (*Optional*, int): Optional padding byte. Omission sends unpadded frames.
-- **n_bs_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for peer flow control. Defaults to
-  `1000ms`.
-- **n_cr_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for the next consecutive frame.
-  Defaults to `1000ms`.
-- **tx_stall_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Maximum stalled transmit duration.
-  Defaults to `1000ms`.
+- **n_bs_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for peer flow control, at least
+  `1ms`. Defaults to `1000ms`.
+- **n_cr_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for the next consecutive frame,
+  at least `1ms`. Defaults to `1000ms`.
+- **tx_stall_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Maximum stalled transmit duration,
+  at least `1ms`. Defaults to `1000ms`.
 - **on_message** (*Optional*, automation): Runs after a complete message arrives.
 - **on_error** (*Optional*, automation): Runs after a transport failure.
 - All other options from [Component](/components/esphome/).
@@ -126,6 +128,11 @@ isotp:
 
 Warning: this action transmits on the CAN bus; receiving multi-frame replies also transmits flow control.
 Use an explicitly commissioned transmit-capable port for this action.
+
+A multi-frame message waits for the ECU's flow control and spaces its consecutive frames by at least the STmin the
+ECU requests, including 100–900 µs values, timed from the moment the previous frame was accepted for transmission;
+the first consecutive frame after each flow control is not delayed. A frame that waits in the gateway's transmit
+queue can still leave closer to the next one.
 
 ```yaml
 then:

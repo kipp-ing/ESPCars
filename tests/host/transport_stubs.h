@@ -45,6 +45,10 @@ inline uint32_t transport_now = 0;
 inline bool transport_snapshot = false;
 inline uint32_t transport_loop_start = 0;
 inline uint32_t millis() { return transport_now; }
+// The sub-millisecond part of the clock: micros() follows millis(), wrapping at 2^32 like the target.
+// Reset it to 0 after a test that moves it.
+inline uint32_t transport_now_us = 0;
+inline uint32_t micros() { return transport_now * 1000u + transport_now_us; }
 struct Application {
   uint32_t get_loop_component_start_time() const { return transport_snapshot ? transport_loop_start : transport_now; }
 };

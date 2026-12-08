@@ -1,6 +1,6 @@
 """ISO 15765-2 (ISO-TP) transport, layered on a can_gateway port.
 
-Validation rules referenced as V1-V10 are ITP-V1 to ITP-V10 in docs/isotp-spec.md section 7 (V2 and
+Validation rules referenced as V1-V10 and V14 are ITP-V<n> in docs/isotp-spec.md section 7 (V2 and
 V7 are unassigned); the numbering is kept stable so test names and error messages stay traceable.
 """
 
@@ -68,12 +68,32 @@ EXTENDED_ID_MAX = 0x1FFFFFFF
 MAX_MESSAGE_SIZE_LIMIT = 4095
 MIN_MESSAGE_SIZE = 8
 
-# A granted block arrives as one burst well inside a loop period, so the port's ring has to hold
-# it with room to spare for whatever else that port carries.
+# A granted block arrives as one burst well inside a loop period, and every instance on the port
+# can receive one in the same pass, so the port's ring has to hold the sum of their blocks with
+# room to spare for whatever else that port carries (V5).
 BLOCK_SIZE_RING_MARGIN = 4
 
 # Normal-fixed addressing builds 29-bit identifiers as 0x18DA<target><source> (ISO 15765-2).
 NORMAL_FIXED_BASE = 0x18DA0000
+
+
+def _validate_timeout(key: str):
+    """V14: a timeout of at least 1 ms.
+
+    0 ms expires in the loop pass that starts the timer, so every transfer that waits on it fails,
+    or works only by accident of when frames are drained.
+    """
+
+    def validator(value: Any) -> core.TimePeriodMilliseconds:
+        period = cv.positive_time_period_milliseconds(value)
+        if period.total_milliseconds < 1:
+            raise cv.Invalid(
+                f"'{key}' must be at least 1ms (it is {period}): a 0 ms timeout expires in the "
+                "loop pass that starts it, so the transfers it guards fail"
+            )
+        return period
+
+    return validator
 
 
 def _validate_st_min(value: Any) -> int:
@@ -185,15 +205,15 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_BLOCK_SIZE, default=8): cv.int_range(min=1, max=255),
             cv.Optional(CONF_ST_MIN, default="0ms"): _validate_st_min,
             cv.Optional(CONF_PADDING): cv.hex_uint8_t,
-            cv.Optional(
-                CONF_N_BS_TIMEOUT, default="1000ms"
-            ): cv.positive_time_period_milliseconds,
-            cv.Optional(
-                CONF_N_CR_TIMEOUT, default="1000ms"
-            ): cv.positive_time_period_milliseconds,
-            cv.Optional(
-                CONF_TX_STALL_TIMEOUT, default="1000ms"
-            ): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_N_BS_TIMEOUT, default="1000ms"): _validate_timeout(
+                CONF_N_BS_TIMEOUT
+            ),
+            cv.Optional(CONF_N_CR_TIMEOUT, default="1000ms"): _validate_timeout(
+                CONF_N_CR_TIMEOUT
+            ),
+            cv.Optional(CONF_TX_STALL_TIMEOUT, default="1000ms"): _validate_timeout(
+                CONF_TX_STALL_TIMEOUT
+            ),
             cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(),
             cv.Optional(CONF_ON_ERROR): automation.validate_automation(),
         }
@@ -239,7 +259,7 @@ def _validate_send_actions(
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
-    """V5: the port's observation ring must be able to hold a whole granted block.
+    """V5: the port's observation ring must hold a whole granted block from every instance on it.
 
     A config error rather than a warning on purpose. The failure this prevents is silently
     dropped consecutive frames, which surfaces as intermittent N_Cr timeouts a long way from
@@ -260,14 +280,27 @@ def _final_validate(config: ConfigType) -> ConfigType:
                     "Remove the action or use a port that is meant to transmit."
                 )
     depth = port[CONF_OBSERVE_QUEUE_DEPTH]
-    required = config[CONF_BLOCK_SIZE] + BLOCK_SIZE_RING_MARGIN
+    # V5: every isotp instance on this port, in config order.
+    sharing = [
+        other
+        for other in fv.full_config.get().get(DOMAIN, [])
+        if str(other.get(CONF_PORT_ID)) == str(config[CONF_PORT_ID])
+    ]
+    if not any(other is config for other in sharing):
+        sharing.insert(0, config)
+    required = sum(c[CONF_BLOCK_SIZE] for c in sharing) + BLOCK_SIZE_RING_MARGIN
     if depth < required:
+        blocks = " + ".join(
+            f"{c.get(CONF_ID, DOMAIN)} {c[CONF_BLOCK_SIZE]}" for c in sharing
+        )
         raise cv.Invalid(
-            f"'{CONF_BLOCK_SIZE}' {config[CONF_BLOCK_SIZE]} needs the can_gateway port's "
-            f"'{CONF_OBSERVE_QUEUE_DEPTH}' to be at least {required} (it is {depth}). A granted "
-            f"block arrives as one burst, so a smaller ring drops consecutive frames and the "
-            f"transfer fails with an N_Cr timeout. Raise '{CONF_OBSERVE_QUEUE_DEPTH}' on the "
-            f"port, or lower '{CONF_BLOCK_SIZE}'.",
+            f"'{CONF_BLOCK_SIZE}' of the isotp instances on port {config[CONF_PORT_ID]} "
+            f"({blocks}) plus {BLOCK_SIZE_RING_MARGIN} needs the port's "
+            f"'{CONF_OBSERVE_QUEUE_DEPTH}' to be at least {required} (it is {depth}). Each "
+            f"granted block arrives as one burst, and every instance can receive one in the "
+            f"same loop pass, so a smaller ring drops consecutive frames and transfers fail "
+            f"with an N_Cr timeout. Raise '{CONF_OBSERVE_QUEUE_DEPTH}' on the port, or lower "
+            f"'{CONF_BLOCK_SIZE}'.",
             path=[CONF_BLOCK_SIZE],
         )
     return config

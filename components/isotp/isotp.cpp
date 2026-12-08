@@ -44,9 +44,9 @@ void IsoTpProtocol::setup() {
 }
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
-  // Frames already in the observation ring cannot restart work during an outage.
+  // An RTR carries no payload, whatever its DLC (ITP-RX-9); ring frames cannot restart work during an outage.
   const auto state = this->port_->tx_state();
-  if (state != can_gateway::PortHealth::UP && state != can_gateway::PortHealth::TX_OFF)
+  if (view.rtr || (state != can_gateway::PortHealth::UP && state != can_gateway::PortHealth::TX_OFF))
     return;
   // view.data dies the moment this returns, so every path below either consumes the bytes now or
   // copies them into our own buffer. Nothing retains the pointer.
@@ -145,13 +145,13 @@ void IsoTpProtocol::loop() {
 
   for (uint8_t i = 0; i < TX_FRAMES_PER_LOOP; i++) {
     Frame frame{};
-    const TxAction action = this->tx_.poll(this->cfg_, now, &frame);
+    const TxAction action = this->tx_.poll(this->cfg_, now, micros(), &frame);
     if (action == TxAction::TX_ACTION_SEND_FRAME) {
       // A refused frame is backpressure, not an error: without confirm_sent() the machine
       // re-offers the identical frame next time, sequence number and all.
       if (!this->inject_frame_(frame))
         break;
-      this->tx_.confirm_sent(this->cfg_, now);
+      this->tx_.confirm_sent(this->cfg_, now, micros());  // STmin runs from after the accept (ITP-TX-6)
       continue;
     }
     if (action == TxAction::TX_ACTION_COMPLETE) {
@@ -225,7 +225,7 @@ void IsoTpProtocol::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Max message size: %u bytes", this->cfg_.max_message_size);
   ESP_LOGCONFIG(TAG, "  Block size granted: %u frames", this->cfg_.block_size);
-  ESP_LOGCONFIG(TAG, "  STmin requested: %" PRIu32 " ms (raw 0x%02X)", st_min_to_ms(this->cfg_.st_min_raw),
+  ESP_LOGCONFIG(TAG, "  STmin requested: %" PRIu32 " us (raw 0x%02X)", st_min_to_us(this->cfg_.st_min_raw),
                 this->cfg_.st_min_raw);
   if (this->cfg_.padding_enabled) {
     ESP_LOGCONFIG(TAG, "  Padding: 0x%02X", this->cfg_.padding_byte);

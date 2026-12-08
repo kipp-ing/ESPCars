@@ -105,18 +105,18 @@ struct PciInfo {
 // STmin
 // -------------------------------------------------------------------------------------------
 
-/// Convert the raw ISO STmin encoding to whole milliseconds.
+/// Convert the raw ISO STmin encoding to microseconds, the unit the sender paces CFs in (ITP-TX-6).
 ///
-/// 0x00-0x7F are milliseconds directly. 0xF1-0xF9 encode 100-900 microseconds, which is below a
-/// loop period, so they collapse to 1 ms: STmin is a *minimum*, and waiting longer is conforming,
-/// merely slower. Every other value is reserved; the standard says to treat a reserved value as
+/// 0x00-0x7F are milliseconds, 0xF1-0xF9 are 100-900 microseconds, kept exact: rounding them to a
+/// millisecond tick would let a CF leave early whenever the tick elapses in less than STmin.
+/// Every other value is reserved; the standard says to treat a reserved value as
 /// the maximum, so it becomes 127 ms rather than being rejected.
-inline uint32_t st_min_to_ms(uint8_t raw) {
+inline uint32_t st_min_to_us(uint8_t raw) {
   if (raw <= 0x7F)
-    return raw;
+    return raw * 1000u;
   if (raw >= 0xF1 && raw <= 0xF9)
-    return 1;
-  return 127;
+    return (raw - 0xF0u) * 100u;
+  return 127000u;
 }
 
 /// True when `raw` is a value this component is willing to *request* (config validation mirrors
@@ -325,9 +325,9 @@ class TxTransfer {
     }
   }
 
-  /// Called once per loop iteration. Produces at most one frame per call, which is what bounds
-  /// the component's per-iteration work.
-  TxAction poll(const IsoTpConfig &cfg, uint32_t now_ms, Frame *out) {
+  /// Produces at most one frame per call; `now_us` is a fresh micros() taken just before the frame
+  /// would be offered, so STmin is measured to the offer itself (ITP-TX-6), not to the loop start.
+  TxAction poll(const IsoTpConfig &cfg, uint32_t now_ms, uint32_t now_us, Frame *out) {
     switch (this->state_) {
       case State::STATE_IDLE:
         return TxAction::TX_ACTION_NOTHING;
@@ -348,7 +348,7 @@ class TxTransfer {
         return TxAction::TX_ACTION_NOTHING;
 
       case State::STATE_SEND_CF: {
-        if (this->st_min_ms_ != 0 && elapsed_ms(now_ms, this->last_cf_ms_) < this->st_min_ms_)
+        if (this->cf_paced_ && static_cast<uint32_t>(now_us - this->last_cf_us_) < this->st_min_us_)
           return TxAction::TX_ACTION_NOTHING;
         // Work out this frame's sequence number WITHOUT committing it. The CAN layer may refuse
         // the frame, and B12 requires the next poll to re-offer exactly the same one; because
@@ -372,13 +372,13 @@ class TxTransfer {
     return TxAction::TX_ACTION_NOTHING;
   }
 
-  /// Confirm that the frame handed out by the last TX_ACTION_SEND_FRAME was accepted by the CAN layer.
-  ///
+  /// Confirm that the frame handed out by the last TX_ACTION_SEND_FRAME was accepted by the CAN layer;
+  /// `now_us` is a fresh micros() taken after inject() accepted it, and the next CF is timed from it.
   /// Deliberately separate from poll(): can_gateway's inject() returns false when its queue is
   /// full or the port is bus-off, and that is a "try again next loop", not an error. Until this
   /// is called the sequence number does not advance and the same frame is re-offered, so a busy
   /// bus costs throughput rather than correctness.
-  void confirm_sent(const IsoTpConfig &cfg, uint32_t now_ms) {
+  void confirm_sent(const IsoTpConfig &cfg, uint32_t now_ms, uint32_t now_us) {
     switch (this->pending_) {
       case Pending::PENDING_NONE:
         return;
@@ -393,7 +393,8 @@ class TxTransfer {
       case Pending::PENDING_CONSECUTIVE:
         this->sequence_ = this->pending_sequence_;  // commit only now that it is really on the bus
         this->sent_ = static_cast<uint16_t>(this->sent_ + this->pending_take_);
-        this->last_cf_ms_ = now_ms;
+        this->last_cf_us_ = now_us;
+        this->cf_paced_ = true;
         if (this->sent_ >= this->size_) {
           this->state_ = State::STATE_DONE;
         } else if (this->block_remaining_ != 0) {
@@ -416,10 +417,10 @@ class TxTransfer {
     switch (info.status) {
       case FlowStatus::FLOW_STATUS_CONTINUE:
         // block_size 0 from the peer means "send everything without further flow control", which
-        // is legal for us as sender: we are the one pacing, and we send at most one frame a loop.
+        // is legal for us as sender: we pace every CF at STmin, at most TX_FRAMES_PER_LOOP a pass.
         this->block_remaining_ = info.block_size;
-        this->st_min_ms_ = st_min_to_ms(info.st_min_raw);
-        this->last_cf_ms_ = now_ms - this->st_min_ms_;  // first frame of a block need not wait
+        this->st_min_us_ = st_min_to_us(info.st_min_raw);
+        this->cf_paced_ = false;  // first frame of a block need not wait
         this->state_ = State::STATE_SEND_CF;
         break;
       case FlowStatus::FLOW_STATUS_WAIT:
@@ -478,8 +479,9 @@ class TxTransfer {
   uint16_t sent_{0};
   uint32_t timer_start_{0};
   uint32_t stall_start_{0};
-  uint32_t last_cf_ms_{0};
-  uint32_t st_min_ms_{0};
+  uint32_t last_cf_us_{0};  ///< micros() wraps every ~71.6 min, which can only delay a CF, never hasten it
+  uint32_t st_min_us_{0};
+  bool cf_paced_{false};  ///< a CF of the current block went out, so the next one waits for STmin
   State state_{State::STATE_IDLE};
   Pending pending_{Pending::PENDING_NONE};
   IsoTpError error_{IsoTpError::NONE};
