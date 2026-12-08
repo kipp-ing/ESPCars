@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cinttypes>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +61,23 @@ struct StatusFields {
   uint32_t writer_stack_free;  // bytes; 0 == never sampled
 };
 
+/// Appends one formatted field to a `format_status_json` result. Counts every append even
+/// after truncation, without advancing beyond the caller's buffer, so `total` keeps
+/// snprintf's would-have-written length, including for a zero-sized buffer. The format
+/// attribute keeps -Wformat checking every call site.
+__attribute__((format(printf, 4, 5))) inline void append_status_json(char *out, size_t len, int &total,
+                                                                     const char *format, ...) {
+  if (total < 0)
+    return;
+  const size_t offset = static_cast<size_t>(total);
+  const bool fits = offset < len;
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(fits ? out + offset : nullptr, fits ? len - offset : 0, format, args);
+  va_end(args);
+  total = n < 0 ? n : total + n;
+}
+
 /// Formats the status response and returns `snprintf`'s result. A card percent
 /// above 100 means its fill is not known yet and is intentionally rendered null.
 /// The last_write_* facts are absent until write_failures > 0: the action is
@@ -90,21 +108,11 @@ inline int format_status_json(char *out, size_t len, const StatusFields &fields)
                        fields.tap_accepted, fields.tap_drained, fields.tap_record_ring_accepted, fields.recovery_state,
                        fields.write_failures, fields.write_failures == 0 ? "none" : fields.last_write_action);
 
-  // Count every append even after truncation, without advancing beyond the caller's buffer.
-  // This preserves snprintf's would-have-written length, including for a zero-sized buffer.
-  const auto append = [&](const char *format, auto... args) {
-    if (total < 0)
-      return;
-    const size_t offset = static_cast<size_t>(total);
-    const bool fits = offset < len;
-    const int n = snprintf(fits ? out + offset : nullptr, fits ? len - offset : 0, format, args...);
-    total = n < 0 ? n : total + n;
-  };
   const auto append_nullable_number = [&](const char *key, int64_t value) {
     char number[21] = "null";  // Space for any int64_t and its NUL; all facts are 32-bit.
     if (fields.write_failures != 0)
       snprintf(number, sizeof(number), "%" PRId64, value);
-    append(",\"%s\":%s", key, number);
+    append_status_json(out, len, total, ",\"%s\":%s", key, number);
   };
   append_nullable_number("last_write_errno", fields.last_write_errno);
   append_nullable_number("last_write_result", fields.last_write_result);
@@ -127,7 +135,7 @@ inline int format_status_json(char *out, size_t len, const StatusFields &fields)
   append_nullable_number("last_write_heap_default_largest", fields.last_write_heap_default_largest);
   append_nullable_number("last_write_heap_dma_free", fields.last_write_heap_dma_free);
   append_nullable_number("last_write_heap_dma_largest", fields.last_write_heap_dma_largest);
-  append(",\"writer_stack_free\":%" PRIu32 "}", fields.writer_stack_free);
+  append_status_json(out, len, total, ",\"writer_stack_free\":%" PRIu32 "}", fields.writer_stack_free);
   return total;
 }
 

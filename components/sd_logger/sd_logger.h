@@ -246,7 +246,7 @@ class SdLogger final : public Component {
   // esp_timer and hands the pair to set_utc_anchor().
   void on_time_sync();
   // Lifetime count of syncs that landed before the card floor (clock spec C8).
-  uint32_t get_clock_back() const { return clock_back_.load(std::memory_order_relaxed); }
+  uint32_t get_clock_back() const { return this->clock_back_.load(std::memory_order_relaxed); }
 
   // Producer entry point. Non-blocking and safe to call from any task context
   // (guarded by a short critical section); returns false and counts a drop when
@@ -292,24 +292,24 @@ class SdLogger final : public Component {
   }
 
   // Getters (stats / template sensors)
-  bool is_mounted() const { return mounted_; }
-  bool identification_degraded() const { return degraded_identification_; }
-  bool capacity_degraded() const { return capacity_state_ != CapacityState::CAPACITY_STATE_HEALTHY; }
+  bool is_mounted() const { return this->mounted_; }
+  bool identification_degraded() const { return this->degraded_identification_; }
+  bool capacity_degraded() const { return this->capacity_state_ != CapacityState::CAPACITY_STATE_HEALTHY; }
   bool is_degraded() const { return this->identification_degraded() || this->capacity_degraded(); }
   const char *capacity_status() const;
-  uint32_t get_records_written() const { return records_written_; }
-  uint32_t get_dropped_records() const { return dropped_records_; }
-  uint32_t get_bytes_written() const { return bytes_written_; }
-  uint32_t get_text_dropped_records() const { return text_dropped_; }
+  uint32_t get_records_written() const { return this->records_written_; }
+  uint32_t get_dropped_records() const { return this->dropped_records_; }
+  uint32_t get_bytes_written() const { return this->bytes_written_; }
+  uint32_t get_text_dropped_records() const { return this->text_dropped_; }
   // Records *and captured log lines* lost because there was no writable file at all — a card that
   // never mounted, one that failed mid-run, or the window while recovery is retrying. Its own
   // counter because it names a different fault from every other drop: no ring was full and no
   // producer was too fast, there was simply nowhere to put the thing. One counter for both units
   // on purpose — the question it answers is "how much did the outage cost", not "of what".
-  uint32_t get_card_dropped_records() const { return card_dropped_; }
+  uint32_t get_card_dropped_records() const { return this->card_dropped_; }
   /// Frame records formatted into the writer block but discarded when the file failed before their
   /// complete lines reached write(). Kept separate from card_dropped_: these had entered logging.
-  uint32_t get_write_lost_records() const { return write_lost_.load(std::memory_order_relaxed); }
+  uint32_t get_write_lost_records() const { return this->write_lost_.load(std::memory_order_relaxed); }
   /// Minimum free bytes ever seen on the writer task stack; 0 until first sampled.
   uint32_t get_writer_stack_free() const { return this->writer_stack_min_free_.load(std::memory_order_relaxed); }
   /// Tap entries intentionally left behind at emergency close; one counter per port is retained
@@ -391,19 +391,19 @@ class SdLogger final : public Component {
   // lines themselves — one console line, one card, one chance. In KiB rather than bytes so the
   // counter is a plain 32-bit load on this chip: 4 TiB of range against the ~12 GB/day design §7
   // budgets, and no 64-bit atomic on a 32-bit core to read it.
-  uint32_t get_discarded_chunks() const { return discarded_chunks_.load(std::memory_order_relaxed); }
-  uint32_t get_discarded_kib() const { return discarded_kib_.load(std::memory_order_relaxed); }
+  uint32_t get_discarded_chunks() const { return this->discarded_chunks_.load(std::memory_order_relaxed); }
+  uint32_t get_discarded_kib() const { return this->discarded_kib_.load(std::memory_order_relaxed); }
   // Chunks that exist on the card but are not in the index, because it was full when they appeared.
   // Not a data loss on its own — the files are there and the writer keeps writing — but every one of
   // them is a file retention can never reclaim and `/sdlog/index` will never list, so a card with a
   // non-zero count here fills up and stays full. It is a *lifetime* count of refusals, not the
   // current shortfall: a remount rescans and the same file can be refused again. The fix is
   // `collection: max_chunks:`, and the number this reports is what it has to clear.
-  uint32_t get_index_refused() const { return index_refused_.load(std::memory_order_relaxed); }
+  uint32_t get_index_refused() const { return this->index_refused_.load(std::memory_order_relaxed); }
   // F2c: torn files the boot read could not seal (spec R3) — a read, truncate, write or fsync that
   // failed, a tail with no line boundary, or a card mounted read-only. Each stays without `#close`,
   // so the collector keeps refusing it; this is where that becomes visible on the device. Lifetime.
-  uint32_t get_torn_unsealed() const { return torn_unsealed_.load(std::memory_order_relaxed); }
+  uint32_t get_torn_unsealed() const { return this->torn_unsealed_.load(std::memory_order_relaxed); }
 
   // The logger callback (S4). Public because it is reached through a plain
   // function pointer from the logger's callback table, not through a member.
@@ -549,7 +549,7 @@ class SdLogger final : public Component {
   void maybe_rotate_(uint64_t now64);
   // The one place `max_file_size` and `max_file_seconds` reach the policy, called from both setters
   // so the pair cannot end up half-applied whichever order codegen emits them in.
-  void apply_rotation_bounds_() { collection_.configure_rotation(max_file_size_, max_file_seconds_); }
+  void apply_rotation_bounds_() { this->collection_.configure_rotation(this->max_file_size_, this->max_file_seconds_); }
   // Card fill in percent, straight off the mounted FAT volume. False when the volume cannot answer.
   bool card_fill_percent_(uint8_t *fill_out) const;
 #ifdef USE_SD_LOGGER_COLLECTION
@@ -589,7 +589,7 @@ class SdLogger final : public Component {
   void sample_writer_stack_();
   // Is there a file to write into right now? The writer's drain loops all gate on this, because a
   // write that fails mid-pass must not have the rest of the pass silently discarded into it.
-  bool file_ok_() const { return fd_ >= 0; }
+  bool file_ok_() const { return this->fd_ >= 0; }
 
   // --- the write path (spec §5 D6, §6). Writer task only. ---
   // Records are formatted directly into block_ at the write cursor; block_ hands
@@ -994,12 +994,12 @@ template<typename... Ts> class LogAction final : public Action<Ts...> {
   void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) { this->data_func_ = func; }
 
   void play(const Ts &...x) override {
-    std::vector<uint8_t> data = data_func_.has_value() ? (*data_func_)(x...) : data_static_;
+    std::vector<uint8_t> data = this->data_func_.has_value() ? (*this->data_func_)(x...) : this->data_static_;
     uint8_t flags = 0;
     uint8_t len = data.size() > 8 ? 8 : static_cast<uint8_t>(data.size());
     if (data.size() > 8)
       flags |= REC_FLAG_TRUNCATED;
-    parent_->log_frame(source_, this->can_id_.value(x...), flags, data.data(), len);
+    this->parent_->log_frame(this->source_, this->can_id_.value(x...), flags, data.data(), len);
   }
 
  protected:
