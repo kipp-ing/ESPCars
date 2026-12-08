@@ -65,7 +65,8 @@ linbus:
   - **lin_id** (**Required**, int): Identifier, 0–63.
   - **data** (**Required**, byte list): Zero to eight payload bytes.
   - **checksum** (*Optional*, enum): Response checksum. Diagnostic identifiers always use classic. The explicit or
-    default value must match every checksum declared for this identifier in `rx_ids` and `on_frame`.
+    default value must match every checksum declared for this identifier in `rx_ids` and `on_frame`; `0x3C`/`0x3D`
+    are exempt.
     - `enhanced` *(default)*
     - `classic`
 - **self_test** (*Optional*, boolean): Commander-only physical loopback exerciser; transmits. Defaults to `false`.
@@ -94,7 +95,8 @@ linbus:
 - **lin_id** (**Required**, int): Selected identifier, 0–63.
 - **length** (*Optional*, int): Receive length hint, 1–8 bytes.
 - **checksum** (*Optional*, enum): Expected checksum; omission allows inference/fallback. Must match every other
-  checksum declared for this identifier in `rx_ids` and `on_frame`, and its `responses` checksum.
+  checksum declared for this identifier in `rx_ids` and `on_frame`, and its `responses` checksum (`0x3C`/`0x3D`
+  are exempt: they always use classic).
   - `classic`
   - `enhanced`
 - **trigger_id** (*Optional*, [ID](/guides/configuration-types/#id)): Generated trigger identifier; normally omit it.

@@ -427,7 +427,11 @@ def test_identical_checksum_declarations_and_other_ids_stay_valid(set_core_confi
         instance(
             LIN0,
             schedule=[{"lin_id": 16, "interval": "100ms", "length": 2}],
-            rx_ids=[_hint("rx_ids", "classic"), _hint("rx_ids", "enhanced", 17)],
+            rx_ids=[
+                _hint("rx_ids", "classic"),
+                _hint("rx_ids", "enhanced", 17),
+                _hint("rx_ids", "classic", 0x3C),  # vs on_frame enhanced 0x3C below
+            ],
             on_frame=[
                 _hint("on_frame", "classic"),
                 {"lin_id": 16, "then": []},
