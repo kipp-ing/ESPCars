@@ -8,6 +8,8 @@ checked at final validation and lives in test_gates.py with the other cross-conf
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import esphome.config_validation as cv
@@ -15,6 +17,23 @@ import esphome.config_validation as cv
 from .glue import MINI, MINI_PATH, catalog, hub, partition_catalog, setup_c6, validate
 
 # --------------------------------------------------------------------------- U1: one source
+
+
+def test_catalog_cache_cleared_on_core_reset(tmp_path: Path) -> None:
+    """Standalone loads share a parse only until the next build resets CORE."""
+    from esphome.components.uds import load_catalog
+    from esphome.core import CORE
+
+    path = tmp_path / "mini.dcat"
+    path.write_bytes(MINI_PATH.read_bytes())
+    first = load_catalog(path)
+    assert load_catalog(path) is first
+
+    CORE.reset()
+    second = load_catalog(path)
+    assert second is not first
+    assert second == first
+    assert load_catalog(path) is second
 
 
 def test_embedded_source_accepted(set_core_config) -> None:

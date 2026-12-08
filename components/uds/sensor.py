@@ -23,6 +23,7 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
 )
+from esphome.types import ConfigType
 
 from . import (
     BINDING_SCHEMA,
@@ -102,7 +103,7 @@ DIAGNOSTICS_SCHEMA = cv.All(
 )
 
 
-def CONFIG_SCHEMA(config):  # ESPHome's platform entry point.
+def CONFIG_SCHEMA(config: ConfigType) -> ConfigType:  # ESPHome's platform entry point.
     if isinstance(config, dict) and CONF_FIELD in config:
         return VALUE_SCHEMA(config)
     if isinstance(config, dict) and any(
@@ -116,7 +117,7 @@ def CONFIG_SCHEMA(config):  # ESPHome's platform entry point.
     )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     if CONF_FIELD not in config:
         return config
     binding_final_validate(config, want_text=False)
@@ -130,7 +131,7 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     if CONF_FIELD in config:
         sens = await sensor.new_sensor(config)
         await register_binding(config, sens, adder="add_sensor_binding")
