@@ -1,7 +1,7 @@
 # Using `can_gateway` — a CAN observer, decoder and gateway in an ESPHome project
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. TWAI-capable variants only; the ESP32-C5 is rejected (V27) because its TWAI-FD HAL does not meet the slot tracker contract.
+targets are rejected during config validation. TWAI-capable variants only. The ESP32-C5 is rejected by default (V27): its TWAI-FD HAL is not verified against the forwarding slot tracker's bus-off contract. `allow_unverified_hal: true` accepts it as a temporary bench-only bypass, and a C5 built that way risks transmitting a stale frame after a bus-off recovery. Never set it on a board wired to a vehicle bus.
 
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up transceiver to decoded
@@ -242,8 +242,9 @@ rule id with no `modify:` block is rejected at config time, since there
 would be nothing for `set_patch` to target.
 
 **Bridging needs two ports on a chip with two on-chip TWAI controllers**
-(C6, P4 — §5); declaring `routes:` on a chip with only one controller, or
-on the ESP32-C5 at all, fails at `esphome config` (§7). `tests/components/
+(C6, P4 — §5); declaring `routes:` on a chip with only one controller fails at `esphome config` (§7), and
+so does any config on the ESP32-C5 unless it sets the bench-only
+`allow_unverified_hal: true` (§5, with its stale-frame risk). `tests/components/
 can_gateway/common_bridge.yaml` is the minimal always-on two-port bridge —
 deliberately stripped of every diagnostic surface (no `statistics:`, no
 decode entity, no switch) to prove the plain forwarding path compiles clean
@@ -338,7 +339,10 @@ works, logged once per build as deprecated (`'can_gateway.inject' is
 deprecated and will be removed in a future release. Rename it to
 'can_gateway.send'; the options are identical.`). Neither action works on a
 `listen_only` port, and RTR frames can't carry a literal `data` list (an RTR
-frame carries no data by definition).
+frame carries no data by definition). `can_gateway.send` and `cyclic_sends`
+always transmit an RTR frame with DLC 0; there is no way to request a remote
+frame with a nonzero DLC from them. Forwarding is different: a forwarded RTR
+frame keeps the DLC it arrived with.
 
 Cyclic (timed) sends are declared once at the gateway level and start
 running from boot unless `enabled: false`:
@@ -408,10 +412,11 @@ The firmware logs the same transition on its own:
 [I][can_gateway:XXX]: Port 0: recovered
 ```
 
-A port whose *forwarding* is shed for any reason — its own bus-off, the
-destination's bus-off, a full TX queue, or the transmit switch turned
-off (§6) — keeps observing, tapping and counting the whole time; only the
-forward itself stops. That was Issue #1 (`docs/CONVENTIONS.md`'s "known
+A port whose *forwarding* is shed for any reason — the transmit switch
+turned off (§6), the destination's bus-off, or a full TX queue — keeps
+observing, tapping and counting the whole time; only the forward itself
+stops. (A port in bus-off of its own receives nothing, so it has nothing to
+forward; there is no separate gate for it.) That was Issue #1 (`docs/CONVENTIONS.md`'s "known
 sharp edges"), fixed 2026-07-25: a healthy port used to go silent on every
 counter, not just its forwarding, whenever its sibling shed a frame for any
 reason. If a route's `disabled`/`bus_off`/`tx_full` diagnostic counter (§5)
@@ -555,6 +560,8 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `interrupt_priority` | default `2`, `1`–`3` |
 | `cyclic_sends` | optional, max 32 — see below |
 | `log_tap_queue_depth` | default `1024`, `64`–`8192` — one shared ring depth for every port that sets `log_tap: true` |
+| `log_tap_tx_queue_depth` | default `128`, `16`–`8192` — one shared depth for the separate TX tap ring of every port that sets `log_tap_tx: true` |
+| `allow_unverified_hal` | default `false` — temporary bench-only bypass for a variant whose TWAI HAL is unverified (today the ESP32-C5, V27); risks transmitting a stale frame after a bus-off recovery, so never on a vehicle bus |
 | `statistics` | optional — `log_interval` (default `60s`, `0` disables the periodic line), `id_timings` (default `false`), `id_timings_max` (default `32`, `1`–`128`) |
 
 ### `ports:` entries
@@ -566,10 +573,11 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `bit_rate` | required, `10kbps`–`1000kbps` |
 | `listen_only` | default `false` — never transmits, including `can_gateway.send`/cyclic; mutually exclusive with `self_test` |
 | `tx_queue_depth` | default `8`, `1`–`64` |
-| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers |
+| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds `max_frames_per_loop` (V23) |
 | `log_tap` | default `false` — arms the `sd_logger` native tap ring (§3.8) |
+| `log_tap_tx` | default `false` — also taps this port's own transmissions that completed successfully, into a separate TX ring; requires `log_tap: true`; records only, never transmits |
 | `max_frames_per_loop` | defaults to `observe_queue_depth`; cannot exceed it |
-| `self_test` | default `false` — bench aid, loops a port back on itself; mutually exclusive with `listen_only` |
+| `self_test` | default `false` — bench aid: a frame this port transmits completes without an ACK instead of being retried until one arrives. It generates no frames of its own and loops nothing back (no loopback mode is offered); mutually exclusive with `listen_only` |
 | `open_drain_tx` | default `false` — bench aid for sharing one wire between two transceiver-less controllers with an external pull-up; never with a real transceiver |
 | `on_bus_off` / `on_recovered` | plain (argument-less) automations — §3.5 |
 | `on_frame` | automation, fires per received frame with `can_id`/`data`/`dlc`/`extended`/`rtr` — forces the raw observation path on (§3.2) |
@@ -650,7 +658,7 @@ A **diagnostic sensor** names counters/gauges instead — exactly one of
 | scope | keys |
 |---|---|
 | route (`route_id`) | `forwarded`, `filtered`, `tx_full`, `bus_off`, `disabled` — all counters |
-| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, needs the port to actually receive — not valid on a route-destination-only port); `observed`, `observe_overflow` (counters) |
+| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, received plus own transmitted traffic; offered on a route source or a port without routes, rejected on a port that is only a route destination (V24), although such a port does receive); `observed`, `observe_overflow` (counters) |
 
 Owner is a shared polling hub, `update_interval` default `60s`.
 
@@ -676,7 +684,9 @@ switch is a transmit switch: off refuses every new CAN frame admission on
 every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
 flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
 continue, and up to `tx_queue_depth` frames per port already admitted can
-still go out (ESP-IDF 5.5.6 has no TX flush). Reception, decode, diagnostics,
+still go out (ESP-IDF 5.5.6 has no TX flush). On a dual-core ESP32, an RX
+interrupt that is already past the switch check when the switch turns off
+can still forward one frame per route; that frame joins the same residue. Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers
 single-frame messages, and isotp/uds/ccp on a `listen_only` port are not
 paused by the switch (such a port never transmits). Defaults `RESTORE_DEFAULT_ON`, and runs its restore
@@ -716,9 +726,16 @@ what you declare:
   the receiver; that is the point, and also why a wrong field position is
   no longer caught by the receiver's CRC check. Verify positions against a
   log before enabling.
-- **`self_test`/`open_drain_tx`** are bench aids for sharing an
-  transceiver-less wire between two controllers with an external pull-up —
-  never set either on hardware wired to a real vehicle bus.
+- **`self_test`/`open_drain_tx`** are bench aids: `self_test` lets a
+  transmitted frame complete without an ACK (it sends nothing of its own and
+  loops nothing back), and `open_drain_tx` shares a transceiver-less wire
+  between two controllers with an external pull-up — never set either on
+  hardware wired to a real vehicle bus.
+- **`allow_unverified_hal: true`** accepts the ESP32-C5 as a temporary
+  bench-only bypass of V27. Its TWAI-FD HAL is not verified against the
+  forwarding slot tracker, and the code's own reason is the risk of
+  transmitting a stale frame after a bus-off recovery — never set it on a
+  board wired to a vehicle bus.
 
 Start every new bus with a single port, no `routes:`, decode entities only
 — exactly §3.1 — and only add a second port plus `routes:` once you've
@@ -729,7 +746,7 @@ and the log.
 
 | symptom | what it means |
 |---|---|
-| `can_gateway: the ESP32C5 is not supported — it builds the TWAI-FD HAL ...` (config error) | the C5 is rejected outright, at config time and again with a build `#error` — its TWAI-FD HAL completes a frame halted by bus-off, which the forwarding slot tracker isn't verified against. Don't remove the guard; use a C6/P4 for bridging or any other TWAI-capable variant for observe-only |
+| `can_gateway: the ESP32C5 is not supported — it builds the TWAI-FD HAL ...` (config error) | the C5 is rejected by default, at config time and again with a build `#error` — its TWAI-FD HAL completes a frame halted by bus-off, which the forwarding slot tracker isn't verified against. `allow_unverified_hal: true` lifts both as a temporary bench-only bypass, with the risk of transmitting a stale frame after a bus-off recovery; never on a vehicle bus. Don't remove the guard; use a C6/P4 for bridging or any other TWAI-capable variant for observe-only |
 | `can_gateway: N ports configured but the <variant> has M on-chip TWAI controller(s)` | too many ports for this chip — one-controller variants (ESP32, S2, S3, C3, H2) take exactly one port |
 | `routes require two ports; a single-port can_gateway is a monitor/node with no forwarding` | `routes:` declared with only one port — add a second port or drop `routes:` |
 | `port '<id>' already has a route; at most one route per direction` | two `routes:` entries share a `from:` — one outbound rule table per source port |
@@ -739,7 +756,7 @@ and the log.
 | `self_test and listen_only are mutually exclusive` | both set on one port — pick one |
 | `max_frames_per_loop (N) cannot exceed observe_queue_depth (M)` | raise `observe_queue_depth` or lower `max_frames_per_loop` |
 | `'<action>' needs a 'port': more than one port is declared, so it cannot be inferred` | `can_gateway.send`/`inject` with no `port:` on a gateway with 2 ports |
-| `bus_load on port '<id>' would only measure the gateway's own transmissions; the port is a route destination only` | `bus_load` diagnostic sensor on a port this gateway never receives on — put it on the source port instead |
+| `bus_load on port '<id>' is not supported: the port is a route destination only, and bus_load is offered only on a route source or on a port without routes` | `bus_load` diagnostic sensor on a port that is a route's `to` and no route's `from`. V24 keeps the gauge off such a port by design, although the port does receive; remove the sensor from it |
 | `sna (N) does not fit this W-bit signal` | `sna:` value wider than the signal itself — give the raw unsigned bit pattern, not a filtered/signed one |
 | a decode sensor never publishes | check the frame is actually ≥ `offset+length`/`bit_offset+bit_length` bytes — a too-short frame is skipped, not zero-filled; confirm with a `last_frame` text sensor or `on_frame:` sniffer first |
 | `Port N stats: ... err_events` climbing but `bus_err` staying flat | expected — `err_events` counts every raw controller error flag including benign arbitration loss on a bus this port transmits into; `bus_err` (genuine TEC/REC movement) is the one to actually watch |
@@ -752,7 +769,9 @@ and the log.
 ## 8. Going deeper
 
 - `components/can_gateway/__init__.py` — every config key, schema and
-  validator (V1–V29), if a message here doesn't say enough.
+  validator (V1–V38), if a message here doesn't say enough;
+  `docs/can_gateway-spec.md` §5 lists every rule, including the ones the code
+  leaves unnumbered.
 - `components/can_gateway/can_gateway.cpp` — `dump_config()`, the ISR data
   plane, bus-off recovery, and the ESP32-C5 build-time guards with their
   full HAL-variant reasoning.

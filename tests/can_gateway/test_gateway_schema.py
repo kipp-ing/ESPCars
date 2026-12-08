@@ -36,6 +36,8 @@ def test_v01_single_port_no_routes_accepted(set_core_config) -> None:
 
 
 def test_v01_three_ports_rejected(set_core_config) -> None:
+    # The port count is V17's rule; test_single_bus.py::test_v17_three_ports_rejected
+    # covers the same case. The v01 name is historical.
     setup_c6(set_core_config)
     third = port(PORT_A, id="port_c", rx_pin="GPIO5", tx_pin="GPIO4")
     with pytest.raises(cv.Invalid, match="1 or 2 ports"):

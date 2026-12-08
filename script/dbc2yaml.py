@@ -125,7 +125,7 @@ def position(sig):
         if sig["start"] + sig["length"] > 64:
             return None, {}, "runs past the 64-bit frame"
         return "bit", {"bit_offset": sig["start"], "bit_length": sig["length"]}, ""
-    # Motorola: only the byte-aligned form exists.
+    # Motorola: the byte form when byte-aligned, otherwise the bit-level form.
     #
     # A DBC Motorola start bit names the field's MOST significant bit in the
     # "sawtooth" numbering where bit 7 of byte 0 is 7 and bit 0 of byte 0 is 0.

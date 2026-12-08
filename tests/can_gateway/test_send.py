@@ -112,6 +112,7 @@ def test_v22_omitted_port_two_ports_rejected(
 def test_v22_send_on_listen_only_rejected(
     set_core_config, set_component_config
 ) -> None:
+    # The listen-only refusal is V11's rule (see __init__.py); the v22 name is historical.
     from esphome.components.can_gateway import CONFIG_SCHEMA
 
     setup_c6(set_core_config)

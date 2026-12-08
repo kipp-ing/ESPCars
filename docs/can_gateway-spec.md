@@ -66,7 +66,7 @@ shims return `false`.
 **CG-ISR-4** The RX ISR of a port without an outbound route shall retrieve the frame into the
 port's staging frame and run the RX taps if any tap on the port has a consumer
 (`rx_taps_active_()`: statistics compiled in, snapshot ring, observation ring, log tap ring, or
-ISR hook), and otherwise leave the frame to the driver. The decision is taken per frame (as-is, see D5).
+ISR hook), and otherwise leave the frame to the driver. The decision is taken per frame.
 *Acceptance:* a route-less port with exactly one armed consumer retrieves and taps one frame; an
 unarmed one retrieves nothing (unless statistics are compiled in).
 *Source:* `can_gateway/can_gateway.cpp:659-674`, `:793-812`; `can_gateway/can_gateway.h:437-458`.
@@ -77,7 +77,8 @@ shall run for every retrieved frame (forwarded, filtered or shed) and before `pr
 so every tap sees the wire frame before patching.
 *Acceptance:* the hook is called first; a patched forwarded frame appears unpatched in the
 observation and tap records; frames rejected by the three early gates (switch off, destination
-bus-off, no route TX slot) carry `TAP_FLAG_SHED` (as-is, see D20).
+bus-off, no route TX slot) carry `TAP_FLAG_SHED`, which means "dropped before forwarding was
+attempted"; filtered, late `tx_full` and route-less records carry no SHED.
 *Source:* `can_gateway/can_gateway.h:379-432`; `can_gateway/can_gateway.cpp:719`, `:814-825`.
 
 **CG-ISR-6** On a port with an outbound route the RX ISR shall evaluate, in this order and
@@ -173,7 +174,7 @@ the rest arrive on the next pass, in order.
 
 **CG-RX-6** A full observation ring shall shed the newest record and count `observe_overflow`;
 the ISR never waits for the loop. Each observing port's ring holds `CAN_GATEWAY_OBSERVE_QUEUE_DEPTH`
-records, the largest `observe_queue_depth` of all ports (as-is, see D4).
+records, the largest `observe_queue_depth` of all ports.
 *Acceptance:* with a stalled loop the ring holds the oldest `depth` records and the counter
 rises by the excess.
 *Source:* `can_gateway/can_gateway.cpp:524`, `:784-788`; `can_gateway/__init__.py:1410-1417`.
@@ -229,7 +230,7 @@ touch bits outside the declared field.
 *Source:* `can_gateway/gateway_core.h:138-205`; `can_gateway/can_gateway.h:96-135`, `:1027-1089`.
 
 **CG-TX-5** `inject` shall build the frame with the ID masked to the 11- or 29-bit range, the
-payload clamped to 8 bytes, and an RTR frame sent with DLC 0 and no payload (as-is, see D8).
+payload clamped to 8 bytes, and an RTR frame sent with DLC 0 and no payload.
 *Acceptance:* `inject(0x1FFF, false, …)` submits ID `0x7FF`; a 9-byte call submits DLC 8; an
 RTR call submits DLC 0.
 *Source:* `can_gateway/can_gateway.cpp:285-299`.
@@ -379,7 +380,7 @@ at the RX ISR's first gate (CG-ISR-6) and `inject` refuses at its early gate and
 hand-off (CG-TX-6). Reception, decode, taps, statistics and bus-off recovery shall continue.
 Not stopped: controller ACK/error frames, the ≤ `tx_queue_depth` frames per port already
 admitted (CG-TX-10), and on a dual-core ESP32 one frame per route from an RX ISR already past
-its check (as-is, see D6).
+its check.
 *Acceptance:* after switch-off, `forwarded` and `injected` stop rising (beyond the admitted
 residue), `disabled` rises with traffic, and `observed` keeps moving.
 *Source:* `can_gateway/can_gateway.cpp:684-688`, `:275-280`, `:336-341`.
@@ -421,7 +422,7 @@ are enforced at `esphome config` time (`CONFIG_SCHEMA` or `FINAL_VALIDATE_SCHEMA
 config produces no firmware, so no rule here has a runtime fallback unless it says so.
 
 **CG-V1** — Each route shall name two declared ports of this gateway, `from` ≠ `to`, and a port
-shall be the `from` of at most one route. *(as-is, see D13)*
+shall be the `from` of at most one route.
 *Acceptance:* a route to an undeclared port, a self-route or a second route from one port fails
 validation. Two opposite routes validate.
 *Source:* `components/can_gateway/__init__.py:484-507`
@@ -462,7 +463,8 @@ mask reads back as 0xFF.
 
 **CG-V8** — A diagnostic `sensor` shall name exactly one of `route_id`/`port_id`, configure at
 least one counter, and use only counters of that owner's kind. A config shall declare at most
-one `switch: platform: can_gateway`. *(as-is, see D12)*
+one `switch: platform: can_gateway`. The code labels both halves V8: the sensor half in
+`sensor.py`, the switch half in `__init__.py`.
 *Acceptance:* both ids, neither id, a port kind under `route_id` (or the reverse), no counter, or
 a second can_gateway switch → error.
 *Source:* `components/can_gateway/sensor.py:90-125`; `components/can_gateway/__init__.py:1164-1172`
@@ -486,7 +488,8 @@ output frame type.
 **CG-V11** — `can_gateway.send` (and its alias `can_gateway.inject`) shall carry a literal
 `can_id` that fits its frame type, at most 8 data bytes (a string payload at most 8 UTF-8 bytes),
 and no literal data on an RTR frame. Its port shall not be `listen_only`. A templated `can_id`
-or templated `data` is not checked at config time. *(as-is, see D14)*
+or templated `data` is not checked at config time. The listen-only refusal is labelled V11 in
+the code; `test_send.py::test_v22_send_on_listen_only_rejected` keeps a historical name.
 *Acceptance:* 9 bytes, a 9-byte string, RTR with `[0x01]`, a standard `can_id` 0x800, or `port`
 naming a listen-only port → error.
 *TX:* closes TX gate matrix row (d) at config time for listen-only ports. A lambda `can_id` or
@@ -497,7 +500,7 @@ payload passes config unchecked (row (l) applies at runtime).
 key shall be offered.
 *Acceptance:* both `true` → "mutually exclusive". `loopback: true` → unknown-key error.
 *TX:* `self_test` makes frames from rows (c)–(k) complete without an ACK. It generates no
-frames of its own (ARCHITECTURE row (b)). *(as-is, see D16)*
+frames of its own and loops nothing back (ARCHITECTURE row (b)).
 *Source:* `components/can_gateway/__init__.py:346-349`; `components/can_gateway/can_gateway.cpp:187-189`
 
 **CG-V13** — unused (no citation in code or tests).
@@ -514,7 +517,7 @@ data bytes, and no data if `remote_transmission_request: true`.
 *Source:* `components/can_gateway/__init__.py:372-384`, `:735-750`
 
 **CG-V17** — A gateway shall declare 1 or 2 ports, and no more than the target variant's
-on-chip TWAI controllers, capped at 2. *(as-is, see D13)*
+on-chip TWAI controllers, capped at 2.
 *Acceptance:* 0 or 3 ports on a C6 → "1 or 2 ports". 2 ports on a single-controller variant →
 error naming the variant and its controller count. The P4 caps at 2.
 *Source:* `components/can_gateway/__init__.py:394-420`, `:435-461`, `:466-474`
@@ -554,7 +557,8 @@ not exceed it.
 *Source:* `components/can_gateway/__init__.py:353-365`, `:697`
 
 **CG-V24** — A `bus_load` sensor shall be rejected on a port that is a route destination and no
-route's source. *(as-is, see D11)*
+route's source. The rule is kept by decision (#170): such a port does receive, because
+`bus_load` compiles statistics in and `rx_taps_active_()` is then true.
 *Acceptance:* `bus_load` on a pure destination → "route destination only". On a route source
 or on a route-less port it validates.
 *Source:* `components/can_gateway/__init__.py:1246-1266`
@@ -574,7 +578,7 @@ code.
 
 **CG-V27** — On a variant listed as an unverified HAL (today the ESP32-C5), the config shall be
 rejected unless `allow_unverified_hal: true` (default `false`) is set. That flag emits
-`USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL`. *(as-is, see D17)*
+`USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL`.
 *Acceptance:* on the C5, a default or explicit `false` config → error naming the TWAI-FD HAL and
 `CONVENTIONS.md, Known sharp edges`. With `true` it validates. Other variants are not affected.
 *TX:* the code's own reason is a risk of transmitting a stale frame after bus-off recovery.
@@ -808,21 +812,21 @@ every byte its signal touches. Neither updates the entity's change or throttle s
 of the next byte. All forms are ≤ 32 bits.
 *Acceptance:* the published vectors in the host tests hold for each form. A byte-aligned Motorola
 bit-form field equals the byte form.
-*Source:* `components/can_gateway/gateway_core.h:1041-1073`, `:1092-1137`;
+*Source:* `components/can_gateway/gateway_core.h:1025-1057`, `:1076-1121`;
 `components/can_gateway/can_gateway.cpp:1157-1163`
 
 **CG-DEC-5** — The numeric decode sensor shall publish the raw integer: sign-extended at the
 signal width when `signed: true`, unsigned otherwise. Engineering scaling is left to ESPHome
 `filters:`.
 *Acceptance:* an 8-bit signed raw 0xFF publishes -1. Unsigned, it publishes 255.
-*Source:* `components/can_gateway/can_gateway.cpp:1185-1187`; `components/can_gateway/gateway_core.h:1185-1194`
+*Source:* `components/can_gateway/can_gateway.cpp:1185-1187`; `components/can_gateway/gateway_core.h:1169-1178`
 
 **CG-DEC-6** — With `sna` set, a raw value equal to the marker (`all_ones` = all ones at the
 signal's width, or the explicit raw value) shall publish NaN. The test runs on the raw value,
 before sign extension and before filters. Without `sna`, every raw value is a reading.
 *Acceptance:* a 10-bit field at 1023 with `all_ones` → NaN. 1022 → 1022. Signed 8-bit 0xFF with
 `all_ones` → NaN, not -1.
-*Source:* `components/can_gateway/can_gateway.cpp:1177-1184`; `components/can_gateway/gateway_core.h:1199-1230`
+*Source:* `components/can_gateway/can_gateway.cpp:1177-1184`; `components/can_gateway/gateway_core.h:1183-1214`
 
 **CG-DEC-7** — Without sensor filters, a decode entity shall publish only when its raw value (or
 bit state) changes. With filters configured, it shall publish every accepted frame. A non-zero
@@ -854,7 +858,7 @@ source port → the sensor publishes the unpatched value.
 the schema accepts. Intel → bit form. Motorola non-aligned → bit form with `byte_order: big`.
 Motorola byte-aligned → byte form with `byte_order: big`. Factor and offset become `multiply`/
 `offset` filters. `sna` is emitted only for a DBC SNA value that is not an enumerated non-SNA
-label. Signals > 32 bits or outside the frame are reported on stderr and not emitted. *(as-is, see D15)*
+label. Signals > 32 bits or outside the frame are reported on stderr and not emitted.
 *Acceptance:* generated YAML carries the expected geometry, filters and `sna`, and a refused
 signal is absent from stdout and named on stderr.
 *Source:* `script/dbc2yaml.py:115-245`
@@ -971,7 +975,7 @@ null.
 ISR timestamp (`esp_timer` µs, truncated to 32 bits), `can_id`, DLC, data, flags (extended,
 RTR, `SHED` only on the three early gates: switch off, destination bus-off, no route TX slot)
 and `source` = port index. This covers forwarded, filtered and shed frames, and frames on a
-route-less port even with no other consumer. *(as-is, see D19, D20)*
+route-less port even with no other consumer. *(as-is, see D19)*
 *Acceptance:* a route-less port with only `log_tap` receives and records the frame. A frame shed
 with the switch off is recorded with `SHED`.
 *Source:* `components/can_gateway/can_gateway.h:412-431`, `:437-460`;
@@ -1064,14 +1068,14 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-V14 | — | unused |
 | CG-V15 | `tests/can_gateway/test_gateway_schema.py::test_v15_rule_id_requires_modify` | covered |
 | CG-V16 | `tests/can_gateway/test_cyclic.py::test_cyclic_rtr_with_data_rejected`, `::test_cyclic_standard_id_bound_rejected`, `::test_cyclic_nine_bytes_rejected` | covered |
-| CG-V17 | `tests/can_gateway/test_single_bus.py::test_v17_zero_ports_rejected`, `::test_v17_three_ports_rejected`; `tests/can_gateway/test_variants.py::test_two_ports_rejected_on_single_controller_chips`, `::test_rejection_names_the_variant_not_a_generic_error`, `::test_p4_is_capped_by_the_component_not_the_silicon` | covered |
+| CG-V17 | `tests/can_gateway/test_single_bus.py::test_v17_zero_ports_rejected`, `::test_v17_three_ports_rejected`; `tests/can_gateway/test_gateway_schema.py::test_v01_three_ports_rejected` (the same case under a historical name); `tests/can_gateway/test_variants.py::test_two_ports_rejected_on_single_controller_chips`, `::test_rejection_names_the_variant_not_a_generic_error`, `::test_p4_is_capped_by_the_component_not_the_silicon` | covered |
 | CG-V18 | `tests/can_gateway/test_single_bus.py::test_v18_single_port_with_route_rejected`, `::test_v18_two_ports_no_routes_accepted`; `tests/can_gateway/test_gateway_schema.py::test_v18_explicit_empty_routes_rejected` | covered |
 | CG-V19 | `tests/can_gateway/test_decode.py::test_v19_can_id_fits_frame_type` | covered |
 | CG-V20 | `tests/can_gateway/test_decode.py::test_v20_byte_signal_past_frame_rejected`, `::test_v20_byte_signal_over_32_bits_rejected`, `::test_v20_bit_signal_past_frame_rejected`, `::test_v20_both_forms_rejected`, `::test_v20_no_position_rejected`, `::test_v20_partial_byte_form_rejected`, `::test_v20_motorola_past_byte_7_rejected`, `::test_v20_motorola_32_bits_accepted` | covered |
 | CG-V21 | `tests/can_gateway/test_single_bus.py::test_v21_switch_on_all_listen_only_rejected`, `::test_v21_switch_on_mixed_ports_without_routes_accepted` | covered |
 | CG-V22 | `tests/can_gateway/test_send.py::test_v22_omitted_port_resolves_on_single_bus`, `::test_v22_omitted_port_two_ports_rejected` | covered |
 | CG-V23 | `tests/can_gateway/test_single_bus.py::test_v23_max_frames_per_loop_defaults_to_depth`, `::test_v23_max_frames_per_loop_over_depth_rejected` | covered |
-| CG-V24 | `tests/can_gateway/test_single_bus.py::test_v24_bus_load_on_pure_destination_rejected`, `::test_v24_bus_load_on_single_bus_port_accepted`, `::test_v24_bus_load_on_route_source_accepted`; `tests/can_gateway/test_statistics.py::test_bus_load_requires_route_source_port` | covered (as-is, D11) |
+| CG-V24 | `tests/can_gateway/test_single_bus.py::test_v24_bus_load_on_pure_destination_rejected`, `::test_v24_bus_load_on_single_bus_port_accepted`, `::test_v24_bus_load_on_route_source_accepted`; `tests/can_gateway/test_statistics.py::test_bus_load_requires_route_source_port` | covered |
 | CG-V25 | `tests/can_gateway/test_decode.py::test_v25_text_map_duplicate_keys_rejected`, `::test_v25_text_map_normalized_duplicate_keys_rejected`; `tests/can_gateway/test_spec_gaps.py::test_v25_text_map_requires_nonempty_mapping` | covered |
 | CG-V26 | `tests/can_gateway/test_actions.py::test_v26_inject_alias_warns_deprecated`, `::test_v26_send_does_not_warn`, `::test_v26_inject_alias_warning_is_deduped`, `::test_v26_inject_alias_still_validates`, `::test_v26_inject_alias_still_generates_code` | covered |
 | CG-V27 | `tests/can_gateway/test_variants.py::test_v27_c5_rejected_for_unverified_hal`, `::test_v27_rejection_names_the_reason_and_the_pointer`, `::test_v27_does_not_reject_verified_two_controller_variants`, `::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults`, `::test_c5_explicit_false_is_still_rejected`; `tests/components/can_gateway/test.esp32-c5-idf.yaml` (compile) | covered |
@@ -1125,7 +1129,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-STAT-7 | `tests/can_gateway/test_statistics.py::test_statistics_id_timings`, `::test_statistics_id_timings_max_bounds_rejected`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_id_mean_overflow_and_one_line_per_pass` | covered |
 | CG-STAT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/components/can_gateway/test-bridge.esp32-c6-idf.yaml` (compile, offload body); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observed_route_and_snapshot_disable_offload`, `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_build_disables_offload` | covered |
 | CG-LOG-1 | `tests/can_gateway/test_log_tap.py::test_tap_only_port_accepted`, `::test_tap_only_single_port_accepted`, `::test_define_emitted_exactly_when_a_port_taps`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tap_exists_at_enable_and_observes_route` | covered |
-| CG-LOG-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_log_tap_only_receives`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/host/test_tap.cpp: tap_record_is_twenty_bytes`, `tap_flags_are_distinct_bits`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow` | partial: early-gate SHED and route-less receipt. **GAP (host)**: characterize the absence of SHED on filtered, late tx_full and route-less records (D20). |
+| CG-LOG-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_log_tap_only_receives`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/host/test_tap.cpp: tap_record_is_twenty_bytes`, `tap_flags_are_distinct_bits`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow` | partial: early-gate SHED and route-less receipt. **GAP (host)**: characterize the absence of SHED on filtered, late tx_full and route-less records. |
 | CG-LOG-3 | `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tx_tap_success_failure_rtr_and_overflow` | covered |
 | CG-LOG-4 | `tests/host/test_tap.cpp: tap_ring_sheds_newest_when_full`, `tap_ring_preserves_order`, `tap_ring_refills_after_drain`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_shed_tap_flags_source_and_rx_overflow`, `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tx_tap_success_failure_rtr_and_overflow` | covered |
 
@@ -1138,45 +1142,19 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
 
 - **D1 (TX safety, #157).** `inject`'s task gate passes in an ISR that preempted the loop task
   (`can_gateway/can_gateway.cpp:275-276`), and the driver accepts ISR callers (`:757`). The user
-  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:628`); the code does not
+  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:636`); the code does not
   block them, and the ISR hook (CG-ISR-10) runs in exactly that context. Affects CG-GATE-6, CG-ISR-10.
 - **D2 (TX safety, #161).** `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`): an
   admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
   guide says only that up to `tx_queue_depth` frames "may still go out"
-  (`docs/can_gateway-user-guide.md:678-679`), not that they retry without bound. Affects CG-TX-10.
+  (`docs/can_gateway-user-guide.md:686-687`), not that they retry without bound. Affects CG-TX-10.
 - **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
   (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
   (`can_gateway/gateway_core.h:34-36`). If the loop first sees `WARNING` or `PASSIVE` after a
   bus-off, no `recovered` line, no `on_recovered`, no `recoveries` count, the bus-off sensor stays
   `true`, and the backoff never starts its reset window (`gateway_core.h:761-773`), while
   dependents see `UP`. The user guide promises `on_recovered` on recovery
-  (`docs/can_gateway-user-guide.md:380-404`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
-- **D4.** The user guide documents `observe_queue_depth` per port
-  (`docs/can_gateway-user-guide.md:569`); codegen sizes every observing port's ring to the largest
-  value across ports (`can_gateway/__init__.py:1410-1417`, `can_gateway/can_gateway.cpp:524`).
-  The per-port value only bounds `max_frames_per_loop`. Affects CG-RX-6.
-- **D5.** `select_rx_mode()` and its comment say the receive mode is "decided once at setup,
-  never per frame" and keyed on observation only (`can_gateway/gateway_core.h:1020-1035`).
-  Production never calls it: `handle_rx_isr` decides per frame on `route_out_` and
-  `rx_taps_active_()`, which also counts statistics, snapshot, log tap and hook
-  (`can_gateway/can_gateway.cpp:659-674`, `can_gateway/can_gateway.h:437-458`). Its host test
-  (`tests/host/test_observe.cpp: select_rx_mode_prefers_forwarding`) asserts dead code and is not
-  cited in §7. Affects CG-ISR-4.
-- **D6.** ARCHITECTURE rows (c) and (n) say that on a dual-core ESP32 an RX ISR already past the
-  switch check can still forward one frame per route after switch-off
-  (`docs/ARCHITECTURE.md`, TX gate matrix). The user guide's switch section says off "refuses every
-  new CAN frame admission on every port" and names only the queued residue
-  (`docs/can_gateway-user-guide.md:675-680`). Affects CG-GATE-3.
-- **D7.** The user guide lists "its own bus-off" among the reasons forwarding is shed
-  (`docs/can_gateway-user-guide.md:411`). `handle_rx_isr` has no source-bus-off gate, only switch,
-  destination bus-off, slot and occupancy (`can_gateway/can_gateway.cpp:684-700`, `:756`); a
-  bus-off controller receives nothing, so the effect is nil, but the wording names a gate that
-  does not exist. Affects CG-ISR-6.
-- **D8 (open question).** `inject` sends every RTR frame with DLC 0 (`can_gateway/can_gateway.cpp:293`;
-  cyclic passes length 0, `can_gateway/can_gateway.h:696`), while forwarding keeps an RTR frame's
-  raw DLC (`can_gateway/can_gateway.cpp:741-746`). `can_gateway.send` and `cyclic_sends` therefore
-  cannot request a remote frame with a nonzero DLC; the user guide does not say so. Intended?
-  Affects CG-TX-5.
+  (`docs/can_gateway-user-guide.md:384-408`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
 - **D9.** When the driver refuses an inject for a reason other than switch-off or bus-off, the
   reason logged is `tx queue full`, even though the occupancy gate had passed
   (`can_gateway/can_gateway.cpp:342-349`); forwarding counts any driver refusal as `tx_full`
@@ -1186,41 +1164,6 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   neither tagged in ARCHITECTURE's context-tag table nor enforced; a lambda on another task would
   race the writer side of the bank flip. Should they get a tag, a check, or both? Affects CG-TX-4.
 
-- **D11** — The CG-V24 premise is stale. `__init__.py:1246-1266` and the user guide §5 sensor
-  table (`docs/can_gateway-user-guide.md:653`) say a route-destination-only port never receives
-  through the gateway. But the `bus_load` sensor compiles in `USE_CAN_GATEWAY_STATS`
-  (`sensor.py:199-202`). That makes `rx_taps_active_()` constant true
-  (`can_gateway.h:437-440`), so the route-less RX branch (`can_gateway.cpp:657-673`) receives and
-  counts every frame on that port. The rejected config would measure RX + TX load. Not
-  TX-relevant.
-- **D12** — The V-number pointers are stale and V8 is double-booked. The `__init__.py:3-5`
-  docstring says "V1-V26" and points at `tests/component_tests/can_gateway/`. `sensor.py:50`
-  points at the same nonexistent path; tests live in `tests/can_gateway/`. The user guide
-  (`docs/can_gateway-user-guide.md:755`) says "V1–V29", but the code uses up to V38. V8 labels
-  two unrelated rules: sensor owner/kind (`sensor.py:91`) and the single switch
-  (`__init__.py:1165`).
-- **D13** — V1 and V17 overlap on the port count (`__init__.py:465-474`). The tests duplicate it
-  (`test_gateway_schema.py::test_v01_three_ports_rejected`,
-  `test_single_bus.py::test_v17_three_ports_rejected`). The spec puts the count under CG-V17 and
-  route cross-references under CG-V1.
-- **D14** — The listen-only refusal for `can_gateway.send` (`__init__.py:1241-1244`) has no V
-  number in code. Tests cite it as V11 (`test_actions.py::test_v11_inject_on_listen_only_rejected`)
-  and as V22 (`test_send.py::test_v22_send_on_listen_only_rejected`). The spec files it under
-  CG-V11, following the "V10, V11 cross-references" comment (`__init__.py:1116`). TX-relevant
-  (row (d)).
-- **D15** — `script/dbc2yaml.py:128` says "Motorola: only the byte-aligned form exists", but the
-  code directly below (`:135-155`) emits the Motorola bit-level form.
-- **D16** — `self_test` is described two ways. The user guide (`docs/can_gateway-user-guide.md:572`)
-  says it "loops a port back on itself". ARCHITECTURE row (b) (`docs/ARCHITECTURE.md:170`), the
-  code (`can_gateway.cpp:187-189`: no loopback mode on the C6) and
-  `test_gateway_schema.py::test_v12_loopback_not_offered` say it only lets frames complete
-  without an ACK and generates no frames. TX-relevant: the guide misstates what the port does
-  on the wire.
-- **D17** — The guide's config reference (`docs/can_gateway-user-guide.md:548-575`) omits
-  `log_tap_tx`, `log_tap_tx_queue_depth` and `allow_unverified_hal`. Its intro (`:4`) says the
-  ESP32-C5 "is rejected (V27)", while `__init__.py:422-432`, `:936` accept it with
-  `allow_unverified_hal: true`. TX-relevant: the code's own warning says the bypass risks
-  transmitting a stale frame after bus-off recovery (`__init__.py:409-415`).
 - **D18** — The per-port cap of 128 subscribed IDs (`__init__.py:218-220`,
   `can_gateway.cpp:518-522`) is not checked at config time. Decode entities beyond it validate,
   log one WARN at boot and never publish. That contradicts the principle stated for V29: "a
@@ -1231,8 +1174,3 @@ the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations in
   `can_gateway.cpp:783`) and the RX log tap (`can_gateway.h:424-425`) copy `dlc` bytes of the
   receive buffer for RTR frames, and that buffer keeps stale bytes across remote requests
   (`tests/host/test_glue_gateway_decode.cpp:61-62`). Not TX-relevant.
-- **D20** — Filtered, late `tx_full` and route-less frames are tapped without
-  `TAP_FLAG_SHED`; only the three early forwarding gates set it. But
-  `sd_logger/tap_translate.h:12` describes SHED as "received but not forwarded", and
-  `docs/sd_logger-user-guide.md:192` presents `--shed` as "why didn't it forward".
-  Not a TX-safety item. Affects CG-ISR-5, CG-LOG-2.
