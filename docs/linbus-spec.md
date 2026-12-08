@@ -481,8 +481,9 @@ Host tests are named as the harness prints them; they run in the glue binary nam
 criterion), **partial** (they assert part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 The compile fixtures `tests/components/linbus/test.esp32-idf.yaml`, `test.esp32-c3-idf.yaml`,
 `test.esp32-c6-idf.yaml` (every key, both actions, every sensor) prove that code generates and
-compiles; `validate-dual.esp32-idf.yaml` config-validates responder plus listener. These fixtures
-assert no behavior; there is no compiled dual-instance fixture.
+compiles; `test-dual.esp32-idf.yaml` compiles a responder plus a listener, and
+`validate-dual.esp32-idf.yaml` config-validates the same pair on the bench pinout. These fixtures
+assert no behavior.
 [#141](https://github.com/kipp-ing/ESPCars/issues/141) holds the bench re-checks (P9-05, P9-13) of
 host-covered rows; they are marked "bench re-check #141".
 
@@ -522,7 +523,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-RES-4 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` (loop blocks while the event task holds the mutex); `tests/host/test_glue_linbus_runtime.cpp: linbus_runtime_mutex_wait_contract`; `tests/linbus/test_spec.py: test_unbounded_wait_inventory` | covered |
 | LIN-RES-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates` | covered |
 | LIN-RES-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_task_failure_unwinds_resources_and_retains_reason`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_self_test_preserves_initial_classic_rx_preference` (response checksum becomes the RX hint); `tests/host/test_glue_linbus_runtime.cpp: linbus_setup_failures_explain_reason_and_create_no_worker` | covered (the TX-pin question is D8) |
-| LIN-RES-7 | `tests/linbus/test_multi_instance.py::test_component_is_multi_conf`, `::test_two_segments_accepted`; config-validates `tests/components/linbus/validate-dual.esp32-idf.yaml` | partial. **GAP (compile)**: no compiled dual-instance fixture. **GAP (bench)**: two instances on one chip running at once (bench re-check #141, P9-05 dual listener). |
+| LIN-RES-7 | `tests/linbus/test_multi_instance.py::test_component_is_multi_conf`, `::test_two_segments_accepted`; compiles `tests/components/linbus/test-dual.esp32-idf.yaml`, config-validates `validate-dual.esp32-idf.yaml` | partial. **GAP (bench)**: two instances on one chip running at once (bench re-check #141, P9-05 dual listener). |
 | LIN-V5 | `tests/linbus/test_spec.py: test_rx_id_requires_information` | covered |
 | LIN-V6 | `tests/test_platform_limits.py::test_platform_rejected` | covered |
 | LIN-V7 | `tests/linbus/test_modes.py::test_deprecated_modes_normalize_and_warn`, `::test_canonical_modes_accept_case_without_warning`, `::test_default_remains_commander`, `::test_invalid_mode_errors_use_canonical_terms`, `::test_deprecated_mode_generates_identical_code` | covered |

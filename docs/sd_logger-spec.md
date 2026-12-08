@@ -1763,7 +1763,7 @@ with its 400 kHz raw SPI device (`run_card_reset_`, `aborted()` at `sd_logger.cp
 **covered** (the tests assert the acceptance criterion), **partial** (the GAP line names the rest),
 **GAP (host|compile|bench)**.
 The compile fixtures `tests/components/sd_logger/test.esp32-c6-idf.yaml`, `test-taponly…` and
-`validate-cantap…` prove that every key generates and compiles; they assert no behavior. sd_logger
+`test-cantap…` prove that every key generates and compiles; they assert no behavior. sd_logger
 bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kipp-ing/ESPCars/issues/75),
 [#76](https://github.com/kipp-ing/ESPCars/issues/76)).
 

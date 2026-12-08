@@ -312,16 +312,6 @@ def test_our_own_files_carry_nothing_private() -> None:
             assert mac.upper().startswith("02:00:00:00:00:"), (f, mac)
 
 
-def test_every_portal_build_yaml_is_in_the_ci_compile_matrix() -> None:
-    """PS-G-03."""
-    ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
-    yamls = sorted((REPO / "tests" / "components" / "portal").glob("test*.yaml"))
-    assert len(yamls) >= 3
-    for y in yamls:
-        rel = y.relative_to(REPO).as_posix()
-        assert f"- {rel}" in ci, f"{rel} missing from the compile matrix"
-
-
 def test_build_yamls_transmit_on_no_bus() -> None:
     """PS-M4-01 / TX safety: the build configs contain no bus component at all."""
     for y in (REPO / "tests" / "components" / "portal").glob("*.yaml"):

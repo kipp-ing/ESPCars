@@ -497,7 +497,8 @@ def test_invalid_database_is_never_skipped(tree, monkeypatch, capsys, strict):
 def test_ci_targets_and_blocking_wiring(capsys):
     assert tidy.main(["--list-targets"]) == 0
     assert capsys.readouterr().out.splitlines() == list(tidy.DEFAULT_TARGETS)
-    assert len(tidy.DEFAULT_TARGETS) == 7
+    assert len(tidy.DEFAULT_TARGETS) == 22
+    assert list(tidy.DEFAULT_TARGETS) == tidy.component_tests.list_targets()
     assert all((REPO / target).is_file() for target in tidy.DEFAULT_TARGETS)
     jobs = yaml.safe_load(
         (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -508,11 +509,40 @@ def test_ci_targets_and_blocking_wiring(capsys):
     assert not job.get("continue-on-error", False)
     assert not any(step.get("continue-on-error", False) for step in job["steps"])
     runs = "\n".join(step.get("run", "") for step in job["steps"])
-    assert "script/clang_tidy.py --list-targets" in runs
-    assert 'python script/test_build_components.py compile "$config"' in runs
-    assert "python script/clang_tidy.py --strict" in runs
+    assert job["needs"] == "compile"
+    assert 'test "${{ needs.compile.result }}" = success' in runs
+    assert {"compile", "component-targets", "host-tsan"} <= set(
+        jobs["required-checks"]["needs"]
+    )
+    discovery = jobs["component-targets"]
+    assert not discovery.get("continue-on-error", False)
+    assert discovery["outputs"]["matrix"] == "${{ steps.targets.outputs.matrix }}"
+    assert any(
+        step.get("id") == "targets"
+        and "python script/clang_tidy.py --matrix" in step.get("run", "")
+        and "$GITHUB_OUTPUT" in step["run"]
+        for step in discovery["steps"]
+    )
+    compile_job = jobs["compile"]
+    assert "component-targets" in compile_job["needs"]
+    assert compile_job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.component-targets.outputs.matrix) }}"
+    )
+    assert not compile_job.get("continue-on-error", False)
+    assert tidy.main(["--matrix"]) == 0
+    matrix = json.loads(capsys.readouterr().out)["include"]
+    assert [entry["config"] for entry in matrix] == list(tidy.DEFAULT_TARGETS)
+    assert all(set(entry) == {"config"} for entry in matrix)
+    for step in compile_job["steps"]:
+        if step.get("uses") == "actions/upload-artifact@v4":
+            assert step["continue-on-error"] is True
+        else:
+            assert not step.get("continue-on-error", False)
+    runs = "\n".join(step.get("run", "") for step in compile_job["steps"])
+    assert 'python script/test_build_components.py compile "$CONFIG"' in runs
+    assert 'python script/clang_tidy.py --strict "$CONFIG"' in runs
     assert "--report-only" not in runs
-    assert "~/.esphome-idf" in str(job)
+    assert "~/.esphome-idf" in str(compile_job)
     assert "clang-tidy" in lint_report.TOOLS
 
 
@@ -835,3 +865,124 @@ def test_stamp_for_another_target_is_stale(tree):
     ) as error:
         tidy.check_build_freshness(db.parent.parent / "src", ["demo"], "this target")
     assert error.value.reason == "stale"
+
+
+def test_q5_matrix_covers_every_compile_fixture(capsys):
+    assert tidy.main(["--matrix"]) == 0
+    matrix = json.loads(capsys.readouterr().out)["include"]
+    assert [entry["config"] for entry in matrix] == tidy.component_tests.list_targets()
+    assert all(set(entry) == {"config"} for entry in matrix)
+    assert not any("/validate" in entry["config"] for entry in matrix)
+
+
+def test_q5_per_target_counts_deduplicate_within_target_not_across_targets(
+    tree, monkeypatch, capsys
+):
+    dbs = {name: database(tree, name) for name in ("one", "two")}
+    monkeypatch.setattr(tidy, "locate_database", dbs.__getitem__)
+    shared = tidy.Finding("components/demo/demo.cpp", 2, 1, "check-a", "shared")
+    extra = tidy.Finding("components/demo/unused.h", 1, 1, "check-b", "extra")
+    monkeypatch.setattr(
+        tidy,
+        "run_tidy",
+        lambda executable, source, options, directory, fixes: (
+            {shared, extra} if directory == dbs["two"].parent else {shared}
+        ),
+    )
+    assert tidy.main(["one", "two", "--summary"]) == 1
+    output = capsys.readouterr().out
+    assert "    one: 1\n" in output
+    assert "    two: 2\n" in output
+    assert "  TOTAL: 2\n" in output
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_q5_counts_do_not_hide_findings_or_tool_errors(
+    tree, monkeypatch, capsys, broken
+):
+    db = database(tree)
+    monkeypatch.setattr(tidy, "locate_database", lambda target: db)
+    finding = tidy.Finding("components/demo/demo.cpp", 2, 1, "check-a", "details")
+
+    def run(*args):
+        if broken:
+            raise RuntimeError("tool failed")
+        return {finding}
+
+    monkeypatch.setattr(tidy, "run_tidy", run)
+    assert tidy.main(["target", "--summary"]) == (2 if broken else 1)
+    output = capsys.readouterr().out
+    assert f"  TOTAL: {0 if broken else 1}\n" in output
+    assert ("partial: tool error" in output) == broken
+
+
+def test_q5_local_lint_counts_all_findings(monkeypatch, capsys):
+    monkeypatch.setattr(
+        lint_report,
+        "run",
+        lambda *args: subprocess.CompletedProcess(args, 0, "  TOTAL: 2\n", ""),
+    )
+    assert lint_report.report("clang-tidy", {}, {}) == 2
+    assert "  TOTAL: 2\n" in capsys.readouterr().out
+
+
+def test_q5_ci_shares_discovery_and_builds_head_once():
+    jobs = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text())["jobs"]
+    compile_job = jobs["compile"]
+    assert (
+        compile_job["strategy"]["matrix"]
+        == "${{ fromJSON(needs.component-targets.outputs.matrix) }}"
+    )
+    assert not compile_job.get("continue-on-error", False)
+    tidy_step = next(
+        step
+        for step in compile_job["steps"]
+        if "script/clang_tidy.py --strict" in step.get("run", "")
+    )
+    assert not tidy_step.get("continue-on-error", False)
+    build_step = next(
+        step for step in compile_job["steps"] if step.get("id") == "build"
+    )
+    assert not build_step.get("continue-on-error", False)
+    artifact = next(
+        step
+        for step in compile_job["steps"]
+        if step.get("uses") == "actions/upload-artifact@v4"
+    )
+    assert artifact["with"]["include-hidden-files"] is True
+    assert artifact["continue-on-error"] is True
+    size_job = jobs["size-delta"]
+    assert size_job["continue-on-error"] is True
+    size_runs = "\n".join(step.get("run", "") for step in size_job["steps"])
+    assert "size_base=$(git rev-parse HEAD^1)" in size_runs
+    assert (
+        "cd .esphome/size-base && python script/test_build_components.py compile"
+        in size_runs
+    )
+    assert "size-head-$node" in size_runs
+    assert "size-delta" not in jobs["required-checks"]["needs"]
+    for name in ("component-targets", "compile", "size-delta"):
+        checkout = next(
+            step
+            for step in jobs[name]["steps"]
+            if step.get("uses") == "actions/checkout@v4"
+        )
+        assert "ref" not in checkout.get("with", {})
+        if name == "size-delta":
+            assert checkout["with"]["fetch-depth"] == 0
+    caches = [
+        next(
+            step["with"]
+            for step in jobs[name]["steps"]
+            if step.get("uses") == "actions/cache@v4"
+        )
+        for name in ("compile", "size-delta")
+    ]
+    assert caches[0] == caches[1]
+    assert caches[0]["key"] == (
+        "toolchains-${{ runner.os }}-${{ hashFiles('requirements_test.txt') }}"
+    )
+    assert set(caches[0]["path"].splitlines()) == {
+        "~/.platformio",
+        "~/.esphome-idf",
+    }
