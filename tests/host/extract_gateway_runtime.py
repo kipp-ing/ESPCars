@@ -56,10 +56,10 @@ write_mapped(
 )
 
 for name, marker in (
+    ("patch_context", "bool RulePatch::writer_context_()"),
     ("switch_write", "void CanGatewaySwitch::write_state("),
     ("port_start", "bool GatewayPort::start_("),
     ("offload", "void GatewayPort::try_hw_filter_offload_("),
-    ("inject", "bool GatewayPort::inject("),
     ("port_loop", "void GatewayPort::loop_("),
     ("setup", "void CanGateway::setup()"),
     ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
@@ -74,6 +74,13 @@ for name, marker in (
     ("decode_text", "void CanGatewayDecodeTextSensor::on_frame("),
 ):
     write_mapped(BUILD / f"gateway_{name}.inc", extract(SOURCE, marker, r"^}"))
+
+# inject() is an IRAM ISR guard plus the flash-resident task body; one harness file holds both.
+write_mapped(
+    BUILD / "gateway_inject.inc",
+    extract(SOURCE, "bool IRAM_ATTR GatewayPort::inject(", r"^}")
+    + extract(SOURCE, "bool GatewayPort::inject_task_(", r"^}"),
+)
 
 for name in (
     "CanGatewayDecodeSensor",

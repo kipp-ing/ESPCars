@@ -2,11 +2,14 @@
 
 ## 1. Status, scope, owner, change process
 
-- **Status:** v1, as-is. The spec states what the code at `9c75275` (after A5, #165) does. It
-  prescribes nothing new. Where code, docs or comments disagree, or where as-is behavior looks
-  unsafe for TX, the requirement says `(as-is, see D<n>)` and §8 lists the conflict. Nothing
-  there is decided here. A code cite marked *(HEAD, #171)* points into code that #171 changed
-  (D9, D18, D19) and gives its lines after that change; every other code cite stays at the pin.
+- **Status:** v1, pinned baseline with approved amendments. The baseline describes the code at
+  `9c75275` (after A5, #165). Unresolved differences between code, docs or comments carry
+  `(as-is, see D<n>)` and appear in §8; resolved entries record the approved decision.
+  A code cite marked *(HEAD, #171)* points into code that #171 changed
+  (D9, D18, D19) and gives its lines after that change. Jan approved the D1/D3/D10 fixes
+  and the D2 keep-retries decision on 2026-12-08 (#157, #167, #169, #161); these amend
+  the baseline below. Their implementation cites are explicitly marked HEAD; historical code
+  cites stay at the pin.
 - **Scope:** the runtime half (§3 receive, ISR and transmit; §4 health and TX gating) and the
   configuration and surface half (§5, §6) of `components/can_gateway/`. isotp, uds, ccp and
   sd_logger appear only where they consume the gateway's contract (CG-HLT-9).
@@ -125,12 +128,13 @@ counter rises by one; real-thread SPSC tests show no torn record.
 **CG-ISR-10** The optional ISR hook (`USE_CAN_GATEWAY_ISR_HOOK`, emitted only by an external
 consumer) shall be registered before the port starts, receive every retrieved frame including
 route-rejected ones (it disables the hardware filter offload), and be IRAM-resident, bounded and
-log-free. Calling `inject` from it is unsupported and not blocked (as-is, see D1). For an RTR
+log-free. Calling `inject` from it shall be refused and counted without logging. For an RTR
 frame the hook's `data` is undefined (the driver copies no bytes into the receive buffer); a hook
 reads `dlc` only.
 *Acceptance:* with a hook set, `try_hw_filter_offload_` programs no filter and the hook sees an
 ID the route's single rule would reject; `__init__.py` never emits the define.
 *Source:* `can_gateway/can_gateway.h:62-68` *(HEAD, #171)*, `:236-243`, `:381-389`; `can_gateway/can_gateway.cpp:236-239`.
+*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:294-303` (IRAM guard; the task-context body `inject_task_` is flash-resident, `:305`); `can_gateway/can_gateway.h:265`, `:378-379`.
 
 **CG-ISR-11** All TWAI ISRs of both ports shall run on the core of the task that ran
 `CanGateway::setup()` at the one YAML `interrupt_priority`, so they never preempt each other;
@@ -229,12 +233,16 @@ unchanged after every patch.
 *Source:* `can_gateway/gateway_core.h:306-358`, `:231-250`.
 
 **CG-TX-4** Runtime rewrite (`set_patch`, `set_signal`) shall stage into the inactive patch bank
-and publish with one atomic commit, with writers in loop context only (single writer, ISR's
-core), so a forwarded frame sees the whole old or the whole new patch (as-is, see D10);
+and publish with one atomic commit, with all writers enforcing loop-task context (single writer,
+ISR's core) before staging or committing, so a forwarded frame sees the whole old or the whole
+new patch; foreign-task calls shall be refused with a WARN at most once per second per patch,
+and ISR calls shall be refused without logging;
 `set_signal` with `enabled: false` or NaN shall restore pass-through, and a value shall never
 touch bits outside the declared field.
-*Acceptance:* before `commit()` the ISR reader sees the old patch; after it the new one; no torn mix.
+*Acceptance:* before `commit()` the ISR reader sees the old patch; after it the new one; no torn mix;
+a real foreign thread cannot stage bytes, IDs or signals, or publish a loop-staged patch.
 *Source:* `can_gateway/gateway_core.h:138-205`; `can_gateway/can_gateway.h:96-135`, `:1027-1089`.
+*Implementation (HEAD, #169):* `can_gateway/can_gateway.h:103-178`; `can_gateway/can_gateway.cpp:85-98`.
 
 **CG-TX-5** `inject` shall build the frame with the ID masked to the 11- or 29-bit range, the
 payload clamped to 8 bytes, and an RTR frame sent with DLC 0 and no payload.
@@ -274,11 +282,14 @@ slot changes no pool bit.
 
 **CG-TX-10** The driver shall retry every admitted frame until it is ACKed (`fail_retry_cnt = -1`),
 and frames queued at bus-off shall stay owned and be replayed after recovery; neither the switch
-nor any action shall flush them (as-is, see D2).
+nor any action shall flush them.
 *Acceptance:* the node config sets `fail_retry_cnt = -1`; after a bus-off and recovery the
 queued frames complete with their original payload.
 *Source:* `can_gateway/can_gateway.cpp:183`; `can_gateway/gateway_core.h:412-423`.
-*Rationale:* this is the bounded residue the switch cannot stop (row (n)); retry-forever is #161.
+*Rationale:* retain unlimited retries (#161, Jan 2026-12-08): a bus without an ACKing peer is
+outside the design envelope (F-069). The admitted frame count is bounded (row (n)); the retry
+duration is unbounded without an ACKing peer.
+*Decision comment (HEAD, #161):* `can_gateway/can_gateway.cpp:201-203`; ARCHITECTURE row (n).
 
 **CG-TX-11** On HAL v1 the loop shall reclaim the frame mounted at bus-off once per bus-off event,
 under `mux_`, only while the port is still bus-off and only if the slot passes CG-TX-9, counting
@@ -297,7 +308,8 @@ leaves at the next due tick.
 *Source:* `can_gateway/can_gateway.h:667-697`; `can_gateway/can_gateway.cpp:971-974`.
 
 **CG-TX-13** `can_gateway.send` (and its alias `can_gateway.inject`) shall call `inject` once per
-action run and discard its result; a refusal is visible only in the log (CG-GATE-6).
+action run and discard its result; a task-context refusal is visible only in the log
+(CG-GATE-7), while ISR calls follow CG-GATE-6.
 *Acceptance:* a refused send does not stop the automation and fires no trigger.
 *Source:* `can_gateway/can_gateway.h:1100-1124`.
 
@@ -336,12 +348,14 @@ the bus-off binary sensor `true` — once per transition.
 *Acceptance:* one log line, one trigger call and one `true` sample per bus-off event.
 *Source:* `can_gateway/can_gateway.cpp:374-388`.
 
-**CG-HLT-5** The port shall treat only a transition from `BUS_OFF` to `TWAI_ERROR_ACTIVE`, as
-seen by the loop, as recovery: log `Port N: recovered` at INFO, count `recoveries`, start the
-stable-period clock, fire `on_recovered` and publish the sensor `false` (as-is, see D3).
-*Acceptance:* a `BUS_OFF` → `ACTIVE` pair of loop passes yields one of each; the sensor samples
-`false, true, false` from start to recovery.
+**CG-HLT-5** The port shall treat any transition from `BUS_OFF` to a non-bus-off state, as
+seen by the loop, as recovery once: log `Port N: recovered` at INFO, count `recoveries`, start the
+stable-period clock, fire `on_recovered` and publish the sensor `false`.
+*Acceptance:* `BUS_OFF` → `ACTIVE`, `BUS_OFF` → `WARNING` → `ACTIVE`, and
+`BUS_OFF` → `PASSIVE` → `ACTIVE` each yield one of each; the sensor samples
+`false, true, false` from start to recovery; the backoff reset window starts on leaving bus-off.
 *Source:* `can_gateway/can_gateway.cpp:389-397`.
+*Implementation (HEAD, #167):* `can_gateway/can_gateway.cpp:403-428`.
 
 **CG-HLT-6** While `BUS_OFF`, the loop shall call `twai_node_recover()` when the backoff is due
 and re-arm it at the doubled delay: 100 ms doubling to a 3.2 s cap, reset to 100 ms on
@@ -409,18 +423,25 @@ switch pointer counts as off.
 pool, tracker and submissions at zero.
 *Source:* `can_gateway/gateway_core.h:62-75`; `can_gateway/can_gateway.cpp:273-282`.
 
-**CG-GATE-6** The task gate shall compare the current task handle with the one recorded in
-`start_()`; it does not detect ISR context (as-is, see D1, #157).
-*Acceptance:* a call from another thread is refused with `inject requires ESPHome main-loop task`.
+**CG-GATE-6** `inject` shall reject ISR context first (`xPortInIsrContext()`), counting
+`inject_isr_refusals` and returning `false` without logging, task APIs or TX state access;
+otherwise the task gate shall compare the current task handle with the one recorded in `start_()`.
+*Acceptance:* a call from another thread is refused with `inject requires ESPHome main-loop task`;
+a hook preempting the loop task submits no injected frame, increments only the ISR refusal
+counter and leaves the inject pool and tracker unchanged; the statistics `TX ownership` line
+reports `inject_isr_refusals`.
 *Source:* `can_gateway/can_gateway.cpp:144`, `:275-276`.
-*Rationale:* an ISR that preempts the loop task passes the check and would reach the driver (row (m)).
+*Rationale:* the task handle in an ISR identifies the interrupted task, so it cannot prove loop context (row (m)).
+*Implementation (HEAD, #157):* `can_gateway/can_gateway.cpp:294-310`; `can_gateway/gateway_core.h:535-539`.
 
-**CG-GATE-7** A refused `inject` shall return `false`, count nothing and log at most once per
-second per port per class: `TX_OFF` at DEBUG, every other reason at WARN, with separate stamps
+**CG-GATE-7** A refused task-context `inject` shall return `false`, count nothing and log at most
+once per second per port per class (ISR refusals follow CG-GATE-6): `TX_OFF` at DEBUG, every
+other reason at WARN, with separate stamps
 so neither class masks the other; the reason strings are fixed.
 *Acceptance:* five switch-off refusals in one second give one DEBUG line; a WRONG_TASK or
 CANNOT_TRANSMIT refusal in the same second still gives a WARN line.
 *Source:* `can_gateway/can_gateway.cpp:355-371`; `can_gateway/gateway_core.h:77-93`.
+*ISR exception (HEAD, #157):* `can_gateway/can_gateway.cpp:294-303`.
 
 ## 5. Configuration rules
 
@@ -1049,7 +1070,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-ISR-7 | `tests/host/test_rules.cpp: patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_normalizes_data_dlc_but_preserves_rtr_dlc`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_refusal_filter_and_failed_retrieve_release_slot`, `gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_and_inject_share_destination_admission_limit`, `gateway_forward_full_destination_keeps_rx_consumers` | covered |
 | CG-ISR-8 | `tests/host/gateway_hal_test.inc: v2_untracked_completion_refuses_release_and_counts` [glue_gateway_hal_v2], `hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release` [both glue_gateway_hal_v1/v2]; `tests/host/test_tap.cpp: tap_rx_and_tx_producers_keep_records_intact_in_their_own_spsc_rings`; `tests/host/test_glue_gateway_forward.cpp: gateway_tx_done_taps_success_only` | covered |
 | CG-ISR-9 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`, `observe_ring_preserves_arrival_order`; `tests/host/test_tap.cpp: tap_ring_sheds_newest_when_full`, `tap_ring_spsc_survives_a_real_thread`; `tests/host/test_ring_wrap.cpp: observe_ring_depth48_threaded_rollover`; `tests/host/test_snapshot.cpp: snapshot_ring_overwrites_the_oldest_and_counts_the_misses`; `tests/host/test_glue_gateway_forward.cpp: gateway_observe_membership_padding_and_overflow_are_applied_in_isr` | covered |
-| CG-ISR-10 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`, `::test_hook_arms_a_route_less_port`; `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_hook_only_receives` | covered (the inject-from-hook gap is D1) |
+| CG-ISR-10 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`, `::test_hook_arms_a_route_less_port`; `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_hook_only_receives`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_refused_with_loop_task_handle` | covered |
 | CG-ISR-11 | `tests/host/gateway_hal_test.inc: v2_loop_and_batch_callbacks_overlap_on_real_threads` [glue_gateway_hal_v2] (exclusion modeled by a mutex) | partial. **GAP (bench)**: both ports' interrupts on the loop task's core at one priority. |
 | CG-RX-1 | `tests/host/test_glue_gateway_rx.cpp: gateway_subscribe_after_start_is_refused` | covered |
 | CG-RX-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_subscribe_after_start_is_refused`, `gateway_observed_forwarding_start_marks_route_and_disables_offload` | covered |
@@ -1062,7 +1083,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `tests/can_gateway/test_runtime_contracts.py::test_transmit_has_exactly_the_two_gateway_choke_points` | covered |
 | CG-TX-2 | `tests/host/test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running` | covered |
 | CG-TX-3 | `tests/host/test_rules.cpp: rules_first_match_wins_accept_before_drop`, `rules_first_match_wins_drop_before_accept`, `rules_standard_rule_never_matches_extended_frame`, `rules_extended_rule_never_matches_standard_frame`, `rules_no_match_honours_default_action`, `rules_drop_rule_skips_its_patch`, `patch_and_or_applied_below_dlc_only`, `patch_rtr_frame_gets_new_id_but_keeps_payload`, `patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_e2e.cpp: e2e_process_frame_patches_and_repairs`, `e2e_short_frame_is_left_alone` | covered |
-| CG-TX-4 | `tests/host/test_patch.cpp: banks_flip_is_atomic_old_visible_until_commit`, `banks_reader_never_aliases_the_staging_bank`, `rule_patch_changes_are_invisible_until_commit`, `rule_patch_drives_a_live_rule_through_process_frame`, `rule_patch_set_signal_disable_restores_pass_through`, `rule_patch_set_signal_cannot_leave_the_declared_bits` | covered |
+| CG-TX-4 | `tests/host/test_patch.cpp: banks_flip_is_atomic_old_visible_until_commit`, `banks_reader_never_aliases_the_staging_bank`; `tests/host/test_glue_gateway_patch.cpp: rule_patch_changes_are_invisible_until_commit`, `rule_patch_drives_a_live_rule_through_process_frame`, `rule_patch_set_signal_disable_restores_pass_through`, `rule_patch_set_signal_cannot_leave_the_declared_bits`, `rule_patch_foreign_writer_is_refused_while_loop_reads`, `rule_patch_foreign_commit_cannot_publish_loop_stage`, `rule_patch_isr_with_loop_handle_cannot_stage_or_commit` | covered |
 | CG-TX-5 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_header_masks_clamps_and_zeroes_rtr_payload` | covered |
 | CG-TX-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_switch_rechecked_in_critical_section`, `gateway_admission_counts_mounted_and_queued_together`, `gateway_inject_driver_refusal_logs_driver_not_queue`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_bus_off_rechecked_inside_critical_section` | covered |
 | CG-TX-7 | `tests/host/test_glue_gateway_port.cpp: gateway_admission_counts_mounted_and_queued_together`; `tests/can_gateway/test_variants.py::test_c5_batch_does_not_inflate_total_admission_or_pool_sizing`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_and_inject_share_destination_admission_limit` | covered |
@@ -1077,7 +1098,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-HLT-2 | `tests/host/test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` | covered |
 | CG-HLT-3 | `tests/host/test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `tests/host/test_tx_gate.cpp: health_watch_tx_off_edges` | covered |
 | CG-HLT-4 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | covered |
-| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` | **GAP (host)**: D3. Reproduced on host, out of tree ([#167](https://github.com/kipp-ing/ESPCars/issues/167)). |
+| CG-HLT-5 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`, `gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`, `gateway_recovers_once_via_warning_or_passive` | covered |
 | CG-HLT-6 | `tests/host/test_backoff.cpp: backoff_constants_match_the_documented_schedule`, `backoff_doubles_then_saturates_at_the_cap`, `backoff_should_attempt_fires_exactly_once`, `backoff_stable_tick_resets_only_after_the_full_window`, `backoff_bus_off_inside_the_window_voids_the_measurement`, `backoff_full_dead_bus_settles_at_the_cap`, `backoff_due_time_is_millis_wrap_safe`, `backoff_stable_window_is_millis_wrap_safe`; `tests/host/test_glue_gateway_port.cpp: gateway_loop_attempts_recovery_only_when_bus_off_and_due` | covered |
 | CG-HLT-7 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` | covered |
 | CG-HLT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` | covered |
@@ -1087,8 +1108,8 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-GATE-3 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | partial: inject and forwarding host gates and RX taps. **GAP (bench)**: no frame on the wire beyond the admitted residue after switch-off, under traffic. |
 | CG-GATE-4 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_logs_once_per_write` | covered |
 | CG-GATE-5 | `tests/host/test_tx_gate.cpp: inject_gate_order`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`, `gateway_inject_refused_before_running`, `gateway_inject_switch_off_refused_before_slot_acquisition`, `gateway_inject_null_switch_is_off`, `gateway_tx_state_listen_only_ignores_switch` | covered |
-| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_not_blocked_with_loop_task_handle_as_is` | covered (acceptance: gateway_inject_rejects_other_task_before_touching_tracker); the hook test is an as-is D1 reproduction (#157), not acceptance |
-| CG-GATE-7 | `tests/host/test_tx_gate.cpp: inject_refusal_strings_stable`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_off_debug_does_not_mask_warn`, `gateway_inject_warn_does_not_mask_switch_off_debug`, `gateway_inject_switch_off_debug_does_not_mask_cannot_transmit` | covered |
+| CG-GATE-6 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_refused_with_loop_task_handle`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_periodic_lines_seed_and_interval` | covered |
+| CG-GATE-7 | `tests/host/test_tx_gate.cpp: inject_refusal_strings_stable`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_off_debug_does_not_mask_warn`, `gateway_inject_warn_does_not_mask_switch_off_debug`, `gateway_inject_switch_off_debug_does_not_mask_cannot_transmit`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_refused_with_loop_task_handle` | covered |
 | CG-V1 | `tests/can_gateway/test_gateway_schema.py::test_v01_route_from_equals_to_rejected`, `::test_v01_route_to_undeclared_port_rejected`, `::test_v01_duplicate_direction_rejected`, `::test_v01_bidirectional_routes_accepted` | covered |
 | CG-V2 | `tests/can_gateway/test_gateway_schema.py::test_v02_standard_id_bounds`, `::test_v02_extended_id_bounds`, `::test_v02_modify_id_checked_against_output_type`, `::test_v02_demotion_to_standard_requires_explicit_id`, `::test_v02_type_change_on_masked_rule_requires_explicit_id` | covered |
 | CG-V3 | `tests/can_gateway/test_gateway_schema.py::test_v03_mask_defaults_and_bounds` | covered |
@@ -1173,27 +1194,13 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 
 ## 8. Divergences and open questions
 
-Related open issues, referenced and not re-filed: [#157](https://github.com/kipp-ing/ESPCars/issues/157),
-[#161](https://github.com/kipp-ing/ESPCars/issues/161), [#162](https://github.com/kipp-ing/ESPCars/issues/162)
+Related open issues, referenced and not re-filed: [#162](https://github.com/kipp-ing/ESPCars/issues/162)
 (uds: a synchronous `on_error` on a catalog-not-ready refusal; outside can_gateway, it bears on
 the dependents of CG-HLT-9), #79 (drain bounded in frames), #124 (automations inside a drain).
 
-- **D1 (TX safety, #157).** `inject`'s task gate passes in an ISR that preempted the loop task
-  (`can_gateway/can_gateway.cpp:275-276`), and the driver accepts ISR callers (`:757`). The user
-  guide says ISR calls are "unsupported" (`docs/can_gateway-user-guide.md:645`); the code does not
-  block them, and the ISR hook (CG-ISR-10) runs in exactly that context. Affects CG-GATE-6, CG-ISR-10.
-- **D2 (TX safety, #161).** `fail_retry_cnt = -1` (`can_gateway/can_gateway.cpp:183`): an
-  admitted frame is retried forever on a bus with no ACKing peer, and nothing flushes it. The user
-  guide says only that up to `tx_queue_depth` frames "can still go out"
-  (`docs/can_gateway-user-guide.md:695-696`), not that they retry without bound. Affects CG-TX-10.
-- **D3 ([#167](https://github.com/kipp-ing/ESPCars/issues/167)).** Recovery is recognized only as `BUS_OFF` → `TWAI_ERROR_ACTIVE` between two loop passes
-  (`can_gateway/can_gateway.cpp:389`), while `health()` is `UP` for any non-bus-off state
-  (`can_gateway/gateway_core.h:34-36`). If the loop first sees `WARNING` or `PASSIVE` after a
-  bus-off, no `recovered` line, no `on_recovered`, no `recoveries` count, the bus-off sensor stays
-  `true`, and the backoff never starts its reset window (`gateway_core.h:761-773`), while
-  dependents see `UP`. The user guide promises `on_recovered` on recovery
-  (`docs/can_gateway-user-guide.md:390-414`). Reproduced on host, out of tree (#167). Affects CG-HLT-5.
-- **D10 (TX safety, open question).** The rewrite writers `RulePatch::stage`/`commit` (`set_patch`,
-  `set_signal`) are "loop context only" by comment (`can_gateway/gateway_core.h:140-145`) but are
-  neither tagged in ARCHITECTURE's context-tag table nor enforced; a lambda on another task would
-  race the writer side of the bank flip. Should they get a tag, a check, or both? Affects CG-TX-4.
+| Item | Decision / implementation | Requirements |
+|---|---|---|
+| D1 (#157) | Resolved in code: reject ISR context before task APIs or TX state access, count `inject_isr_refusals`, return without logging. The hook regression is inverted. Hardware validation remains bench-pending. | CG-GATE-6, CG-GATE-7, CG-ISR-10 |
+| D2 (#161) | Resolved, Jan 2026-12-08: keep `fail_retry_cnt = -1`. A bus without an ACKing peer is outside the design envelope (F-069); retries of the bounded admitted residue have no duration bound there. ARCHITECTURE row (n), the code comment and user docs record this. No runtime change. | CG-TX-10 |
+| D3 (#167) | Resolved in code: every loop-observed BUS_OFF → non-bus-off edge counts as recovery once, including WARNING/PASSIVE, with callback, sensor and backoff effects. Host covers both intermediates. The IDF restarts queued TX only on a BUS_OFF → ACTIVE edge; no HAL path we know produces a direct BUS_OFF → WARNING edge (`esp_twai_onchip.c:281`, pinned IDF 5.5.6). Hardware validation remains bench-pending. | CG-HLT-5 |
+| D10 (#169) | Resolved, option 1 (Jan 2026-12-08): every RulePatch writer checks the task captured during codegen initialization on the main-loop task before staging/commit. Foreign tasks are refused with rate-limited WARN; ISR calls are refused without logging. ARCHITECTURE tags the writers loop-only; real-thread host cases prove refusal. Hardware validation remains bench-pending. | CG-TX-4 |

@@ -40,7 +40,10 @@ static uint64_t esp_timer_get_time() { return 1234; }
 static std::vector<std::string> logs;
 template<typename... Ts> void log_line(const char *, const char *format, Ts... args) {
   char text[512];
-  std::snprintf(text, sizeof(text), format, args...);
+  if constexpr (sizeof...(args) == 0)
+    std::snprintf(text, sizeof(text), "%s", format);
+  else
+    std::snprintf(text, sizeof(text), format, args...);
   logs.emplace_back(text);
 }
 static size_t matching(const std::string &text) {
@@ -97,6 +100,7 @@ template<typename... Ts> struct Trigger {
 using TaskHandle_t = void *;
 using portMUX_TYPE = int;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
+static bool xPortInIsrContext() { return false; }
 static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
 static constexpr int GPIO_NUM_NC = -1, GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
@@ -178,6 +182,7 @@ class CanGateway;
 // Make fixture state accessible; the executed declarations and bodies are unchanged.
 #define protected public
 #include "gateway_diagnostics_declarations.inc"
+#include "gateway_patch_context.inc"
 #undef protected
 static bool counters_ok = true;
 static uint16_t tec = 0, rec = 0;

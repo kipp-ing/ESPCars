@@ -389,6 +389,11 @@ aggregate with ~100 IDs) rather than one very fast one.
 
 ### 3.5 Bus-off recovery
 
+The first loop-observed transition out of bus-off counts as recovery, including
+ERROR_WARNING or ERROR_PASSIVE. It fires `on_recovered` once, clears the bus-off
+sensor, increments `recoveries` and starts the backoff reset window. A later
+transition to ERROR_ACTIVE does not count again.
+
 No YAML tunes the recovery schedule — it's a fixed exponential backoff (100
 ms doubling to a 3.2 s cap, `gateway_core.h`'s `RecoveryBackoff`) that only
 resets to the base delay after the bus has stayed healthy for 10 s, so a
@@ -642,10 +647,21 @@ The C++ `GatewayPort::inject()` API is main-loop-task only. Port startup
 records ESPHome's owning task before allocating the TWAI interrupts on that
 pinned core. Calls from other FreeRTOS tasks return `false` with a throttled
 warning before acquiring slots or submitting TX; callers must hand work to
-the main loop. Calls from ISRs are unsupported. This keeps the forwarding
-and TX-completion ISRs free of additional locks. A direct RX ISR hook must
+the main loop. Calls from ISRs return `false` before task APIs or TX state
+access, increment the port's `inject_isr_refusals` counter (reported in the
+statistics `TX ownership` line) and do not log. This
+keeps the forwarding and TX-completion ISRs free of additional locks. A direct RX ISR hook must
 be registered before port setup and keeps hardware filter offload disabled,
 so it receives route-rejected IDs too.
+
+Runtime rewrite writers (`can_gateway.set_patch`, `can_gateway.set_signal` and
+`RulePatch::set_byte`, `set_can_id`, `set_signal`, `commit`) also enforce the
+main-loop task captured during codegen rule initialization, on the forwarding
+ISR's core. A foreign task cannot stage or publish a patch and gets a warning
+at most once per second per rule; an ISR call is refused without logging. That
+refusal is a backstop only: the writers are not IRAM-resident, so an ISR hook
+must not call them.
+`set_signal` returns `false` on refusal; the void writers leave state unchanged.
 
 ### `sensor: platform: can_gateway` — two shapes
 
@@ -693,7 +709,11 @@ switch is a transmit switch: off refuses every new CAN frame admission on
 every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
 flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
 continue, and up to `tx_queue_depth` frames per port already admitted can
-still go out (ESP-IDF 5.5.6 has no TX flush). On a dual-core ESP32, an RX
+still transmit, retry or replay after bus-off recovery (ESP-IDF 5.5.6 has no
+TX flush). Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
+ACKing peer the retry duration is unbounded, even after switch-off. A bus
+without an ACKing peer is outside the design envelope (F-069, #161); the bound
+is on the number of admitted frames, not their retries. On a dual-core ESP32, an RX
 interrupt that is already past the switch check when the switch turns off
 can still forward one frame per route; that frame joins the same residue. Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers

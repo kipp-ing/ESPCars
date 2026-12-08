@@ -82,7 +82,7 @@ def test_transmit_has_exactly_the_two_gateway_choke_points() -> None:
     assert len(calls) == 2, calls
     assert all(path == SOURCE for path, _ in calls)
     source = uncomment(SOURCE.read_text())
-    for method in ("inject", "handle_rx_isr"):
+    for method in ("inject_task_", "handle_rx_isr"):
         assert (
             len(
                 re.findall(
