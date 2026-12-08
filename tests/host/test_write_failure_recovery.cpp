@@ -11,12 +11,12 @@ using esphome::sd_logger::SdSpiTraceRing;
 using esphome::sd_logger::WriteFailureAction;
 
 TEST(write_failure_without_spi_traffic_stops_recovery) {
-  CHECK(classify_write_failure(0) == WriteFailureAction::STOP_NO_BUS_TRAFFIC);
+  CHECK(classify_write_failure(0) == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
 }
 
 TEST(write_failure_with_any_spi_traffic_keeps_the_ladder) {
-  CHECK(classify_write_failure(1) == WriteFailureAction::RETRY_RECOVERY);
-  CHECK(classify_write_failure(3) == WriteFailureAction::RETRY_RECOVERY);
+  CHECK(classify_write_failure(1) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(3) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
 }
 
 TEST(write_failure_trace_summary_pins_the_failing_span) {

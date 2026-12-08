@@ -21,49 +21,57 @@ namespace esphome::sd_logger {
 /// How good a stated time is. Ordered: a greater value is a better basis, and a later line only
 /// overrides an earlier one of the same or a worse basis (spec §4, reading rule).
 enum class ClockBasis : uint8_t {
-  NONE = 0,
-  EST = 1,    ///< a lower bound: the true time is at least this (card floor, build time)
-  DRIFT = 2,  ///< a reading that ran unsupervised through deep sleep; error of either sign
-  UTC = 3,    ///< a reading: synced this boot, or kept through a warm reset
+  CLOCK_BASIS_NONE = 0,
+  CLOCK_BASIS_EST = 1,    ///< a lower bound: the true time is at least this (card floor, build time)
+  CLOCK_BASIS_DRIFT = 2,  ///< a reading that ran unsupervised through deep sleep; error of either sign
+  CLOCK_BASIS_UTC = 3,    ///< a reading: synced this boot, or kept through a warm reset
 };
 
-enum class ClockSrc : uint8_t { NONE = 0, SYNC, WARM, SLEEP, CARD, BUILD };
+enum class ClockSrc : uint8_t {
+  CLOCK_SRC_NONE = 0,
+  CLOCK_SRC_SYNC,
+  CLOCK_SRC_WARM,
+  CLOCK_SRC_SLEEP,
+  CLOCK_SRC_CARD,
+  CLOCK_SRC_BUILD
+};
 
-/// How the chip came up. Only the logger's own reading of `esp_reset_reason()`: POWER_ON clears the
-/// RTC timer, DEEP_SLEEP keeps it on the slow clock, OTHER (software restart, panic, watchdog,
-/// brownout) may keep it — and the plausibility check, not the label, decides whether it did.
-enum class WakeKind : uint8_t { POWER_ON = 0, DEEP_SLEEP, OTHER };
+/// How the chip came up. Only the logger's own reading of `esp_reset_reason()`: `WAKE_KIND_POWER_ON`
+/// clears the RTC timer, `WAKE_KIND_DEEP_SLEEP` keeps it on the slow clock, `WAKE_KIND_OTHER`
+/// (software restart, panic, watchdog, brownout) may keep it — and the plausibility check, not the
+/// label, decides whether it did.
+enum class WakeKind : uint8_t { WAKE_KIND_POWER_ON = 0, WAKE_KIND_DEEP_SLEEP, WAKE_KIND_OTHER };
 
 /// One correspondence between boot time and UTC, plus how much it is worth. Like `#utc`, it is an
 /// anchor pair: `utc(b) = utc_us + (b - t_us)`.
 struct ClockPoint {
   uint64_t t_us{0};    ///< boot µs (the reconstructed 64-bit domain of `reconstruct_us()`)
   uint64_t utc_us{0};  ///< UTC µs at `t_us`
-  ClockBasis basis{ClockBasis::NONE};
-  ClockSrc src{ClockSrc::NONE};
+  ClockBasis basis{ClockBasis::CLOCK_BASIS_NONE};
+  ClockSrc src{ClockSrc::CLOCK_SRC_NONE};
   bool has_detail{false};
   uint64_t detail{0};  ///< CARD: the seq the floor came from. SLEEP: seconds slept.
 
-  bool valid() const { return this->basis != ClockBasis::NONE; }
+  bool valid() const { return this->basis != ClockBasis::CLOCK_BASIS_NONE; }
 };
 
 /// Tolerance for "before": two independent clocks sampled at slightly different moments, one of
 /// them possibly second-resolution (ESPHome's `synchronize_epoch_()` sets `tv_usec = 0`).
-static const uint64_t SD_LOG_CLOCK_SLACK_US = 2000000;
+static constexpr uint64_t SD_LOG_CLOCK_SLACK_US = 2000000;
 
 /// Restatement cadence (spec §4): whichever bound fires first. The byte bound is what lets the boot
 /// scan stop at `SD_LOG_CLOCK_TAIL_BYTES`; the time bound is what keeps a quiet bus's floor fresh.
-static const uint32_t SD_LOG_CLOCK_RESTATE_BYTES = 32 * 1024;
-static const uint64_t SD_LOG_CLOCK_RESTATE_US = 10000000;
+static constexpr uint32_t SD_LOG_CLOCK_RESTATE_BYTES = 32 * 1024;
+static constexpr uint64_t SD_LOG_CLOCK_RESTATE_US = 10000000;
 
 /// The boot scan: this much off the end of each file, at most this many files (C5). Twice the byte
 /// bound, so a restatement is always inside the window even when one pass overshoots the bound.
-static const uint32_t SD_LOG_CLOCK_TAIL_BYTES = 2 * SD_LOG_CLOCK_RESTATE_BYTES;
-static const uint8_t SD_LOG_CLOCK_TAIL_FILES = 3;
+static constexpr uint32_t SD_LOG_CLOCK_TAIL_BYTES = 2 * SD_LOG_CLOCK_RESTATE_BYTES;
+static constexpr uint8_t SD_LOG_CLOCK_TAIL_FILES = 3;
 
 /// A system clock below this is not a clock: it is 1970 plus uptime, which is what the RTC timer
 /// reads after a power-on reset. 2024-01-01T00:00:00Z. Also the floor when no build time is known.
-static const uint64_t SD_LOG_CLOCK_MIN_EPOCH_US = 1704067200ull * 1000000ull;
+static constexpr uint64_t SD_LOG_CLOCK_MIN_EPOCH_US = 1704067200ull * 1000000ull;
 
 /// `utc(boot_us)` through a point, saturating at both ends like `resolve_utc_us()`.
 inline uint64_t clock_project(const ClockPoint &p, uint64_t boot_us) {
@@ -86,11 +94,11 @@ inline ClockPoint clock_at(const ClockPoint &p, uint64_t boot_us) {
 
 inline const char *clock_basis_str(ClockBasis basis) {
   switch (basis) {
-    case ClockBasis::EST:
+    case ClockBasis::CLOCK_BASIS_EST:
       return "est";
-    case ClockBasis::DRIFT:
+    case ClockBasis::CLOCK_BASIS_DRIFT:
       return "drift";
-    case ClockBasis::UTC:
+    case ClockBasis::CLOCK_BASIS_UTC:
       return "utc";
     default:
       return "none";
@@ -99,15 +107,15 @@ inline const char *clock_basis_str(ClockBasis basis) {
 
 inline const char *clock_src_str(ClockSrc src) {
   switch (src) {
-    case ClockSrc::SYNC:
+    case ClockSrc::CLOCK_SRC_SYNC:
       return "sync";
-    case ClockSrc::WARM:
+    case ClockSrc::CLOCK_SRC_WARM:
       return "warm";
-    case ClockSrc::SLEEP:
+    case ClockSrc::CLOCK_SRC_SLEEP:
       return "sleep";
-    case ClockSrc::CARD:
+    case ClockSrc::CLOCK_SRC_CARD:
       return "card";
-    case ClockSrc::BUILD:
+    case ClockSrc::CLOCK_SRC_BUILD:
       return "build";
     default:
       return "none";
@@ -217,36 +225,36 @@ inline bool parse_clock_line(const char *s, size_t n, ClockPoint *out) {
   if (!parse_hex(f[1] + 1, l[1] - 1, &p.t_us) || !parse_hex(f[2], l[2], &p.utc_us))
     return false;
   if (field_is(f[3], l[3], "utc")) {
-    p.basis = ClockBasis::UTC;
+    p.basis = ClockBasis::CLOCK_BASIS_UTC;
   } else if (field_is(f[3], l[3], "drift")) {
-    p.basis = ClockBasis::DRIFT;
+    p.basis = ClockBasis::CLOCK_BASIS_DRIFT;
   } else if (field_is(f[3], l[3], "est")) {
-    p.basis = ClockBasis::EST;
+    p.basis = ClockBasis::CLOCK_BASIS_EST;
   } else {
     return false;
   }
   // The pairing is part of the format: a `sync` that claims to be an estimate is not a line the
   // writer produces, and believing either half of it would be a guess.
-  if (field_is(f[4], l[4], "sync") && p.basis == ClockBasis::UTC) {
-    p.src = ClockSrc::SYNC;
-  } else if (field_is(f[4], l[4], "warm") && p.basis == ClockBasis::UTC) {
-    p.src = ClockSrc::WARM;
-  } else if (field_is(f[4], l[4], "sleep") && p.basis == ClockBasis::DRIFT) {
-    p.src = ClockSrc::SLEEP;
-  } else if (field_is(f[4], l[4], "card") && p.basis == ClockBasis::EST) {
-    p.src = ClockSrc::CARD;
-  } else if (field_is(f[4], l[4], "build") && p.basis == ClockBasis::EST) {
-    p.src = ClockSrc::BUILD;
+  if (field_is(f[4], l[4], "sync") && p.basis == ClockBasis::CLOCK_BASIS_UTC) {
+    p.src = ClockSrc::CLOCK_SRC_SYNC;
+  } else if (field_is(f[4], l[4], "warm") && p.basis == ClockBasis::CLOCK_BASIS_UTC) {
+    p.src = ClockSrc::CLOCK_SRC_WARM;
+  } else if (field_is(f[4], l[4], "sleep") && p.basis == ClockBasis::CLOCK_BASIS_DRIFT) {
+    p.src = ClockSrc::CLOCK_SRC_SLEEP;
+  } else if (field_is(f[4], l[4], "card") && p.basis == ClockBasis::CLOCK_BASIS_EST) {
+    p.src = ClockSrc::CLOCK_SRC_CARD;
+  } else if (field_is(f[4], l[4], "build") && p.basis == ClockBasis::CLOCK_BASIS_EST) {
+    p.src = ClockSrc::CLOCK_SRC_BUILD;
   } else {
     return false;
   }
   if (count == 6) {
-    if (p.src != ClockSrc::CARD && p.src != ClockSrc::SLEEP)
+    if (p.src != ClockSrc::CLOCK_SRC_CARD && p.src != ClockSrc::CLOCK_SRC_SLEEP)
       return false;
     if (!parse_dec(f[5], l[5], &p.detail))
       return false;
     p.has_detail = true;
-  } else if (p.src == ClockSrc::CARD) {
+  } else if (p.src == ClockSrc::CLOCK_SRC_CARD) {
     return false;  // a card floor always names the file it came from
   }
   *out = p;
@@ -264,8 +272,8 @@ inline bool parse_utc_line(const char *s, size_t n, ClockPoint *out) {
   ClockPoint p;
   if (!parse_hex(f[1], l[1], &p.t_us) || !parse_hex(f[2], l[2], &p.utc_us))
     return false;
-  p.basis = ClockBasis::UTC;
-  p.src = ClockSrc::SYNC;
+  p.basis = ClockBasis::CLOCK_BASIS_UTC;
+  p.src = ClockSrc::CLOCK_SRC_SYNC;
   *out = p;
   return true;
 }
@@ -370,7 +378,7 @@ class ClockTailScanner {
 struct BootClockInputs {
   uint64_t now_boot_us{0};  ///< esp_timer, sampled next to `sys_utc_us`
   uint64_t sys_utc_us{0};   ///< gettimeofday(): whatever the RTC timer kept, or 1970 + uptime
-  WakeKind wake{WakeKind::POWER_ON};
+  WakeKind wake{WakeKind::WAKE_KIND_POWER_ON};
   /// The system clock has run through a deep sleep since its last sync (kept in RTC memory, which
   /// survives deep sleep and every reset but power-on). A warm reset does not wash that drift out.
   bool sys_drifted{false};
@@ -396,43 +404,43 @@ inline BootClockDecision decide_boot_clock(const BootClockInputs &in) {
   const uint64_t card = in.card_valid ? in.card_end.utc_us : 0;
   if (in.card_valid && card >= build) {
     out.floor.utc_us = card;
-    out.floor.src = ClockSrc::CARD;
+    out.floor.src = ClockSrc::CLOCK_SRC_CARD;
     out.floor.has_detail = true;
     out.floor.detail = in.card_seq;
   } else if (build != 0) {
     out.floor.utc_us = build;
-    out.floor.src = ClockSrc::BUILD;
+    out.floor.src = ClockSrc::CLOCK_SRC_BUILD;
   }
-  if (out.floor.src != ClockSrc::NONE) {
+  if (out.floor.src != ClockSrc::CLOCK_SRC_NONE) {
     out.floor.t_us = 0;
-    out.floor.basis = ClockBasis::EST;
+    out.floor.basis = ClockBasis::CLOCK_BASIS_EST;
   }
 
   // T2, C1: a clock is only a clock if it is past both what the firmware and the card prove.
   const uint64_t min_epoch = build > SD_LOG_CLOCK_MIN_EPOCH_US ? build : SD_LOG_CLOCK_MIN_EPOCH_US;
   const uint64_t floor_now = out.floor.valid() ? clock_project(out.floor, in.now_boot_us) : 0;
   const bool plausible = in.sys_utc_us >= min_epoch && in.sys_utc_us + SD_LOG_CLOCK_SLACK_US >= floor_now;
-  if (in.wake != WakeKind::POWER_ON && plausible) {
+  if (in.wake != WakeKind::WAKE_KIND_POWER_ON && plausible) {
     out.best.t_us = in.now_boot_us;
     out.best.utc_us = in.sys_utc_us;
-    if (in.wake == WakeKind::DEEP_SLEEP || in.sys_drifted) {
-      out.best.basis = ClockBasis::DRIFT;
-      out.best.src = ClockSrc::SLEEP;
+    if (in.wake == WakeKind::WAKE_KIND_DEEP_SLEEP || in.sys_drifted) {
+      out.best.basis = ClockBasis::CLOCK_BASIS_DRIFT;
+      out.best.src = ClockSrc::CLOCK_SRC_SLEEP;
       // Slept = this boot's µs 0 on the device's own clock, minus the instant the last file says it
       // stopped. Only stated for an actual wake, when the card had a clock to measure from and the
       // answer is forward; a warm reset after a wake carries the drift but slept nothing.
       const uint64_t boot0 = clock_project(out.best, 0);
-      if (in.wake == WakeKind::DEEP_SLEEP && in.card_valid && boot0 >= card) {
+      if (in.wake == WakeKind::WAKE_KIND_DEEP_SLEEP && in.card_valid && boot0 >= card) {
         out.best.has_detail = true;
         out.best.detail = (boot0 - card) / 1000000ull;
       }
     } else {
-      out.best.basis = ClockBasis::UTC;
-      out.best.src = ClockSrc::WARM;
+      out.best.basis = ClockBasis::CLOCK_BASIS_UTC;
+      out.best.src = ClockSrc::CLOCK_SRC_WARM;
     }
     return out;
   }
-  out.sys_rejected = in.wake != WakeKind::POWER_ON;
+  out.sys_rejected = in.wake != WakeKind::WAKE_KIND_POWER_ON;
   out.best = out.floor;
   return out;
 }
@@ -450,8 +458,8 @@ inline bool clock_contradicts_floor(const ClockPoint &floor, uint64_t utc_us, ui
 /// (RTC + high-resolution timer) both run off the same timer while awake, so an untouched clock
 /// matches to within a few µs (field test 2026-10-11: 37 µs). 2 ms plus 100 ppm of the time between
 /// the two is far above that and far below any step a real sync makes.
-static const uint64_t SD_LOG_CLOCK_NO_STEP_US = 2000;
-static const uint64_t SD_LOG_CLOCK_NO_STEP_PPM = 100;
+static constexpr uint64_t SD_LOG_CLOCK_NO_STEP_US = 2000;
+static constexpr uint64_t SD_LOG_CLOCK_NO_STEP_PPM = 100;
 
 /// The system clock as `setup()` found it: what a later sync callback is compared against (C12).
 struct SysClockSample {

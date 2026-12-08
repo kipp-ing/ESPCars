@@ -115,8 +115,8 @@ TEST(torn_seal_R1_R2_a_clean_close_is_never_written) {
     MemFile f;
     f.data = HEADER + RECORDS + "#close,@F3ED0," + reason + "\n";
     const std::string before = f.data;
-    CHECK_EQ(scan(f.data).kind(), TailKind::CLOSED);
-    CHECK_EQ(boot(f), SealResult::CLOSED);
+    CHECK_EQ(scan(f.data).kind(), TailKind::TAIL_KIND_CLOSED);
+    CHECK_EQ(boot(f), SealResult::SEAL_RESULT_CLOSED);
     CHECK_EQ(f.data, before);
     CHECK_EQ(f.opens, 0);  // not even opened for writing
   }
@@ -126,7 +126,7 @@ TEST(torn_seal_R1_a_power_cut_between_lines_gets_a_close) {
   // The cut landed on a line boundary: nothing to drop, only the `#close` is missing.
   MemFile f;
   f.data = HEADER + RECORDS;
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   // `@65132` is the newest timed meta line (`#drop`), not a record anchor (C4's projection).
   CHECK_EQ(f.data, HEADER + RECORDS + "#close,@65132,recovered\n");
   CHECK_EQ(f.truncates, 1);
@@ -138,10 +138,10 @@ TEST(torn_seal_R1_a_torn_last_line_is_dropped) {
   MemFile f;
   f.data = HEADER + RECORDS + "C1,5A,1A2,00112";
   const TornTailScanner tail = scan(f.data);
-  CHECK_EQ(tail.kind(), TailKind::TORN);
+  CHECK_EQ(tail.kind(), TailKind::TAIL_KIND_TORN);
   CHECK_EQ(tail.cut(), static_cast<uint64_t>((HEADER + RECORDS).size()));
   CHECK_EQ(tail.end(), static_cast<uint64_t>(f.data.size()));
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(f.data, HEADER + RECORDS + "#close,@65132,recovered\n");
 }
 
@@ -149,7 +149,7 @@ TEST(torn_seal_R1_a_nul_padded_tail_is_dropped) {
   // F1e: a cut can leave the size ahead of the data, read back as zeros.
   MemFile f;
   f.data = HEADER + RECORDS + std::string(700, '\0');
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(f.data, HEADER + RECORDS + "#close,@65132,recovered\n");
 }
 
@@ -157,14 +157,14 @@ TEST(torn_seal_R1_a_torn_close_line_is_replaced) {
   // The writer's own `#close` was cut mid-line: that is a torn line like any other.
   MemFile f;
   f.data = HEADER + RECORDS + "#close,@F3E";
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(f.data, HEADER + RECORDS + "#close,@65132,recovered\n");
 }
 
 TEST(torn_seal_R1_no_timed_line_seals_at_zero) {
   MemFile f;
   f.data = "#sdlog,2,7,@64960,2026.7.0\n#src,C,C1,1,can_gateway,500000\nC1x,@64AB9,1A2,00\nC1,2B,1A";
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(f.data, std::string("#sdlog,2,7,@64960,2026.7.0\n#src,C,C1,1,can_gateway,500000\nC1x,@64AB9,1A2,00\n"
                                "#close,@0,recovered\n"));
 }
@@ -175,7 +175,7 @@ TEST(torn_seal_R1_stamp_is_the_newest_meta_line_after_the_last_header) {
   MemFile f;
   f.data = HEADER + RECORDS + "#rotate,@FFFFFF,L0000008.LOG\n" + HEADER + "C1x,@64AB9,1A2,00\n" +
            "#clock,@70000,65E2B1A3C4000,utc,sync\n#drop,@6FFFF,ring,1,18\nC1,10,1";
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   const std::string tail_line = "#close,@70000,recovered\n";
   CHECK_EQ(f.data.substr(f.data.size() - tail_line.size()), tail_line);
 }
@@ -184,12 +184,12 @@ TEST(torn_seal_R1_an_empty_file_is_sealed_from_offset_zero) {
   // Cut before the header reached the card. The seal is still the rule; the collector refuses the
   // result as headerless, which is the honest verdict for a file that holds nothing.
   MemFile f;
-  CHECK_EQ(scan(f.data).kind(), TailKind::TORN);
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(scan(f.data).kind(), TailKind::TAIL_KIND_TORN);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(f.data, std::string("#close,@0,recovered\n"));
   MemFile g;
   g.data = "#sdlog,2,7,@6";  // the header line itself torn
-  CHECK_EQ(boot(g), SealResult::SEALED);
+  CHECK_EQ(boot(g), SealResult::SEAL_RESULT_SEALED);
   CHECK_EQ(g.data, std::string("#close,@0,recovered\n"));
 }
 
@@ -203,9 +203,9 @@ TEST(torn_seal_R1_a_mid_file_window_skips_its_partial_first_line) {
   MemFile f;
   f.data = body;
   const TornTailScanner tail = scan(f.data);
-  CHECK_EQ(tail.kind(), TailKind::TORN);
+  CHECK_EQ(tail.kind(), TailKind::TAIL_KIND_TORN);
   CHECK_EQ(tail.stamp(), 0xABCDEull);
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   const std::string tail_line = "#close,@ABCDE,recovered\n";
   CHECK_EQ(f.data.substr(f.data.size() - tail_line.size()), tail_line);
   CHECK_EQ(f.data.size(), body.size() - std::string("C1,2B,1A").size() + tail_line.size());
@@ -217,23 +217,23 @@ TEST(torn_seal_R3_a_window_with_no_line_boundary_is_left_alone) {
   MemFile f;
   f.data = HEADER + RECORDS + std::string(SD_LOG_CLOCK_TAIL_BYTES + 10, '\0');
   const std::string before = f.data;
-  CHECK_EQ(scan(f.data).kind(), TailKind::NO_CUT);
-  CHECK_EQ(boot(f), SealResult::NO_CUT);
+  CHECK_EQ(scan(f.data).kind(), TailKind::TAIL_KIND_NO_CUT);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_NO_CUT);
   CHECK_EQ(f.data, before);
   CHECK_EQ(f.opens, 0);
   // Same when the only newline in the window ends the partial first line: that line was never seen
   // from its start, so whether it was `#close` is unknown.
   MemFile g;
   g.data = HEADER + "#close,@1,clean\n" + std::string(SD_LOG_CLOCK_TAIL_BYTES - 3, '\0');
-  CHECK_EQ(scan(g.data).kind(), TailKind::NO_CUT);
+  CHECK_EQ(scan(g.data).kind(), TailKind::TAIL_KIND_NO_CUT);
 }
 
 TEST(torn_seal_R2_idempotent_a_second_boot_changes_nothing) {
   MemFile f;
   f.data = HEADER + RECORDS + "C1,5A,1A2,0";
-  CHECK_EQ(boot(f), SealResult::SEALED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
   const std::string once = f.data;
-  CHECK_EQ(boot(f), SealResult::CLOSED);
+  CHECK_EQ(boot(f), SealResult::SEAL_RESULT_CLOSED);
   CHECK_EQ(f.data, once);
   CHECK_EQ(f.truncates, 1);
   CHECK_EQ(f.writes, 1);
@@ -253,7 +253,7 @@ TEST(torn_seal_reads_split_anywhere_give_the_same_verdict) {
   CHECK_EQ(whole.stamp(), 0x7A120ull);
   const std::string closed = HEADER + RECORDS + "#close,@F3ED0,clean\n";
   for (size_t piece = 1; piece <= 64; piece++)
-    CHECK_EQ(scan(closed, SD_LOG_CLOCK_TAIL_BYTES, piece).kind(), TailKind::CLOSED);
+    CHECK_EQ(scan(closed, SD_LOG_CLOCK_TAIL_BYTES, piece).kind(), TailKind::TAIL_KIND_CLOSED);
 }
 
 TEST(torn_seal_the_probe_window_sees_a_clean_close_behind_a_nul_sector) {
@@ -262,11 +262,11 @@ TEST(torn_seal_the_probe_window_sees_a_clean_close_behind_a_nul_sector) {
   std::string body = HEADER;
   while (body.size() < 8 * SD_LOG_SEAL_PROBE_BYTES)
     body += "C1,2B,1A2,0011223344556677\n";
-  CHECK_EQ(scan(body + "#close,@F3ED0,rotate\n", SD_LOG_SEAL_PROBE_BYTES).kind(), TailKind::CLOSED);
+  CHECK_EQ(scan(body + "#close,@F3ED0,rotate\n", SD_LOG_SEAL_PROBE_BYTES).kind(), TailKind::TAIL_KIND_CLOSED);
   // Junk after a complete `#close` does not make the file torn: its last line is `#close` (R2).
   CHECK_EQ(scan(body + "#close,@F3ED0,rotate\n" + std::string(300, '\0'), SD_LOG_SEAL_PROBE_BYTES).kind(),
-           TailKind::CLOSED);
-  CHECK_EQ(scan(body + "C1,2B", SD_LOG_SEAL_PROBE_BYTES).kind(), TailKind::TORN);
+           TailKind::TAIL_KIND_CLOSED);
+  CHECK_EQ(scan(body + "C1,2B", SD_LOG_SEAL_PROBE_BYTES).kind(), TailKind::TAIL_KIND_TORN);
 }
 
 TEST(torn_seal_a_long_line_never_yields_a_stamp_cut_mid_digit) {
@@ -288,8 +288,8 @@ TEST(torn_seal_R3_a_read_error_writes_nothing) {
   f.data = HEADER + RECORDS + "C1,5A";
   const std::string before = f.data;
   const TornTailScanner tail = scan(f.data, SD_LOG_CLOCK_TAIL_BYTES, 16, 32);
-  CHECK_EQ(tail.kind(), TailKind::READ_ERR);
-  CHECK_EQ(seal_torn_tail(f, tail), SealResult::READ_FAILED);
+  CHECK_EQ(tail.kind(), TailKind::TAIL_KIND_READ_ERR);
+  CHECK_EQ(seal_torn_tail(f, tail), SealResult::SEAL_RESULT_READ_FAILED);
   CHECK_EQ(f.data, before);
   CHECK_EQ(f.opens, 0);
 }
@@ -301,11 +301,11 @@ TEST(torn_seal_R3_each_failing_step_is_named_and_the_next_boot_recovers) {
     Fail fail;
     SealResult want;
   };
-  const Case cases[] = {{Fail::OPEN, SealResult::OPEN_FAILED},
-                        {Fail::TRUNCATE, SealResult::TRUNC_FAILED},
-                        {Fail::WRITE, SealResult::WRITE_FAILED},
-                        {Fail::SHORT_WRITE, SealResult::WRITE_FAILED},
-                        {Fail::SYNC, SealResult::SYNC_FAILED}};
+  const Case cases[] = {{Fail::OPEN, SealResult::SEAL_RESULT_OPEN_FAILED},
+                        {Fail::TRUNCATE, SealResult::SEAL_RESULT_TRUNC_FAILED},
+                        {Fail::WRITE, SealResult::SEAL_RESULT_WRITE_FAILED},
+                        {Fail::SHORT_WRITE, SealResult::SEAL_RESULT_WRITE_FAILED},
+                        {Fail::SYNC, SealResult::SEAL_RESULT_SYNC_FAILED}};
   for (const Case &c : cases) {
     MemFile f;
     f.data = torn;
@@ -319,7 +319,7 @@ TEST(torn_seal_R3_each_failing_step_is_named_and_the_next_boot_recovers) {
     // The next boot, with the card behaving, ends in the same sealed file.
     f.fail = Fail::NONE;
     const SealResult again = boot(f);
-    CHECK(again == SealResult::SEALED || (c.fail == Fail::SYNC && again == SealResult::CLOSED));
+    CHECK(again == SealResult::SEAL_RESULT_SEALED || (c.fail == Fail::SYNC && again == SealResult::SEAL_RESULT_CLOSED));
     CHECK_EQ(f.data, sealed);
   }
 }

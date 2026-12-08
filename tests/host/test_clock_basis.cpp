@@ -64,15 +64,17 @@ bool scan(const std::string &text, bool mid, ClockPoint *out) {
 }  // namespace
 
 TEST(clock_line_shapes_are_the_documented_ones) {
-  CHECK_EQ(clock_line(point(0x64960, 0x65E2B1A3C4000ull, ClockBasis::UTC, ClockSrc::SYNC)),
+  CHECK_EQ(clock_line(point(0x64960, 0x65E2B1A3C4000ull, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC)),
            std::string("#clock,@64960,65E2B1A3C4000,utc,sync\n"));
-  CHECK_EQ(clock_line(point(0x10, 0xABC, ClockBasis::UTC, ClockSrc::WARM)), std::string("#clock,@10,ABC,utc,warm\n"));
-  ClockPoint card = point(0, 0xABC, ClockBasis::EST, ClockSrc::CARD);
+  CHECK_EQ(clock_line(point(0x10, 0xABC, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_WARM)),
+           std::string("#clock,@10,ABC,utc,warm\n"));
+  ClockPoint card = point(0, 0xABC, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_CARD);
   card.has_detail = true;
   card.detail = 41;
   CHECK_EQ(clock_line(card), std::string("#clock,@0,ABC,est,card,41\n"));
-  CHECK_EQ(clock_line(point(0, 0xABC, ClockBasis::EST, ClockSrc::BUILD)), std::string("#clock,@0,ABC,est,build\n"));
-  ClockPoint sleep = point(0x1F4, 0xABC, ClockBasis::DRIFT, ClockSrc::SLEEP);
+  CHECK_EQ(clock_line(point(0, 0xABC, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD)),
+           std::string("#clock,@0,ABC,est,build\n"));
+  ClockPoint sleep = point(0x1F4, 0xABC, ClockBasis::CLOCK_BASIS_DRIFT, ClockSrc::CLOCK_SRC_SLEEP);
   sleep.has_detail = true;
   sleep.detail = 600;
   CHECK_EQ(clock_line(sleep), std::string("#clock,@1F4,ABC,drift,sleep,600\n"));
@@ -81,13 +83,13 @@ TEST(clock_line_shapes_are_the_documented_ones) {
 }
 
 TEST(clock_lines_round_trip_through_the_parser) {
-  ClockPoint card = point(0x123, T_2026, ClockBasis::EST, ClockSrc::CARD);
+  ClockPoint card = point(0x123, T_2026, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_CARD);
   card.has_detail = true;
   card.detail = 4294967295u;
-  ClockPoint sleep = point(0x1F4, T_2026, ClockBasis::DRIFT, ClockSrc::SLEEP);
-  const ClockPoint cases[] = {point(0, T_2026, ClockBasis::UTC, ClockSrc::SYNC),
-                              point(UINT64_MAX, UINT64_MAX, ClockBasis::UTC, ClockSrc::WARM), card, sleep,
-                              point(7, BUILD, ClockBasis::EST, ClockSrc::BUILD)};
+  ClockPoint sleep = point(0x1F4, T_2026, ClockBasis::CLOCK_BASIS_DRIFT, ClockSrc::CLOCK_SRC_SLEEP);
+  const ClockPoint cases[] = {point(0, T_2026, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC),
+                              point(UINT64_MAX, UINT64_MAX, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_WARM),
+                              card, sleep, point(7, BUILD, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD)};
   for (const ClockPoint &want : cases) {
     std::string line = clock_line(want);
     line.pop_back();  // the parser takes a line without its terminator, like the scanner hands it
@@ -131,23 +133,24 @@ TEST(utc_lines_of_older_files_read_as_synced_readings) {
   CHECK(parse_utc_line(ok.data(), ok.size(), &p));
   CHECK_EQ(p.t_us, 0x100000003ull);
   CHECK_EQ(p.utc_us, 0x6543210FEDCBAull);
-  CHECK_EQ(p.basis, ClockBasis::UTC);
-  CHECK_EQ(p.src, ClockSrc::SYNC);
+  CHECK_EQ(p.basis, ClockBasis::CLOCK_BASIS_UTC);
+  CHECK_EQ(p.src, ClockSrc::CLOCK_SRC_SYNC);
   const std::string extra = "#utc,1,2,3";
   CHECK(!parse_utc_line(extra.data(), extra.size(), &p));
 }
 
 TEST(projection_adds_the_boot_time_difference_and_saturates) {
-  const ClockPoint p = point(5000000, T_2026, ClockBasis::UTC, ClockSrc::SYNC);
+  const ClockPoint p = point(5000000, T_2026, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC);
   CHECK_EQ(clock_project(p, 5000000), T_2026);
   CHECK_EQ(clock_project(p, 7500000), T_2026 + 2500000);
   CHECK_EQ(clock_project(p, 0), T_2026 - 5000000);
-  CHECK_EQ(clock_project(point(10, 3, ClockBasis::EST, ClockSrc::BUILD), 0), 0ull);
-  CHECK_EQ(clock_project(point(0, UINT64_MAX - 1, ClockBasis::EST, ClockSrc::BUILD), 5), UINT64_MAX);
+  CHECK_EQ(clock_project(point(10, 3, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD), 0), 0ull);
+  CHECK_EQ(clock_project(point(0, UINT64_MAX - 1, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD), 5),
+           UINT64_MAX);
   const ClockPoint moved = clock_at(p, 9000000);
   CHECK_EQ(moved.t_us, 9000000ull);
   CHECK_EQ(moved.utc_us, T_2026 + 4000000);
-  CHECK_EQ(moved.basis, ClockBasis::UTC);
+  CHECK_EQ(moved.basis, ClockBasis::CLOCK_BASIS_UTC);
 }
 
 // C4 ---------------------------------------------------------------------------------------------
@@ -165,7 +168,7 @@ TEST(c4_a_cleanly_closed_file_ends_at_its_close_line) {
   CHECK(scan(tail, false, &end));
   CHECK_EQ(end.t_us, 0xF4500ull);
   CHECK_EQ(end.utc_us, 0x65E2B1A4B8240ull + (0xF4500 - 0xF4240));
-  CHECK_EQ(end.basis, ClockBasis::UTC);
+  CHECK_EQ(end.basis, ClockBasis::CLOCK_BASIS_UTC);
 }
 
 TEST(c4_a_power_cut_tail_is_never_read_as_a_time) {
@@ -177,8 +180,8 @@ TEST(c4_a_power_cut_tail_is_never_read_as_a_time) {
   CHECK(scan(tail, false, &end));
   CHECK_EQ(end.t_us, 0x300ull);
   CHECK_EQ(end.utc_us, 0x1000000ull + 0x100);
-  CHECK_EQ(end.basis, ClockBasis::EST);
-  CHECK_EQ(end.src, ClockSrc::BUILD);
+  CHECK_EQ(end.basis, ClockBasis::CLOCK_BASIS_EST);
+  CHECK_EQ(end.src, ClockSrc::CLOCK_SRC_BUILD);
 }
 
 TEST(c4_a_window_that_starts_mid_line_skips_the_fragment) {
@@ -216,7 +219,7 @@ TEST(c4_the_latest_timed_line_wins_not_the_last_one) {
   ClockPoint end;
   CHECK(scan(tail, false, &end));
   CHECK_EQ(end.t_us, 0x900ull);
-  CHECK_EQ(end.src, ClockSrc::CARD);
+  CHECK_EQ(end.src, ClockSrc::CLOCK_SRC_CARD);
   CHECK_EQ(end.detail, 40ull);
 }
 
@@ -235,7 +238,7 @@ TEST(c4_an_old_file_with_only_utc_still_gives_an_end) {
   ClockPoint end;
   CHECK(scan(tail, false, &end));
   CHECK_EQ(end.utc_us, 0x1000400ull);
-  CHECK_EQ(end.basis, ClockBasis::UTC);
+  CHECK_EQ(end.basis, ClockBasis::CLOCK_BASIS_UTC);
 }
 
 TEST(c4_no_clock_at_all_is_no_answer) {
@@ -270,7 +273,7 @@ TEST(c4_chunked_feeding_gives_the_same_answer) {
     CHECK(scanner.end(&got));
     CHECK_EQ(got.t_us, whole.t_us);
     CHECK_EQ(got.utc_us, whole.utc_us);
-    CHECK_EQ(got.basis, ClockBasis::DRIFT);
+    CHECK_EQ(got.basis, ClockBasis::CLOCK_BASIS_DRIFT);
     CHECK_EQ(got.detail, 600ull);
   }
 }
@@ -289,14 +292,14 @@ BootClockInputs boot(WakeKind wake, uint64_t now, uint64_t sys) {
 }  // namespace
 
 TEST(c3_a_cold_boot_states_the_card_floor_plus_uptime_and_nothing_else) {
-  BootClockInputs in = boot(WakeKind::POWER_ON, 2000000, 2000000);  // 1970 + 2 s
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_POWER_ON, 2000000, 2000000);  // 1970 + 2 s
   in.card_valid = true;
-  in.card_end = point(0x500, T_2026, ClockBasis::UTC, ClockSrc::SYNC);
+  in.card_end = point(0x500, T_2026, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC);
   in.card_seq = 41;
   const BootClockDecision d = decide_boot_clock(in);
   CHECK(!d.sys_rejected);  // a power-on reset is expected to have lost the clock
-  CHECK_EQ(d.best.basis, ClockBasis::EST);
-  CHECK_EQ(d.best.src, ClockSrc::CARD);
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_EST);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_CARD);
   CHECK_EQ(d.best.detail, 41ull);
   CHECK_EQ(d.best.t_us, 0ull);
   CHECK_EQ(d.best.utc_us, T_2026);
@@ -305,86 +308,86 @@ TEST(c3_a_cold_boot_states_the_card_floor_plus_uptime_and_nothing_else) {
 }
 
 TEST(c3_the_build_time_is_the_floor_under_an_older_card) {
-  BootClockInputs in = boot(WakeKind::POWER_ON, 1, 1);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_POWER_ON, 1, 1);
   in.card_valid = true;
-  in.card_end = point(0, BUILD - 1, ClockBasis::EST, ClockSrc::BUILD);
+  in.card_end = point(0, BUILD - 1, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD);
   in.card_seq = 3;
   const BootClockDecision d = decide_boot_clock(in);
-  CHECK_EQ(d.best.src, ClockSrc::BUILD);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_BUILD);
   CHECK_EQ(d.best.utc_us, BUILD);
   CHECK(!d.best.has_detail);
 }
 
 TEST(c3_a_fresh_card_gets_the_build_time) {
-  const BootClockDecision d = decide_boot_clock(boot(WakeKind::POWER_ON, 1, 1));
-  CHECK_EQ(d.best.basis, ClockBasis::EST);
-  CHECK_EQ(d.best.src, ClockSrc::BUILD);
+  const BootClockDecision d = decide_boot_clock(boot(WakeKind::WAKE_KIND_POWER_ON, 1, 1));
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_EST);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_BUILD);
   CHECK_EQ(d.best.utc_us, BUILD);
 }
 
 TEST(c3_no_build_time_and_no_card_states_nothing) {
-  BootClockInputs in = boot(WakeKind::POWER_ON, 1, 1);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_POWER_ON, 1, 1);
   in.build_utc_us = 0;
   CHECK(!decide_boot_clock(in).best.valid());
 }
 
 TEST(c1_a_warm_reset_keeps_a_plausible_clock_as_a_reading) {
-  BootClockInputs in = boot(WakeKind::OTHER, 1500000, T_2026);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_OTHER, 1500000, T_2026);
   in.card_valid = true;
-  in.card_end = point(0x500, T_2026 - 60000000, ClockBasis::UTC, ClockSrc::SYNC);
+  in.card_end = point(0x500, T_2026 - 60000000, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC);
   const BootClockDecision d = decide_boot_clock(in);
-  CHECK_EQ(d.best.basis, ClockBasis::UTC);
-  CHECK_EQ(d.best.src, ClockSrc::WARM);
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_UTC);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_WARM);
   CHECK_EQ(d.best.t_us, 1500000ull);
   CHECK_EQ(d.best.utc_us, T_2026);
   CHECK(!d.best.has_detail);
   // The floor is still known, for C8.
-  CHECK_EQ(d.floor.src, ClockSrc::CARD);
+  CHECK_EQ(d.floor.src, ClockSrc::CLOCK_SRC_CARD);
 }
 
 TEST(c1_a_clock_that_did_not_survive_falls_through_to_the_floor) {
-  const BootClockDecision d = decide_boot_clock(boot(WakeKind::OTHER, 1500000, 1500000));
+  const BootClockDecision d = decide_boot_clock(boot(WakeKind::WAKE_KIND_OTHER, 1500000, 1500000));
   CHECK(d.sys_rejected);
-  CHECK_EQ(d.best.basis, ClockBasis::EST);
-  CHECK_EQ(d.best.src, ClockSrc::BUILD);
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_EST);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_BUILD);
 }
 
 TEST(c1_a_clock_before_the_build_is_not_a_clock) {
-  const BootClockDecision d = decide_boot_clock(boot(WakeKind::OTHER, 1, BUILD - 1));
+  const BootClockDecision d = decide_boot_clock(boot(WakeKind::WAKE_KIND_OTHER, 1, BUILD - 1));
   CHECK(d.sys_rejected);
-  CHECK_EQ(d.best.src, ClockSrc::BUILD);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_BUILD);
 }
 
 TEST(c1_without_a_build_time_2024_is_the_minimum) {
-  BootClockInputs in = boot(WakeKind::OTHER, 1, SD_LOG_CLOCK_MIN_EPOCH_US - 1);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_OTHER, 1, SD_LOG_CLOCK_MIN_EPOCH_US - 1);
   in.build_utc_us = 0;
   CHECK(decide_boot_clock(in).sys_rejected);
   in.sys_utc_us = SD_LOG_CLOCK_MIN_EPOCH_US;
-  CHECK_EQ(decide_boot_clock(in).best.src, ClockSrc::WARM);
+  CHECK_EQ(decide_boot_clock(in).best.src, ClockSrc::CLOCK_SRC_WARM);
 }
 
 TEST(c1_a_clock_behind_the_card_floor_is_rejected_beyond_the_slack) {
-  BootClockInputs in = boot(WakeKind::OTHER, 1000000, 0);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_OTHER, 1000000, 0);
   in.card_valid = true;
-  in.card_end = point(0, T_2026, ClockBasis::UTC, ClockSrc::SYNC);
+  in.card_end = point(0, T_2026, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC);
   in.card_seq = 9;
   // floor at now = T_2026 + 1 s. Within 2 s slack: accepted. Beyond: rejected.
   in.sys_utc_us = T_2026 + 1000000 - 1999999;
-  CHECK_EQ(decide_boot_clock(in).best.src, ClockSrc::WARM);
+  CHECK_EQ(decide_boot_clock(in).best.src, ClockSrc::CLOCK_SRC_WARM);
   in.sys_utc_us = T_2026 + 1000000 - 2000001;
   const BootClockDecision d = decide_boot_clock(in);
   CHECK(d.sys_rejected);
-  CHECK_EQ(d.best.src, ClockSrc::CARD);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_CARD);
 }
 
 TEST(c1_a_deep_sleep_wake_is_drift_and_states_how_long_it_slept) {
-  BootClockInputs in = boot(WakeKind::DEEP_SLEEP, 800000, T_2026 + 600800000);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_DEEP_SLEEP, 800000, T_2026 + 600800000);
   in.card_valid = true;
-  in.card_end = point(0x900, T_2026, ClockBasis::UTC, ClockSrc::SYNC);
+  in.card_end = point(0x900, T_2026, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC);
   in.card_seq = 41;
   const BootClockDecision d = decide_boot_clock(in);
-  CHECK_EQ(d.best.basis, ClockBasis::DRIFT);
-  CHECK_EQ(d.best.src, ClockSrc::SLEEP);
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_DRIFT);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_SLEEP);
   CHECK(d.best.has_detail);
   CHECK_EQ(d.best.detail, 600ull);
   CHECK_EQ(
@@ -396,33 +399,33 @@ TEST(c1_a_deep_sleep_wake_is_drift_and_states_how_long_it_slept) {
 }
 
 TEST(c1_a_wake_without_a_card_clock_is_drift_without_a_duration) {
-  const BootClockDecision d = decide_boot_clock(boot(WakeKind::DEEP_SLEEP, 1, T_2026));
-  CHECK_EQ(d.best.basis, ClockBasis::DRIFT);
+  const BootClockDecision d = decide_boot_clock(boot(WakeKind::WAKE_KIND_DEEP_SLEEP, 1, T_2026));
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_DRIFT);
   CHECK(!d.best.has_detail);
 }
 
 TEST(c1_a_warm_reset_after_a_wake_keeps_the_drift_label) {
   // sync -> deep sleep -> wake (drift) -> crash: the clock that survives the crash is still the one
   // that ran on the RC through the sleep. Calling it `utc` would launder the drift.
-  BootClockInputs in = boot(WakeKind::OTHER, 1, T_2026);
+  BootClockInputs in = boot(WakeKind::WAKE_KIND_OTHER, 1, T_2026);
   in.sys_drifted = true;
   const BootClockDecision d = decide_boot_clock(in);
-  CHECK_EQ(d.best.basis, ClockBasis::DRIFT);
-  CHECK_EQ(d.best.src, ClockSrc::SLEEP);
+  CHECK_EQ(d.best.basis, ClockBasis::CLOCK_BASIS_DRIFT);
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_SLEEP);
   CHECK(!d.best.has_detail);
 }
 
 TEST(c1_a_power_on_never_trusts_the_system_clock) {
   // Whatever the RTC timer reads after a power-on, it was not kept.
-  const BootClockDecision d = decide_boot_clock(boot(WakeKind::POWER_ON, 1, T_2026));
-  CHECK_EQ(d.best.src, ClockSrc::BUILD);
+  const BootClockDecision d = decide_boot_clock(boot(WakeKind::WAKE_KIND_POWER_ON, 1, T_2026));
+  CHECK_EQ(d.best.src, ClockSrc::CLOCK_SRC_BUILD);
   CHECK(!d.sys_rejected);
 }
 
 // C8 / restatement -------------------------------------------------------------------------------
 
 TEST(c8_a_sync_behind_the_floor_is_flagged) {
-  const ClockPoint floor = point(0, T_2026, ClockBasis::EST, ClockSrc::CARD);
+  const ClockPoint floor = point(0, T_2026, ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_CARD);
   CHECK(!clock_contradicts_floor(floor, T_2026 + 5000000, 5000000));
   CHECK(!clock_contradicts_floor(floor, T_2026 + 5000000 - 2000000, 5000000));
   CHECK(clock_contradicts_floor(floor, T_2026 + 5000000 - 2000001, 5000000));

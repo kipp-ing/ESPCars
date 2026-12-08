@@ -60,16 +60,16 @@ TEST(collection_capacity_comes_from_the_macro_not_a_literal) {
   CollectionPolicy policy;
   policy.configure(80);
   for (uint32_t i = 0; i + 1 < CAP; i++) {
-    CHECK_MSG(policy.add(i, 10 + i, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(i, 10 + i, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
     CHECK_MSG(!policy.full(), std::to_string(i));
   }
-  CHECK(policy.add(CAP - 1, 10 + CAP - 1, ChunkState::SEALED));
+  CHECK(policy.add(CAP - 1, 10 + CAP - 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(policy.full());
   CHECK_EQ(policy.count(), CAP);
 
   // A hardcoded 64 or 256 shows here twice over: `add()` would keep accepting, and the nineteenth
   // entry is the end of the array, so ASan is the second assertion in this case.
-  CHECK(!policy.add(CAP, 1, ChunkState::SEALED));
+  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_SEALED));
   CHECK(!policy.add_name("L0000999.LOG", 1));
   CHECK_EQ(policy.count(), CAP);
   CHECK(policy.find(CAP) == nullptr);
@@ -88,9 +88,9 @@ TEST(collection_capacity_recovers_at_a_non_default_bound) {
   CollectionPolicy policy;
   policy.configure(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(100 + i, 1, ChunkState::SEALED), std::to_string(i));
+    CHECK_MSG(policy.add(100 + i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
   CHECK(policy.full());
-  CHECK(!policy.add(999, 1, ChunkState::SEALED));
+  CHECK(!policy.add(999, 1, ChunkState::CHUNK_STATE_SEALED));
 
   // retention still chooses, and it chooses the oldest
   CHECK_EQ(seq_of(policy.next_victim(95)), 100u);
@@ -102,7 +102,7 @@ TEST(collection_capacity_recovers_at_a_non_default_bound) {
   CHECK_EQ(seq_of(policy.at(5)), 106u);
   CHECK_EQ(policy.discarded_chunks(), 1u);
 
-  CHECK(policy.add(999, 1, ChunkState::OPEN));
+  CHECK(policy.add(999, 1, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.full());
   CHECK_EQ(policy.count(), CAP);
   CHECK_EQ(seq_of(policy.at(static_cast<uint16_t>(CAP - 1))), 999u);

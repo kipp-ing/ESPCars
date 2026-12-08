@@ -687,8 +687,8 @@ void UdsHub::decode_text_(UdsBinding &b, const FieldView &f, const uint8_t *resp
     if (d.text != nullptr)
       copy_bounded(b.text, UDS_TEXT_SLOT_CAP, d.text);
     // A matched INVALID row still carries its text ("Signal not available"), and for a text entity
-    // that text *is* the honest state — so it publishes, while the decode still counts as
-    // unmatched for the diagnostics counter.
+    // that text *is* the honest state — so it publishes as valid, and like any row with text it
+    // does not count toward decode_unmatched; only a decode with no text at all does.
     b.valid = d.text != nullptr;
   }
   if (!b.valid)

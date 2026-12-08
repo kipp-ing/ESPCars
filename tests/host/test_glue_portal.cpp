@@ -421,7 +421,7 @@ TEST(portal_s4_busy_preserves_first_command_and_calls_once) {
 }
 
 TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
-  // D9: as-is; a fix must invert this assertion, do not delete
+  // Former D9, kept and documented in docs/portal-spec.md §6.2 Execution (#189); do not delete
   Rig r;
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
@@ -487,7 +487,7 @@ TEST(portal_s4_action_route_requires_digest) {
 }
 
 TEST(portal_s4_auth_precedes_unknown_route_as_is) {
-  // D7: as-is; a fix must invert this assertion, do not delete
+  // Former D7, kept and documented in docs/portal-spec.md §6.2 order (#189); do not delete
   Rig r;
   switch_::Switch sw;
   r.portal.set_auth("demo", "demo-pass");
@@ -572,14 +572,14 @@ TEST(portal_s4_button_ignores_value_as_is) {
 }
 
 TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
-  // D9: as-is; a fix must invert this assertion, do not delete
+  // Former D9, kept and documented in docs/portal-spec.md §6.2 Execution (#189); do not delete
   Rig r;
   number::Number number;
   r.portal.add_action_number("voltage", "Voltage", 2, &number);
   r.portal.setup();
   r.portal.sample_();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
-  // run_actions_ deferred (D9); the same loop pass's sample_() sees the entity lose its state.
+  // POST after run_actions_ passed the slot (§6.2 Execution); that pass's sample_() sees the state loss.
   number.state = NAN;
   r.portal.sample_();
   const auto refused = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":3})");
@@ -685,7 +685,7 @@ TEST(portal_s4_post_response_matches_next_snapshot) {
 }
 
 TEST(portal_s4_entity_ignored_call_still_reports_applied_as_is) {
-  // D8: as-is; a fix must invert this assertion, do not delete
+  // Former D8, kept and documented in docs/portal-spec.md §5.5 (#189); do not delete
   Rig r;
   number::Number number;  // Boundary deliberately records calls without publishing a state.
   r.portal.add_action_number("voltage", "Voltage", 2, &number);

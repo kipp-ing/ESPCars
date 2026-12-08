@@ -25,12 +25,12 @@
 namespace esphome::sd_logger {
 
 /// `max_attempts: 0` means "keep trying for as long as the board runs".
-static const uint32_t SD_LOG_RECOVERY_UNLIMITED = 0;
+static constexpr uint32_t SD_LOG_RECOVERY_UNLIMITED = 0;
 
 enum class RecoveryState : uint8_t {
-  IDLE,       ///< nothing to recover: the card is healthy, or recovery is off.
-  WAITING,    ///< a retry is scheduled for `deadline_ms_`.
-  EXHAUSTED,  ///< the attempt budget ran out; nothing will be tried again.
+  RECOVERY_STATE_IDLE,       ///< nothing to recover: the card is healthy, or recovery is off.
+  RECOVERY_STATE_WAITING,    ///< a retry is scheduled for `deadline_ms_`.
+  RECOVERY_STATE_EXHAUSTED,  ///< the attempt budget ran out; nothing will be tried again.
 };
 
 /// The retry ladder. Holds no card state and touches no hardware — the writer task asks it
@@ -87,9 +87,9 @@ class RecoveryPolicy {
   /// A failure just happened: schedule the first retry. A no-op unless idle, so a second failure
   /// arriving while a retry is already pending cannot restart the ladder at the bottom.
   void arm(uint32_t now_ms) {
-    if (!this->enabled_ || this->state_ != RecoveryState::IDLE)
+    if (!this->enabled_ || this->state_ != RecoveryState::RECOVERY_STATE_IDLE)
       return;
-    this->state_ = RecoveryState::WAITING;
+    this->state_ = RecoveryState::RECOVERY_STATE_WAITING;
     this->delay_ms_ = this->initial_delay_ms_;
     this->deadline_ms_ = now_ms + this->delay_ms_;
   }
@@ -98,13 +98,14 @@ class RecoveryPolicy {
   bool due(uint32_t now_ms) const {
     // Signed difference, never `now >= deadline`: the direct comparison is wrong for the ~50 ms
     // either side of the millis() wrap and would either fire every pass or never fire again.
-    return this->state_ == RecoveryState::WAITING && static_cast<int32_t>(now_ms - this->deadline_ms_) >= 0;
+    return this->state_ == RecoveryState::RECOVERY_STATE_WAITING &&
+           static_cast<int32_t>(now_ms - this->deadline_ms_) >= 0;
   }
 
   /// An attempt was just made. Counts it and schedules the next one; spends the budget.
   /// Call this *before* the attempt, so a remount that hangs cannot be retried for free.
   void note_attempt(uint32_t now_ms) {
-    if (this->state_ != RecoveryState::WAITING)
+    if (this->state_ != RecoveryState::RECOVERY_STATE_WAITING)
       return;
     this->attempts_++;
     // This budget belongs to the current attempt, including the final allowed one.
@@ -114,7 +115,7 @@ class RecoveryPolicy {
                                                                                         : this->busy_timeout_ms_ * 2;
     }
     if (this->max_attempts_ != SD_LOG_RECOVERY_UNLIMITED && this->attempts_ >= this->max_attempts_) {
-      this->state_ = RecoveryState::EXHAUSTED;
+      this->state_ = RecoveryState::RECOVERY_STATE_EXHAUSTED;
       return;
     }
     // Compare against half the cap before multiplying: doubling first and clamping after would
@@ -126,15 +127,15 @@ class RecoveryPolicy {
   /// The card is back. Clears the ladder so the next failure, whenever it comes, gets the full
   /// attempt budget again.
   void reset() {
-    this->state_ = RecoveryState::IDLE;
+    this->state_ = RecoveryState::RECOVERY_STATE_IDLE;
     this->attempts_ = 0;
     this->delay_ms_ = this->initial_delay_ms_;
     this->deadline_ms_ = 0;
     this->busy_timeout_ms_ = this->initial_busy_timeout_ms_;
   }
 
-  bool exhausted() const { return this->state_ == RecoveryState::EXHAUSTED; }
-  bool armed() const { return this->state_ == RecoveryState::WAITING; }
+  bool exhausted() const { return this->state_ == RecoveryState::RECOVERY_STATE_EXHAUSTED; }
+  bool armed() const { return this->state_ == RecoveryState::RECOVERY_STATE_WAITING; }
   uint32_t attempts() const { return this->attempts_; }
   /// The configured attempt budget, 0 meaning unlimited; for dump_config.
   uint32_t attempts_limit() const { return this->max_attempts_; }
@@ -143,7 +144,7 @@ class RecoveryPolicy {
 
  protected:
   bool enabled_{false};
-  RecoveryState state_{RecoveryState::IDLE};
+  RecoveryState state_{RecoveryState::RECOVERY_STATE_IDLE};
   uint32_t initial_delay_ms_{1000};
   uint32_t max_delay_ms_{30000};
   uint32_t max_attempts_{SD_LOG_RECOVERY_UNLIMITED};

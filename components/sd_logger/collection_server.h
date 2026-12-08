@@ -7,11 +7,11 @@
 /// exposes to external components is not contractual, and coupling to it would put this component
 /// one esphome refactor away from needing a core edit.
 ///
-/// Eight routes: four collection routes whose shape is fixed by a client that already exists and
-/// four read-only SD diagnostics for hardware diagnosis.
-/// already tested — `script/sdlog_collect.py` and the `FakeDevice`/`_Handler` pair in
+/// Eight routes: four collection routes and four read-only SD diagnostics for hardware diagnosis.
+/// The shape of every collection route is fixed by a client that already exists and is already
+/// tested — `script/sdlog_collect.py` and the `FakeDevice`/`_Handler` pair in
 /// `tests/sd_logger/test_collect.py`, whose own docstring calls itself "the contract". That is the
-/// hazard this file is written against: those 66 tests stay green whatever the firmware does, so a
+/// hazard this file is written against: those tests stay green whatever the firmware does, so a
 /// deviation here is invisible everywhere except on a board nobody can collect from.
 ///
 ///     GET  /sdlog/index      SEALED chunks only, as JSON. Streamed (chunked), never buffered.
@@ -48,6 +48,7 @@
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 #include <esp_http_server.h>
@@ -61,37 +62,36 @@ class SdLogger;
 /// Deliberately not a stack local: the httpd task's stack is a few KB and a 4 KB frame in a handler
 /// that also calls into FATFS is unnecessarily risky. The heap buffer is also the precise boundary
 /// between the filesystem and socket paths, which makes it observable during corruption diagnosis.
-static const size_t SD_LOG_SERVE_BLOCK = 4096;
+static constexpr size_t SD_LOG_SERVE_BLOCK = 4096;
 
 /// The IDF HTTP server task has 8 KiB of independent headroom. The committed high-water-mark
-/// instrumentation reports 2752 B used after multi-megabyte responses, including reads across the
-/// bad transition, so stack overflow is explicitly not the cause of the old 64 KiB corruption.
-/// Keep the 4 KiB card/socket buffer on the heap; the measurement remains useful evidence if this
-/// task's call graph changes later.
-static const uint32_t SD_LOG_HTTPD_STACK_SIZE = 8192;
+/// instrumentation reports 2752 B used after multi-megabyte responses, so stack overflow is not a
+/// cause of transfer corruption. Keep the 4 KiB card/socket buffer on the heap, and re-measure if
+/// this task's call graph changes.
+static constexpr uint32_t SD_LOG_HTTPD_STACK_SIZE = 8192;
 
 /// `SO_SNDTIMEO` on the server's sockets, in whole seconds — `httpd_config_t` takes no finer unit.
 /// It is how long a blocked `httpd_send()` can stall the httpd task, and the httpd task is the one
 /// holding a read fd on the card, so it is also the floor for the reader-release warning deadline
 /// in sd_logger.cpp. Unmount always waits for release, including after that diagnostic deadline.
-static const uint32_t SD_LOG_SEND_WAIT_S = 2;
+static constexpr uint32_t SD_LOG_SEND_WAIT_S = 2;
 
 /// Ring fill above which a transfer sleeps before the next card read (§6). "Logging always wins":
 /// a collection run must never be able to turn into `dropped_records`.
-static const uint8_t SD_LOG_BACKPRESSURE_PERCENT = 50;
+static constexpr uint8_t SD_LOG_BACKPRESSURE_PERCENT = 50;
 /// One sleep, and how many of them a single block may pay. The bound is what keeps backpressure
 /// from becoming a cut connection: the client's socket timeout is 10 s, and a gap longer than that
 /// between socket writes is indistinguishable from a car that drove away (§10.4). 8 x 5 ms is two
 /// orders of magnitude inside it, and the throughput it gives up is throughput the writer needs.
-static const uint32_t SD_LOG_BACKPRESSURE_SLEEP_MS = 5;
-static const uint8_t SD_LOG_BACKPRESSURE_MAX_SLEEPS = 8;
+static constexpr uint32_t SD_LOG_BACKPRESSURE_SLEEP_MS = 5;
+static constexpr uint8_t SD_LOG_BACKPRESSURE_MAX_SLEEPS = 8;
 
 /// A single card read held longer than this gets a warning with its duration — the same 50 ms
 /// threshold the writer uses for write()/fsync (STALL_WARN_US in sd_logger.cpp), so one grep
 /// collects both sides of a stall. On the read side the usual cause is not the read itself but the
 /// FATFS volume mutex: the writer holds it while sdspi busy-polls a card stall, and this is where
 /// the httpd task inherits that wait.
-static const int64_t SD_LOG_READ_WARN_US = 50000;
+static constexpr int64_t SD_LOG_READ_WARN_US = 50000;
 
 class CollectionServer {
  public:

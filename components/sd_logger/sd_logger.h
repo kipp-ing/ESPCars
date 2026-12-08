@@ -339,7 +339,7 @@ class SdLogger final : public Component {
     uint32_t heap_default_largest{0};
     uint32_t heap_dma_free{0};
     uint32_t heap_dma_largest{0};
-    WriteFailureAction action{WriteFailureAction::RETRY_RECOVERY};
+    WriteFailureAction action{WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY};
   };
   struct WriteFailureSnapshot {
     uint32_t count{0};
@@ -577,7 +577,8 @@ class SdLogger final : public Component {
   // The single transition into "no writable file": closes the fd, stops producers, and arms the
   // retry ladder. Everything that can discover a dead card routes through here, so `mounted_` and
   // `fd_` can never disagree about whether the logger is running.
-  void enter_failed_(const char *why, WriteFailureAction action = WriteFailureAction::RETRY_RECOVERY);
+  void enter_failed_(const char *why,
+                     WriteFailureAction action = WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
   void capture_write_failure_(int32_t result, int err_no, uint32_t len, uint32_t offset, uint32_t derived_offset,
                               int lseek_errno, uint32_t committed_end, int64_t elapsed_us, uint32_t spi_begin,
                               uint32_t spi_end);

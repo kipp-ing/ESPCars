@@ -39,44 +39,44 @@ namespace esphome::sd_logger {
 /// v2 (2026-07-29) delta-codes the timestamp column of record and text lines (F1h). A v1 reader
 /// handed a v2 file would call every one of those lines malformed, so `script/sdlog.py` refuses a
 /// version it does not know instead of parsing it — the gap that made this bump worth spelling out.
-static const uint8_t SD_LOG_FORMAT_VERSION = 2;
+static constexpr uint8_t SD_LOG_FORMAT_VERSION = 2;
 
 /// Hard cap on one formatted line, terminator included (F1e). Record lines run ~42 B; only a
 /// captured log message can approach this.
-static const size_t SD_LOG_MAX_LINE = 512;
+static constexpr size_t SD_LOG_MAX_LINE = 512;
 
 /// FAT sector size. The block buffer only ever hands whole multiples of this to `write()`, so
 /// FATFS never does a read-modify-write on a partial sector (D6).
-static const size_t SD_LOG_SECTOR = 512;
+static constexpr size_t SD_LOG_SECTOR = 512;
 
 /// Labels are capped because every character costs ~3.6 KB/s at production load (F1g).
-static const size_t SD_LOG_MAX_LABEL = 8;
+static constexpr size_t SD_LOG_MAX_LABEL = 8;
 
 /// Marks a truncated line, and the truncated flag on a record (F1e).
-static const char SD_LOG_TRUNCATED_MARK = '~';
+static constexpr char SD_LOG_TRUNCATED_MARK = '~';
 
 /// Prefixes an **absolute** timestamp in the stamp column (F1h). A bare number there is a delta
 /// from the previous stream line of the same file.
-static const char SD_LOG_ANCHOR_MARK = '@';
+static constexpr char SD_LOG_ANCHOR_MARK = '@';
 
 /// Gaps wider than this anchor instead of stepping. One second is the point where a delta stops
 /// paying: a 7-digit delta is barely narrower than the absolute it replaces, and a stream that has
 /// been quiet or blocked that long is a stall or an idle bus, so the anchor costs nothing where it
 /// lands. It also bounds how far a garbled stamp can drag the timestamps behind it.
-static const uint64_t SD_LOG_RESYNC_US = 1000000;
+static constexpr uint64_t SD_LOG_RESYNC_US = 1000000;
 
 /// ...and so does this: at most this many delta lines follow one anchor. A busy bus never trips the
 /// gap cap — 4 ms between frames, forever — so without a line count a 32 MB chunk would be one
 /// unbroken chain, and a single corrupt stamp inside it would shift every timestamp to the end of
 /// the file. 256 lines costs ~0.04 B/record and bounds the damage to one sector's worth of lines.
-static const uint32_t SD_LOG_ANCHOR_EVERY = 256;
+static constexpr uint32_t SD_LOG_ANCHOR_EVERY = 256;
 
 /// Type letters (F1a). `I` is reserved for isotp (§4 S5) so adding it later is not a format change.
-static const char KIND_CAN = 'C';
-static const char KIND_LIN = 'L';
-static const char KIND_USER = 'U';
-static const char KIND_ISOTP = 'I';
-static const char KIND_LOG = 'X';
+static constexpr char KIND_CAN = 'C';
+static constexpr char KIND_LIN = 'L';
+static constexpr char KIND_USER = 'U';
+static constexpr char KIND_ISOTP = 'I';
+static constexpr char KIND_LOG = 'X';
 
 // ---------------------------------------------------------------------------------------------
 // Timestamps (D8)
@@ -481,7 +481,7 @@ class LineWriter {
 
 /// The smallest line any formatter can produce, terminator included. Below this there is no point
 /// starting: `room()` is checked once per line instead of per field.
-static const size_t SD_LOG_MIN_ROOM = 16;
+static constexpr size_t SD_LOG_MIN_ROOM = 16;
 
 /// `<K><tag><flags>,<t>,<id>,<data>` (F1a) — four fields, three commas. One layout for every bus,
 /// so one parser covers all of them. Returns the bytes written, 0 if `room` was too small to try.
@@ -636,14 +636,9 @@ inline size_t format_origin(char *out, size_t room, const char *origin) {
   return w.finish();
 }
 
-/// `#src,<K>,<label>,<tag>,<origin>,<detail>` — one per declared source, re-emitted into every
-/// file so a card found on a bench explains itself without the YAML that produced it (F1d).
-/// `detail` may be nullptr, which emits '-'.
-inline size_t format_src(char *out, size_t room, char kind, const char *label, uint8_t tag, const char *origin,
-                         const char *detail) {
-  if (room < SD_LOG_MIN_ROOM)
-    return 0;
-  LineWriter w(out, room < SD_LOG_MAX_LINE ? room : SD_LOG_MAX_LINE);
+/// `#src,<K>,<label>,<tag>,<origin>,` — the part of a `#src` line both emitters below share. Each
+/// writes its own `detail` field after it.
+inline void write_src_prefix(LineWriter &w, char kind, const char *label, uint8_t tag, const char *origin) {
   w.str("#src,");
   w.ch(kind);
   w.comma();
@@ -656,6 +651,17 @@ inline size_t format_src(char *out, size_t room, char kind, const char *label, u
   w.comma();
   w.str(origin);
   w.comma();
+}
+
+/// `#src,<K>,<label>,<tag>,<origin>,<detail>` — one per declared source, re-emitted into every
+/// file so a card found on a bench explains itself without the YAML that produced it (F1d).
+/// `detail` may be nullptr, which emits '-'.
+inline size_t format_src(char *out, size_t room, char kind, const char *label, uint8_t tag, const char *origin,
+                         const char *detail) {
+  if (room < SD_LOG_MIN_ROOM)
+    return 0;
+  LineWriter w(out, room < SD_LOG_MAX_LINE ? room : SD_LOG_MAX_LINE);
+  write_src_prefix(w, kind, label, tag, origin);
   if (detail == nullptr || detail[0] == '\0') {
     w.ch('-');
   } else {
@@ -670,18 +676,7 @@ inline size_t format_src_num(char *out, size_t room, char kind, const char *labe
   if (room < SD_LOG_MIN_ROOM)
     return 0;
   LineWriter w(out, room < SD_LOG_MAX_LINE ? room : SD_LOG_MAX_LINE);
-  w.str("#src,");
-  w.ch(kind);
-  w.comma();
-  w.str(label);
-  w.comma();
-  // Hex, because this is the same tag the record token carries and the two must read alike: a
-  // decimal `10` here against a token of `CA` there is exactly the kind of mismatch nobody
-  // notices until they are chasing a source that seems to have no records.
-  w.u32_hex(tag);
-  w.comma();
-  w.str(origin);
-  w.comma();
+  write_src_prefix(w, kind, label, tag, origin);
   w.u64(detail);
   return w.finish();
 }
@@ -841,7 +836,7 @@ inline size_t format_close(char *out, size_t room, uint64_t t_full, const char *
 // ---------------------------------------------------------------------------------------------
 
 /// Bytes a log file name occupies, NUL included: "L1234567.LOG".
-static const size_t SD_LOG_NAME_LEN = 13;
+static constexpr size_t SD_LOG_NAME_LEN = 13;
 
 /// `L<7-digit seq>.LOG` — an 8.3 name, because ESPHome builds FatFs with long names disabled
 /// (`CONFIG_FATFS_LFN_NONE`). `out` needs SD_LOG_NAME_LEN bytes.

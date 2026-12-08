@@ -96,8 +96,10 @@ at `open()`):
    the pool — this is what makes `const char *` returns safe without a length).
 5. `crc32` matches.
 
-A failure at any step means the catalog is unavailable: the component logs once,
-publishes nothing, and keeps running. **It must never crash, and must never read
+A failure at any step means the catalog is unavailable: the component logs the
+reason as an ERROR, publishes every bound entity once as unavailable (`NaN` for a sensor, `""`
+for a text sensor), marks itself failed and never transmits; the rest of the
+firmware keeps running. **It must never crash, and must never read
 outside the mapped region** — `tests/host` truncates a valid blob at every
 possible length and asserts exactly that under ASan.
 

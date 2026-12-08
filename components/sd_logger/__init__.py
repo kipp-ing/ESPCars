@@ -16,9 +16,11 @@ recovery (spec §7 Layer C), V22-V26 with chunk collection
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 import math
 import re
+from typing import Any
 
 from esphome import automation, core, pins
 import esphome.codegen as cg
@@ -56,8 +58,9 @@ from esphome.const import (
     CONF_WEB_SERVER,
     CONF_WIFI,
 )
-from esphome.core import CORE
+from esphome.core import CORE, ID, TimePeriodMilliseconds
 import esphome.final_validate as fv
+from esphome.types import ConfigType, TemplateArgsType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -128,12 +131,12 @@ ACTION_SOURCE_TAG = 0
 
 # The `kind` of a declared source, and the type letter it becomes in the file
 # (spec §6 F1a). `I` is reserved for isotp (S5) and is not configurable yet.
-KIND_LETTERS = {"can": "C", "lin": "L", "user": "U"}
+KIND_LETTERS: dict[str, str] = {"can": "C", "lin": "L", "user": "U"}
 
 # V13: a label is an identifier, and a short one. Every character costs ~3.6 KB/s
 # at production load (spec F1g), which is why 8 is the cap and 4 the advice.
 LABEL_MAX = 8
-LABEL_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,8}$")
+LABEL_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]{1,8}$")
 # SourceTable stores its entry count in uint8_t, independently of the tag range.
 MAX_SOURCES = 255
 
@@ -142,11 +145,23 @@ MAX_SOURCES = 255
 TEXT_DEPTH_MIN = 8
 TEXT_DEPTH_MAX = 256
 
-# Where _final_validate leaves the label -> tag map, so the `sd_logger.log`
-# action can accept a declared label instead of a bare number. Validation of
-# every component finishes before any to_code runs, so the map is always there
-# by the time the action is generated.
-KEY_SOURCE_LABELS = "sd_logger_source_labels"
+
+@dataclass
+class _SdLoggerData:
+    """Code-generation state, kept under `CORE.data[DOMAIN]`."""
+
+    # Where _final_validate leaves the label -> tag map, so the `sd_logger.log`
+    # action can accept a declared label instead of a bare number. Validation of
+    # every component finishes before any to_code runs, so the map is always there
+    # by the time the action is generated.
+    source_labels: dict[str, int] = field(default_factory=dict)
+
+
+def _get_data() -> _SdLoggerData:
+    if DOMAIN not in CORE.data:
+        CORE.data[DOMAIN] = _SdLoggerData()
+    return CORE.data[DOMAIN]
+
 
 # H1: SD over SPI on the C6 is capped at SDMMC_FREQ_DEFAULT (20 MHz). Do not
 # silently clamp a higher value — reject it so the ceiling is explicit (V2).
@@ -159,7 +174,7 @@ ADC1_GPIO_MIN = 0
 ADC1_GPIO_MAX = 6
 
 
-def _validate_clock(value):
+def _validate_clock(value: Any) -> int:
     """V2: SPI clock, accepts '20MHz'/'400kHz'/plain Hz, capped at the SD-over-SPI
     ceiling on the C6."""
     hz = int(cv.frequency(value))
@@ -171,7 +186,7 @@ def _validate_clock(value):
     return hz
 
 
-def _validate_size(value):
+def _validate_size(value: Any) -> int:
     """A byte size as an int, or a '16MB' / '512KB' string."""
     if isinstance(value, int):
         return value
@@ -200,7 +215,7 @@ CONFINE_SECTOR_BYTES = 512
 CONFINE_MAX_BYTES = 0xFFFFFFFF * CONFINE_SECTOR_BYTES
 
 
-def _validate_confine_bytes(value):
+def _validate_confine_bytes(value: Any) -> int:
     """V29: a small, whole-sector partition for a known-counterfeit card."""
     try:
         size = _validate_size(value)
@@ -228,7 +243,7 @@ MAX_FILE_SECONDS_MIN = 1
 MAX_FILE_SECONDS_MAX = 3600
 
 
-def _max_file_seconds_invalid(value) -> cv.Invalid:
+def _max_file_seconds_invalid(value: Any) -> cv.Invalid:
     return cv.Invalid(
         f"'{CONF_MAX_FILE_SECONDS}' must be between 1s and 3600s (got {value!r}). "
         f"Below a second the writer would be sealing chunks faster than it can "
@@ -237,7 +252,7 @@ def _max_file_seconds_invalid(value) -> cv.Invalid:
     )
 
 
-def _max_file_seconds_not_whole(value, milliseconds) -> cv.Invalid:
+def _max_file_seconds_not_whole(value: Any, milliseconds: float) -> cv.Invalid:
     """A *precision* complaint, deliberately not the range one.
 
     `1500ms` is inside [1s, 3600s]; what is wrong with it is that the writer checks
@@ -254,7 +269,7 @@ def _max_file_seconds_not_whole(value, milliseconds) -> cv.Invalid:
     )
 
 
-def _max_file_seconds_milliseconds(value):
+def _max_file_seconds_milliseconds(value: Any) -> float:
     """Every accepted spelling of `max_file_seconds`, normalised to milliseconds.
 
     Three spellings arrive here and all three are legitimate:
@@ -271,7 +286,8 @@ def _max_file_seconds_milliseconds(value):
       a trap.
 
     Milliseconds rather than seconds is what lets the caller separate "outside the
-    bounds" from "finer than a second"; both used to collapse into the range error.
+    bounds" from "finer than a second", so each gets its own error instead of both
+    reading as the range error.
     """
     number = None
     if isinstance(value, (int, float)):
@@ -302,7 +318,7 @@ def _max_file_seconds_milliseconds(value):
     return number * 1000
 
 
-def _validate_max_file_seconds(value):
+def _validate_max_file_seconds(value: Any) -> int:
     """V23: rotation's time bound, in [1s, 3600s], as a whole number of seconds."""
     if isinstance(value, bool):
         # YAML `true` is an int in Python, and `max_file_seconds: true` would
@@ -319,7 +335,7 @@ def _validate_max_file_seconds(value):
     return int(milliseconds) // 1000
 
 
-def _validate_buffer_depth(value):
+def _validate_buffer_depth(value: Any) -> int:
     """V5: ring depth must be a power of two (index masking) in a sane range."""
     depth = cv.int_(value)
     if not 256 <= depth <= 16384:
@@ -329,7 +345,7 @@ def _validate_buffer_depth(value):
     return depth
 
 
-def _validate_can_port_ref(value):
+def _validate_can_port_ref(value: Any) -> ID:
     """V7: `can_ports:` needs the can_gateway component to be available at all."""
     if not HAS_CAN_GATEWAY:
         raise cv.Invalid(
@@ -341,7 +357,7 @@ def _validate_can_port_ref(value):
     return cv.use_id(GatewayPort)(value)
 
 
-def _validate_label(value):
+def _validate_label(value: Any) -> str:
     """V13: a label is an identifier of at most 8 characters.
 
     It is the column that names a bus on every single line, so it has to be
@@ -386,23 +402,10 @@ def _default_can_port_label(index: int) -> str:
     """A tapped port's label defaults to its **interface number**: `C1`, `C2`, ...
     1-based, in the order `can_ports:` declares them.
 
-    Until format v2 it defaulted to the port's own ESPHome id, which reads better in
-    the YAML and is the most expensive field on the card: the label is written out on
-    *every record*, so `seg1` against `C1` is 2 B at ~3600 rec/s — ~7 KB/s — and an id
-    is unbounded where a label is capped at 8 (F1g).
-
-    Positional numbering also deletes a whole failure mode rather than moving it. The
-    id-derived default had to reject an id that was not a legal label (`seg 1`, or
-    anything over 8 characters), because truncating one risked two ports answering to
-    the same name; a config could therefore be invalid for a reason that had nothing
-    to do with logging. `C<n>` is legal by construction and unique by construction, so
-    that error path is gone, not merely unreachable.
-
-    Two characters is the floor that stays legible. A bare `1` would be one byte
-    narrower and the `#src` table already maps it, but the line would then name its bus
-    with a number indistinguishable from the other numbers on it, and reading a card at
-    the bench would need the header open alongside. The kind letter plus its index
-    keeps the column self-evident.
+    The label is written out on *every record*, so the default is the shortest one
+    that stays legible: the kind letter plus the interface index (spec F1g). `C<n>`
+    is a legal label and unique among the defaults by construction, so no port id
+    can make a config invalid through its default label.
 
     `sources:` entries have no default — their label is required — so nothing else in
     the schema derives a name from an id. When the LIN tap lands (S3) the parallel is
@@ -416,7 +419,7 @@ def _default_can_port_label(index: int) -> str:
     return f"{KIND_LETTERS['can']}{index + 1}"
 
 
-def _validate_can_ports(config):
+def _validate_can_ports(config: ConfigType) -> ConfigType:
     """V11: source tags must be unique, and a port may only be tapped once.
 
     Both mistakes produce a file that looks fine and is silently ambiguous: two
@@ -450,7 +453,7 @@ def _validate_can_ports(config):
     return config
 
 
-def _validate_sources_and_labels(config):
+def _validate_sources_and_labels(config: ConfigType) -> ConfigType:
     """V13/V14: tags and labels are unique across `can_ports` **and** `sources`.
 
     Same reasoning as V11, in both directions. Two wires answering to one label
@@ -504,7 +507,7 @@ def _validate_sources_and_labels(config):
     return config
 
 
-def _validate_text_depth(value):
+def _validate_text_depth(value: Any) -> int:
     """V18: text-ring depth, a power of two (index masking) in a small range."""
     depth = cv.int_(value)
     if not TEXT_DEPTH_MIN <= depth <= TEXT_DEPTH_MAX:
@@ -536,7 +539,7 @@ RECOVERY_DELAY_MIN_MS = 100
 RECOVERY_DELAY_MAX_MS = 300_000
 
 
-def _validate_recovery_delay(value):
+def _validate_recovery_delay(value: Any) -> TimePeriodMilliseconds:
     """V20: a retry delay, between 100 ms and 300 s."""
     period = cv.positive_time_period_milliseconds(value)
     milliseconds = period.total_milliseconds
@@ -553,7 +556,7 @@ BUSY_TIMEOUT_MIN_MS = 100
 BUSY_TIMEOUT_MAX_MS = 60_000
 
 
-def _validate_busy_timeout(value):
+def _validate_busy_timeout(value: Any) -> TimePeriodMilliseconds:
     """V27: how long one in-band reset may wait for the card to release the bus."""
     period = cv.positive_time_period_milliseconds(value)
     milliseconds = period.total_milliseconds
@@ -612,7 +615,7 @@ RETENTION_PERCENT_MIN = 1
 RETENTION_PERCENT_MAX = 99
 
 
-def _validate_retention_percent(value):
+def _validate_retention_percent(value: Any) -> int:
     """V24: card fill that arms retention, strictly between 1 and 99."""
     try:
         return cv.int_range(
@@ -647,7 +650,7 @@ MAX_CHUNKS_MIN = 16
 MAX_CHUNKS_MAX = 2048
 
 
-def _max_chunks_invalid(value, reason):
+def _max_chunks_invalid(value: Any, reason: str) -> cv.Invalid:
     """The V26 refusal, in the key's own words. `reason` says which rule was broken."""
     return cv.Invalid(
         f"'{CONF_MAX_CHUNKS}' {reason} (got {value!r}). It is how many chunks the "
@@ -659,7 +662,7 @@ def _max_chunks_invalid(value, reason):
     )
 
 
-def _validate_max_chunks(value):
+def _validate_max_chunks(value: Any) -> int:
     """V26: index capacity, in chunks. See MAX_CHUNKS_MIN/MAX above for the bounds."""
     in_range = f"must be between {MAX_CHUNKS_MIN} and {MAX_CHUNKS_MAX}"
 
@@ -808,7 +811,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _pins_distinct(config):
+def _pins_distinct(config: ConfigType) -> ConfigType:
     """V1/V8: SPI pins, CS, an optional card-power pin and an optional ADC tap
     must all be distinct GPIO."""
     used: dict[int, str] = {}
@@ -828,7 +831,7 @@ def _pins_distinct(config):
     return config
 
 
-def _validate_recovery(config):
+def _validate_recovery(config: ConfigType) -> ConfigType:
     """V19/V20/V21/V28: the recovery block against the rest of the config.
 
     V19  `power_cycle: true` needs `card_power_pin:` — without a high-side switch there is
@@ -889,7 +892,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _find_port_config(full_config, port_id):
+def _find_port_config(full_config: ConfigType, port_id: ID) -> ConfigType | None:
     """Locate a can_gateway port block by its declared id, whatever shape the
     gateway config has. Same helper as isotp's — kept local so sd_logger still
     imports without can_gateway present."""
@@ -904,7 +907,9 @@ def _find_port_config(full_config, port_id):
     return None
 
 
-def _validate_esphome_logs(config, full_config):
+def _validate_esphome_logs(
+    config: ConfigType, full_config: ConfigType
+) -> ConfigType | None:
     """V15/V16/V17 — the three ways log capture fails *silently* (spec §4a).
 
     Every one of them leaves a firmware that boots, mounts, logs bus traffic and
@@ -958,7 +963,7 @@ def _validate_esphome_logs(config, full_config):
     return logs
 
 
-def _validate_collection(config, full_config):
+def _validate_collection(config: ConfigType, full_config: ConfigType) -> None:
     """V22/V25 — the collection block against the rest of the config.
 
     V22  the chunks are fetched over the network, so a `collection:` block without a
@@ -1015,13 +1020,13 @@ def _validate_collection(config, full_config):
             )
 
 
-def _sdkconfig_truthy(value) -> bool:
+def _sdkconfig_truthy(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in {"1", "y", "yes", "true", "on"}
 
 
-def _warn_wl_sector_size(full_config):
+def _warn_wl_sector_size(full_config: ConfigType) -> None:
     """Warn when the image is likely to build FF_MAX_SS at 4096.
 
     This stays a warning, not a hard failure and not an automatic sdkconfig write: an image may
@@ -1054,7 +1059,7 @@ def _warn_wl_sector_size(full_config):
     )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> ConfigType:
     """V12: a tapped port must have `log_tap: true` on the can_gateway side.
 
     A config error rather than a warning on purpose. Without it the port never
@@ -1071,10 +1076,10 @@ def _final_validate(config):
     # ESPHome disables CONFIG_VFS_SUPPORT_DIR by default (esp32/__init__.py: it
     # saves ~0.5 KB and core ESPHome never enumerates directories). With it off,
     # opendir() is compiled out and returns nullptr *without setting errno*, so
-    # scan_next_seq_() silently restarted at sequence 0 on every boot and the
-    # writer then walked the whole existing file set one fopen at a time,
-    # dropping every record produced during the walk. Measured on the bench:
-    # 201 693 records lost across a 397-file walk, and it grows every boot.
+    # scan_next_seq_() would silently restart at sequence 0 on every boot and the
+    # writer would then walk the whole existing file set one fopen at a time,
+    # dropping every record produced during the walk — a loss that grows with
+    # the file set, every boot.
     require_vfs_dir()
 
     full_config = fv.full_config.get()
@@ -1121,7 +1126,7 @@ def _final_validate(config):
             for entry in config.get(CONF_CAN_PORTS) or []
         }
     )
-    CORE.data[KEY_SOURCE_LABELS] = labels
+    _get_data().source_labels = labels
 
     _validate_esphome_logs(config, full_config)
     _validate_collection(config, full_config)
@@ -1149,7 +1154,7 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-async def to_code(config):
+async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_SD_LOGGER")
     # IDF components the SD-over-SPI + FAT + ADC path needs; not all are pulled
     # into an ESPHome build by default, so name them explicitly (idempotent).
@@ -1193,11 +1198,9 @@ async def to_code(config):
             )
         )
 
-    # M6 rotation and collection. Both keys are read by the firmware as of the
-    # Phase A wiring: `max_file_seconds` is the second rotation bound (whichever
-    # fires first), and `collection:` configures the chunk index and retention.
-    # The server on `port` is Phase B and is deliberately not built yet — the
-    # port is passed anyway so dump_config reports what the config asked for.
+    # M6 rotation and collection: `max_file_seconds` is the second rotation bound
+    # (whichever fires first), and `collection:` configures the chunk index,
+    # retention and, with `serve: true`, the collection server on `port`.
     #
     # test_m6_keys_are_wired_into_codegen_exactly_when_the_setters_exist in
     # tests/sd_logger/test_schema.py holds these calls against the setters
@@ -1219,7 +1222,7 @@ async def to_code(config):
         # external component and must build without core edits.
         cg.add_define("SD_LOG_MAX_CHUNKS", collection[CONF_MAX_CHUNKS])
         if collection[CONF_SERVE]:
-            # M6 Phase B: the private esp_http_server that serves SEALED chunks
+            # The private esp_http_server that serves SEALED chunks
             # and takes the confirm (design §5). Gated by its own define so
             # `serve: false` links none of it — not the handlers, not the index
             # mutex, not the confirm queue — which is the shape the bench soaks
@@ -1342,7 +1345,7 @@ LOG_ACTION_SCHEMA = cv.Schema(
 )
 
 
-def _resolve_action_source(value) -> int:
+def _resolve_action_source(value: int | str) -> int:
     """Turn the action's `source:` into a tag, whichever spelling was used.
 
     Resolved here rather than in the schema because the map lives in the
@@ -1350,7 +1353,7 @@ def _resolve_action_source(value) -> int:
     """
     if isinstance(value, int):
         return value
-    labels: dict[str, int] = CORE.data.get(KEY_SOURCE_LABELS, {})
+    labels = _get_data().source_labels
     if value not in labels:
         known = ", ".join(sorted(labels)) or "none declared"
         raise cv.Invalid(
@@ -1364,7 +1367,12 @@ def _resolve_action_source(value) -> int:
 @automation.register_action(
     "sd_logger.log", LogAction, LOG_ACTION_SCHEMA, synchronous=True
 )
-async def log_action_to_code(config, action_id, template_arg, args):
+async def log_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
     cg.add(var.set_source(_resolve_action_source(config[CONF_SOURCE])))
@@ -1396,7 +1404,12 @@ async def log_action_to_code(config, action_id, template_arg, args):
     ),
     synchronous=True,
 )
-async def confine_format_action_to_code(config, action_id, template_arg, args):
+async def confine_format_action_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> cg.MockObj:
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
     confirmation = await cg.templatable(config[CONF_CONFIRMATION], args, cg.std_string)

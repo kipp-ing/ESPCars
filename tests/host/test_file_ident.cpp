@@ -77,7 +77,7 @@ std::string iso(uint64_t utc_s) {
 
 TEST(ident_i2_full_line_is_the_documented_one) {
   // The spec's own example line (F1j), byte for byte.
-  CHECK_EQ(ident_line(full_ident(), at(OPEN_S, ClockBasis::UTC, ClockSrc::SYNC)),
+  CHECK_EQ(ident_line(full_ident(), at(OPEN_S, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC)),
            std::string("#ident,id=logger-bench,mac=02:00:5e:10:20:30,date=2026-10-11T12:00:03Z,clock=utc/sync,"
                        "build=2026-10-04T09:12:33Z,elf=1a2b3c4d5e6f7a8b,cfg=5eed1234,project=acme.logger@1.2.0,"
                        "card=03-5344-0badcafe\n"));
@@ -97,11 +97,11 @@ TEST(ident_i3_every_basis_keeps_its_label_next_to_the_date) {
     ClockBasis basis;
     ClockSrc src;
     const char *clock;
-  } cases[] = {{ClockBasis::UTC, ClockSrc::SYNC, "utc/sync"},
-               {ClockBasis::UTC, ClockSrc::WARM, "utc/warm"},
-               {ClockBasis::DRIFT, ClockSrc::SLEEP, "drift/sleep"},
-               {ClockBasis::EST, ClockSrc::CARD, "est/card"},
-               {ClockBasis::EST, ClockSrc::BUILD, "est/build"}};
+  } cases[] = {{ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC, "utc/sync"},
+               {ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_WARM, "utc/warm"},
+               {ClockBasis::CLOCK_BASIS_DRIFT, ClockSrc::CLOCK_SRC_SLEEP, "drift/sleep"},
+               {ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_CARD, "est/card"},
+               {ClockBasis::CLOCK_BASIS_EST, ClockSrc::CLOCK_SRC_BUILD, "est/build"}};
   for (const auto &c : cases) {
     CHECK_EQ(ident_line(ident, at(OPEN_S, c.basis, c.src)),
              std::string("#ident,id=n,mac=-,date=2026-10-11T12:00:03Z,clock=") + c.clock + ",build=-,elf=-,cfg=-\n");
@@ -176,7 +176,8 @@ TEST(ident_i2_an_overlong_line_is_marked_and_terminated) {
   CHECK_EQ(line.find('\n'), line.size() - 1);
 
   // A short room: still one terminated line, never a bare cut.
-  const std::string tight = ident_line(full_ident(), at(OPEN_S, ClockBasis::UTC, ClockSrc::SYNC), 40);
+  const std::string tight =
+      ident_line(full_ident(), at(OPEN_S, ClockBasis::CLOCK_BASIS_UTC, ClockSrc::CLOCK_SRC_SYNC), 40);
   CHECK_EQ(tight.size(), static_cast<size_t>(40));
   CHECK_EQ(tight.substr(tight.size() - 2), std::string("~\n"));
 }

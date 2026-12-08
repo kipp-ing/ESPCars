@@ -32,30 +32,30 @@
 namespace esphome::sd_logger {
 
 /// MOSI idle level. Every byte clocked purely to make the card talk is this one.
-static const uint8_t SD_SPI_IDLE_BYTE = 0xFF;
+static constexpr uint8_t SD_SPI_IDLE_BYTE = 0xFF;
 /// Ends a CMD25 multi-block write. The point of this whole header.
-static const uint8_t SD_SPI_STOP_TRAN_TOKEN = 0xFD;
+static constexpr uint8_t SD_SPI_STOP_TRAN_TOKEN = 0xFD;
 /// R1 with only "in idle state" set: the answer that means the card is ready to be initialised.
-static const uint8_t SD_SPI_R1_IDLE = 0x01;
+static constexpr uint8_t SD_SPI_R1_IDLE = 0x01;
 
 /// How far the sequence got. Reported even on success, because "recovered at CMD0 after the stop
 /// token" and "recovered at the first busy wait" are different diagnoses of the same wedge.
 enum class CardResetStep : uint8_t {
-  NONE = 0,
-  BUSY_WAIT,  ///< clocking with CS asserted, waiting for the card to release DO
-  CLOCK_OUT,  ///< 80 cycles with CS deasserted
-  STOP_TRAN,  ///< the 0xFD token that closes an open multi-block write
-  STOP_CMD,   ///< CMD12, for the read side of the same state
-  GO_IDLE,    ///< CMD0
-  STATUS,     ///< CMD13
+  CARD_RESET_STEP_NONE = 0,
+  CARD_RESET_STEP_BUSY_WAIT,  ///< clocking with CS asserted, waiting for the card to release DO
+  CARD_RESET_STEP_CLOCK_OUT,  ///< 80 cycles with CS deasserted
+  CARD_RESET_STEP_STOP_TRAN,  ///< the 0xFD token that closes an open multi-block write
+  CARD_RESET_STEP_STOP_CMD,   ///< CMD12, for the read side of the same state
+  CARD_RESET_STEP_GO_IDLE,    ///< CMD0
+  CARD_RESET_STEP_STATUS,     ///< CMD13
 };
 
 enum class CardResetOutcome : uint8_t {
-  IDLE = 0,     ///< CMD0 answered 0x01. The card is reachable; mount it.
-  STILL_BUSY,   ///< DO stayed low for the whole budget. Give it longer, or it is latched.
-  MUTE,         ///< nothing ever drove MISO. Card absent, unpowered, or its TX side is dead.
-  NO_RESPONSE,  ///< the card drove the bus but never answered CMD0.
-  ABORTED,      ///< the caller withdrew (shutdown) mid-wait.
+  CARD_RESET_OUTCOME_IDLE = 0,     ///< CMD0 answered 0x01. The card is reachable; mount it.
+  CARD_RESET_OUTCOME_STILL_BUSY,   ///< DO stayed low for the whole budget. Give it longer, or it is latched.
+  CARD_RESET_OUTCOME_MUTE,         ///< nothing ever drove MISO. Card absent, unpowered, or its TX side is dead.
+  CARD_RESET_OUTCOME_NO_RESPONSE,  ///< the card drove the bus but never answered CMD0.
+  CARD_RESET_OUTCOME_ABORTED,      ///< the caller withdrew (shutdown) mid-wait.
 };
 
 struct CardResetConfig {
@@ -69,8 +69,8 @@ struct CardResetConfig {
 };
 
 struct CardResetResult {
-  CardResetOutcome outcome{CardResetOutcome::MUTE};
-  CardResetStep reached{CardResetStep::NONE};
+  CardResetOutcome outcome{CardResetOutcome::CARD_RESET_OUTCOME_MUTE};
+  CardResetStep reached{CardResetStep::CARD_RESET_STEP_NONE};
   /// Measured, not assumed: how long the card held DO low before the stop token, and after it.
   uint32_t busy_ms{0};
   uint32_t busy_after_stop_ms{0};
@@ -188,11 +188,11 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   // The card drives DO only while selected, so this is the one measurement that must happen with
   // CS asserted, and it is the number no previous session has had.
   io.cs(true);
-  result.reached = CardResetStep::BUSY_WAIT;
+  result.reached = CardResetStep::CARD_RESET_STEP_BUSY_WAIT;
   const bool released = sd_wait_not_busy(io, cfg.busy_timeout_ms, &result.busy_ms, &result.saw_busy);
   if (io.aborted()) {
     io.cs(false);
-    result.outcome = CardResetOutcome::ABORTED;
+    result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_ABORTED;
     return result;
   }
   if (!released) {
@@ -200,12 +200,12 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
     // and the caller's mount would fail for this reason and report it as a dead card.
     io.cs(false);
     io.xfer(SD_SPI_IDLE_BYTE);
-    result.outcome = CardResetOutcome::STILL_BUSY;
+    result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_STILL_BUSY;
     return result;
   }
 
   // --- Step 1: 80 clocks with CS deasserted ---------------------------------------------------
-  result.reached = CardResetStep::CLOCK_OUT;
+  result.reached = CardResetStep::CARD_RESET_STEP_CLOCK_OUT;
   io.cs(false);
   for (uint8_t i = 0; i < 10; i++)
     io.xfer(SD_SPI_IDLE_BYTE);
@@ -215,7 +215,7 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   // before the reset. One idle byte precedes it (the token must land on a byte boundary) and one
   // follows it (the card takes a byte before it asserts busy) — both per the SPI-mode write
   // sequence, and both cheap enough that skipping them to save 16 clocks would be a poor trade.
-  result.reached = CardResetStep::STOP_TRAN;
+  result.reached = CardResetStep::CARD_RESET_STEP_STOP_TRAN;
   io.cs(true);
   io.xfer(SD_SPI_IDLE_BYTE);
   io.xfer(SD_SPI_STOP_TRAN_TOKEN);
@@ -223,19 +223,19 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   sd_wait_not_busy(io, cfg.busy_timeout_ms, &result.busy_after_stop_ms, &result.saw_busy);
   if (io.aborted()) {
     io.cs(false);
-    result.outcome = CardResetOutcome::ABORTED;
+    result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_ABORTED;
     return result;
   }
 
   // --- Step 3: CMD12, the same abort for a read left open -------------------------------------
   // Outside a transfer this is an illegal-command error, which is a perfectly good answer: it means
   // the card is listening. Nothing branches on it.
-  result.reached = CardResetStep::STOP_CMD;
+  result.reached = CardResetStep::CARD_RESET_STEP_STOP_CMD;
   sd_send_command(io, 12, 0);
   sd_wait_not_busy(io, cfg.busy_timeout_ms, nullptr, &result.saw_busy);
 
   // --- Step 4: CMD0 --------------------------------------------------------------------------
-  result.reached = CardResetStep::GO_IDLE;
+  result.reached = CardResetStep::CARD_RESET_STEP_GO_IDLE;
   for (uint8_t attempt = 0; attempt < cfg.cmd0_attempts; attempt++) {
     io.cs(false);
     for (uint8_t i = 0; i < 10; i++)
@@ -250,7 +250,7 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
     io.cs(false);
     io.delay_ms(cfg.cmd0_gap_ms);
     if (io.aborted()) {
-      result.outcome = CardResetOutcome::ABORTED;
+      result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_ABORTED;
       return result;
     }
   }
@@ -258,7 +258,8 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   if (result.r1 != SD_SPI_R1_IDLE) {
     io.cs(false);
     io.xfer(SD_SPI_IDLE_BYTE);
-    result.outcome = result.saw_busy ? CardResetOutcome::NO_RESPONSE : CardResetOutcome::MUTE;
+    result.outcome =
+        result.saw_busy ? CardResetOutcome::CARD_RESET_OUTCOME_NO_RESPONSE : CardResetOutcome::CARD_RESET_OUTCOME_MUTE;
     return result;
   }
 
@@ -266,7 +267,7 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   // R2: two bytes, the second carrying CC error / card ECC failed / locked. Logged, never acted on:
   // a status byte cannot tell us to do anything the caller is not already doing, but it is the
   // difference between "the card is failing" and "the card is fine and the FAT is not".
-  result.reached = CardResetStep::STATUS;
+  result.reached = CardResetStep::CARD_RESET_STEP_STATUS;
   const uint8_t r2_first = sd_send_command(io, 13, 0);
   if (r2_first != 0xFF) {
     result.status = io.xfer(SD_SPI_IDLE_BYTE);
@@ -277,7 +278,7 @@ inline CardResetResult card_reset(CardResetIo &io, const CardResetConfig &cfg) {
   // byte it keeps driving the line after CS goes high and the next host to use the bus sees it.
   io.cs(false);
   io.xfer(SD_SPI_IDLE_BYTE);
-  result.outcome = CardResetOutcome::IDLE;
+  result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_IDLE;
   return result;
 }
 
@@ -406,15 +407,15 @@ inline bool card_probe_ready(CardResetIo &io, CardReadyResult *out) {
 /// For the one log line that has to say what happened.
 inline const char *card_reset_outcome_str(CardResetOutcome outcome) {
   switch (outcome) {
-    case CardResetOutcome::IDLE:
+    case CardResetOutcome::CARD_RESET_OUTCOME_IDLE:
       return "idle";
-    case CardResetOutcome::STILL_BUSY:
+    case CardResetOutcome::CARD_RESET_OUTCOME_STILL_BUSY:
       return "still busy";
-    case CardResetOutcome::MUTE:
+    case CardResetOutcome::CARD_RESET_OUTCOME_MUTE:
       return "mute";
-    case CardResetOutcome::NO_RESPONSE:
+    case CardResetOutcome::CARD_RESET_OUTCOME_NO_RESPONSE:
       return "no response";
-    case CardResetOutcome::ABORTED:
+    case CardResetOutcome::CARD_RESET_OUTCOME_ABORTED:
       return "aborted";
   }
   return "?";
@@ -422,19 +423,19 @@ inline const char *card_reset_outcome_str(CardResetOutcome outcome) {
 
 inline const char *card_reset_step_str(CardResetStep step) {
   switch (step) {
-    case CardResetStep::NONE:
+    case CardResetStep::CARD_RESET_STEP_NONE:
       return "none";
-    case CardResetStep::BUSY_WAIT:
+    case CardResetStep::CARD_RESET_STEP_BUSY_WAIT:
       return "busy wait";
-    case CardResetStep::CLOCK_OUT:
+    case CardResetStep::CARD_RESET_STEP_CLOCK_OUT:
       return "clock out";
-    case CardResetStep::STOP_TRAN:
+    case CardResetStep::CARD_RESET_STEP_STOP_TRAN:
       return "stop tran";
-    case CardResetStep::STOP_CMD:
+    case CardResetStep::CARD_RESET_STEP_STOP_CMD:
       return "cmd12";
-    case CardResetStep::GO_IDLE:
+    case CardResetStep::CARD_RESET_STEP_GO_IDLE:
       return "cmd0";
-    case CardResetStep::STATUS:
+    case CardResetStep::CARD_RESET_STEP_STATUS:
       return "cmd13";
   }
   return "?";

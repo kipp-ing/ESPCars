@@ -90,15 +90,15 @@ static_assert(SD_MOUNT_FAILURE_LINE_BYTES > SD_MOUNT_FAILURE_LINE_WORST_CASE,
               "mount-failure line buffer must hold the worst-case render plus its NUL");
 
 enum class WriteFailureAction : uint8_t {
-  RETRY_RECOVERY,
-  STOP_NO_BUS_TRAFFIC,
+  WRITE_FAILURE_ACTION_RETRY_RECOVERY,
+  WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC,
 };
 
 inline const char *write_failure_action_str(WriteFailureAction action) {
   switch (action) {
-    case WriteFailureAction::STOP_NO_BUS_TRAFFIC:
+    case WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC:
       return "stop_no_bus_traffic";
-    case WriteFailureAction::RETRY_RECOVERY:
+    case WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY:
     default:
       return "retry_recovery";
   }
@@ -111,7 +111,8 @@ inline const char *write_failure_action_str(WriteFailureAction action) {
 /// failure has to be discovered by asking the card something, so it advances the trace and remains
 /// recoverable by the existing ladder.
 inline WriteFailureAction classify_write_failure(uint32_t spi_commands_issued) {
-  return spi_commands_issued == 0 ? WriteFailureAction::STOP_NO_BUS_TRAFFIC : WriteFailureAction::RETRY_RECOVERY;
+  return spi_commands_issued == 0 ? WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC
+                                  : WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY;
 }
 
 struct RawSectorRequest {
@@ -421,7 +422,7 @@ static constexpr uint32_t SD_WRITER_STACK_WARN_FREE_BYTES = 2048;
 static_assert(SD_WRITER_STACK_BYTES >= SD_WRITER_STACK_MEASURED_NEED_BYTES + SD_WRITER_STACK_WARN_FREE_BYTES,
               "writer stack must clear its measured worst case by the warn margin");
 
-enum class StackHeadroom : uint8_t { OK = 0, LOW = 1, CRITICAL = 2 };
+enum class StackHeadroom : uint8_t { STACK_HEADROOM_OK = 0, STACK_HEADROOM_LOW = 1, STACK_HEADROOM_CRITICAL = 2 };
 
 /// Classify a uxTaskGetStackHighWaterMark() reading (free bytes).
 /// CRITICAL: at or below what one more mount attempt would need beyond what has
@@ -429,19 +430,19 @@ enum class StackHeadroom : uint8_t { OK = 0, LOW = 1, CRITICAL = 2 };
 /// warn margin. OK otherwise. A reading of 0 is CRITICAL, never OK.
 inline StackHeadroom classify_stack_headroom(uint32_t free_bytes) {
   if (free_bytes < SD_WRITER_STACK_WARN_FREE_BYTES / 2)
-    return StackHeadroom::CRITICAL;
+    return StackHeadroom::STACK_HEADROOM_CRITICAL;
   if (free_bytes < SD_WRITER_STACK_WARN_FREE_BYTES)
-    return StackHeadroom::LOW;
-  return StackHeadroom::OK;
+    return StackHeadroom::STACK_HEADROOM_LOW;
+  return StackHeadroom::STACK_HEADROOM_OK;
 }
 
 inline const char *stack_headroom_str(StackHeadroom h) {
   switch (h) {
-    case StackHeadroom::CRITICAL:
+    case StackHeadroom::STACK_HEADROOM_CRITICAL:
       return "critical";
-    case StackHeadroom::LOW:
+    case StackHeadroom::STACK_HEADROOM_LOW:
       return "low";
-    case StackHeadroom::OK:
+    case StackHeadroom::STACK_HEADROOM_OK:
     default:
       return "ok";
   }

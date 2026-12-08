@@ -75,8 +75,8 @@ namespace esphome::sd_logger {
 /// The filename carries 7 digits, so the sequence space is [0, 9999999] and it *wraps* — at ~4 MB a
 /// chunk that is 40 TB of logging away, but the wrap is one modulo and the alternative is an
 /// ordering that silently inverts for one boot somewhere in the far future.
-static const uint32_t SD_LOG_SEQ_MODULUS = 10000000u;
-static const uint32_t SD_LOG_SEQ_MAX = SD_LOG_SEQ_MODULUS - 1u;
+static constexpr uint32_t SD_LOG_SEQ_MODULUS = 10000000u;
+static constexpr uint32_t SD_LOG_SEQ_MAX = SD_LOG_SEQ_MODULUS - 1u;
 
 /// `count_` is a uint16_t and the victim folds are linear, so the index can be grown by a couple of
 /// orders of magnitude from the build but not beyond a 16-bit count. The *config-time* range is much
@@ -102,13 +102,13 @@ static_assert(SD_LOG_MAX_CHUNKS > 0 && SD_LOG_MAX_CHUNKS <= 65535, "SD_LOG_MAX_C
 /// comparison, which is already correct. Widening therefore costs nothing and is what a raised
 /// `collection: max_chunks:` gets. The default (256 entries) leaves this at exactly the 256 it has
 /// always been.
-static const uint32_t SD_LOG_SEQ_WRAP_WINDOW = SD_LOG_MAX_CHUNKS > 256u ? (uint32_t) SD_LOG_MAX_CHUNKS : 256u;
+static constexpr uint32_t SD_LOG_SEQ_WRAP_WINDOW = SD_LOG_MAX_CHUNKS > 256u ? (uint32_t) SD_LOG_MAX_CHUNKS : 256u;
 
 enum class ChunkState : uint8_t {
-  NONE = 0,   ///< not a chunk at all: an unparseable name, or "no entry".
-  OPEN,       ///< the writer is appending to it. Not listed, not servable, never a victim.
-  SEALED,     ///< `#close` written and fsynced. The collector may read it.
-  CONFIRMED,  ///< renamed to `.UPL`; the puller acknowledged it. Retention may delete it.
+  CHUNK_STATE_NONE = 0,   ///< not a chunk at all: an unparseable name, or "no entry".
+  CHUNK_STATE_OPEN,       ///< the writer is appending to it. Not listed, not servable, never a victim.
+  CHUNK_STATE_SEALED,     ///< `#close` written and fsynced. The collector may read it.
+  CHUNK_STATE_CONFIRMED,  ///< renamed to `.UPL`; the puller acknowledged it. Retention may delete it.
 };
 
 /// One tracked chunk. `bytes` is the final size for a SEALED/CONFIRMED chunk and the size at the
@@ -237,9 +237,9 @@ inline bool parse_chunk_name(const char *name, uint32_t *seq_out, ChunkState *st
   // long names (CONFIG_FATFS_LFN_NONE), so an 8.3 entry of ours is always uppercase.
   ChunkState state;
   if (name[9] == 'L' && name[10] == 'O' && name[11] == 'G' && name[12] == '\0') {
-    state = ChunkState::SEALED;
+    state = ChunkState::CHUNK_STATE_SEALED;
   } else if (name[9] == 'U' && name[10] == 'P' && name[11] == 'L' && name[12] == '\0') {
-    state = ChunkState::CONFIRMED;
+    state = ChunkState::CHUNK_STATE_CONFIRMED;
   } else {
     return false;
   }
@@ -251,7 +251,7 @@ inline bool parse_chunk_name(const char *name, uint32_t *seq_out, ChunkState *st
 }
 
 /// Render the on-card name for `seq` in `state`: `.LOG` for OPEN and SEALED, `.UPL` for CONFIRMED.
-/// `out` needs SD_LOG_NAME_LEN bytes. ChunkState::NONE writes an empty string.
+/// `out` needs SD_LOG_NAME_LEN bytes. ChunkState::CHUNK_STATE_NONE writes an empty string.
 ///
 /// This is the other half of the rename: the writer formats the source name from the SEALED state
 /// and the destination from CONFIRMED, so the 8.3 rule lives in one place (`format_log_name()`)
@@ -259,12 +259,12 @@ inline bool parse_chunk_name(const char *name, uint32_t *seq_out, ChunkState *st
 inline void format_chunk_name(char *out, uint32_t seq, ChunkState state) {
   if (out == nullptr)
     return;
-  if (state == ChunkState::NONE) {
+  if (state == ChunkState::CHUNK_STATE_NONE) {
     out[0] = '\0';
     return;
   }
   format_log_name(out, seq);
-  if (state == ChunkState::CONFIRMED) {
+  if (state == ChunkState::CHUNK_STATE_CONFIRMED) {
     out[9] = 'U';
     out[10] = 'P';
     out[11] = 'L';
@@ -366,11 +366,11 @@ class CollectionPolicy {
   ///     exactly one open file; a second entry would make the first unreachable, and the
   ///     never-listed / never-deleted guard would then be protecting the wrong file.
   bool add(uint32_t seq, uint64_t bytes, ChunkState state) {
-    if (state == ChunkState::NONE || seq > SD_LOG_SEQ_MAX)
+    if (state == ChunkState::CHUNK_STATE_NONE || seq > SD_LOG_SEQ_MAX)
       return false;
     if (this->count_ >= SD_LOG_MAX_CHUNKS || this->find(seq) != nullptr)
       return false;
-    if (state == ChunkState::OPEN && this->find_open_() != nullptr)
+    if (state == ChunkState::CHUNK_STATE_OPEN && this->find_open_() != nullptr)
       return false;
     ChunkEntry &entry = this->chunks_[this->count_];
     entry.seq = seq;
@@ -389,7 +389,7 @@ class CollectionPolicy {
   /// than truncated on the way into the entry; see `ChunkEntry`.
   bool add_name(const char *name, uint64_t bytes) {
     uint32_t seq = 0;
-    ChunkState state = ChunkState::NONE;
+    ChunkState state = ChunkState::CHUNK_STATE_NONE;
     if (!parse_chunk_name(name, &seq, &state))
       return false;
     return this->add(seq, bytes, state);
@@ -400,9 +400,9 @@ class CollectionPolicy {
   /// because that number is the `Content-Length` it was given.
   bool seal(uint32_t seq, uint64_t bytes) {
     ChunkEntry *entry = this->find_mut_(seq);
-    if (entry == nullptr || entry->state != ChunkState::OPEN)
+    if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_OPEN)
       return false;
-    entry->state = ChunkState::SEALED;
+    entry->state = ChunkState::CHUNK_STATE_SEALED;
     entry->bytes = chunk_bytes(bytes);
     return true;
   }
@@ -412,7 +412,7 @@ class CollectionPolicy {
   /// a transfer is reading: its `Content-Length` was the old size, and that promise stands.
   bool restate_sealed_bytes(uint32_t seq, uint64_t bytes) {
     ChunkEntry *entry = this->find_mut_(seq);
-    if (entry == nullptr || entry->state != ChunkState::SEALED || entry->serving)
+    if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_SEALED || entry->serving)
       return false;
     entry->bytes = chunk_bytes(bytes);
     return true;
@@ -435,11 +435,11 @@ class CollectionPolicy {
     ChunkEntry *entry = this->find_mut_(seq);
     if (entry == nullptr)
       return false;
-    if (entry->state == ChunkState::CONFIRMED)
+    if (entry->state == ChunkState::CHUNK_STATE_CONFIRMED)
       return true;
-    if (entry->state != ChunkState::SEALED)
+    if (entry->state != ChunkState::CHUNK_STATE_SEALED)
       return false;
-    entry->state = ChunkState::CONFIRMED;
+    entry->state = ChunkState::CHUNK_STATE_CONFIRMED;
     return true;
   }
 
@@ -462,7 +462,7 @@ class CollectionPolicy {
   /// is not servable at any point and CONFIRMED chunks are not listed again.
   bool is_servable(uint32_t seq) const {
     const ChunkEntry *entry = this->find(seq);
-    return entry != nullptr && entry->state == ChunkState::SEALED;
+    return entry != nullptr && entry->state == ChunkState::CHUNK_STATE_SEALED;
   }
 
   /// Deletable under the *normal* flow: CONFIRMED, and not currently being served. The pressure
@@ -470,7 +470,7 @@ class CollectionPolicy {
   /// no caller can reach it by asking a question this innocuous.
   bool is_deletable(uint32_t seq) const {
     const ChunkEntry *entry = this->find(seq);
-    return entry != nullptr && entry->state == ChunkState::CONFIRMED && !entry->serving;
+    return entry != nullptr && entry->state == ChunkState::CHUNK_STATE_CONFIRMED && !entry->serving;
   }
 
   /// Oldest SEALED seq — the "oldest un-collected" of `GET /sdlog/status`. The OPEN chunk is
@@ -478,7 +478,7 @@ class CollectionPolicy {
   /// `false` when nothing is waiting, which is the healthy steady state and not an error; the
   /// out-param is then left untouched.
   bool oldest_uncollected(uint32_t *seq_out) const {
-    const ChunkEntry *oldest = this->oldest_(ChunkState::SEALED, /*skip_serving=*/false);
+    const ChunkEntry *oldest = this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/false);
     if (oldest == nullptr)
       return false;
     if (seq_out != nullptr)
@@ -493,7 +493,7 @@ class CollectionPolicy {
   /// serve -> confirm -> rename, so the confirm lands while the handler is still finishing.
   bool mark_serving(uint32_t seq) {
     ChunkEntry *entry = this->find_mut_(seq);
-    if (entry == nullptr || entry->state == ChunkState::OPEN)
+    if (entry == nullptr || entry->state == ChunkState::CHUNK_STATE_OPEN)
       return false;
     entry->serving = true;
     return true;
@@ -535,12 +535,12 @@ class CollectionPolicy {
   const ChunkEntry *next_victim(uint8_t fill_percent) const {
     if (!this->enabled_ || fill_percent < this->retention_percent_)
       return nullptr;
-    const ChunkEntry *victim = this->oldest_(ChunkState::CONFIRMED, /*skip_serving=*/true);
+    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true);
     if (victim != nullptr)
       return victim;
-    if (this->oldest_(ChunkState::CONFIRMED, /*skip_serving=*/false) != nullptr)
+    if (this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/false) != nullptr)
       return nullptr;  // the free list is not empty, only busy — wait for it rather than lose data.
-    return this->oldest_(ChunkState::SEALED, /*skip_serving=*/true);
+    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
   }
 
   /// Which chunk may be deleted solely to free an index slot. This is retention pressure, but not
@@ -550,7 +550,7 @@ class CollectionPolicy {
   const ChunkEntry *index_pressure_victim() const {
     if (!this->enabled_ || !this->full())
       return nullptr;
-    return this->oldest_(ChunkState::CONFIRMED, /*skip_serving=*/true);
+    return this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true);
   }
 
   /// The file is gone: drop the entry and, if it was SEALED, bill it to the discard window.
@@ -562,9 +562,9 @@ class CollectionPolicy {
   /// between is a task boundary (§8), and the flag can be set after the victim was chosen.
   bool discard(uint32_t seq) {
     ChunkEntry *entry = this->find_mut_(seq);
-    if (entry == nullptr || entry->state == ChunkState::OPEN || entry->serving)
+    if (entry == nullptr || entry->state == ChunkState::CHUNK_STATE_OPEN || entry->serving)
       return false;
-    if (entry->state == ChunkState::SEALED) {
+    if (entry->state == ChunkState::CHUNK_STATE_SEALED) {
       // Never collected: this is the loss the `#gap` line exists to state in-band.
       if (this->pending_chunks_ == 0)
         this->pending_first_seq_ = entry->seq;
@@ -637,7 +637,7 @@ class CollectionPolicy {
 
   const ChunkEntry *find_open_() const {
     for (uint16_t i = 0; i < this->count_; i++) {
-      if (this->chunks_[i].state == ChunkState::OPEN)
+      if (this->chunks_[i].state == ChunkState::CHUNK_STATE_OPEN)
         return &this->chunks_[i];
     }
     return nullptr;
