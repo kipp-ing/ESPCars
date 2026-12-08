@@ -1,8 +1,9 @@
 """Wiring of the host fuzz targets (Q3, #129) into the Makefile, the corpus tree and CI.
 
-fuzz-smoke is the blocking gate and must stay inside a Required-checks job; the libFuzzer
-job is report-only until it has run with zero findings, so it must neither block nor be
-required. Every target needs a seed corpus, or the smoke driver has nothing to mutate.
+fuzz-smoke is the blocking gate and must stay inside a Required-checks job. The libFuzzer
+job was report-only until it had run with zero findings; since #211 it blocks too, so it
+must be required and must not swallow its own failure. Every target needs a seed corpus,
+or the smoke driver has nothing to mutate.
 """
 
 from pathlib import Path
@@ -40,12 +41,14 @@ def test_fuzz_smoke_blocks_inside_a_required_job():
     assert "if" not in steps[0]
 
 
-def test_libfuzzer_job_is_report_only_and_not_required():
+def test_libfuzzer_job_blocks_and_is_required():
     jobs = _jobs()
     fuzz = jobs["fuzz"]
-    assert fuzz["name"] == "Fuzz (report-only)"
-    assert fuzz["continue-on-error"] is True
-    assert "fuzz" not in jobs["required-checks"]["needs"]
+    assert fuzz["name"] == "Fuzz"
+    assert not fuzz.get("continue-on-error", False)
+    assert "fuzz" in jobs["required-checks"]["needs"]
+    for step in fuzz["steps"]:
+        assert not step.get("continue-on-error", False), step.get("name")
     runs = "\n".join(s.get("run", "") for s in fuzz["steps"])
     assert "libclang-rt-dev" in runs
     assert re.search(r"make -C tests/host fuzz FUZZ_TIME=60\b", runs)
@@ -112,7 +115,10 @@ def test_libfuzzer_job_is_bounded_and_reports_its_make_status():
     summary = next(
         s for s in fuzz["steps"] if "GITHUB_STEP_SUMMARY" in s.get("run", "")
     )
-    # A broken build must never read as an empty "no findings" table.
+    # A broken build must never read as an empty "no findings" table, and a failing run
+    # (now blocking) must still get its summary.
+    assert "pipefail" in run["run"]
+    assert summary["if"] == "${{ !cancelled() }}"
     assert f"steps.{run['id']}.outcome" in summary["run"]
     assert "^FAILED: " in summary["run"]
     assert "#211" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

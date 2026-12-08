@@ -112,13 +112,12 @@ jobs:
           if-no-files-found: error
 
   fuzz:
-    name: Fuzz (report-only)
+    name: Fuzz
     runs-on: ubuntu-latest
-    # Coverage-guided libFuzzer over the same targets as fuzz-smoke, 60 s each. Report-only
-    # (PLAN-robustness Phase 5) and deliberately absent from Required checks' needs: it
-    # becomes blocking once it has run with zero findings (#211). Findings arrive as the
-    # fuzz-artifacts upload; triage them into tests/host/fuzz/crashes/<target>/ + an issue.
-    continue-on-error: true
+    # Coverage-guided libFuzzer over the same targets as fuzz-smoke, 60 s each. Blocking via
+    # Required checks' needs since #211 (PLAN-robustness Phase 5: report-only until zero
+    # findings; five consecutive main runs had none). Findings arrive as the fuzz-artifacts
+    # upload; triage them into tests/host/fuzz/crashes/<target>/ + an issue.
     # 8 targets x 60 s plus the build; a hung input is cut by -timeout=25 in the Makefile.
     timeout-minutes: 30
     steps:
@@ -143,7 +142,7 @@ jobs:
           # compile error) never reads as an empty "no findings" table.
           [ -f fuzz.log ] || : > fuzz.log
           {
-            echo "### Fuzz (report-only)"
+            echo "### Fuzz"
             echo
             echo "make fuzz: **${{ steps.fuzz.outcome }}**"
             echo
@@ -395,7 +394,7 @@ jobs:
   required-checks:
     name: Required checks
     if: always()
-    needs: [validate, host-tests, host-tsan, component-targets, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
+    needs: [validate, host-tests, host-tsan, fuzz, component-targets, compile, clang-format, upstream-lint, clang-tidy, ha-integration]
     runs-on: ubuntu-latest
     steps:
       # One stable context for branch protection to require, instead of

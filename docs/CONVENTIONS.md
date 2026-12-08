@@ -108,9 +108,9 @@ Every parser of bus, network or card input has a fuzz target (Q3, #129):
   parser below, a target, or a seed changes.
 - `fuzz` is coverage-guided libFuzzer (`-fsanitize=fuzzer`). Apple clang ships no
   libFuzzer, so it runs on Linux clang with the runtime installed
-  (`apt-get install clang libclang-rt-dev`). CI's **Fuzz (report-only)** job runs
-  it for 60 s per target and uploads crash artifacts; it stays out of
-  `Required checks` until it has run with zero findings (#211). Its job summary shows
+  (`apt-get install clang libclang-rt-dev`). CI's **Fuzz** job runs
+  it for 60 s per target and uploads crash artifacts. It is blocking (part of
+  `Required checks`) since it ran with zero findings (#211). Its job summary shows
   the `make fuzz` outcome and every `FAILED:` run, so a broken build never reads as
   "no findings".
 - One target by hand, from `tests/host`:
