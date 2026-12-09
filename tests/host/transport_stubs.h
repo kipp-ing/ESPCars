@@ -183,6 +183,7 @@ class GatewayPort {
   // The S3 context case feeds the production gateway drain with a real ring.
   std::vector<FrameSubscriber> subscribers_;
   ObserveRing<16> observation_ring;
+  using ObservationRecord = FrameRecord;
   ObserveRing<16> *observe_ring_{&observation_ring};
   uint8_t max_frames_per_loop_{16};
   void drain_observations_();

@@ -85,6 +85,9 @@ struct TxSlot {
   GatewayRoute *route{nullptr};  // owning route (forward slots), or ...
   GatewayPort *port{nullptr};    // ... owning port (inject slots)
   uint8_t index{0};
+#ifdef ESPT_LATENCY
+  uint32_t latency_key{0};
+#endif
 };
 
 /// Runtime-updatable patch handle for rules with an `id`.
@@ -666,7 +669,14 @@ class GatewayPort {
   // build allocates; nothing here allocates per frame (N8).
   std::vector<FrameSubscriber> subscribers_;
   SubscribedSet<CAN_GATEWAY_MAX_OBSERVE_IDS> *subscribed_set_{nullptr};
-  ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH> *observe_ring_{nullptr};
+#ifdef ESPT_LATENCY
+  struct ObservationRecord : FrameRecord {
+    uint32_t latency_key;
+  };
+#else
+  using ObservationRecord = FrameRecord;
+#endif
+  ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH, ObservationRecord> *observe_ring_{nullptr};
   bool observed_{false};
   bool observe_all_{false};
   bool observation_built_{false};
@@ -797,6 +807,11 @@ class CanGateway : public Component {
   std::atomic<bool> enabled_{true};
   StaticVector<GatewayPort *, 2> ports_;
   StaticVector<GatewayRoute *, 2> routes_;
+#ifdef ESPT_MEMORY_GAUGE
+  uint32_t memory_first_loop_ms_{0};
+  bool memory_loop_started_{false};
+  bool memory_steady_marked_{false};
+#endif
 #ifdef USE_CAN_GATEWAY_CYCLIC
   StaticVector<CyclicSend *, CAN_GATEWAY_CYCLIC_COUNT> cyclic_sends_;
 #endif

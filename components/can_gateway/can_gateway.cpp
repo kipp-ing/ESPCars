@@ -2,6 +2,10 @@
 
 #ifdef USE_ESP32
 
+#if defined(ESPT_LATENCY) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
@@ -45,6 +49,19 @@
 #endif
 
 namespace esphome::can_gateway {
+
+#ifdef ESPT_LATENCY
+namespace {
+constexpr uint8_t FORWARD_LATENCY_ENDPOINT = 0;
+constexpr uint8_t OBSERVE_LATENCY_ENDPOINT = 1;
+// Both TWAI IRQs are allocated by the same setup task at the same priority.
+// RX callbacks serialize starts across both ports, and TX callbacks serialize cg_fwd ends.
+DRAM_ATTR uint32_t forward_latency_sequence = 0;
+#ifdef USE_CAN_GATEWAY_OBSERVE
+DRAM_ATTR uint32_t observe_latency_sequence = 0;
+#endif
+}  // namespace
+#endif
 
 ESPHOME_LOG_TAG(TAG, "can_gateway");
 
@@ -193,6 +210,10 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gatew
   }
 #endif
 
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("cg_port_tables_ready");
+#endif
+
   twai_onchip_node_config_t config{};
   config.io_cfg.tx = static_cast<gpio_num_t>(this->tx_pin_);
   config.io_cfg.rx = static_cast<gpio_num_t>(this->rx_pin_);
@@ -214,9 +235,16 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gatew
     return false;
   }
 
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("cg_node_created");
+#endif
+
   // Filter offload must happen while the node is still disabled. The route is
   // passed in because route_out_ is only wired after all ports are up.
   this->try_hw_filter_offload_(route_out);
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("cg_filters_ready");
+#endif
 
   twai_event_callbacks_t callbacks{};
   callbacks.on_rx_done = on_rx_done_cb;
@@ -557,7 +585,8 @@ void GatewayPort::build_observation_(GatewayRoute *route_out) {
                CAN_GATEWAY_MAX_OBSERVE_IDS);
     }
   }
-  this->observe_ring_ = new ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH>();  // NOLINT(cppcoreguidelines-owning-memory)
+  this->observe_ring_ =
+      new ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH, ObservationRecord>();  // NOLINT(cppcoreguidelines-owning-memory)
   this->rx_staging_frame_.buffer = this->rx_staging_payload_;
   // A forwarding port that also observes must keep the hardware filter offload
   // off, or hardware-rejected frames would never reach the ring (B25).
@@ -570,9 +599,12 @@ void GatewayPort::drain_observations_() {
     return;
   // Bounded drain (B21): at most max_frames_per_loop records this pass, the rest
   // wait for the next loop, so a busy bus cannot stretch one loop iteration.
-  FrameRecord record;
+  ObservationRecord record;
   uint8_t drained = 0;
   while (drained < this->max_frames_per_loop_ && this->observe_ring_->pop(record)) {
+#ifdef ESPT_LATENCY
+    loop_metrics::latency_end(OBSERVE_LATENCY_ENDPOINT, record.latency_key);
+#endif
     dispatch_record(this->subscribers_.data(), static_cast<uint16_t>(this->subscribers_.size()), record);
     drained++;
   }
@@ -789,6 +821,10 @@ void IRAM_ATTR GatewayPort::handle_rx_isr() {
   // never call the driver when it would reject and log. Reading it here is
   // safe: dest's tx_done ISR runs at the same priority (never preempts), and
   // loop-context accesses mask interrupts.
+#ifdef ESPT_LATENCY
+  slot.latency_key = forward_latency_sequence++;
+  loop_metrics::latency_start(FORWARD_LATENCY_ENDPOINT, slot.latency_key);
+#endif
   bool accepted = false;
   if (dest->outstanding_.size() < dest->tx_queue_depth_) {
     accepted = twai_node_transmit(dest->node_, &slot.frame, 0) == ESP_OK;
@@ -810,7 +846,7 @@ void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool 
   // The bounded N7 cost: one membership binary search. observe_all skips it.
   if (!this->observe_all_ && !this->subscribed_set_->contains(can_id, extended))
     return;
-  FrameRecord record;
+  ObservationRecord record;
   record.can_id = can_id;
   record.extended = extended;
   record.rtr = rtr;
@@ -818,6 +854,10 @@ void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool 
   record.reserved = 0;
   for (uint8_t i = 0; i < MAX_FRAME_DATA_LEN; i++)  // RTR: dlc only, its buffer bytes are stale (#171)
     record.data[i] = !rtr && i < dlc ? data[i] : 0;
+#ifdef ESPT_LATENCY
+  record.latency_key = observe_latency_sequence++;
+  loop_metrics::latency_start(OBSERVE_LATENCY_ENDPOINT, record.latency_key);
+#endif
   if (this->observe_ring_->push(record)) {
     count(this->counters_.observed);
   } else {
@@ -904,6 +944,10 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
   uint8_t tracked_before = this->outstanding_.size();
   this->outstanding_.complete(slot, [this](TxSlot *orphan) { this->reclaim_orphan_(orphan); });
   if (this->outstanding_.size() != tracked_before) {
+#ifdef ESPT_LATENCY
+    if (edata->is_tx_success && slot->route != nullptr)
+      loop_metrics::latency_end(FORWARD_LATENCY_ENDPOINT, slot->latency_key);
+#endif
     this->release_slot_(slot);
   } else {
     count(this->counters_.untracked_completions);
@@ -945,6 +989,9 @@ void IRAM_ATTR GatewayPort::handle_error_isr(twai_error_flags_t err_flags) {
 // ---------------------------------------------------------------------------
 
 void CanGateway::setup() {
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("cg_setup_begin");
+#endif
   // v0.6: 1 or 2 ports; routes optional (a single-port block is a monitor/node
   // with no forwarding). Config validation guarantees the count; guard anyway.
   if (this->ports_.empty()) {
@@ -998,6 +1045,9 @@ void CanGateway::setup() {
     this->ports_[i]->running_.store(1, std::memory_order_relaxed);
     this->ports_[i]->route_out_ = route_for[i];
   }
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("cg_ports_started");
+#endif
 }
 
 void CanGateway::loop() {
@@ -1025,6 +1075,16 @@ void CanGateway::loop() {
   for (auto *port : this->ports_)
     port->log_id_timings_step_();
 #endif
+#endif
+#ifdef ESPT_MEMORY_GAUGE
+  if (!this->memory_loop_started_) {
+    this->memory_first_loop_ms_ = now;
+    this->memory_loop_started_ = true;
+  }
+  if (!this->memory_steady_marked_ && now - this->memory_first_loop_ms_ >= 5000) {
+    this->memory_steady_marked_ = true;
+    loop_metrics::memory_mark("cg_steady");
+  }
 #endif
 }
 
