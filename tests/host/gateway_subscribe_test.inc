@@ -83,6 +83,7 @@ struct GatewayPort {
 #include "gateway_port_start.inc"
 #include "gateway_offload.inc"
 #include "gateway_build_observation_.inc"
+static void wake_loop_threadsafe() {}  // core wake.h on device
 #include "gateway_drain_observations_.inc"
 
 }  // namespace subscribe_test

@@ -52,6 +52,8 @@ static int xTaskGetCurrentTaskHandle() {
   ++task_queries;
   return 1;
 }
+static unsigned loop_wakes = 0;  // loop-context re-arm (core wake_loop_threadsafe on device)
+static void wake_loop_threadsafe() { ++loop_wakes; }
 static bool in_isr = false;
 static bool xPortInIsrContext() { return in_isr; }
 static std::vector<std::string> warnings;
@@ -158,6 +160,8 @@ struct GatewayPort {
   void build_observation_(GatewayRoute *);
   void drain_observations_();
   void observe_frame_(uint32_t, bool, bool, uint8_t, const uint8_t *);
+  unsigned isr_wakes = 0;
+  void wake_loop_from_isr_() { ++isr_wakes; }
   void receive_into_staging_(bool shed = false);
   void tap_shed_frame_();
   void handle_rx_isr();
@@ -516,6 +520,29 @@ TEST(gateway_observe_drain_is_bounded_in_frames_and_preserves_order) {
   CHECK(calls == (std::vector<uint32_t>{1, 1, 2, 2}));
   port.drain_observations_();
   CHECK(calls == (std::vector<uint32_t>{1, 1, 2, 2, 3, 3}));
+}
+
+TEST(gateway_observe_wakes_the_loop_once_per_drain_and_rearms_a_bounded_drain) {
+  // #243: a staged record wakes the loop at once; a burst costs one wake; the
+  // drain clears the coalescing flag; a drain cut short by the bound re-arms.
+  GatewayPort port;
+  port.subscribe_all([](void *, const FrameView &) {}, nullptr);
+  port.build_observation_(nullptr);
+  loop_wakes = 0;
+  for (uint32_t id : {1, 2, 3})
+    port.observe_frame_(id, false, false, 0, payload);
+  CHECK_EQ(port.isr_wakes, 1u);
+  port.drain_observations_();  // bound 2: one record left behind
+  CHECK_EQ(loop_wakes, 1u);
+  port.observe_frame_(4, false, false, 0, payload);
+  CHECK_EQ(port.isr_wakes, 1u);  // re-armed wake still pending: coalesced
+  port.drain_observations_();    // drains 3 and 4, ring empty: no re-arm
+  CHECK_EQ(loop_wakes, 1u);
+  port.observe_frame_(5, false, false, 0, payload);
+  CHECK_EQ(port.isr_wakes, 2u);  // flag cleared by the drain: wakes again
+  port.drain_observations_();
+  CHECK_EQ(loop_wakes, 1u);
+  CHECK(port.observe_ring_->empty());
 }
 
 TEST(gateway_observe_setup_warns_for_surplus_and_never_dispatches_it) {

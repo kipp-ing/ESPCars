@@ -68,14 +68,14 @@ As-is violations, one line each:
 
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
-| TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion | `can_gateway/can_gateway.h:330-333` |
+| TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.cpp:855-890` |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:100-103` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
 | `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:600`, again `:1481` |
 | collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:319` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
-| ESPHome main loop | 1 | every `loop()`, the observe drain, all automations | esphome `components/esp32/core.cpp:42` |
+| ESPHome main loop | 1 | every `loop()`, the bounded observe drain, all automations. The drain requests another pass if records remain and no wake is pending | esphome `components/esp32/core.cpp:24-45`; `can_gateway/can_gateway.cpp:599-619` |
 
 ### Context tags
 
@@ -116,7 +116,7 @@ Rule breaks, one line each:
 
 | Mechanism | Where |
 |---|---|
-| `ObserveRing` SPSC ring (ISR → loop, ISR → `sdlog_tap`) | `can_gateway/gateway_core.h:862` |
+| `ObserveRing` SPSC ring (ISR → loop, ISR → `sdlog_tap`). Staging an observation wakes `loopTask` to drain its ring | `can_gateway/gateway_core.h:865`; `can_gateway/can_gateway.cpp:880-888` |
 | `SnapshotRing` seqlock (ISR → readers) | `can_gateway/gateway_core.h:578` |
 | `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:336-346`, `:414-427` |
 | sd_logger's own record and text rings (hand-rolled) | `sd_logger/sd_logger.cpp` → #125 |

@@ -16,6 +16,7 @@ HEADER = SOURCE.with_suffix(".h")
 ISR_METHODS = (
     "handle_rx_isr",
     "observe_frame_",
+    "wake_loop_from_isr_",
     "receive_into_staging_",
     "tap_shed_frame_",
     "handle_tx_done_isr",
@@ -56,10 +57,13 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
     forbidden = r"\b(?:ESP_LOG\w*|new|delete|malloc|calloc|realloc|free|portENTER_CRITICAL\w*|vTaskDelay|delay|xSemaphoreTake|xQueueReceive|xQueueSend)\b"
     for body in bodies:
         assert not re.search(forbidden, body), body
+    # The RX shim hands the loop-wake yield back to the driver (#243); the
+    # others never wake a task.
+    expected = {"on_rx_done_cb": ["port->take_rx_isr_yield()"]}
     for name in CALLBACKS:
-        assert re.findall(r"\breturn\s+([^;]+);", _brace_block(source, f"{name}(")) == [
-            "false"
-        ]
+        assert re.findall(
+            r"\breturn\s+([^;]+);", _brace_block(source, f"{name}(")
+        ) == expected.get(name, ["false"])
     # State-change is the only reaction-free ISR: exactly one relaxed store.
     body = _brace_block(source, "GatewayPort::handle_state_change_isr(")
     assert body.count(";") == 1

@@ -203,6 +203,13 @@ one non-drop rule without an RTR check, and the route is not observed or tapped.
 *Acceptance:* each disqualifier alone keeps `hw_filter_engaged_` false.
 *Source:* `can_gateway/can_gateway.cpp:228-260`.
 
+**CG-RX-9** The RX ISR shall request a main-loop wake after staging an observation,
+coalesced per port until the drain clears the pending flag. If the bounded drain leaves
+records queued, it shall request another pass unless a wake is already pending.
+*Acceptance:* the first successful push requests a wake, subsequent pushes before the
+drain share it, and a drain that reaches its bound with records queued re-arms the wake.
+*Source:* `can_gateway/can_gateway.cpp:599-619`, `:855-890`.
+
 ### 3.3 Transmit (CG-TX)
 
 **CG-TX-1** The component shall call `twai_node_transmit` from exactly two places, the forwarding
@@ -1080,6 +1087,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-RX-6 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`; `tests/can_gateway/test_single_bus.py::test_v23_max_frames_per_loop_defaults_to_depth`; `tests/host/test_glue_gateway_forward.cpp: gateway_observe_membership_padding_and_overflow_are_applied_in_isr` | covered |
 | CG-RX-7 | `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_full_destination_keeps_rx_consumers` | covered |
 | CG-RX-8 | `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_port.cpp: gateway_offload_each_runtime_disqualifier_blocks_filter`; `tests/host/test_glue_gateway_forward.cpp: gateway_statistics_build_never_offloads_a_filter`; `tests/host/test_glue_gateway_rx.cpp: gateway_observed_forwarding_start_marks_route_and_disables_offload` | covered |
+| CG-RX-9 | `tests/host/test_glue_gateway_forward.cpp: gateway_observe_wakes_the_loop_once_per_drain_and_rearms_a_bounded_drain` | covered |
 | CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `tests/can_gateway/test_runtime_contracts.py::test_transmit_has_exactly_the_two_gateway_choke_points` | covered |
 | CG-TX-2 | `tests/host/test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running` | covered |
 | CG-TX-3 | `tests/host/test_rules.cpp: rules_first_match_wins_accept_before_drop`, `rules_first_match_wins_drop_before_accept`, `rules_standard_rule_never_matches_extended_frame`, `rules_extended_rule_never_matches_standard_frame`, `rules_no_match_honours_default_action`, `rules_drop_rule_skips_its_patch`, `patch_and_or_applied_below_dlc_only`, `patch_rtr_frame_gets_new_id_but_keeps_payload`, `patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_e2e.cpp: e2e_process_frame_patches_and_repairs`, `e2e_short_frame_is_left_alone` | covered |
