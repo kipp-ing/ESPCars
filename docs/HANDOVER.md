@@ -50,11 +50,10 @@ list and fix what breaks. Record what changed here and in `tests/hil/HIL.md`.
      move together. Re-create the clone at the current pin (§0.3) with its
      `sh scripts/setup-bench.sh`.
    - Tell esp_timing the new host via #96.
-5. **USB topology. Done 2026-12-08.** On the Ultra the rig hub is `5-1.*`. Purple sits
-   on `5-1.1`; Cyan and Yellow swapped `5-1.2`/`5-1.3` after a replug on 2026-12-10, so
-   identify them by MAC only. `REAR_HUB` in `script/hil/ports.py` and the
-   `tests/hil/test_rig_v2.py` fixtures follow it. The front hub and esp_timing's
-   boards are not on this host yet; read their prefix by MAC once they are.
+5. **USB topology. Done 2026-12-10: identity is MAC only.** Hub ports move with
+   every replug (Cyan/Yellow swapped, Purple moved hubs on 2026-12-10), so no
+   script keys on a hub prefix any more: native-USB boards by descriptor MAC,
+   Purple by his single CP2102 candidate plus an esptool chip-MAC read.
 6. **Re-test [#164](https://github.com/kipp-ing/ESPCars/issues/164)** (opening a
    console reboots the board). It may behave differently on another host's USB stack.
 7. **Prove the move with one routine gate. Done 2026-12-08: ALL GREEN on the Ultra**

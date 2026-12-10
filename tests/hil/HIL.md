@@ -23,9 +23,9 @@ renumber on reset; every mutation resolves identity again.
 
 Purple's CP2102 matches VID:PID `10c4:ea60`, serial `0001`. That factory-default
 serial identifies a **candidate**, not a chip. Mutation requires one unambiguous
-candidate on the rear hub, followed by esptool reading the expected chip MAC.
-Only that bridge is probed/reset; there is no sweep over other boards. A mismatch,
-timeout, ambiguous bridge, or wrong hub refuses upload. Inspection is passive:
+candidate, followed by esptool reading the expected chip MAC; the hub port is
+never identity. Only that bridge is probed/reset; there is no sweep over other
+boards. A mismatch, timeout or ambiguous bridge refuses upload. Inspection is passive:
 
 ```bash
 .venv/bin/python script/hil/ports.py --json

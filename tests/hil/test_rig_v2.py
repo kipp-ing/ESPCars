@@ -83,14 +83,13 @@ def test_unknown_or_ambiguous_names_do_not_select_an_arbitrary_port():
             ports.resolve_board("cyan", targets)
 
 
-@pytest.mark.parametrize("location", ["", "2-1.4.4.2.1"])
-def test_purple_wrong_hub_never_resets(monkeypatch, location, held):
+@pytest.mark.parametrize("location", ["", "8-4.1"])
+def test_purple_hub_port_is_not_identity_the_chip_mac_is(monkeypatch, location, held):
     held("purple")
-    probe = Mock()
+    probe = Mock(return_value=Mock(returncode=0, stdout="MAC: 94:b9:7e:e4:80:c0"))
     monkeypatch.setattr(ports.subprocess, "run", probe)
-    with pytest.raises(ValueError, match="rear rig hub"):
-        ports.mutation_board("purple", [board("purple", location=location)])
-    probe.assert_not_called()
+    got = ports.mutation_board("purple", [board("purple", location=location)])
+    assert got["chip_confirmed"] and probe.call_count == 1
 
 
 def test_duplicate_factory_serial_never_resets(monkeypatch, held):

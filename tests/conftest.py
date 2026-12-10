@@ -139,7 +139,7 @@ def held(monkeypatch):
                     "name": name,
                     "mac": bench_lock.board_id(name),
                     "port": port,
-                    "location": ports.REAR_HUB + "2",
+                    "location": "5-1.2",
                     "vid_pid": "0x10c4:0xea60" if name == "purple" else "0x303a:0x1001",
                     "usb_serial": "0001"
                     if name == "purple"
