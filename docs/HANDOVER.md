@@ -70,6 +70,17 @@ starts only after the previous one merges. **ESPCars optimizes drivers, not tool
 esp_timing is a black box here: tool friction goes to its session as an exact error
 message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
 
+**Status 2026-12-11 (train w3, #249 merged):** steps 2 and 3 below and the first loop lever are in main.
+- Spec re-pin (#245).
+- Latency endpoints `cg_fwd` (index 0) and `cg_obs` (index 1) plus memory marks (#244).
+- The RX ISR wakes the loop for observed frames (#248): Yellow `cg_obs` p50 ≤8.2 ms → ≤14 µs.
+
+Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
+1. The traced timing diagram, before and after the wake.
+2. #246.
+3. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree).
+4. #247.
+
 **Before any code change:**
 
 1. **Targets, agreed with Jan in chat.** "Robust and fast" needs numbers to be
@@ -112,9 +123,9 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
 - **esp_timing is the timing reference** (Jan, 2026-12-08). A scope or other hardware
   measurement is planned only after esp_timing explicitly declines a question (a
   REQ in #96).
-- **Pin.** The read-only clone is pinned at `045522a6`. Re-pin it to the latest esp_timing
-  origin main whose subject is "add-latency-endpoints 4.1/5.1: S3, C6, C5 latency cells
-  PASS". That commit includes REQ-3 and REQ-5.
+- **Pin.** The read-only clone is pinned at `3c6eab53` (2026-12-11). It fixes both #96
+  overlay bugs: traced overlays compile, and `--untraced` runs on Purple.
+  Invoke it as `<clone>/.venv/bin/python <clone>/scripts/esp_timing.py profile <absolute yaml> …`.
 - **Routine ladder.** Three `profile` runs:
   1. `--untraced`;
   2. `--component C --aggregate --lean --baseline <untraced dir>`;
@@ -133,7 +144,7 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
     the stack high-water per task.
   - The gate policy breaches at min_free −1024 B, largest −2048 B and stack −128 B.
     Exit codes: 4 breach, 5 not comparable, 3 end row missing.
-  - Classic ESP32 is compile-only on esp_timing's side. Report the first Purple run in #96.
+  - Classic ESP32 runs `--untraced` with `--port <CP2102>` plus `--board <chip MAC>` (first run in #96, 2026-12-11).
 - **Latency endpoints (REQ-5, done, [#121](https://github.com/kipp-ing/ESPCars/issues/121)).**
   This is how the TWAI RX ISR → forward path gets timed.
   - Under `#ifdef ESPT_LATENCY`, call
@@ -147,7 +158,8 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
     the clock is the cycle counter; on Purple (classic ESP32) it is esp_timer at 1 µs.
   - The hook costs about 0.8 µs per pair on the C6. Subtract it, or report it next to
     every number.
-  - Report the first Cyan and Purple runs in #96.
+  - `--latency` names bind to endpoint indices in order: can_gateway needs `--latency cg_fwd cg_obs`.
+    Naming only `cg_obs` labels index 0 and reports count 0.
 - **REQ-7 (wire-to-wire observer) is parked.** Jan doesn't need an end-to-end latency.
 - **Run esp_timing inside `bench_lock.py run`.** It honours our lock (`BENCH_LOCK_TOKEN`).
 - **Clean up and reflash after each run.** Delete the `<stem>.untraced.yaml` /
