@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#define ESPT_LATENCY
 #define IRAM_ATTR
 #define CAN_GATEWAY_HAS_RX_TAPS
 #define USE_CAN_GATEWAY_STATS
@@ -26,8 +27,22 @@
 #define portENTER_CRITICAL(mux) ((void) (mux))
 #define portEXIT_CRITICAL(mux) ((void) (mux))
 
+namespace esphome::loop_metrics {
+struct Stamp {
+  uint8_t endpoint;
+  uint32_t key;
+  bool start;
+};
+static std::vector<Stamp> stamps;
+static void latency_start(uint8_t endpoint, uint32_t key) { stamps.push_back({endpoint, key, true}); }
+static void latency_end(uint8_t endpoint, uint32_t key) { stamps.push_back({endpoint, key, false}); }
+}  // namespace esphome::loop_metrics
+
 namespace gateway_forward_test {
+namespace loop_metrics = esphome::loop_metrics;
 using namespace esphome::can_gateway;
+static constexpr uint8_t FORWARD_LATENCY_ENDPOINT = 0, OBSERVE_LATENCY_ENDPOINT = 1;
+static uint32_t forward_latency_sequence = 0, observe_latency_sequence = 0;
 static constexpr const char *TAG = "gateway-test";
 static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
 static uint32_t millis() { return 2000; }
@@ -67,6 +82,7 @@ struct TxSlot {
   GatewayRoute *route = nullptr;
   GatewayPort *port = nullptr;
   uint8_t index = 0;
+  uint32_t latency_key = 0;
 };
 struct GatewayRoute {
   GatewayPort *to_ = nullptr;
@@ -173,6 +189,7 @@ struct Fixture {
   ObserveRing<4, TapRecord> logs, tx_logs;
   unsigned hooks = 0;
   Fixture() {
+    esphome::loop_metrics::stamps.clear();
     receives = submissions = 0;
     receive_result = transmit_result = ESP_OK;
     before_receive = nullptr;
@@ -222,7 +239,7 @@ struct Fixture {
     CHECK_EQ(source.rx_bits_.load(),
              estimate_frame_bits(incoming.ide, incoming.rtr, incoming.dlc > 8 ? 8 : incoming.dlc));
     CHECK_EQ(source.counters_.observed.load(), 1u);
-    FrameRecord observed{};
+    GatewayPort::ObservationRecord observed{};
     CHECK(source.observe_ring_->pop(observed));
     CHECK_EQ(observed.can_id, incoming.id);
     CHECK_EQ(observed.data[0], payload[0]);
@@ -292,6 +309,9 @@ TEST(gateway_forward_taps_see_wire_before_patch_and_filter) {
     f.route.table_ = {&rule, 1, false};
     f.source.handle_rx_isr();
     f.check_taps(false);
+    const auto &stamps = loop_metrics::stamps;
+    CHECK_EQ(stamps.size(), drop ? 1u : 2u);
+    CHECK_EQ(stamps.back().endpoint, drop ? OBSERVE_LATENCY_ENDPOINT : FORWARD_LATENCY_ENDPOINT);
     CHECK_EQ(f.route.counters_.filtered.load(), drop ? 1u : 0u);
     CHECK_EQ(f.route.counters_.forwarded.load(), drop ? 0u : 1u);
     CHECK_EQ(f.dispositions(), 1u);
@@ -345,7 +365,7 @@ TEST(gateway_rtr_observation_and_log_tap_carry_no_stale_bytes) {
       f.source.handle_rx_isr();
       CHECK_EQ(f.route.counters_.forwarded.load(), path == 0 ? 1u : 0u);
       const uint8_t clamped = dlc > 8 ? 8 : dlc;
-      FrameRecord observed{};
+      GatewayPort::ObservationRecord observed{};
       CHECK(f.source.observe_ring_->pop(observed));
       CHECK(observed.rtr);
       CHECK_EQ(observed.dlc, clamped);
@@ -469,7 +489,7 @@ TEST(gateway_observe_membership_padding_and_overflow_are_applied_in_isr) {
     port.observe_frame_(0x123, false, false, 2, payload);
   CHECK_EQ(port.counters_.observed.load(), 4u);
   CHECK_EQ(port.counters_.observe_overflow.load(), 2u);
-  FrameRecord record{};
+  GatewayPort::ObservationRecord record{};
   for (int i = 0; i < 4; ++i) {
     CHECK(port.observe_ring_->pop(record));
     CHECK_EQ(record.can_id, 0x123u);
@@ -515,4 +535,57 @@ TEST(gateway_observe_setup_warns_for_surplus_and_never_dispatches_it) {
   port.drain_observations_();
   CHECK_EQ(calls, 1u);
 }
+TEST(gateway_latency_pairs_by_slot_and_omits_failed_or_injected_tx) {
+  Fixture f;
+  auto &stamps = esphome::loop_metrics::stamps;
+  f.source.isr_frame_hook_ = nullptr;
+  f.source.handle_rx_isr();
+  const auto *failed = submitted_frame;
+  f.source.handle_rx_isr();
+  const auto *sent = submitted_frame;
+  CHECK(failed != sent);
+  CHECK_EQ(stamps.size(), 4u);
+  CHECK_EQ(stamps[1].endpoint, FORWARD_LATENCY_ENDPOINT);
+  CHECK_EQ(stamps[3].endpoint, FORWARD_LATENCY_ENDPOINT);
+  const uint32_t sent_key = stamps[3].key;
+  CHECK(stamps[1].key != sent_key);
+
+  const twai_tx_done_event_data_t failed_event{false, failed};
+  f.dest.handle_tx_done_isr(&failed_event);
+  CHECK_EQ(stamps.size(), 4u);
+  const twai_tx_done_event_data_t sent_event{true, sent};
+  f.dest.handle_tx_done_isr(&sent_event);
+  CHECK_EQ(stamps.size(), 5u);
+  CHECK_EQ(stamps.back().endpoint, FORWARD_LATENCY_ENDPOINT);
+  CHECK_EQ(stamps.back().key, sent_key);
+  CHECK(!stamps.back().start);
+
+  CHECK(f.dest.inject(0x123, false, false, payload, 2));
+  const twai_tx_done_event_data_t inject_event{true, submitted_frame};
+  f.dest.handle_tx_done_isr(&inject_event);
+  CHECK_EQ(stamps.size(), 5u);
+}
+
+TEST(gateway_latency_observation_pairs_only_fifo_records_consumed_by_loop) {
+  Fixture f;
+  auto &stamps = esphome::loop_metrics::stamps;
+  f.source.isr_frame_hook_ = nullptr;
+  f.source.route_out_ = nullptr;
+  for (uint32_t i = 0; i < CAN_GATEWAY_OBSERVE_QUEUE_DEPTH + 1; ++i)
+    f.source.handle_rx_isr();
+  CHECK_EQ(stamps.size(), 5u);
+  CHECK_EQ(f.source.counters_.observe_overflow.load(), 1u);
+
+  f.source.drain_observations_();
+  f.source.drain_observations_();
+  CHECK_EQ(stamps.size(), 9u);
+  for (uint32_t i = 0; i < 4; ++i) {
+    CHECK(stamps[i].start);
+    CHECK(!stamps[5 + i].start);
+    CHECK_EQ(stamps[5 + i].endpoint, OBSERVE_LATENCY_ENDPOINT);
+    CHECK_EQ(stamps[5 + i].key, stamps[i].key);
+    CHECK(stamps[5 + i].key != stamps[4].key);
+  }
+}
+
 }  // namespace gateway_forward_test
