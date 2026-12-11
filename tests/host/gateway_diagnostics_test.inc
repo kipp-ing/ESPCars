@@ -202,6 +202,8 @@ void CanGatewaySensorHub::dump_config() {}
 #include "gateway_subscribe_qualified.inc"
 #include "gateway_subscribe_all_qualified.inc"
 #include "gateway_build_observation_.inc"
+static void wake_loop_threadsafe() {}       // core wake.h on device
+void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forward fixture
 #include "gateway_drain_observations_.inc"
 #include "gateway_observe_frame.inc"
 #include "gateway_rx.inc"

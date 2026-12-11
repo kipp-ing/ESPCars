@@ -50,18 +50,16 @@ list and fix what breaks. Record what changed here and in `tests/hil/HIL.md`.
      move together. Re-create the clone at the current pin (§0.3) with its
      `sh scripts/setup-bench.sh`.
    - Tell esp_timing the new host via #96.
-5. **USB topology.** The location prefixes are host specific:
-   - rear rig hub `2-1.4.4.3.*` and front hub `2-1.4.4.2.*` (§2);
-   - `script/hil/ports.py:52` (`REAR_HUB`) and the fixtures in `tests/hil/test_rig_v2.py`.
-
-   Find the new prefixes by MAC with `ports.py --json`, never by port path. Then
-   update `ports.py`, its tests, §2 and `HIL.md` in one PR.
+5. **USB topology. Done 2026-12-10: identity is MAC only.** Hub ports move with
+   every replug (Cyan/Yellow swapped, Purple moved hubs on 2026-12-10), so no
+   script keys on a hub prefix any more: native-USB boards by descriptor MAC,
+   Purple by his single CP2102 candidate plus an esptool chip-MAC read.
 6. **Re-test [#164](https://github.com/kipp-ing/ESPCars/issues/164)** (opening a
    console reboots the board). It may behave differently on another host's USB stack.
-7. **Prove the move with one routine gate** (crib §4). The last gate on the old host
-   was green at 8.9 laps/s (§1). A green gate on the Ultra closes the move. On red,
-   diagnose with selftest before any verdict. Most bench failures were software or
-   configuration, not hardware.
+7. **Prove the move with one routine gate. Done 2026-12-08: ALL GREEN on the Ultra**
+   (§1). Steps 1–3, 5 and 7 are done (the usb_pd fork was restored from a bundle at
+   `1ce10ee26`; it is on no remote). Step 4 is done except the #96 note. #95 and #164
+   stay open.
 
 ### 0.2 `can_gateway` from the ground up
 
@@ -178,15 +176,17 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
   The small leftovers (#106/#107/#108, #177, #95, the Q6 C rows) are not on the
   critical path. Do #95 during the move.
 
-## 1. State (2026-12-08, old host)
+## 1. State (2026-12-08, M3 Ultra)
 
-- **The bench is green.** The 12 V is back. The wave-2 train gate (`train/w2`
-  `e6d34db`, the tree of main after #239) was ALL GREEN:
-  - 400 laps in 45 s (8.9 laps/s);
-  - LIN 4.2 % / 3.8 % lost, within the 10 % budget;
-  - Cyan's `rail_ok` passed.
+- **The bench is green on the new host.** The first routine gate on the Ultra
+  (main `81258f2` plus the hub-prefix change) was ALL GREEN:
+  - 375 laps in 45 s (8.3 laps/s);
+  - LIN 4.0 % / 2.4 % lost, within the 10 % budget;
+  - Cyan's `rail_ok` passed; Purple's chip MAC read back `94:B9:7E:E4:80:C0`;
+  - 74 s under the lock, compile outside it 3 min 17 s cold.
 
-  The ring boards run those `ring-*` images.
+  The ring boards run those `ring-*` images. The last gate on the old host
+  (`train/w2` `e6d34db`) was 8.9 laps/s.
   - The accepted baseline (2026-12-06) is **8.3 laps/s** at 125 kbit/s, with zero
     errors and LIN within the 10 % fault budget.
 - **Opening a bench console reboots the board**
@@ -213,10 +213,9 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
 | **Mr. Yellow** | C5 (OBDC5 sample 2), `14:C1:9F:8B:24:FC` | node 1: `can_gateway` can1 (RX GPIO0 / TX GPIO8) → can2 (RX GPIO12 / TX GPIO11); USB-powered only, so its `rail` gate is n/a |
 | **Mr. Purple** | classic ESP32, `94:B9:7E:E4:80:C0` | node 3: native TWAI RX GPIO25 / TX GPIO26, MCP2515 CS GPIO5 at 16 MHz, lin0 slave; CP2102 serial `0001` is only a candidate, confirm the chip MAC |
 | Mr. White, timing-c5, timing-c6 | S3 `DC:54:75:E1:B2:8C`, C5 `14:C1:9F:8B:24:DC`, C6 `AC:EB:E6:D4:00:CC` | esp_timing's tool boards: `ports.py` refuses them; never flash or reset |
-| front hub (`2-1.4.4.2.*`) | `F0:F5:BD:0E:DD:50`, `20:6E:F1:0A:D1:E0` | foreign: never flash or reset |
+| front hub (not on the Ultra yet; was `2-1.4.4.2.*`) | `F0:F5:BD:0E:DD:50`, `20:6E:F1:0A:D1:E0` | foreign: never flash or reset |
 
-The rig is the rear Ugreen hub, `2-1.4.4.3.*` **on the old host**; the prefixes change on the
-M3 Ultra (§0.1 step 5). timing-c5 differs from Yellow only in the last MAC byte.
+The rig hub is `5-1.*` on the M3 Ultra (Purple `.1`, Yellow `.2`, Cyan `.3`). timing-c5 differs from Yellow only in the last MAC byte.
 
 ## 3. Topology
 

@@ -85,6 +85,9 @@ struct TxSlot {
   GatewayRoute *route{nullptr};  // owning route (forward slots), or ...
   GatewayPort *port{nullptr};    // ... owning port (inject slots)
   uint8_t index{0};
+#ifdef ESPT_LATENCY
+  uint32_t latency_key{0};
+#endif
 };
 
 /// Runtime-updatable patch handle for rules with an `id`.
@@ -360,6 +363,13 @@ class GatewayPort {
   // Not public API: these are the driver-callback entry points and must only
   // be invoked by the TWAI driver through the registered callbacks.
   void handle_rx_isr();
+  /// RX callback return value: true when the ISR woke a higher-priority task
+  /// (the main loop) and the driver must yield at ISR exit. Read-and-clear.
+  CAN_GATEWAY_CORE_INLINE bool take_rx_isr_yield() {
+    bool woken = this->rx_isr_yield_;
+    this->rx_isr_yield_ = false;
+    return woken;
+  }
   void handle_tx_done_isr(const twai_tx_done_event_data_t *edata);
   void handle_state_change_isr(const twai_state_change_event_data_t *edata);
   void handle_error_isr(twai_error_flags_t err_flags);
@@ -657,6 +667,8 @@ class GatewayPort {
   /// both forwards and observes keeps its route's hardware filter offload off
   /// (B25), so every frame the port accepts reaches this.
   void observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc, const uint8_t *data);
+  /// RX ISR: wake the main loop and record whether the driver must yield.
+  void wake_loop_from_isr_();
   /// Loop: drain up to max_frames_per_loop records and dispatch each to its
   /// subscribers in registration order (A14/B21/B24).
   void drain_observations_();
@@ -666,7 +678,18 @@ class GatewayPort {
   // build allocates; nothing here allocates per frame (N8).
   std::vector<FrameSubscriber> subscribers_;
   SubscribedSet<CAN_GATEWAY_MAX_OBSERVE_IDS> *subscribed_set_{nullptr};
-  ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH> *observe_ring_{nullptr};
+#ifdef ESPT_LATENCY
+  struct ObservationRecord : FrameRecord {
+    uint32_t latency_key;
+  };
+#else
+  using ObservationRecord = FrameRecord;
+#endif
+  ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH, ObservationRecord> *observe_ring_{nullptr};
+  // Loop wake from the RX ISR (#243 option A). observe_wake_pending_ coalesces:
+  // set when a wake is requested, cleared by the drain. uint8_t, not bool:
+  // GCC on Xtensa calls out of line for atomic<bool> (see core wake.h, #246).
+  std::atomic<uint8_t> observe_wake_pending_{0};
   bool observed_{false};
   bool observe_all_{false};
   bool observation_built_{false};
@@ -691,6 +714,8 @@ class GatewayPort {
   twai_frame_t rx_staging_frame_{};
   uint8_t rx_staging_payload_[MAX_FRAME_DATA_LEN]{};
 #endif
+  // Set by the RX ISR's loop wake, returned to the driver by on_rx_done_cb.
+  bool rx_isr_yield_{false};
   // Always present (codegen always sets it); consumed only when observing.
   uint8_t max_frames_per_loop_{CAN_GATEWAY_OBSERVE_QUEUE_DEPTH};
 };
@@ -797,6 +822,11 @@ class CanGateway : public Component {
   std::atomic<bool> enabled_{true};
   StaticVector<GatewayPort *, 2> ports_;
   StaticVector<GatewayRoute *, 2> routes_;
+#ifdef ESPT_MEMORY_GAUGE
+  uint32_t memory_first_loop_ms_{0};
+  bool memory_loop_started_{false};
+  bool memory_steady_marked_{false};
+#endif
 #ifdef USE_CAN_GATEWAY_CYCLIC
   StaticVector<CyclicSend *, CAN_GATEWAY_CYCLIC_COUNT> cyclic_sends_;
 #endif

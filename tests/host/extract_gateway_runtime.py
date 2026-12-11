@@ -111,7 +111,11 @@ for name, signature in (
 
 write_mapped(
     BUILD / "gateway_observation_state.inc",
-    extract(HEADER, "  std::vector<FrameSubscriber> subscribers_;", r"(?=^#endif)"),
+    extract(
+        HEADER,
+        "  std::vector<FrameSubscriber> subscribers_;",
+        r"^  bool observation_built_\{false\};",
+    ),
 )
 for name in ("build_observation_", "drain_observations_"):
     write_mapped(

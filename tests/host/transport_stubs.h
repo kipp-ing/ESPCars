@@ -21,6 +21,9 @@
 #define LOG_STR_LITERAL(value) value
 
 namespace esphome {
+// Loop wake from the observe drain's re-arm (core wake.h on device).
+inline uint32_t transport_loop_wakes = 0;
+inline void wake_loop_threadsafe() { transport_loop_wakes++; }
 inline std::vector<std::string> transport_logs;
 inline bool transport_capture_logs = true;
 template<typename... Args> void transport_log(const char *, const char *format, const Args &...args) {
@@ -183,8 +186,10 @@ class GatewayPort {
   // The S3 context case feeds the production gateway drain with a real ring.
   std::vector<FrameSubscriber> subscribers_;
   ObserveRing<16> observation_ring;
+  using ObservationRecord = FrameRecord;
   ObserveRing<16> *observe_ring_{&observation_ring};
   uint8_t max_frames_per_loop_{16};
+  std::atomic<uint8_t> observe_wake_pending_{0};
   void drain_observations_();
   bool inject(uint32_t id, bool extended, bool rtr, const uint8_t *data, uint8_t dlc) {
     this->inject_calls++;
