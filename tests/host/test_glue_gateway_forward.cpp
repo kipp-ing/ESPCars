@@ -130,7 +130,7 @@ struct GatewayPort {
   Node node;
   Node *node_ = &node;
   GatewayRoute *route_out_ = nullptr;
-  const std::atomic<bool> *gateway_enabled_ = nullptr;
+  const std::atomic<uint8_t> *gateway_enabled_ = nullptr;
   std::atomic<uint8_t> state_{TWAI_ERROR_ACTIVE}, running_{1};
   uint8_t index_ = 2, tx_queue_depth_ = 3, max_frames_per_loop_ = 2;
   bool listen_only_ = false;
@@ -186,7 +186,7 @@ struct GatewayPort {
 #include "gateway_offload.inc"
 
 struct Fixture {
-  std::atomic<bool> enabled{true};
+  std::atomic<uint8_t> enabled{true};
   GatewayPort source, dest;
   GatewayRoute route;
   SnapshotRing<4> snapshots;

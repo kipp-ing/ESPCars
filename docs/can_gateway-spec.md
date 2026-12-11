@@ -43,11 +43,12 @@ are the rows of [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matri
 **CG-ISR-1** The four TWAI event callbacks and their component callees on the ISR path
 shall be IRAM-resident, and codegen shall set `CONFIG_TWAI_ISR_CACHE_SAFE=y`,
 `CONFIG_TWAI_IO_FUNC_IN_IRAM=y`, `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=n` and
-`CONFIG_FREERTOS_IN_IRAM=y`, so that forwarding keeps running while the flash cache is off.
+`CONFIG_FREERTOS_IN_IRAM=y`, so that forwarding keeps running while the flash cache is off. ISR paths shall use no
+`std::atomic<bool>`, enforced by `script/isr_flash_calls.py` on the bench images.
 *Acceptance:* codegen requests all four options. The generated sdkconfig uses the FreeRTOS
 option supported by its IDF version. Each component ISR body uses `IRAM_ATTR` or
 `CAN_GATEWAY_CORE_INLINE`. A route forwards during an OTA write without a cache panic.
-*Source:* `can_gateway/can_gateway.cpp:78-99`, `:736`, `:862`, `:897`, `:918`, `:931`, `:985`,
+*Source:* `can_gateway/can_gateway.cpp:78-99`, `:324`, `:736`, `:855`, `:862`, `:897`, `:918`, `:931`, `:985`,
 `:992`, `:997`; `can_gateway/__init__.py:1474-1495`.
 *Rationale:* a cache-off panic in the forwarding ISR resets the gateway mid-route (observed on hardware, comment `:1476-1489`).
 
@@ -1073,7 +1074,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 
 | ID | Test(s) | Status |
 |---|---|---|
-| CG-ISR-1 | `tests/can_gateway/test_runtime_contracts.py::test_runtime_codegen_emits_cache_safety_and_route_pool_size`, `::test_isr_entrypoints_and_reachable_helpers_have_iram_annotations` | partial: host configuration and annotations. **GAP (bench)**: forwarding through an OTA write without a cache panic. |
+| CG-ISR-1 | `tests/can_gateway/test_runtime_contracts.py::test_runtime_codegen_emits_cache_safety_and_route_pool_size`, `::test_isr_entrypoints_and_reachable_helpers_have_iram_annotations`; `tests/isr_flash_calls/test_isr_flash_calls.py::test_flash_call_graph`; `.github/workflows/ci.yml` (Compile bench image → Check bench ELF for ISR flash calls) | partial: host configuration, annotations and direct call paths in the bench ELFs. **GAP (bench)**: forwarding through an OTA write without a cache panic. |
 | CG-ISR-2 | `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-3 | `tests/host/test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `tests/can_gateway/test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | covered |
 | CG-ISR-4 | `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_statistics_only_receives`, `gateway_route_less_snapshot_only_receives`, `gateway_route_less_observe_only_receives`, `gateway_route_less_log_tap_only_receives`, `gateway_route_less_hook_only_receives`, `gateway_route_less_without_consumers_discards`; `tests/can_gateway/test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `tests/can_gateway/test_isr_hook.py::test_hook_arms_a_route_less_port` | covered |

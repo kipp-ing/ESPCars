@@ -53,7 +53,7 @@ struct GatewayRoute {
 };
 #include "gateway_consumer.inc"
 struct GatewayPort {
-  bool start_(GatewayRoute *, const std::atomic<bool> *, uint8_t);
+  bool start_(GatewayRoute *, const std::atomic<uint8_t> *, uint8_t);
   void try_hw_filter_offload_(const GatewayRoute *);
   bool hw_filter_engaged_ = false;
   void build_observation_(GatewayRoute *);
@@ -75,7 +75,7 @@ struct GatewayPort {
   } rx_staging_frame_;
   uint8_t rx_staging_payload_[8]{};
   int loop_task_ = 0, node_ = 0, tx_pin_ = 1, rx_pin_ = 2;
-  const std::atomic<bool> *gateway_enabled_ = nullptr;
+  const std::atomic<uint8_t> *gateway_enabled_ = nullptr;
   uint32_t bit_rate_ = 500000;
   uint8_t index_ = 3, tx_queue_depth_ = 8, max_frames_per_loop_ = 16;
   bool listen_only_ = true, self_test_ = false, open_drain_tx_ = false;

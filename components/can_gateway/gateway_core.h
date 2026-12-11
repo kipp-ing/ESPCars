@@ -374,8 +374,7 @@ template<uint8_t N> class SlotPool {
   /// and counts it — never silently).
   CAN_GATEWAY_CORE_INLINE uint8_t acquire() {
     for (uint8_t i = 0; i < N; i++) {
-      if (!this->used_[i].load(std::memory_order_relaxed) &&
-          !this->used_[i].exchange(true, std::memory_order_acquire)) {
+      if (!this->used_[i].load(std::memory_order_relaxed) && !this->used_[i].exchange(1, std::memory_order_acquire)) {
         return i;
       }
     }
@@ -383,7 +382,7 @@ template<uint8_t N> class SlotPool {
   }
 
   /// Return a slot to the pool (on_tx_done, or immediately after a filter drop).
-  CAN_GATEWAY_CORE_INLINE void release(uint8_t index) { this->used_[index].store(false, std::memory_order_release); }
+  CAN_GATEWAY_CORE_INLINE void release(uint8_t index) { this->used_[index].store(0, std::memory_order_release); }
 
   CAN_GATEWAY_CORE_INLINE bool is_used(uint8_t index) const {
     return this->used_[index].load(std::memory_order_relaxed);
@@ -402,7 +401,7 @@ template<uint8_t N> class SlotPool {
   }
 
  private:
-  std::atomic<bool> used_[N]{};
+  std::atomic<uint8_t> used_[N]{};
 };
 
 // ---------------------------------------------------------------------------------------------
