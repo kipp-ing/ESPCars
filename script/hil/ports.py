@@ -10,8 +10,8 @@ Two stable identifiers are available without touching the board:
   MAC       ESP32 native-USB (USB-JTAG/serial) devices report their MAC as the
             USB serial number, so the identity is readable straight from the
             descriptor. No reset, no bootloader, no flash.
-  LOCATION  the physical hub-port path (e.g. 2-1.4.3). Stable until the cable
-            is physically moved to a different socket.
+  LOCATION  the physical hub-port path (e.g. 5-1.2). Display only: it changes
+            whenever a cable moves, so it never identifies or authorizes.
 
 Mr. Purple is a CP2102 bridge, not native USB, so he has no MAC in his
 descriptor — he reports serial "0001" and is matched on that plus his VID:PID.
@@ -49,7 +49,6 @@ FOREIGN_MACS = {
 }
 KNOWN_BRIDGES = {(0x10C4, 0xEA60, "0001"): "purple"}
 PURPLE_MAC = "94:B9:7E:E4:80:C0"
-REAR_HUB = "2-1.4.4.3."
 CHIPS = {"cyan": "esp32c6", "yellow": "esp32c5", "purple": "esp32"}
 ROLES = {
     "cyan": "ring owner, bus0 segA / bus1 segC, LIN master, 12V PD sink, rig supply",
@@ -84,25 +83,23 @@ def resolve_board(want, boards=None):
             f"{want}: foreign, unknown or registered-only — never flash or reset"
         )
     if name == "purple":
-        # Factory serial 0001 alone is NOT an identity. Do not probe a different
-        # hub or sweep CP210x ports trying to find him.
+        # Factory serial 0001 alone is NOT an identity: it only names the one
+        # bridge mutation_board may probe for the chip MAC. The hub port is not
+        # identity either (cables move); never sweep CP210x ports to find him.
         candidates = [b for b in boards if b["name"] == "purple"]
         if (
             len(candidates) != 1
-            or not board["location"].startswith(REAR_HUB)
             or board.get("vid_pid") != "0x10c4:0xea60"
             or board.get("usb_serial") != "0001"
         ):
-            raise ValueError(
-                "purple: ambiguous bridge or not on the rear rig hub; no reset permitted"
-            )
+            raise ValueError("purple: ambiguous bridge; no reset permitted")
     elif KNOWN_MACS.get(board["mac"]) != name:
         raise ValueError(f"{want}: descriptor MAC does not match")
     return board
 
 
 def mutation_board(want, boards=None):
-    """Authorize mutation; verify Purple's chip MAC on his one rear-hub bridge.
+    """Authorize mutation; verify Purple's chip MAC on his one candidate bridge.
 
     Only that explicitly selected bridge is reset into ROM. No other board is
     opened or reset. A failed/mismatched read authorizes no upload.
