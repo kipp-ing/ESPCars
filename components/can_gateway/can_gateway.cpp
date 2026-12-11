@@ -8,6 +8,7 @@
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/wake.h"
 
 #include <esp_attr.h>
 #include <driver/gpio.h>
@@ -75,8 +76,9 @@ static_assert(std::is_standard_layout<TxSlot>::value, "TxSlot must be standard l
 // ---------------------------------------------------------------------------
 
 static bool IRAM_ATTR on_rx_done_cb(twai_node_handle_t handle, const twai_rx_done_event_data_t *edata, void *user_ctx) {
-  static_cast<GatewayPort *>(user_ctx)->handle_rx_isr();
-  return false;
+  auto *port = static_cast<GatewayPort *>(user_ctx);
+  port->handle_rx_isr();
+  return port->take_rx_isr_yield();
 }
 
 static bool IRAM_ATTR on_tx_done_cb(twai_node_handle_t handle, const twai_tx_done_event_data_t *edata, void *user_ctx) {
@@ -597,6 +599,8 @@ void GatewayPort::build_observation_(GatewayRoute *route_out) {
 void GatewayPort::drain_observations_() {
   if (this->observe_ring_ == nullptr)
     return;
+  // Clear before draining: a record staged after this point wakes again.
+  this->observe_wake_pending_.store(0, std::memory_order_seq_cst);
   // Bounded drain (B21): at most max_frames_per_loop records this pass, the rest
   // wait for the next loop, so a busy bus cannot stretch one loop iteration.
   ObservationRecord record;
@@ -607,6 +611,11 @@ void GatewayPort::drain_observations_() {
 #endif
     dispatch_record(this->subscribers_.data(), static_cast<uint16_t>(this->subscribers_.size()), record);
     drained++;
+  }
+  // The bound left records behind: run the next pass now, not at the next tick.
+  if (!this->observe_ring_->empty() && this->observe_wake_pending_.load(std::memory_order_seq_cst) == 0) {
+    this->observe_wake_pending_.store(1, std::memory_order_seq_cst);
+    wake_loop_threadsafe();
   }
 }
 #endif
@@ -840,6 +849,16 @@ void IRAM_ATTR GatewayPort::handle_rx_isr() {
 }
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
+// Core's out-of-line IRAM entry (wake_freertos.cpp): sets wake_request so the
+// component phase runs despite loop_interval_, then notifies the main task.
+// The yield is handed back to the driver through on_rx_done_cb's return.
+void IRAM_ATTR GatewayPort::wake_loop_from_isr_() {
+  BaseType_t woken = pdFALSE;
+  wake_loop_isrsafe(&woken);
+  if (woken != pdFALSE)
+    this->rx_isr_yield_ = true;
+}
+
 void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc, const uint8_t *data) {
   if (this->observe_ring_ == nullptr)
     return;
@@ -860,6 +879,14 @@ void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool 
 #endif
   if (this->observe_ring_->push(record)) {
     count(this->counters_.observed);
+    // Coalesce wakes until the drain clears the flag (#243). TWAI allocates
+    // this ISR on the core where loopTask runs setup. The ISR can interrupt
+    // the drain, so it may request a spare wake for a record this pass drains.
+    // The drain cannot interrupt the ISR between its flag load and store.
+    if (this->observe_wake_pending_.load(std::memory_order_seq_cst) == 0) {
+      this->observe_wake_pending_.store(1, std::memory_order_seq_cst);
+      this->wake_loop_from_isr_();
+    }
   } else {
     count(this->counters_.observe_overflow);  // ring full: shed newest (B22)
   }
