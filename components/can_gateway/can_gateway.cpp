@@ -665,7 +665,6 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
   this->last_log_tx_bits_ = tx;
   this->last_log_ms_ = now_ms;
 }
-#endif
 
 #ifdef USE_CAN_GATEWAY_ID_STATS
 void GatewayPort::arm_id_timings_log_() {
