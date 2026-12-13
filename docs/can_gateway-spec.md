@@ -1012,11 +1012,13 @@ most one line per pass, ports first and routes second. Each port line shall incl
 completions, double-release refusals, outstanding frames, inject pool usage and ISR inject
 refusals). The load window is sampled at emission. A port's first line seeds that window and
 reports ownership only. Each route line reports its forward pool usage. If an interval begins
-with lines still pending, log a WARN and restart the set.
+with lines still pending, log a WARN and restart the set. ID-timing lines (CG-STAT-7) are paced
+separately, at most one per port per pass, so a pass with `id_timings: true` can carry one statistics line
+plus one ID line per port.
 *Acceptance:* two ports and one route emit three lines over three passes. The first interval has
 no load values. One merged port message fits within 400 bytes at maximum counter widths.
 *Source:* `components/can_gateway/__init__.py:754-763`, `:1639-1649`;
-`components/can_gateway/can_gateway.cpp:624-667`, `:1090-1117`.
+`components/can_gateway/can_gateway.cpp:624-667`, `:1087-1116`.
 
 **CG-STAT-7** — With `id_timings: true`, each port shall track up to `id_timings_max` (1–128,
 default 32) distinct (ID, frame type) keys. A key gets a count and, after its second frame,
@@ -1025,8 +1027,8 @@ pass. An unfinished dump logs a WARN when the next interval starts. A completed 
 WARN if the cumulative untracked frame count is nonzero.
 *Acceptance:* 16 tracked IDs → 16 lines spread over ≥16 loop passes. A dump overrun → "cut short
 after i of n".
-*Source:* `components/can_gateway/__init__.py:1645-1649`; `components/can_gateway/can_gateway.cpp:671-734`,
-`:1045-1048`, `:1099-1102`, `:1118-1124`; `components/can_gateway/can_gateway.h:636`;
+*Source:* `components/can_gateway/__init__.py:1645-1649`; `components/can_gateway/can_gateway.cpp:670-727`,
+`:1043-1047`, `:1098-1101`, `:1117-1123`; `components/can_gateway/can_gateway.h:634`;
 `components/can_gateway/gateway_core.h:681-725`
 
 **CG-STAT-8** — The hardware filter offload shall engage only when the build has no
