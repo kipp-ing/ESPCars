@@ -317,19 +317,45 @@ def test_production_statistics_log_matches_verify_parser(monkeypatch):
     ]
     text = "\n".join(lines)
     expected = {
-        "Commander Requests": 100,
-        "ID Answers": 101,
-        "Frames RX": 103,
-        "Checksum Errors": 105,
-        "No Responses": 110,
-        "Framing Errors": 108,
-        "PID Errors": 107,
+        "req": 100,
+        "ans": 101,
+        "rx_bytes": 102,
+        "frames": 103,
+        "ids": 0,
+        "csum": 105,
+        "send_fail": 112,
+        "no_resp": 110,
+        "framing": 108,
+        "pid": 107,
+        "coll": 109,
     }
-    matches = verify.LIN_STAT_RE.findall(text)
-    assert len(matches) == 14
-    for name, value in matches:
-        assert int(value) == expected[name]
+    matches = list(verify.LIN_STAT_RE.finditer(text))
+    assert len(matches) == 2
+    for match in matches:
+        assert {key: int(match[key]) for key in expected} == expected
     assert verify.lin_window(text) == dict.fromkeys(expected, 0)
+
+
+@pytest.mark.parametrize("options", [{}, {"statistics": {}}])
+def test_statistics_log_defaults_to_60s(set_core_config, options):
+    setup_esp32(set_core_config)
+    config = validate(instance(LIN0, mode="listener", **options))
+    assert config["statistics"]["log_interval"].total_milliseconds == 60_000
+
+
+@pytest.mark.parametrize("interval", [0, "0s", "0"])
+def test_statistics_log_disabled_accepted(set_core_config, interval):
+    setup_esp32(set_core_config)
+    config = validate(
+        instance(LIN0, mode="listener", statistics={"log_interval": interval})
+    )
+    assert config["statistics"]["log_interval"].total_milliseconds == 0
+
+
+def test_statistics_log_rejects_negative_interval(set_core_config):
+    setup_esp32(set_core_config)
+    with pytest.raises(cv.Invalid):
+        validate(instance(LIN0, mode="listener", statistics={"log_interval": "-1s"}))
 
 
 @pytest.mark.parametrize("mode", ["commander", "responder"])

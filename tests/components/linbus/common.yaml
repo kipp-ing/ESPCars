@@ -1,4 +1,6 @@
 linbus:
+  statistics:
+    log_interval: 10s
   id: lin_commander
   tx_pin: ${tx_pin}
   rx_pin: ${rx_pin}

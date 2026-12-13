@@ -25,14 +25,12 @@
 # The §9.1 observables are already emitted by the components; this package adds none of them and
 # deliberately does not try to timestamp LIN frames itself:
 #
-#   Checksum Errors / framing   linbus statistics dump. A `lin_uart_evt` preempted long enough to
-#                               overrun the UART FIFO shows up here, and nowhere else.
-#   Frames RX (window)          same dump. 20/s at a 50 ms LIN schedule. A shortfall is a frame
-#                               the listener never assembled.
+#   `csum` / `framing`          LIN stats line. A `lin_uart_evt` FIFO overrun raises `framing`.
+#   `frames` lifetime delta     same line. Expect 20/s at a 50 ms LIN schedule.
 #   laps/s                      verify.py, end to end across LIN and both gateway directions.
 #
 # An `on_frame` automation CANNOT measure LIN task jitter, which is the tempting mistake here:
-# linbus fires frame triggers from `loop()` (linbus.cpp:187) with main-loop-rate coalescing, so a
+# linbus fires frame triggers from `loop()` (linbus.cpp:216) with main-loop-rate coalescing, so a
 # timestamp taken there measures the ESPHome main loop, not `lin_uart_evt`. That is a different
 # question, and it is the one `[loop]` below answers — labelled as the main loop, not as LIN.
 #

@@ -72,10 +72,13 @@ def test_runtime_totals_do_not_contaminate_load_windows():
 
 
 def test_errors_include_lifetime_and_all_ports():
-    text = """Port 0 stats: bus_err 0, err_events 0, tx_fail 0, TEC 0, REC 0
-Port 1 stats: bus_err 2, err_events 3, tx_fail 4, TEC 5, REC 6
-Checksum Errors: 0 | 7
-Send Failures: 1 | 2
+    ownership = (
+        "TX ownership: untracked_completions 0, double_release_refusals 0,"
+        " outstanding 0, inject_pool_used 0, inject_isr_refusals 0"
+    )
+    text = f"""Port 0 stats: bus load 0.0% (rx 0.0% / tx 0.0%), bus_err 0, err_events 0, tx_fail 0, TEC 0, REC 0; {ownership}
+Port 1 stats: bus load 0.0% (rx 0.0% / tx 0.0%), bus_err 2, err_events 3, tx_fail 4, TEC 5, REC 6; {ownership}
+LIN stats (window|lifetime): req 0|0 ans 0|0 rx_bytes 0|0 frames 0|0 bus_bytes 0 ids 0 csum 0|7 send_fail 1|2 no_resp 0|0 framing 0|0 pid 0|0 coll 0|0 load 0.0% err 1.25%
 TOKEN LOST
 CAN bus-off
 LIN error: fictional
@@ -85,6 +88,8 @@ records=20 dropped=8 tap_dropped=9
     assert result["metrics"]["errors.can1.TEC"] == 5
     assert result["metrics"]["errors.can0.TEC"] == 0
     assert result["metrics"]["errors.lin.checksum_errors"] == 7
+    assert result["metrics"]["errors.lin.send_failures"] == 2
+    assert result["metrics"]["errors.lin.rate_percent"] == 1.25
     assert result["metrics"]["errors.sd.tap_dropped"] == 9
     # TOKEN LOST + bus-off; a LIN error line is budgeted by verify, not an event.
     assert result["metrics"]["errors.events"] == 2

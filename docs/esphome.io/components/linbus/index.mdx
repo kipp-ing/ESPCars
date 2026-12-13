@@ -69,6 +69,9 @@ linbus:
     are exempt.
     - `enhanced` *(default)*
     - `classic`
+- **statistics** (*Optional*, mapping): Periodic INFO statistics logging.
+  - **log_interval** (*Optional*, [Time](/guides/configuration-types/#time)): Defaults to `60s` even if
+    `statistics:` is omitted. Set to `0` to disable periodic logging. Sensor publication uses a separate 10 s cadence.
 - **self_test** (*Optional*, boolean): Commander-only physical loopback exerciser; transmits. Defaults to `false`.
 - All other options from [Component](/components/esphome/).
 

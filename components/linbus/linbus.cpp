@@ -99,6 +99,61 @@ void LinBusComponent::setup() {
   ESP_LOGCONFIG(TAG, "LIN Bus setup complete");
 }
 
+void LinBusComponent::publish_statistics_(const LinStatistics &stats) {
+  // Publish sensor values. The counter sensors are STATE_CLASS_TOTAL_INCREASING, so they
+  // must be fed the monotonic lifetime totals, not the per-window counters that reset
+  // every 10 s (which would look like meter resets to Home Assistant).
+  if (this->commander_requests_sensor_)
+    this->commander_requests_sensor_->publish_state(stats.commander_requests_total);
+  if (this->id_requests_answered_sensor_)
+    this->id_requests_answered_sensor_->publish_state(stats.id_requests_answered_total);
+  if (this->data_bytes_received_sensor_)
+    this->data_bytes_received_sensor_->publish_state(stats.data_bytes_received_total);
+  if (this->frames_received_sensor_)
+    this->frames_received_sensor_->publish_state(stats.frames_received_total);
+  if (this->uart_breaks_sensor_)
+    this->uart_breaks_sensor_->publish_state(stats.uart_breaks_total);
+  if (this->checksum_errors_sensor_)
+    this->checksum_errors_sensor_->publish_state(stats.checksum_errors_total);
+  if (this->checksum_fallback_sensor_)
+    this->checksum_fallback_sensor_->publish_state(stats.checksum_fallback_total);
+  if (this->pid_errors_sensor_)
+    this->pid_errors_sensor_->publish_state(stats.pid_errors_total);
+  if (this->framing_errors_sensor_)
+    this->framing_errors_sensor_->publish_state(stats.frame_errors_total);
+  if (this->collisions_sensor_)
+    this->collisions_sensor_->publish_state(stats.collisions_total);
+  if (this->no_responses_sensor_)
+    this->no_responses_sensor_->publish_state(stats.no_responses_total);
+  if (this->frames_coalesced_sensor_)
+    this->frames_coalesced_sensor_->publish_state(stats.frames_coalesced_total);
+  if (this->send_failures_sensor_)
+    this->send_failures_sensor_->publish_state(stats.commander_send_failures_total);
+  if (this->bus_load_sensor_)
+    this->bus_load_sensor_->publish_state(stats.estimated_bus_load_percent);
+  if (this->error_rate_sensor_)
+    this->error_rate_sensor_->publish_state(stats.error_rate_percent);
+  if (this->self_test_pass_sensor_)
+    this->self_test_pass_sensor_->publish_state(this->lin_comm_->self_test_passed());
+}
+
+void LinBusComponent::log_statistics_(const LinStatistics &stats) {
+  // Window counters are counts since the last rollover. Load and error rate
+  // describe the last completed window. Unique IDs are a lifetime count.
+  ESP_LOGI(TAG,
+           "LIN stats (window|lifetime): req %" PRIu32 "|%" PRIu32 " ans %" PRIu32 "|%" PRIu32 " rx_bytes %" PRIu32
+           "|%" PRIu32 " frames %" PRIu32 "|%" PRIu32 " bus_bytes %" PRIu32 " ids %" PRIu32 " csum %" PRIu32 "|%" PRIu32
+           " send_fail %" PRIu32 "|%" PRIu32 " no_resp %" PRIu32 "|%" PRIu32 " framing %" PRIu32 "|%" PRIu32
+           " pid %" PRIu32 "|%" PRIu32 " coll %" PRIu32 "|%" PRIu32 " load %.1f%% err %.2f%%",
+           stats.commander_requests_sent, stats.commander_requests_total, stats.id_requests_answered,
+           stats.id_requests_answered_total, stats.data_bytes_received, stats.data_bytes_received_total,
+           stats.frames_received, stats.frames_received_total, stats.total_bus_bytes, stats.unique_ids_seen,
+           stats.checksum_errors, stats.checksum_errors_total, stats.commander_send_failures,
+           stats.commander_send_failures_total, stats.no_responses, stats.no_responses_total, stats.frame_errors,
+           stats.frame_errors_total, stats.pid_errors, stats.pid_errors_total, stats.collisions, stats.collisions_total,
+           stats.estimated_bus_load_percent, stats.error_rate_percent);
+}
+
 void LinBusComponent::loop() {
   if (this->lin_comm_ == nullptr)
     return;
@@ -140,69 +195,20 @@ void LinBusComponent::loop() {
     }
   }
 
-  // Update sensors and log statistics every 10 seconds
-  uint32_t now = App.get_loop_component_start_time();
-  if (now - this->last_stats_log_ > 10000) {
-    this->last_stats_log_ = now;
+  const uint32_t now = App.get_loop_component_start_time();
+  const bool publish_due = now - this->last_stats_publish_ms_ > 10000;
+  const bool log_due =
+      this->stats_log_interval_ms_ > 0 && now - this->last_stats_log_ms_ >= this->stats_log_interval_ms_;
+  if (publish_due || log_due) {
     const LinStatistics &stats = this->lin_comm_->get_statistics();
-
-    // Publish sensor values. The counter sensors are STATE_CLASS_TOTAL_INCREASING, so they
-    // must be fed the monotonic lifetime totals, not the per-window counters that reset
-    // every 10 s (which would look like meter resets to Home Assistant).
-    if (this->commander_requests_sensor_)
-      this->commander_requests_sensor_->publish_state(stats.commander_requests_total);
-    if (this->id_requests_answered_sensor_)
-      this->id_requests_answered_sensor_->publish_state(stats.id_requests_answered_total);
-    if (this->data_bytes_received_sensor_)
-      this->data_bytes_received_sensor_->publish_state(stats.data_bytes_received_total);
-    if (this->frames_received_sensor_)
-      this->frames_received_sensor_->publish_state(stats.frames_received_total);
-    if (this->uart_breaks_sensor_)
-      this->uart_breaks_sensor_->publish_state(stats.uart_breaks_total);
-    if (this->checksum_errors_sensor_)
-      this->checksum_errors_sensor_->publish_state(stats.checksum_errors_total);
-    if (this->checksum_fallback_sensor_)
-      this->checksum_fallback_sensor_->publish_state(stats.checksum_fallback_total);
-    if (this->pid_errors_sensor_)
-      this->pid_errors_sensor_->publish_state(stats.pid_errors_total);
-    if (this->framing_errors_sensor_)
-      this->framing_errors_sensor_->publish_state(stats.frame_errors_total);
-    if (this->collisions_sensor_)
-      this->collisions_sensor_->publish_state(stats.collisions_total);
-    if (this->no_responses_sensor_)
-      this->no_responses_sensor_->publish_state(stats.no_responses_total);
-    if (this->frames_coalesced_sensor_)
-      this->frames_coalesced_sensor_->publish_state(stats.frames_coalesced_total);
-    if (this->send_failures_sensor_)
-      this->send_failures_sensor_->publish_state(stats.commander_send_failures_total);
-    if (this->bus_load_sensor_)
-      this->bus_load_sensor_->publish_state(stats.estimated_bus_load_percent);
-    if (this->error_rate_sensor_)
-      this->error_rate_sensor_->publish_state(stats.error_rate_percent);
-    if (this->self_test_pass_sensor_)
-      this->self_test_pass_sensor_->publish_state(this->lin_comm_->self_test_passed());
-
-    // "Window" values are counts since the last rollover (esp_timer clock, in lin_process()), not a full 10 s:
-    // this log runs on the loop clock and drifts. Bus Load/Error Rate: last completed window; Unique IDs lifetime.
-    ESP_LOGI(TAG, "=== LIN Bus Statistics (10s window | lifetime) ===");
-    ESP_LOGI(TAG, "Commander Requests: %" PRIu32 " | %" PRIu32, stats.commander_requests_sent,
-             stats.commander_requests_total);
-    ESP_LOGI(TAG, "ID Answers: %" PRIu32 " | %" PRIu32, stats.id_requests_answered, stats.id_requests_answered_total);
-    ESP_LOGI(TAG, "Data Bytes RX: %" PRIu32 " | %" PRIu32, stats.data_bytes_received, stats.data_bytes_received_total);
-    ESP_LOGI(TAG, "Frames RX: %" PRIu32 " | %" PRIu32, stats.frames_received, stats.frames_received_total);
-    ESP_LOGI(TAG, "Bus Bytes (window): %" PRIu32, stats.total_bus_bytes);
-    ESP_LOGI(TAG, "Unique IDs Seen (lifetime): %" PRIu32, stats.unique_ids_seen);
-    ESP_LOGI(TAG, "Checksum Errors: %" PRIu32 " | %" PRIu32, stats.checksum_errors, stats.checksum_errors_total);
-    ESP_LOGI(TAG, "Send Failures: %" PRIu32 " | %" PRIu32, stats.commander_send_failures,
-             stats.commander_send_failures_total);
-    // Commander only: with this line every request is accounted for —
-    // requests = frames + checksum errors + no responses (+ framing/PID damage).
-    ESP_LOGI(TAG, "No Responses: %" PRIu32 " | %" PRIu32, stats.no_responses, stats.no_responses_total);
-    ESP_LOGI(TAG, "Framing Errors: %" PRIu32 " | %" PRIu32, stats.frame_errors, stats.frame_errors_total);
-    ESP_LOGI(TAG, "PID Errors: %" PRIu32 " | %" PRIu32, stats.pid_errors, stats.pid_errors_total);
-    ESP_LOGI(TAG, "Collisions: %" PRIu32 " | %" PRIu32, stats.collisions, stats.collisions_total);
-    ESP_LOGI(TAG, "Bus Load: %.1f%%", stats.estimated_bus_load_percent);
-    ESP_LOGI(TAG, "Error Rate: %.2f%%", stats.error_rate_percent);
+    if (publish_due) {
+      this->last_stats_publish_ms_ = now;
+      this->publish_statistics_(stats);
+    }
+    if (log_due) {
+      this->last_stats_log_ms_ = now;
+      this->log_statistics_(stats);
+    }
   }
 
   // Check for new frames and trigger automations

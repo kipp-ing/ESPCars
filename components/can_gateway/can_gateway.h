@@ -395,12 +395,10 @@ class GatewayPort {
   void loop_(uint32_t now_ms);
 
 #ifdef USE_CAN_GATEWAY_STATS
-  /// Log one bus-statistics line for this port: load since the last call, error
-  /// counters, TEC/REC. When per-ID timings are enabled it also arms the ID
-  /// dump, which log_id_timings_step_() then writes out. Loop context; called
-  /// from CanGateway::loop() on the log interval.
+  /// Log one port line and sample the load window in loop context.
   void log_statistics_(uint32_t now_ms);
 #ifdef USE_CAN_GATEWAY_ID_STATS
+  void arm_id_timings_log_();
   /// Emit at most ID_LOG_LINES_PER_PASS lines of the armed per-ID timing dump
   /// and remember where to resume. Called from CanGateway::loop() on EVERY
   /// pass, not just the log interval, so a table of up to id_timings_max
@@ -833,6 +831,7 @@ class CanGateway : public Component {
 #ifdef USE_CAN_GATEWAY_STATS
   uint32_t stats_log_interval_ms_{0};
   uint32_t last_stats_log_ms_{0};
+  size_t stats_log_pending_{0};
   bool id_timings_{false};
 #endif
 };
