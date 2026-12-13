@@ -17,7 +17,9 @@
 #include "gateway_core.h"
 #include "harness.h"
 
+#include <atomic>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 using namespace esphome::can_gateway;
@@ -363,4 +365,25 @@ TEST(slot_pool_double_release_frees_a_slot_only_once) {
   CHECK_EQ(pool.in_use(), 0);
   CHECK_EQ(pool.acquire(), a);
   CHECK_EQ(pool.in_use(), 1);
+}
+
+TEST(slot_pool_concurrent_acquires_claim_a_slot_once) {
+  SlotPool<1> pool;
+  std::atomic<bool> start{false};
+  uint8_t other_slot = SLOT_NONE;
+  std::thread contender([&]() {
+    while (!start.load(std::memory_order_acquire))
+      std::this_thread::yield();
+    other_slot = pool.acquire();
+  });
+
+  start.store(true, std::memory_order_release);
+  const uint8_t slot = pool.acquire();
+  contender.join();
+
+  CHECK((slot == 0 && other_slot == SLOT_NONE) || (slot == SLOT_NONE && other_slot == 0));
+  CHECK(pool.is_used(0));
+  pool.release(0);
+  CHECK(!pool.is_used(0));
+  CHECK_EQ(pool.acquire(), 0);
 }

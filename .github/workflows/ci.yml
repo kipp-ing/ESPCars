@@ -346,6 +346,22 @@ jobs:
         env:
           CONFIG: ${{ matrix.config }}
         run: python -m esphome compile "$CONFIG"
+      - name: Check bench ELF for ISR flash calls
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          node=$(python -c '
+          import sys
+          from pathlib import Path
+          from esphome.components.packages import do_packages_pass, merge_packages
+          from esphome.components.substitutions import do_substitution_pass
+          from esphome.yaml_util import load_yaml
+
+          config = load_yaml(Path(sys.argv[1]))
+          config = merge_packages(do_substitution_pass(do_packages_pass(config)))
+          print(config["esphome"]["name"])
+          ' "$CONFIG")
+          python script/isr_flash_calls.py "tests/hil/.esphome/build/$node/build/$node.elf"
 
   clang-format:
     name: C++ formatting

@@ -24,7 +24,7 @@
 namespace gateway_port_test {
 using namespace esphome::can_gateway;
 static unsigned warnings = 0, debug_logs = 0;
-static std::atomic<bool> *switch_off_on_enter = nullptr;
+static std::atomic<uint8_t> *switch_off_on_enter = nullptr;
 static unsigned critical_entries = 0;
 static std::atomic<uint8_t> *bus_off_on_enter = nullptr;
 static void enter_critical(int *) {
@@ -165,7 +165,7 @@ struct TxSlot {
 };
 using IsrFrameHook = void (*)(void *, uint32_t, uint32_t, bool, bool, uint8_t, const uint8_t *);
 struct GatewayPort {
-  bool start_(GatewayRoute *, const std::atomic<bool> *, uint8_t);
+  bool start_(GatewayRoute *, const std::atomic<uint8_t> *, uint8_t);
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
   bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
@@ -187,7 +187,7 @@ struct GatewayPort {
   bool listen_only_ = false, self_test_ = false, open_drain_tx_ = false, hw_filter_engaged_ = false;
   Node *node_ = nullptr;
   TaskHandle_t loop_task_{};
-  const std::atomic<bool> *gateway_enabled_ = nullptr;
+  const std::atomic<uint8_t> *gateway_enabled_ = nullptr;
   std::atomic<uint8_t> state_{TWAI_ERROR_ACTIVE};
   uint8_t last_loop_state_ = TWAI_ERROR_ACTIVE;
   RecoveryBackoff backoff_;
@@ -217,7 +217,7 @@ struct CanGateway {
   }
   std::vector<GatewayPort *> ports_;
   std::vector<GatewayRoute *> routes_;
-  std::atomic<bool> enabled_{true};
+  std::atomic<uint8_t> enabled_{1};
   uint8_t interrupt_priority_ = 2;
   bool failed = false;
   const char *failure_reason = nullptr;
@@ -283,7 +283,7 @@ TEST(gateway_bus_off_initial_state_and_recovery_are_published) {
   GatewayPort port;
   binary_sensor::BinarySensor sensor;
   port.bus_off_sensor_ = &sensor;
-  std::atomic<bool> enabled{true};
+  std::atomic<uint8_t> enabled{true};
   CHECK(port.start_(nullptr, &enabled, 2));
   CHECK_EQ(sensor.samples.size(), 1u);
   if (!sensor.samples.empty())
@@ -685,7 +685,7 @@ TEST(gateway_start_config_preserves_retry_and_controller_modes) {
   fail_step = 0;
   for (int mode = 0; mode < 3; ++mode) {
     GatewayPort port;
-    std::atomic<bool> enabled{true};
+    std::atomic<uint8_t> enabled{true};
     port.listen_only_ = mode == 1;
     port.self_test_ = mode == 2;
     CHECK(port.start_(nullptr, &enabled, 2));
@@ -732,7 +732,7 @@ TEST(gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop) {
   port.index_ = 7;
   binary_sensor::BinarySensor sensor;
   port.bus_off_sensor_ = &sensor;
-  std::atomic<bool> enabled{false};  // Recovery is independent of the TX switch.
+  std::atomic<uint8_t> enabled{false};  // Recovery is independent of the TX switch.
   CHECK(port.start_(nullptr, &enabled, 2));
   twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
   port.handle_state_change_isr(&event);
@@ -805,7 +805,7 @@ TEST(gateway_recovers_once_via_warning_or_passive) {
     GatewayPort port;
     binary_sensor::BinarySensor sensor;
     port.bus_off_sensor_ = &sensor;
-    std::atomic<bool> enabled{false};
+    std::atomic<uint8_t> enabled{false};
     CHECK(port.start_(nullptr, &enabled, 2));
     port.running_.store(1);
     twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
