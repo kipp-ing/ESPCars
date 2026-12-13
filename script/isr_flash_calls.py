@@ -3,6 +3,12 @@
 
 This function-level scan covers statically resolved calls and tail transfers.
 It cannot verify dynamic dispatch, ROM callee bodies, or ISR data placement.
+
+objdump disassembles linearly, so on Xtensa a padding byte or literal after a
+jump can desynchronise it into bogus instructions until it realigns. A direct
+transfer into the middle of another function's body is such an artifact:
+compiled code only calls function entries. Those edges are counted and printed
+as a note, not reported as calls.
 """
 
 from __future__ import annotations
@@ -145,8 +151,9 @@ def parse_disassembly(disassembly: str) -> tuple[dict[int, str], dict[int, list[
 
 def check_calls(
     headers: str, disassembly: str
-) -> tuple[list[Finding], list[Finding], list[tuple[str, int]]]:
-    """Return flash calls, ROM calls and unresolved (caller, site) pairs."""
+) -> tuple[list[Finding], list[Finding], list[tuple[str, int]], list[Finding]]:
+    """Return flash calls, ROM calls, unresolved (caller, site) pairs and
+    direct transfers into another function's body (disassembly desync)."""
     sections = parse_sections(headers)
     iram = [
         addresses
@@ -177,6 +184,7 @@ def check_calls(
     findings = []
     rom_calls = []
     unresolved = []
+    desync = []
     queue = deque((address, (symbols[address],)) for address in roots)
     visited = set(roots)
     while queue:
@@ -192,6 +200,9 @@ def check_calls(
             ) and symbol.startswith(f"{GATEWAY}GatewayPort::inject_task_("):
                 continue
             path = (*chain, symbol)
+            if edge.address not in symbols and "+0x" in edge.symbol:
+                desync.append(Finding(edge.site, edge.address, path))
+                continue
             if any(edge.address in section for section in flash):
                 findings.append(Finding(edge.site, edge.address, path))
             elif (
@@ -202,7 +213,7 @@ def check_calls(
             if edge.address in symbols and edge.address not in visited:
                 visited.add(edge.address)
                 queue.append((edge.address, path))
-    return findings, rom_calls, unresolved
+    return findings, rom_calls, unresolved, desync
 
 
 def main() -> int:
@@ -219,7 +230,7 @@ def main() -> int:
         disassembly = subprocess.check_output(
             [objdump, "-d", "-C", str(args.elf)], text=True
         )
-        findings, rom_calls, unresolved = check_calls(headers, disassembly)
+        findings, rom_calls, unresolved, desync = check_calls(headers, disassembly)
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         parser.exit(2, f"{parser.prog}: {err}\n")
     for finding in findings:
@@ -232,6 +243,15 @@ def main() -> int:
             print(f"ROM call at {call.site:#x} to {call.address:#x}: {chain}")
         for caller, site in unresolved:
             print(f"Unresolved indirect call at {site:#x}: {caller}")
+        for call in desync:
+            chain = " → ".join(call.chain)
+            print(
+                f"Mid-function target at {call.site:#x} to {call.address:#x}: {chain}"
+            )
+    if desync:
+        print(
+            f"Note: {len(desync)} mid-function target(s) skipped (disassembly desync)"
+        )
     if unresolved:
         print(f"Note: {len(unresolved)} unresolved indirect call(s)")
     print(f"{len(findings)} reachable flash call(s)")

@@ -59,10 +59,11 @@ Disassembly of section .iram0.text:
 )
 @pytest.mark.parametrize("target", [0x2080, 0x1000], ids=["pass", "fail"])
 def test_flash_call_graph(disassembly, root, site, unresolved_site, target):
-    findings, rom_calls, unresolved = check_calls(
+    findings, rom_calls, unresolved, desync = check_calls(
         HEADERS, disassembly.format(target=f"{target:x}")
     )
     assert rom_calls == []
+    assert desync == []
     assert unresolved == [("driver_helper()", unresolved_site)]
     if target == 0x2080:
         assert findings == []
@@ -104,7 +105,9 @@ Disassembly of section .iram0.text:
 )
 def test_xtensa_literal_call(target, flash, monkeypatch, capsys):
     disassembly = XTENSA_LITERAL.format(target=target)
-    findings, rom_calls, unresolved = check_calls(XTENSA_LITERAL_HEADERS, disassembly)
+    findings, rom_calls, unresolved, desync = check_calls(
+        XTENSA_LITERAL_HEADERS, disassembly
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -136,3 +139,52 @@ def test_xtensa_literal_call(target, flash, monkeypatch, capsys):
     assert call.site == 0x40082003
     assert call.address == target
     assert call.chain == ("esphome::can_gateway::on_rx_done_cb(void*)", "callee()")
+
+
+# Real objdump output from a PERF (-O2) ESP32 build: after `j` the sweep
+# decodes a padding byte, misreads the next bytes as `call0` into the middle
+# of a flash function, then realigns.
+XTENSA_DESYNC = """
+Disassembly of section .iram0.text:
+
+40082000 <esphome::can_gateway::on_rx_done_cb(void*)>:
+    40082000: 000346  j 4008200c <esphome::can_gateway::on_rx_done_cb(void*)+0xc>
+    40082003: b80000  lsi f0, a0, 0x2e0
+    40082006: 61b905  call0 400d006c <linbus::is_bus_idle(unsigned long)+0x6c>
+    40082009: 237916  beqz a9, 4008200c <esphome::can_gateway::on_rx_done_cb(void*)+0xc>
+    4008200c: f01d    retw.n
+
+Disassembly of section .flash.text:
+
+400d0000 <linbus::is_bus_idle(unsigned long)>:
+    400d0000: f01d    retw.n
+"""
+
+
+def test_mid_function_target_is_desync_not_a_call(monkeypatch, capsys):
+    findings, rom_calls, unresolved, desync = check_calls(
+        XTENSA_LITERAL_HEADERS, XTENSA_DESYNC
+    )
+    assert findings == []
+    assert rom_calls == []
+    assert unresolved == []
+    (call,) = desync
+    assert call.site == 0x40082006
+    assert call.address == 0x400D006C
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["isr_flash_calls.py", "--verbose", "--objdump", "objdump", "fixture.elf"],
+    )
+    monkeypatch.setattr(
+        isr_flash_calls.subprocess,
+        "check_output",
+        lambda command, **kwargs: (
+            XTENSA_LITERAL_HEADERS if "-h" in command else XTENSA_DESYNC
+        ),
+    )
+    assert isr_flash_calls.main() == 0
+    output = capsys.readouterr().out
+    assert "Mid-function target at 0x40082006 to 0x400d006c" in output
+    assert "Note: 1 mid-function target(s) skipped (disassembly desync)" in output
+    assert "0 reachable flash call(s)" in output

@@ -44,7 +44,10 @@ are the rows of [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matri
 shall be IRAM-resident, and codegen shall set `CONFIG_TWAI_ISR_CACHE_SAFE=y`,
 `CONFIG_TWAI_IO_FUNC_IN_IRAM=y`, `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=n` and
 `CONFIG_FREERTOS_IN_IRAM=y`, so that forwarding keeps running while the flash cache is off. ISR paths shall use no
-`std::atomic<bool>`, enforced by `script/isr_flash_calls.py` on the bench images.
+`std::atomic<bool>`, enforced by `script/isr_flash_calls.py` on the bench images. The guarantee holds at the
+`SIZE` (-Os, default) and `PERF` (-O2) optimisation levels. At `compiler_optimization: NONE` (-O0)
+libstdc++'s out-of-line `std::atomic` helpers and ESPHome core's own `wake_loop_isrsafe()` run from flash, so
+an -O0 build is a debug build outside this requirement.
 *Acceptance:* codegen requests all four options. The generated sdkconfig uses the FreeRTOS
 option supported by its IDF version. Each component ISR body uses `IRAM_ATTR` or
 `CAN_GATEWAY_CORE_INLINE`. A route forwards during an OTA write without a cache panic.
