@@ -486,11 +486,15 @@ transceiver-less controllers, never for a real vehicle bus.
 
 ### 3.7 Watch the statistics
 
-With `statistics:` configured, a per-port line lands on `log_interval`
-(default 60s if declared at all — the block itself is optional):
+With `statistics:` configured, each `log_interval` (default `60s`, `0` disables
+periodic logging) starts an INFO summary. It emits one port or route line per
+loop pass, with ports first. A port's first line reports `TX ownership` while
+seeding the load window. Later lines calculate load through the current pass.
+Route lines report `forward_pool_used`. An unfinished summary produces a WARN
+when the next interval restarts it.
 
 ```
-[I][can_gateway:XXX]: Port 0 stats: bus load 24.3% (rx 11.9% / tx 12.4%), bus_err 0, err_events 3, tx_fail 0, TEC 0, REC 0
+[I][can_gateway:XXX]: Port 0 stats: bus load 24.3% (rx 11.9% / tx 12.4%), bus_err 0, err_events 3, tx_fail 0, TEC 0, REC 0; TX ownership: untracked_completions 0, double_release_refusals 0, outstanding 0, inject_pool_used 0, inject_isr_refusals 0
 ```
 
 `bus_err` counts genuine faults only — TEC/REC actually moving upward,

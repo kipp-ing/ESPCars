@@ -312,14 +312,15 @@ framing errors + collisions + no responses, and 0 for an empty window, in every 
 coalescing do not raise the error rate.
 *Source:* `linbus/lin_protocol_handler.cpp:640-658`, `:103-105`, `:509`.
 
-**LIN-FLT-7** Every 10 s of loop time the loop shall publish the lifetime totals to the counter sensors
-(`TOTAL_INCREASING`), the last window's bus load and error rate (`MEASUREMENT`) and the self-test
-latch, and log one statistics block with `window | lifetime` per counter, where the window value is the
-count since the last LIN-FLT-1 rollover (a partial window: the rollover runs on the `esp_timer` clock,
-the log on the loop clock), and bus load and error rate are the last completed window.
-*Acceptance:* sensors never decrease; the log lines `Commander Requests`, `ID Answers`, `Frames RX`,
-`Checksum Errors`, `No Responses`, `Framing Errors`, `PID Errors` match `verify.py`'s `LIN_STAT_RE`.
-*Source:* `linbus/linbus.cpp:143-206`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:57-60`.
+**LIN-FLT-7** Every 10 s of loop time the loop shall publish lifetime totals to counter sensors
+(`TOTAL_INCREASING`), the last completed window's bus load and error rate (`MEASUREMENT`), and the
+self-test latch. An independent `statistics.log_interval` shall emit one INFO line beginning
+`LIN stats (window|lifetime):`. Paired counters give the count since the last LIN-FLT-1 rollover
+and the lifetime total. `bus_bytes` is window-only, `ids` is lifetime-only, and `load` and `err`
+describe the last completed window.
+*Acceptance:* sensor totals use lifetime counts at every log interval setting. The line matches
+`verify.py`'s parser and fits within 400 message bytes with maximum counters and 100% rates.
+*Source:* `linbus/linbus.cpp:102-155`, `:198-212`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:57-77`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
 siblings) shall return the counts since the last LIN-FLT-1 rollover, not lifetime totals.
@@ -338,12 +339,12 @@ nothing.
 commander (Cyan), lost = requests − frames ≤ 10 % of requests with at most 2 losses not counted as
 checksum, no-response, framing or PID error; on the responder (Purple), checksum + framing + PID
 faults ≤ 10 % of answers, using lifetime counter deltas between the first and last statistics
-block. Separately, the selftest `lin` gate shall require
+lines. Separately, the selftest `lin` gate shall require
 (checksum errors + no responses) × 9 ≤ frames using lifetime totals since boot, without subtracting
 a snapshot.
 *Acceptance:* `verify.py --seconds 45 --min-laps 75` exits 0 (baseline 2026-12-06: 2.5 % / 3.2 % lost,
 0 unaccounted, [tests/hil/HIL.md §LIN fault budget](../tests/hil/HIL.md#lin-fault-budget)).
-*Source:* `script/hil/verify.py:50-113`; `tests/hil/selftest_report.yaml:25`.
+*Source:* `script/hil/verify.py:50-109`; `tests/hil/selftest_report.yaml:25`.
 
 ## 6. Tasks, UART and resources (LIN-RES)
 
@@ -414,6 +415,12 @@ as **LIN-V5**. No test cites a V number. V1–V4 are unassigned. Uncited rules a
 LIN-V6 on, each *(new ID, uncited in code)*. All paths are repo-relative. All rules are enforced at
 `esphome config` time (`CONFIG_SCHEMA`, action schemas or `FINAL_VALIDATE_SCHEMA`); a rejected config
 produces no firmware.
+
+| Configuration | Default | Behaviour |
+|---|---|---|
+| `statistics.log_interval` | `60s`, including when the block is omitted | `0` disables the periodic INFO line (LIN-FLT-7). |
+
+*Source:* `components/linbus/__init__.py:295-305`, `:327`, `:533-537`.
 
 **LIN-V5** — Each `rx_ids` entry shall carry `length`, `checksum` or both.
 *Acceptance:* `{lin_id: 4}` alone is rejected with "needs at least one of".
@@ -559,7 +566,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-FLT-4 | `tests/host/test_glue_linbus_runtime.cpp: linbus_echo_mismatch_decodes_and_missing_echo_counts_once`; `tests/host/test_glue_linbus_runtime.cpp: linbus_framing_error_keeps_sync_but_drops_partial_and_echo` | covered |
 | LIN-FLT-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_failed_response_has_no_answer_or_echo_and_warns_in_loop`; `tests/host/test_glue_linbus_runtime.cpp: linbus_failed_header_warning_logs_only_on_total_change` | covered |
 | LIN-FLT-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_bus_load_counts_foreign_header_and_own_echo_once`, `linbus_listener_error_rate_uses_observed_frames`, `linbus_fault_event_rate_includes_all_wire_faults_but_not_fallback_or_coalescing`, `linbus_commander_counts_every_unanswered_header_once`; `tests/host/test_glue_linbus_runtime.cpp: linbus_statistics_publication_and_window_getters` | covered |
-| LIN-FLT-7 | `tests/host/test_glue_linbus_runtime.cpp: linbus_statistics_publication_and_window_getters`; `tests/linbus/test_spec.py: test_production_statistics_log_matches_verify_parser` | covered |
+| LIN-FLT-7 | `tests/host/test_glue_linbus_runtime.cpp: linbus_statistics_publication_and_window_getters`, `linbus_statistics_log_format_fits_budget_at_max_counters`, `linbus_statistics_log_interval_is_independent_of_publication`; `tests/linbus/test_spec.py: test_production_statistics_log_matches_verify_parser` | covered |
 | LIN-FLT-8 | `tests/host/test_glue_linbus_runtime.cpp: linbus_statistics_publication_and_window_getters` | covered |
 | LIN-FLT-9 | `tests/host/test_glue_linbus_runtime.cpp: linbus_no_response_fires_on_error_once_per_new_count`; `tests/host/test_glue_linbus_runtime.cpp: linbus_all_error_classes_fire_once_per_pass_for_every_trigger` | covered |
 | LIN-FLT-10 | `tests/hil/test_rig_v2.py::test_verify_lin_budget_and_accounting`, `::test_verify_purple_lin_budget` (gate logic) | partial: gate logic host-tested. **GAP (bench)**: the level itself is the `verify.py` run (last ALL GREEN 2026-12-06); the selftest `lin` formula has no host test. |

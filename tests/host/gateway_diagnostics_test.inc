@@ -217,6 +217,7 @@ void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forwar
 #include "gateway_decode_text.inc"
 #ifdef USE_CAN_GATEWAY_STATS
 #include "gateway_log_statistics.inc"
+#include "gateway_log_id_arm.inc"
 #include "gateway_log_id_step.inc"
 #include "gateway_gateway_loop.inc"
 #else

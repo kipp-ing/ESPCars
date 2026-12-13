@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_lock
 from p9_build import REPO, sha256
 from ports import CHIPS, KNOWN_MACS, enumerate_boards, mutation_board, resolve_board
-from verify import CRITERIA, assess, capture
+from verify import CRITERIA, LIN_STAT_RE, assess, capture
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HEAP = re.compile(r"free (\d+) B, largest block (\d+) B, min since boot (\d+) B")
@@ -95,15 +95,10 @@ def parse_log(text: str, seconds: float, board: str, *, ring: bool = False) -> d
             r"\b(bus_err|err_events|tx_fail|TEC|REC) (\d+)", line
         ):
             add(f"errors.can{port}.{key}", value)
-        if match := re.search(
-            r"(Checksum Errors|Send Failures): (\d+)(?: \| (\d+))?", line
-        ):
-            add(
-                f"errors.lin.{match[1].lower().replace(' ', '_')}",
-                max(int(v) for v in match.groups()[1:] if v is not None),
-            )
-        if match := re.search(r"Error Rate: ([\d.]+)%", line):
-            add("errors.lin.rate_percent", match[1])
+        if match := LIN_STAT_RE.search(line):
+            add("errors.lin.checksum_errors", match["csum"])
+            add("errors.lin.send_failures", match["send_fail"])
+            add("errors.lin.rate_percent", match["err"])
         for key, value in re.findall(
             r"\b(dropped|tap_dropped|text_dropped|card_dropped|index_refused)=(\d+)",
             line,

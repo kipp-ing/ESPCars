@@ -52,6 +52,8 @@ sensor:
 
           if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515", id(token_n));'
 linbus:
+  statistics:
+    log_interval: 10s
   id: lin
   tx_pin: GPIO12
   rx_pin: GPIO13

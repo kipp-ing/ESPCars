@@ -1005,15 +1005,18 @@ keeps the queued content. Both stay 0 on a port with no observer.
 and the first N records are delivered in order.
 *Source:* `components/can_gateway/can_gateway.cpp:862-894`; `components/can_gateway/gateway_core.h:547-551`, `:865`
 
-**CG-STAT-6** — With a `statistics:` block, every `log_interval` (default 60 s; 0 disables the
-line) shall log per port: bus load (rx/tx %), `bus_err`, `err_events`, `tx_fail`, TEC/REC and a
-TX-ownership line (untracked completions, double-release refusals, outstanding frames,
-inject pool usage and ISR inject refusals). It shall log a pool line per route. The first
-interval seeds the load window and still emits the ownership and pool lines.
-*Acceptance:* `log_interval: 10s` → one INFO line set per port every ~10 s. The first set has
-no load line.
+**CG-STAT-6** — With a `statistics:` block, every `log_interval` (default 60 s; 0 disables
+periodic logging) shall arm a set of INFO lines. Over successive loop passes the set shall emit at
+most one line per pass, ports first and routes second. Each port line shall include bus load
+(total/rx/tx %), `bus_err`, `err_events`, `tx_fail`, TEC/REC and `TX ownership` (untracked
+completions, double-release refusals, outstanding frames, inject pool usage and ISR inject
+refusals). The load window is sampled at emission. A port's first line seeds that window and
+reports ownership only. Each route line reports its forward pool usage. If an interval begins
+with lines still pending, log a WARN and restart the set.
+*Acceptance:* two ports and one route emit three lines over three passes. The first interval has
+no load values. One merged port message fits within 400 bytes at maximum counter widths.
 *Source:* `components/can_gateway/__init__.py:754-763`, `:1639-1649`;
-`components/can_gateway/can_gateway.cpp:624-670`, `:1089-1097`
+`components/can_gateway/can_gateway.cpp:624-667`, `:1090-1117`.
 
 **CG-STAT-7** — With `id_timings: true`, each port shall track up to `id_timings_max` (1–128,
 default 32) distinct (ID, frame type) keys. A key gets a count and, after its second frame,
@@ -1023,7 +1026,7 @@ WARN if the cumulative untracked frame count is nonzero.
 *Acceptance:* 16 tracked IDs → 16 lines spread over ≥16 loop passes. A dump overrun → "cut short
 after i of n".
 *Source:* `components/can_gateway/__init__.py:1645-1649`; `components/can_gateway/can_gateway.cpp:671-734`,
-`:1043-1049`, `:1098-1104`; `components/can_gateway/can_gateway.h:636`;
+`:1045-1048`, `:1099-1102`, `:1118-1124`; `components/can_gateway/can_gateway.h:636`;
 `components/can_gateway/gateway_core.h:681-725`
 
 **CG-STAT-8** — The hardware filter offload shall engage only when the build has no
@@ -1202,7 +1205,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-STAT-3 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_failed_error_read_publishes_neither_gauge` | covered |
 | CG-STAT-4 | `tests/host/test_decode.cpp: decode_frame_bit_estimate`; `tests/can_gateway/test_statistics.py::test_bus_load_sensor_accepted`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_bus_load_seeds_then_combines_rx_tx` | covered |
 | CG-STAT-5 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`, `observe_ring_preserves_arrival_order`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observation_counts_overflow_and_keeps_order` | covered |
-| CG-STAT-6 | `tests/can_gateway/test_statistics.py::test_statistics_defaults`, `::test_statistics_log_disabled_accepted`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_periodic_lines_seed_and_interval` | covered |
+| CG-STAT-6 | `tests/can_gateway/test_statistics.py::test_statistics_defaults`, `::test_statistics_log_disabled_accepted`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_periodic_lines_seed_and_interval`, `gateway_statistics_pending_set_warns_and_restarts_at_first_port`, `gateway_statistics_merged_port_line_fits_budget_at_max_counters` | covered |
 | CG-STAT-7 | `tests/can_gateway/test_statistics.py::test_statistics_id_timings`, `::test_statistics_id_timings_max_bounds_rejected`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_id_mean_overflow_and_one_line_per_pass` | covered |
 | CG-STAT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/components/can_gateway/test-bridge.esp32-c6-idf.yaml` (compile, offload body); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observed_route_and_snapshot_disable_offload`, `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_build_disables_offload` | covered |
 | CG-LOG-1 | `tests/can_gateway/test_log_tap.py::test_tap_only_port_accepted`, `::test_tap_only_single_port_accepted`, `::test_define_emitted_exactly_when_a_port_taps`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_tap_exists_at_enable_and_observes_route` | covered |

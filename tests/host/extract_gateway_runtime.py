@@ -149,6 +149,7 @@ for name, marker in (
     ("route_constructor", "GatewayRoute::GatewayRoute("),
     ("sensor_update", "void CanGatewaySensorHub::update()"),
     ("log_statistics", "void GatewayPort::log_statistics_("),
+    ("log_id_arm", "void GatewayPort::arm_id_timings_log_()"),
     ("log_id_step", "void GatewayPort::log_id_timings_step_()"),
     ("gateway_loop", "void CanGateway::loop()"),
 ):

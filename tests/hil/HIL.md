@@ -284,8 +284,10 @@ faults anyway, so the gate checks **detection**, not a silent wire:
 
 - `verify.py`, Cyan: over the capture window, lost = requests − frames must be
   ≤ 10 % of requests, and every loss must be counted as checksum, no-response,
-  framing or PID error (≤ 2 unaccounted for snapshot skew). Firmware without the
-  `No Responses` statistics line fails with "reflash".
+  framing or PID error (≤ 2 unaccounted for snapshot skew). The gate subtracts
+  the first `LIN stats (window|lifetime):` line's lifetime counters from the last
+  line's. Ring and self-test images explicitly use a 10 s log interval.
+  Firmware emitting the old multiline statistics block fails with "reflash".
 - `verify.py`, Purple: checksum + framing + PID faults ≤ 10 % of its answers.
 - selftest `lin`: (checksum errors + no responses) × 9 ≤ frames.
 

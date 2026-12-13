@@ -76,6 +76,8 @@ CONF_ENABLE = "enable"
 CONF_UART_PORT = "uart_port"
 CONF_ON_FRAME = "on_frame"
 CONF_LINBUS_ID = "linbus_id"
+CONF_STATISTICS = "statistics"
+CONF_LOG_INTERVAL = "log_interval"
 
 # A LIN data frame carries 1..8 data bytes (LIN 2.1 §2.2.3). The `length` hint is that data
 # length; the decoder finalizes the frame after length+1 bytes (payload + checksum). 0 is not a
@@ -290,6 +292,19 @@ def _validate_checksums(config: ConfigType) -> ConfigType:
     return config
 
 
+STATISTICS_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_LOG_INTERVAL, default="60s"): cv.Any(
+            cv.positive_time_period_milliseconds,
+            cv.All(
+                cv.one_of("0", string=True),
+                lambda _: TimePeriodMilliseconds(milliseconds=0),
+            ),
+        ),
+    }
+)
+
+
 # Main configuration schema
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
@@ -309,6 +324,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_UART_PORT, default="UART_NUM_1"): _validate_uart_port,
             cv.Optional(CONF_MODE, default=MODE_COMMANDER): _validate_mode,
+            cv.Optional(CONF_STATISTICS, default=dict): STATISTICS_SCHEMA,
             cv.Optional(CONF_SCHEDULE): cv.All(
                 cv.ensure_list(SCHEDULE_SCHEMA),
                 cv.Length(max=16),
@@ -514,6 +530,11 @@ async def to_code(config: ConfigType) -> None:
     """Generate C++ code for the LIN bus component."""
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
+    cg.add(
+        var.set_stats_log_interval(
+            config[CONF_STATISTICS][CONF_LOG_INTERVAL].total_milliseconds
+        )
+    )
 
     # Pin configuration
     tx_pin = await cg.gpio_pin_expression(config[CONF_TX_PIN])
