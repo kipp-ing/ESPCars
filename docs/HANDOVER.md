@@ -74,12 +74,15 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
 - Spec re-pin (#245).
 - Latency endpoints `cg_fwd` (index 0) and `cg_obs` (index 1) plus memory marks (#244).
 - The RX ISR wakes the loop for observed frames (#248): Yellow `cg_obs` p50 ≤8.2 ms → ≤14 µs.
+- **2026-12-13 (train w4, #252 merged):** #246 is closed. No `can_gateway` ISR path calls into flash any more
+  (bench ELFs had 4/3/2 such calls, now 0). CI runs `script/isr_flash_calls.py` on the bench ELFs. The guarantee
+  holds at -Os and -O2. -O0 debug builds are outside it, because libstdc++ atomics and core `wake_loop_isrsafe()`
+  stay out of line there. Gate ALL GREEN, 8.3 laps/s.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
 1. The traced timing diagram, before and after the wake.
-2. #246.
-3. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree).
-4. #247.
+2. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree).
+3. #247.
 
 **Before any code change:**
 
