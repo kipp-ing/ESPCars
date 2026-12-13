@@ -6,9 +6,10 @@ It cannot verify dynamic dispatch, ROM callee bodies, or ISR data placement.
 
 objdump disassembles linearly, so on Xtensa a padding byte or literal after a
 jump can desynchronise it into bogus instructions until it realigns. A direct
-transfer into the middle of another function's body is such an artifact:
-compiled code only calls function entries. Those edges are counted and printed
-as a note, not reported as calls.
+transfer into the middle of another function's body, decoded within a few
+bytes after an unconditional jump or return, is such an artifact: compiled code
+only calls function entries. Those edges are counted and printed as a note, not
+reported as calls. A mid-function target anywhere else is still checked.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ TARGET = re.compile(r"(?:^|[,#]\s*)(?:0x)?([\da-f]+)(?:\s+<(.+)>)?$")
 LITERAL = re.compile(r"(a\d+),.*?\s+\((?:0x)?([\da-f]+)(?:\s+<(.+)>)?\)")
 CALL = re.compile(r"(?:c\.)?jalr?|call(?:x)?(?:0|4|8|12)")
 TAIL = {"j", "jr", "c.j", "c.jr", "jx"}
+# Unconditional transfers after which padding or literals may follow in a body.
+BARRIER = {"j", "jx", "ret", "ret.n", "retw", "retw.n"}
+# Bytes after a barrier within which a bogus decoded call counts as desync.
+DESYNC_WINDOW = 16
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,7 @@ class Edge:
     site: int
     address: int | None
     symbol: str
+    after_barrier: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,20 +99,26 @@ def parse_disassembly(disassembly: str) -> tuple[dict[int, str], dict[int, list[
     edges = defaultdict(list)
     caller = None
     literal = None
+    barrier = None
     for line in disassembly.splitlines():
         if line.startswith("Disassembly of section"):
             caller = None
             literal = None
+            barrier = None
         if function := FUNCTION.match(line):
             address, symbol = function.groups()
             caller = int(address, 16)
             symbols[caller] = symbol
             literal = None
+            barrier = None
             continue
         if caller is None or not (instruction := INSTRUCTION.match(line)):
             continue
         address_text, mnemonic, operands = instruction.groups()
         site = int(address_text, 16)
+        after_barrier = barrier is not None and site - barrier <= DESYNC_WINDOW
+        if mnemonic in BARRIER:
+            barrier = site
         previous_literal, literal = literal, None
         if mnemonic == "l32r" and (match := LITERAL.fullmatch(operands)):
             register, address, symbol = match.groups()
@@ -138,7 +150,9 @@ def parse_disassembly(disassembly: str) -> tuple[dict[int, str], dict[int, list[
                 and symbol.removeprefix(symbols[caller]).startswith("+0x")
             ):
                 continue
-            edges[caller].append(Edge(site, int(address, 16), symbol or ""))
+            edges[caller].append(
+                Edge(site, int(address, 16), symbol or "", after_barrier)
+            )
         elif register_branch and operands.replace(" ", "") not in {
             "ra",
             "zero,0(ra)",
@@ -181,7 +195,12 @@ def check_calls(
     if not roots:
         raise ValueError("no can_gateway ISR roots found in disassembly")
 
-    findings = []
+    # A root that is itself in flash faults before it calls anything.
+    findings = [
+        Finding(address, address, (symbols[address],))
+        for address in roots
+        if any(address in section for section in flash)
+    ]
     rom_calls = []
     unresolved = []
     desync = []
@@ -200,7 +219,11 @@ def check_calls(
             ) and symbol.startswith(f"{GATEWAY}GatewayPort::inject_task_("):
                 continue
             path = (*chain, symbol)
-            if edge.address not in symbols and "+0x" in edge.symbol:
+            if (
+                edge.after_barrier
+                and edge.address not in symbols
+                and "+0x" in edge.symbol
+            ):
                 desync.append(Finding(edge.site, edge.address, path))
                 continue
             if any(edge.address in section for section in flash):
@@ -235,7 +258,10 @@ def main() -> int:
         parser.exit(2, f"{parser.prog}: {err}\n")
     for finding in findings:
         chain = " → ".join(finding.chain)
-        print(f"Flash call at {finding.site:#x} to {finding.address:#x}: {chain}")
+        if len(finding.chain) == 1:
+            print(f"ISR root in flash at {finding.address:#x}: {chain}")
+        else:
+            print(f"Flash call at {finding.site:#x} to {finding.address:#x}: {chain}")
     if args.verbose:
         print(f"{len(rom_calls)} reachable ROM call(s)")
         for call in rom_calls:

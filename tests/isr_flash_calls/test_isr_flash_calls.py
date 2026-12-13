@@ -188,3 +188,44 @@ def test_mid_function_target_is_desync_not_a_call(monkeypatch, capsys):
     assert "Mid-function target at 0x40082006 to 0x400d006c" in output
     assert "Note: 1 mid-function target(s) skipped (disassembly desync)" in output
     assert "0 reachable flash call(s)" in output
+
+
+def test_mid_function_target_without_barrier_is_still_a_flash_call():
+    # The same bogus-looking target, but no jump or return precedes it.
+    disassembly = XTENSA_DESYNC.replace(
+        "40082000: 000346  j 4008200c", "40082000: 000346  beqz a9, 4008200c"
+    )
+    findings, _, _, desync = check_calls(XTENSA_LITERAL_HEADERS, disassembly)
+    assert desync == []
+    (finding,) = findings
+    assert finding.site == 0x40082006
+    assert finding.address == 0x400D006C
+
+
+XTENSA_ROOT_IN_FLASH = """
+Disassembly of section .flash.text:
+
+400d0000 <esphome::can_gateway::on_tx_done_cb(void*)>:
+    400d0000: f01d    retw.n
+"""
+
+
+def test_callback_root_in_flash_is_reported(monkeypatch, capsys):
+    findings, _, _, _ = check_calls(XTENSA_LITERAL_HEADERS, XTENSA_ROOT_IN_FLASH)
+    (finding,) = findings
+    assert finding.address == 0x400D0000
+    assert finding.chain == ("esphome::can_gateway::on_tx_done_cb(void*)",)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["isr_flash_calls.py", "--objdump", "objdump", "fixture.elf"],
+    )
+    monkeypatch.setattr(
+        isr_flash_calls.subprocess,
+        "check_output",
+        lambda command, **kwargs: (
+            XTENSA_LITERAL_HEADERS if "-h" in command else XTENSA_ROOT_IN_FLASH
+        ),
+    )
+    assert isr_flash_calls.main() == 1
+    assert "ISR root in flash at 0x400d0000" in capsys.readouterr().out
