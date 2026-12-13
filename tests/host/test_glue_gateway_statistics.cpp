@@ -36,9 +36,11 @@ TEST(gateway_statistics_bus_load_seeds_then_combines_rx_tx) {
 
 TEST(gateway_statistics_periodic_lines_seed_and_interval) {
   Port port, dest;
+  dest.index_ = 1;
   GatewayRoute route(&port, &dest, 0, true);
   CanGateway gateway(2);
   gateway.add_port(&port);
+  gateway.add_port(&dest);
   gateway.add_route(&route);
   gateway.set_stats_log_interval(10000);
   logs.clear();
@@ -47,11 +49,21 @@ TEST(gateway_statistics_periodic_lines_seed_and_interval) {
   CHECK_EQ(matching("TX ownership"), 0u);
   now_ms = 10000;
   gateway.loop();
+  CHECK_EQ(matching("TX ownership"), 1u);
+  CHECK_EQ(matching("Port 0 stats: TX ownership"), 1u);
+  now_ms = 10001;
+  gateway.loop();
   CHECK_EQ(matching("TX ownership"), 2u);
+  CHECK_EQ(matching("Port 1 stats: TX ownership"), 1u);
+  now_ms = 10002;
+  gateway.loop();
+  CHECK_EQ(matching("TX ownership"), 3u);
+  CHECK_EQ(matching("Route 0->1 TX ownership: forward_pool_used 0"), 1u);
   CHECK_EQ(matching("bus load"), 0u);
   now_ms = 19999;
   gateway.loop();
-  CHECK_EQ(matching("TX ownership"), 2u);
+  CHECK_EQ(matching("TX ownership"), 3u);
+
   port.rx_bits_ = 50000;
   port.tx_bits_ = 12500;
   tec = 6;
@@ -64,12 +76,74 @@ TEST(gateway_statistics_periodic_lines_seed_and_interval) {
   CHECK_EQ(matching("bus_err"), 1u);
   CHECK_EQ(matching("err_events"), 1u);
   CHECK_EQ(matching("tx_fail"), 1u);
-  CHECK_EQ(matching("TEC 6, REC 7"), 1u);
-  CHECK_EQ(matching("inject_isr_refusals 3"), 1u);  // #157: the ISR refusal count is visible
+  CHECK_EQ(matching("TEC 6, REC 7; TX ownership"), 1u);
+  CHECK_EQ(matching("inject_isr_refusals 3"), 1u);
+
+  // The second port samples traffic that arrived after the interval tick.
+  dest.rx_bits_ = 625000;
+  now_ms = 20001;
+  gateway.loop();
+  CHECK_EQ(matching("TX ownership"), 5u);
+  CHECK_EQ(matching("Port 1 stats: bus load 50.0%"), 1u);
+  now_ms = 20002;
+  gateway.loop();
+  CHECK_EQ(matching("TX ownership"), 6u);
+
   gateway.set_stats_log_interval(0);
   now_ms = 40000;
   gateway.loop();
-  CHECK_EQ(matching("TX ownership"), 4u);
+  CHECK_EQ(matching("TX ownership"), 6u);
+  tec = rec = 0;
+}
+
+TEST(gateway_statistics_pending_set_warns_and_restarts_at_first_port) {
+  Port port, dest;
+  dest.index_ = 1;
+  GatewayRoute route(&port, &dest, 0, true);
+  CanGateway gateway(2);
+  gateway.add_port(&port);
+  gateway.add_port(&dest);
+  gateway.add_route(&route);
+  gateway.set_stats_log_interval(10000);
+  logs.clear();
+  now_ms = 10000;
+  gateway.loop();
+  now_ms = 20000;
+  gateway.loop();
+  CHECK_EQ(matching("Statistics: previous set cut short after 1 of 3 lines"), 1u);
+  CHECK_EQ(matching("Port 0 stats:"), 2u);
+  CHECK_EQ(matching("Port 1 stats:"), 0u);
+  CHECK_EQ(matching("Route 0->1"), 0u);
+  gateway.set_stats_log_interval(0);
+  gateway.loop();
+  CHECK_EQ(matching("TX ownership"), 2u);
+}
+
+TEST(gateway_statistics_merged_port_line_fits_budget_at_max_counters) {
+  Port port;
+  port.index_ = UINT8_MAX;
+  port.bit_rate_ = 1;
+  port.log_statistics_(10000);
+  port.rx_bits_ = port.tx_bits_ = UINT32_MAX;
+  port.counters_.bus_err.store(UINT32_MAX);
+  port.counters_.err_events.store(UINT32_MAX);
+  port.counters_.tx_fail.store(UINT32_MAX);
+  port.counters_.untracked_completions.store(UINT32_MAX);
+  port.counters_.double_release_refusals.store(UINT32_MAX);
+  port.counters_.inject_isr_refusals.store(UINT32_MAX);
+  tec = rec = UINT16_MAX;
+  // The smallest positive bitrate and elapsed time bound the load field widths.
+  logs.clear();
+  port.log_statistics_(10001);
+  CHECK_EQ(logs.size(), 1u);
+  CHECK_EQ(matching("bus_err 4294967295, err_events 4294967295, tx_fail 4294967295, TEC 65535, REC 65535; "
+                    "TX ownership: untracked_completions 4294967295, double_release_refusals 4294967295, "
+                    "outstanding 0, inject_pool_used 0, inject_isr_refusals 4294967295"),
+           1u);
+  // Each uint8_t occupancy may use two more digits than the zero in this fixture.
+  if (!logs.empty())
+    CHECK(logs.front().size() + 4u <= 400u);
+  tec = rec = 0;
 }
 
 TEST(gateway_statistics_id_mean_overflow_and_one_line_per_pass) {
@@ -88,11 +162,11 @@ TEST(gateway_statistics_id_mean_overflow_and_one_line_per_pass) {
   CHECK_EQ(entry.count, 3u);
   CHECK_EQ(entry.sum_period_us / (entry.count - 1), 300u);
   logs.clear();
-  port.log_statistics_(10000);
+  port.arm_id_timings_log_();
   CHECK_EQ(matching("avg"), 0u);
   port.log_id_timings_step_();
   CHECK_EQ(matching("avg 300 us, n 3"), 1u);
-  port.log_statistics_(20000);
+  port.arm_id_timings_log_();
   CHECK_EQ(matching("cut short after 1 of 16 entries"), 1u);
   for (unsigned pass = 0; pass < 16; pass++) {
     size_t before = matching("avg");

@@ -56,8 +56,8 @@ UARTs it has.
    while you're still characterizing a bus you don't own the schedule for.
 3. **Nothing to read back offline.** Unlike `sd_logger`, there is no
    workstation-side tool — every fact about what a flashed image is actually
-   doing comes from the live log (`dump_config` at boot, a statistics block
-   every 10 s) and from the `sensor:`/`binary_sensor:` entities themselves.
+   doing comes from the live log (`dump_config` at boot, a statistics line
+   every 60 s by default) and from the `sensor:`/`binary_sensor:` entities themselves.
 
 ## 3. Workflow, step by step
 
@@ -204,45 +204,28 @@ this path, and it's expected, not an error, on a bus that mixes LIN 1.x and
 That's the whole `dump_config` block — **it does not echo the
 `schedule:`/`responses:`/`rx_ids:` tables**, only mode, pins, baud rate and
 whether self-test is on. To confirm what a flashed image is actually doing on
-the wire, read the mode line together with the statistics block (§3.6), not
+the wire, read the mode line together with the statistics line (§3.6), not
 `dump_config` alone.
 
 ### 3.6 Read the statistics
 
-Every 10 s:
+The component logs one INFO line every 60 s by default. Set
+`statistics.log_interval` to change the cadence, or to `0` to disable the line.
 
 ```
-[I][linbus:XXX]: === LIN Bus Statistics (10s window | lifetime) ===
-[I][linbus:XXX]: Commander Requests: 41 | 1230
-[I][linbus:XXX]: ID Answers: 39 | 1180
-[I][linbus:XXX]: Data Bytes RX: 156 | 4720
-[I][linbus:XXX]: Frames RX: 39 | 1180
-[I][linbus:XXX]: Bus Bytes (window): 640
-[I][linbus:XXX]: Unique IDs Seen (lifetime): 5
-[I][linbus:XXX]: Checksum Errors: 0 | 2
-[I][linbus:XXX]: Send Failures: 0 | 0
-[I][linbus:XXX]: Bus Load: 3.2%
-[I][linbus:XXX]: Error Rate: 0.15%
+[I][linbus:XXX]: LIN stats (window|lifetime): req 41|1230 ans 39|1180 rx_bytes 156|4720 frames 39|1180 bus_bytes 640 ids 5 csum 0|2 send_fail 0|0 no_resp 2|48 framing 0|0 pid 0|0 coll 0|0 load 3.2% err 0.15%
 ```
 
-Every counter is printed twice: `window | lifetime`. Despite the `10s window`
-label, the window number is **not** a completed 10 s window. It is the count
-since the statistics last rolled over. The rollover and this log run on two
-independent 10 s timers: the rollover on the `esp_timer` clock inside the
-component's loop housekeeping, the log on the loop clock. The offset between
-them is set at boot and creeps slowly, so a block's window can cover anything
-from almost nothing to a full 10 s, and on a long-running node it can sit near
-0 for a long time while traffic flows. The same holds for `Bus Bytes (window)`.
-`Bus Load` and `Error Rate` are different: they are computed at the rollover
-over the last **completed** window.
+Paired counters appear as `window|lifetime`. The window value (also used for
+`bus_bytes`) counts from the last rollover. The roughly 10 s rollover runs on
+the `esp_timer` clock, so the log can sample at any point in that window.
+`ids` counts unique identifiers across the lifetime. `load` and `err` describe
+the last completed window.
 
-So compare window numbers only loosely between blocks, and use them as a
-rough "is anything happening lately" hint. For anything you want to count,
-diff the lifetime numbers of two blocks. A window number at 0 while the
-lifetime number is nonzero is not a regression: nothing was counted since
-the last rollover. `sensor: platform: linbus` entities publish the **lifetime
-totals** as `TOTAL_INCREASING`, matching what Home Assistant expects from a
-counter — never the windowed value. The lambda getters
+To count events over a capture, subtract the lifetime values in the first
+line from the values in the last line. The `sensor: platform: linbus` entities
+publish lifetime totals as `TOTAL_INCREASING` every 10 s, independent of the
+logging interval. The lambda getters
 (`get_commander_requests_sent()` and siblings) return the same
 since-the-last-rollover counts as the log; `get_bus_load_percent()` and
 `get_error_rate_percent()` return the last completed window.
@@ -299,7 +282,7 @@ ACK, every beacon retransmits forever and ESP-IDF's TWAI error interrupt
 fires continuously (~4750 events/s measured on a C6). That storm starved the
 LIN commander's own scheduling task and stalled its schedule dead at 198
 requests — "a broken CAN segment silently invalidates a healthy LIN one." If
-a commander's `Commander Requests` count stops climbing on a board that also has
+a commander's `req` lifetime count stops climbing on a board that also has
 CAN, check the CAN side before assuming the LIN wiring is at fault.
 
 ## 5. Config reference
@@ -317,6 +300,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 | `schedule` | list, max 16, unique `lin_id`; **commander only** |
 | `responses` | list, max 16, unique `lin_id`; **not valid with `mode: listener`** |
 | `rx_ids` | list, max 32, unique `lin_id` |
+| `statistics` | optional; `log_interval` defaults to `60s` with or without the block, and `0` disables the periodic INFO log |
 | `self_test` | default `false`; **commander only** — a real bus-driving loopback test, see §3.6 |
 | `on_frame` | automation, fires per frame update — see §3.2 |
 | `on_error` | automation, fires once per fault class per loop pass in which that class's lifetime count rose — not once per fault: three checksum errors between two passes fire `checksum` once; `x` names the class (`checksum`, `framing`, `pid`, `collision`, `send`, `no_response`) |
@@ -429,7 +413,7 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `each rx_ids entry needs at least one of 'length' or 'checksum'` | a bare `rx_ids:` entry with only `lin_id` |
 | `duplicate lin_id N in <schedule/responses/rx_ids>` | the same id declared twice in one list |
 | `interval must be at least 1ms` | a `schedule:` entry's `interval` rounded to 0 |
-| `dump_config` doesn't show my `schedule:`/`responses:`/`rx_ids:` | expected — §3.5; read the statistics block instead to confirm behavior |
+| `dump_config` doesn't show my `schedule:`/`responses:`/`rx_ids:` | expected — §3.5; read the statistics line instead to confirm behavior |
 | `checksum_fallback` climbing, `checksum_errors` not | expected on a bus mixing LIN 1.x (classic) and 2.x (enhanced) nodes — not a defect |
 | `checksum_errors` climbing | a real defect — both checksum modes failed for that frame; check wiring/termination and bus load |
 | `collisions` climbing | another node is answering the same id — check for a duplicate responder `responses:` entry, on this board or another |
@@ -447,8 +431,7 @@ what you're answering or scheduling. Confirm what's actually flashed from the
   diagnostic ids `0x3C`/`0x3D` are always classic.
 - `components/linbus/lin_communication.cpp` — schedule execution, response
   registration, and the self-test's fixed nine-id loopback table.
-- `components/linbus/linbus.cpp` — `dump_config()` and the 10 s statistics
-  block, if you're chasing an exact log format.
+- `components/linbus/linbus.cpp` — `dump_config()` and the periodic statistics log format.
 - `tests/components/linbus/common.yaml` — a single commander instance exercising
   every config key (`schedule`, `responses`, `rx_ids`, `on_frame`,
   `on_error`, both actions, every sensor).

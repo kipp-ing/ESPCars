@@ -201,40 +201,44 @@ def test_failed_xcvr_and_unqualified_peer_never_get_wiring_verdict():
 
 
 def lin_stats(**lifetime):
-    """One linbus statistics block as the firmware logs it (window | lifetime)."""
-    lines = ["[I][linbus:176]: === LIN Bus Statistics (10s window | lifetime) ==="]
-    for key, value in lifetime.items():
-        lines.append(f"[I][linbus:177]: {key.replace('_', ' ')}: 0 | {value}")
-    return "\n".join(lines) + "\n"
+    """One linbus statistics line as the firmware logs it."""
+
+    def count(key):
+        return f"0|{lifetime.get(key, 0)}"
+
+    return (
+        f"[I][linbus:176]: LIN stats (window|lifetime): req {count('req')} ans {count('ans')}"
+        f" rx_bytes {count('rx_bytes')} frames {count('frames')} bus_bytes 0 ids 0"
+        f" csum {count('csum')} send_fail {count('send_fail')} no_resp {count('no_resp')}"
+        f" framing {count('framing')} pid {count('pid')} coll {count('coll')} load 0.0% err 0.00%\n"
+    )
 
 
 GOOD_LIN = {
     # 400 requests, 12 lost: 3 % within budget, every one of them detected.
     "mr-cyan": lin_stats(
-        Commander_Requests=100,
-        Frames_RX=97,
-        Checksum_Errors=1,
-        No_Responses=2,
-        Framing_Errors=0,
-        PID_Errors=0,
+        req=100,
+        frames=97,
+        csum=1,
+        no_resp=2,
+        framing=0,
+        pid=0,
     )
     + lin_stats(
-        Commander_Requests=500,
-        Frames_RX=485,
-        Checksum_Errors=4,
-        No_Responses=10,
-        Framing_Errors=1,
-        PID_Errors=0,
+        req=500,
+        frames=485,
+        csum=4,
+        no_resp=10,
+        framing=1,
+        pid=0,
     ),
-    "mr-purple": lin_stats(
-        ID_Answers=100, Frames_RX=98, Checksum_Errors=2, Framing_Errors=0, PID_Errors=0
-    )
+    "mr-purple": lin_stats(ans=100, frames=98, csum=2, framing=0, pid=0)
     + lin_stats(
-        ID_Answers=490,
-        Frames_RX=478,
-        Checksum_Errors=14,
-        Framing_Errors=0,
-        PID_Errors=0,
+        ans=490,
+        frames=478,
+        csum=14,
+        framing=0,
+        pid=0,
     ),
     "mr-yellow": "",
 }
@@ -274,12 +278,12 @@ def cyan_log(first, last):
 
 
 BASE = {
-    "Commander_Requests": 100,
-    "Frames_RX": 100,
-    "Checksum_Errors": 0,
-    "No_Responses": 0,
-    "Framing_Errors": 0,
-    "PID_Errors": 0,
+    "req": 100,
+    "frames": 100,
+    "csum": 0,
+    "no_resp": 0,
+    "framing": 0,
+    "pid": 0,
 }
 
 
@@ -288,46 +292,65 @@ def test_verify_lin_budget_and_accounting():
         return {k: v + delta.get(k, 0) for k, v in BASE.items()}
 
     # 2 of 400 still in flight at the window ends: tolerated.
-    assert verify.assess(
-        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=398)), 75
-    )[0]
+    assert verify.assess("mr-cyan", cyan_log(BASE, later(req=400, frames=398)), 75)[0]
     # Within budget, but losses nobody counted: the receiver missed them.
-    ok, note = verify.lin_gate(
-        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, Frames_RX=390))
-    )
+    ok, note = verify.lin_gate("mr-cyan", cyan_log(BASE, later(req=400, frames=390)))
     assert not ok and "10 unaccounted" in note
     # Every loss detected, but over the 10 % budget: a real fault, not bench noise.
     assert not verify.assess(
         "mr-cyan",
-        cyan_log(BASE, later(Commander_Requests=400, Frames_RX=350, No_Responses=50)),
+        cyan_log(BASE, later(req=400, frames=350, no_resp=50)),
         75,
     )[0]
     # A dead slave: everything detected, nothing answered.
     assert not verify.assess(
-        "mr-cyan", cyan_log(BASE, later(Commander_Requests=400, No_Responses=400)), 75
+        "mr-cyan", cyan_log(BASE, later(req=400, no_resp=400)), 75
     )[0]
-    # Firmware that predates the no-response counter cannot prove accounting.
-    old = {k: v for k, v in BASE.items() if k != "No_Responses"}
-    ok, note = verify.lin_gate(
-        "mr-cyan", cyan_log(old, {**old, "Commander_Requests": 500, "Frames_RX": 500})
-    )
-    assert not ok and "reflash" in note
-    # One block is no window.
+    # One line is no window.
     assert not verify.lin_gate("mr-cyan", lin_stats(**BASE))[0]
+
+
+def test_verify_lin_window_uses_complete_lifetime_samples():
+    text = lin_stats(req=10, frames=9) + lin_stats(req=40, frames=38, no_resp=2)
+    text += lin_stats(req=99, frames=99).split(" err ")[0]
+    assert verify.lin_window(text) == {
+        "req": 30,
+        "ans": 0,
+        "rx_bytes": 0,
+        "frames": 29,
+        "ids": 0,
+        "csum": 0,
+        "send_fail": 0,
+        "no_resp": 2,
+        "framing": 0,
+        "pid": 0,
+        "coll": 0,
+    }
+
+
+@pytest.mark.parametrize("name", ["mr-cyan", "mr-purple"])
+def test_verify_legacy_lin_statistics_require_reflash(name):
+    old = (
+        "[I][linbus:176]: === LIN Bus Statistics (10s window | lifetime) ===\n"
+        "[I][linbus:177]: Frames RX: 10 | 50\n"
+        "[I][linbus:178]: No Responses: 0 | 0\n"
+    )
+    for text in (old + old, old + GOOD_LIN[name]):
+        ok, note = verify.lin_gate(name, text)
+        assert not ok and "reflash" in note
 
 
 def test_verify_purple_lin_budget():
     first = {
-        "ID_Answers": 100,
-        "Frames_RX": 100,
-        "Checksum_Errors": 0,
-        "Framing_Errors": 0,
-        "PID_Errors": 0,
+        "ans": 100,
+        "frames": 100,
+        "csum": 0,
+        "framing": 0,
+        "pid": 0,
     }
     assert not verify.lin_gate(
         "mr-purple",
-        lin_stats(**first)
-        + lin_stats(**{**first, "ID_Answers": 500, "Checksum_Errors": 41}),
+        lin_stats(**first) + lin_stats(**{**first, "ans": 500, "csum": 41}),
     )[0]
     assert not verify.lin_gate("mr-purple", lin_stats(**first) + lin_stats(**first))[0]
 

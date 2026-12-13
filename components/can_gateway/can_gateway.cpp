@@ -622,51 +622,52 @@ void GatewayPort::drain_observations_() {
 
 #ifdef USE_CAN_GATEWAY_STATS
 void GatewayPort::log_statistics_(uint32_t now_ms) {
-  uint32_t rx = this->rx_bits_.load(std::memory_order_relaxed);
-  uint32_t tx = this->tx_bits_.load(std::memory_order_relaxed);
-  // The first call only seeds the window; loads are printed from the second on
-  // so idle boot time is never folded into the first percentage.
-  if (this->log_seeded_) {
-    uint32_t elapsed_ms = now_ms - this->last_log_ms_;
-    if (elapsed_ms > 0) {
-      uint32_t rx_delta = rx - this->last_log_rx_bits_;
-      uint32_t tx_delta = tx - this->last_log_tx_bits_;
-      float capacity = static_cast<float>(this->bit_rate_) * static_cast<float>(elapsed_ms) / 1000.0f;
-      float rx_load = capacity > 0.0f ? 100.0f * static_cast<float>(rx_delta) / capacity : 0.0f;
-      float tx_load = capacity > 0.0f ? 100.0f * static_cast<float>(tx_delta) / capacity : 0.0f;
-      uint16_t tec = 0;
-      uint16_t rec = 0;
-      this->read_error_counters(tec, rec);
-      ESP_LOGI(TAG,
-               "Port %u stats: bus load %.1f%% (rx %.1f%% / tx %.1f%%), bus_err %" PRIu32 ", err_events %" PRIu32
-               ", tx_fail %" PRIu32 ", TEC %u, REC %u",
-               this->index_, rx_load + tx_load, rx_load, tx_load,
-               this->counters_.bus_err.load(std::memory_order_relaxed),
-               this->counters_.err_events.load(std::memory_order_relaxed),
-               this->counters_.tx_fail.load(std::memory_order_relaxed), tec, rec);
-    }
-  }
+  const uint32_t rx = this->rx_bits_.load(std::memory_order_relaxed);
+  const uint32_t tx = this->tx_bits_.load(std::memory_order_relaxed);
+  const uint32_t elapsed_ms = now_ms - this->last_log_ms_;
   // With traffic stopped, these MUST drain to zero; retained ownership exposes
   // missing callbacks/slot leaks. Samples during traffic are diagnostics only.
   portENTER_CRITICAL(&this->mux_);
-  uint8_t tracked = this->outstanding_.size();
-  uint8_t inject_used = this->inject_pool_.in_use();
-  // There is at most one inbound route per destination (schema invariant).
-  // Its pool is found below by the gateway's route stats, not from a possibly
-  // empty tracker; this port line reports inject occupancy + retained pointers.
+  const uint8_t tracked = this->outstanding_.size();
+  const uint8_t inject_used = this->inject_pool_.in_use();
   portEXIT_CRITICAL(&this->mux_);
-  ESP_LOGI(TAG,
-           "Port %u TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32
-           ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32,
-           this->index_, this->counters_.untracked_completions.load(std::memory_order_relaxed),
-           this->counters_.double_release_refusals.load(std::memory_order_relaxed), tracked, inject_used,
-           this->counters_.inject_isr_refusals.load(std::memory_order_relaxed));
+  const uint32_t untracked = this->counters_.untracked_completions.load(std::memory_order_relaxed);
+  const uint32_t double_release = this->counters_.double_release_refusals.load(std::memory_order_relaxed);
+  const uint32_t inject_refusals = this->counters_.inject_isr_refusals.load(std::memory_order_relaxed);
+
+#define TX_OWNERSHIP_FORMAT \
+  "TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32 \
+  ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32
+  // Seed the load window on the first sample, excluding idle boot time.
+  if (this->log_seeded_ && elapsed_ms > 0) {
+    const uint32_t rx_delta = rx - this->last_log_rx_bits_;
+    const uint32_t tx_delta = tx - this->last_log_tx_bits_;
+    const float capacity = static_cast<float>(this->bit_rate_) * static_cast<float>(elapsed_ms) / 1000.0f;
+    const float rx_load = capacity > 0.0f ? 100.0f * static_cast<float>(rx_delta) / capacity : 0.0f;
+    const float tx_load = capacity > 0.0f ? 100.0f * static_cast<float>(tx_delta) / capacity : 0.0f;
+    uint16_t tec = 0;
+    uint16_t rec = 0;
+    this->read_error_counters(tec, rec);
+    ESP_LOGI(TAG,
+             "Port %u stats: bus load %.1f%% (rx %.1f%% / tx %.1f%%), bus_err %" PRIu32 ", err_events %" PRIu32
+             ", tx_fail %" PRIu32 ", TEC %u, REC %u; " TX_OWNERSHIP_FORMAT,
+             this->index_, rx_load + tx_load, rx_load, tx_load, this->counters_.bus_err.load(std::memory_order_relaxed),
+             this->counters_.err_events.load(std::memory_order_relaxed),
+             this->counters_.tx_fail.load(std::memory_order_relaxed), tec, rec, untracked, double_release, tracked,
+             inject_used, inject_refusals);
+  } else {
+    ESP_LOGI(TAG, "Port %u stats: " TX_OWNERSHIP_FORMAT, this->index_, untracked, double_release, tracked, inject_used,
+             inject_refusals);
+  }
+#undef TX_OWNERSHIP_FORMAT
   this->log_seeded_ = true;
   this->last_log_rx_bits_ = rx;
   this->last_log_tx_bits_ = tx;
   this->last_log_ms_ = now_ms;
+}
 
 #ifdef USE_CAN_GATEWAY_ID_STATS
+void GatewayPort::arm_id_timings_log_() {
   // Only ARM the per-ID dump here; the lines are emitted a bounded few per loop
   // pass by log_id_timings_step_(). Writing the whole table from this one call
   // is what made a 128-entry table (id_timings_max) cost up to 128 lines per
@@ -692,10 +693,8 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
     this->id_log_total_ = this->id_timing_->size();
     this->id_log_active_ = this->id_log_total_ > 0;
   }
-#endif
 }
 
-#ifdef USE_CAN_GATEWAY_ID_STATS
 void GatewayPort::log_id_timings_step_() {
   if (!this->id_log_active_)
     return;
@@ -1086,14 +1085,34 @@ void CanGateway::loop() {
     cyclic->loop(now);
 #endif
 #ifdef USE_CAN_GATEWAY_STATS
-  if (this->stats_log_interval_ms_ > 0 && now - this->last_stats_log_ms_ >= this->stats_log_interval_ms_) {
-    this->last_stats_log_ms_ = now;
-    for (auto *port : this->ports_)
-      port->log_statistics_(now);
-    for (auto *route : this->routes_) {
-      ESP_LOGI(TAG, "Route %u->%u TX ownership: forward_pool_used %u", route->from_->index_, route->to_->index_,
-               route->pool_.in_use());
+  if (this->stats_log_interval_ms_ > 0) {
+    const size_t port_count = this->ports_.size();
+    const size_t total = port_count + this->routes_.size();
+    if (now - this->last_stats_log_ms_ >= this->stats_log_interval_ms_) {
+      this->last_stats_log_ms_ = now;
+      if (this->stats_log_pending_ > 0) {
+        ESP_LOGW(TAG, "Statistics: previous set cut short after %u of %u lines",
+                 static_cast<unsigned>(total - this->stats_log_pending_), static_cast<unsigned>(total));
+      }
+      this->stats_log_pending_ = total;
+#ifdef USE_CAN_GATEWAY_ID_STATS
+      for (auto *port : this->ports_)
+        port->arm_id_timings_log_();
+#endif
     }
+    if (this->stats_log_pending_ > 0) {
+      const size_t cursor = total - this->stats_log_pending_;
+      --this->stats_log_pending_;
+      if (cursor < port_count) {
+        this->ports_[cursor]->log_statistics_(now);
+      } else {
+        const auto *route = this->routes_[cursor - port_count];
+        ESP_LOGI(TAG, "Route %u->%u TX ownership: forward_pool_used %u", route->from_->index_, route->to_->index_,
+                 route->pool_.in_use());
+      }
+    }
+  } else {
+    this->stats_log_pending_ = 0;
   }
 #ifdef USE_CAN_GATEWAY_ID_STATS
   // Continue the per-ID timing dump the interval tick armed — a few lines per

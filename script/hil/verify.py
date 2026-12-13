@@ -51,61 +51,58 @@ CRITERIA = {
 # (Cyan) or answers (Purple). Measured 2-5 %; a dead slave or a wrong baud
 # rate is ~100 %.
 LIN_FAULT_BUDGET = 0.10
-# Snapshot skew: a statistics block may land between a header and its
+# Snapshot skew: a statistics line may land between a header and its
 # response, so up to one transaction per window end is still in flight.
 LIN_IN_FLIGHT = 2
 LIN_STAT_RE = re.compile(
-    r"\]: (Commander Requests|ID Answers|Frames RX|Checksum Errors|No Responses"
-    r"|Framing Errors|PID Errors): \d+ \| (\d+)"
+    r"LIN stats \(window\|lifetime\): req \d+\|(?P<req>\d+) ans \d+\|(?P<ans>\d+)"
+    r" rx_bytes \d+\|(?P<rx_bytes>\d+) frames \d+\|(?P<frames>\d+)"
+    r" bus_bytes \d+ ids (?P<ids>\d+) csum \d+\|(?P<csum>\d+)"
+    r" send_fail \d+\|(?P<send_fail>\d+) no_resp \d+\|(?P<no_resp>\d+)"
+    r" framing \d+\|(?P<framing>\d+) pid \d+\|(?P<pid>\d+) coll \d+\|(?P<coll>\d+)"
+    r" load -?\d+\.\d% err (?P<err>-?\d+\.\d{2})%"
 )
 
 
 def lin_window(text):
-    """Lifetime LIN counters, last statistics block minus the first one.
-
-    None when the capture holds fewer than two complete blocks. One linbus
-    instance per board is assumed — the ring images run exactly one.
-    """
-    blocks, current = [], None
-    for line in text.splitlines():
-        if "LIN Bus Statistics" in line:
-            current = {}
-            blocks.append(current)
-        elif current is not None and (match := LIN_STAT_RE.search(line)):
-            current[match[1]] = int(match[2])
-    blocks = [b for b in blocks if "Frames RX" in b]
-    if len(blocks) < 2:
+    """Lifetime LIN counter deltas between the first and last complete lines."""
+    samples = list(LIN_STAT_RE.finditer(text))
+    if len(samples) < 2:
         return None
-    first, last = blocks[0], blocks[-1]
-    return {k: last[k] - first[k] for k in last if k in first}
+    first, last = samples[0], samples[-1]
+    return {
+        key: int(last[key]) - int(first[key])
+        for key in last.groupdict()
+        if key != "err"
+    }
 
 
 def lin_gate(name, text):
     """(ok, note) for one board's LIN evidence; boards without LIN pass."""
     if name == "mr-yellow":
         return True, ""
+    if "LIN Bus Statistics" in text:
+        return False, "LIN: legacy statistics format, reflash with current firmware"
     d = lin_window(text)
     if d is None:
-        return False, "LIN: fewer than two statistics blocks"
-    detected_keys = ("Checksum Errors", "Framing Errors", "PID Errors")
+        return False, "LIN: fewer than two complete statistics lines"
+    detected_keys = ("csum", "framing", "pid")
     if name == "mr-cyan":
-        if "No Responses" not in d:
-            return False, "LIN: no 'No Responses' line - firmware predates it, reflash"
-        requests = d.get("Commander Requests", 0)
+        requests = d["req"]
         if requests <= 0:
             return False, "LIN: commander sent no requests"
-        lost = requests - d.get("Frames RX", 0)
-        detected = d["No Responses"] + sum(d.get(k, 0) for k in detected_keys)
+        lost = requests - d["frames"]
+        detected = d["no_resp"] + sum(d[k] for k in detected_keys)
         unaccounted = lost - detected
         ok = lost <= LIN_FAULT_BUDGET * requests and unaccounted <= LIN_IN_FLIGHT
         return ok, (
             f"LIN: {lost}/{requests} lost ({100 * lost / requests:.1f} %, budget "
             f"{100 * LIN_FAULT_BUDGET:.0f} %), {detected} detected, {unaccounted} unaccounted"
         )
-    answers = d.get("ID Answers", 0)
+    answers = d["ans"]
     if answers <= 0:
         return False, "LIN: slave answered nothing"
-    faults = sum(d.get(k, 0) for k in detected_keys)
+    faults = sum(d[k] for k in detected_keys)
     ok = faults <= LIN_FAULT_BUDGET * answers
     return ok, (
         f"LIN: {faults} faults on {answers} answers ({100 * faults / answers:.1f} %, "

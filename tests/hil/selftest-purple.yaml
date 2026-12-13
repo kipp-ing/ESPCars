@@ -60,6 +60,8 @@ can_gateway:
       rx_pin: GPIO25
       bit_rate: 125kbps
 linbus:
+  statistics:
+    log_interval: 10s
   id: lin
   tx_pin: GPIO12
   rx_pin: GPIO13

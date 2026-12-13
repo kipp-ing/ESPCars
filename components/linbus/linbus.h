@@ -54,6 +54,7 @@ class LinBusComponent : public Component {
   void set_rx_pin(GPIOPin *pin) { this->rx_pin_ = pin; }
   void set_cs_pin(GPIOPin *pin) { this->cs_pin_ = pin; }
   void set_uart_port(uart_port_t port) { this->uart_port_ = port; }
+  void set_stats_log_interval(uint32_t interval_ms) { this->stats_log_interval_ms_ = interval_ms; }
   void set_baud_rate(uint32_t baud) { this->baud_rate_ = baud; }
   void set_mode(uint8_t mode) { this->mode_ = static_cast<LinMode>(mode); }
 
@@ -152,7 +153,11 @@ class LinBusComponent : public Component {
   uint32_t last_warned_send_failures_{0};
 
   // Per-instance stats-log throttle
-  uint32_t last_stats_log_{0};
+  uint32_t last_stats_publish_ms_{0};
+  uint32_t last_stats_log_ms_{0};
+  uint32_t stats_log_interval_ms_{60000};
+  void publish_statistics_(const LinStatistics &stats);
+  void log_statistics_(const LinStatistics &stats);
 
   // Sensors for statistics
   sensor::Sensor *commander_requests_sensor_{nullptr};

@@ -1241,6 +1241,7 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
 TEST(linbus_statistics_publication_and_window_getters) {
   reset();
   Bus bus;
+  bus.set_stats_log_interval(10000);
   esphome::sensor::Sensor sensors[15];
   esphome::binary_sensor::BinarySensor pass;
   bus.set_commander_requests_sensor(&sensors[0]);
@@ -1335,6 +1336,58 @@ TEST(linbus_statistics_publication_and_window_getters) {
   CHECK_EQ(pass.state, 0);
   for (const auto &line : linbus_test::logs)
     printf("S2_LOG %s\n", line.c_str());
+}
+
+TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
+  reset();
+  Bus bus;
+  LinStatistics stats{};
+  stats.commander_requests_sent = stats.commander_requests_total = UINT32_MAX;
+  stats.id_requests_answered = stats.id_requests_answered_total = UINT32_MAX;
+  stats.data_bytes_received = stats.data_bytes_received_total = UINT32_MAX;
+  stats.frames_received = stats.frames_received_total = UINT32_MAX;
+  stats.total_bus_bytes = stats.unique_ids_seen = UINT32_MAX;
+  stats.checksum_errors = stats.checksum_errors_total = UINT32_MAX;
+  stats.commander_send_failures = stats.commander_send_failures_total = UINT32_MAX;
+  stats.no_responses = stats.no_responses_total = UINT32_MAX;
+  stats.frame_errors = stats.frame_errors_total = UINT32_MAX;
+  stats.pid_errors = stats.pid_errors_total = UINT32_MAX;
+  stats.collisions = stats.collisions_total = UINT32_MAX;
+  stats.estimated_bus_load_percent = stats.error_rate_percent = 100.0f;
+  bus.log_statistics_(stats);
+  CHECK_EQ(linbus_test::logs.size(), 1u);
+  if (linbus_test::logs.empty())
+    return;
+  const auto &line = linbus_test::logs.front();
+  CHECK_EQ(line, "LIN stats (window|lifetime): req 4294967295|4294967295 ans 4294967295|4294967295"
+                 " rx_bytes 4294967295|4294967295 frames 4294967295|4294967295 bus_bytes 4294967295 ids 4294967295"
+                 " csum 4294967295|4294967295 send_fail 4294967295|4294967295 no_resp 4294967295|4294967295"
+                 " framing 4294967295|4294967295 pid 4294967295|4294967295 coll 4294967295|4294967295"
+                 " load 100.0% err 100.00%");
+  CHECK(line.size() <= 400u);
+}
+
+TEST(linbus_statistics_log_interval_is_independent_of_publication) {
+  for (const uint32_t interval : {0u, 10000u, 60000u}) {
+    reset();
+    Bus bus;
+    esphome::sensor::Sensor sensor;
+    bus.set_frames_received_sensor(&sensor);
+    if (interval != 60000u)
+      bus.set_stats_log_interval(interval);
+    bus.setup();
+    for (uint32_t seconds = 10; seconds <= 60; seconds += 10) {
+      linbus_test::now_us = seconds * 1'000'000;
+      bus.loop();
+      CHECK_EQ(sensor.publications, seconds / 10 - 1);
+      const uint32_t log_count_due = interval == 0 ? 0u : (seconds * 1000) / interval;
+      CHECK_EQ(log_count("LIN stats"), log_count_due);
+      linbus_test::now_us += seconds / 10 * 1000;
+      bus.loop();
+      CHECK_EQ(sensor.publications, seconds / 10);
+      CHECK_EQ(log_count("LIN stats"), log_count_due);
+    }
+  }
 }
 
 TEST(linbus_local_requests_reconcile_with_all_slot_outcomes) {
