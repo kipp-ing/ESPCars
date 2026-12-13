@@ -382,7 +382,7 @@ class GatewayPort {
   /// `route_out` is the port's future outbound route, passed in because
   /// route_out_ itself is only wired once every port is up. Non-const so an
   /// observing port can mark it observed (B25) before the filter-offload check.
-  bool start_(GatewayRoute *route_out, const std::atomic<bool> *gateway_enabled, uint8_t interrupt_priority);
+  bool start_(GatewayRoute *route_out, const std::atomic<uint8_t> *gateway_enabled, uint8_t interrupt_priority);
   /// inject() past its IRAM ISR guard: task context only, flash-resident.
   /// noinline keeps the body out of the IRAM caller.
   __attribute__((noinline)) bool inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data,
@@ -544,7 +544,7 @@ class GatewayPort {
   /// The (single) route whose `from` is this port; nullptr for
   /// destination-only ports. Wired in CanGateway::setup().
   GatewayRoute *route_out_{nullptr};
-  const std::atomic<bool> *gateway_enabled_{nullptr};
+  const std::atomic<uint8_t> *gateway_enabled_{nullptr};
   SlotPool<CAN_GATEWAY_INJECT_SLOTS> inject_pool_{};
   TxSlot inject_slots_[CAN_GATEWAY_INJECT_SLOTS]{};
   // inject's task gate, captured before allocating the TWAI interrupts. Kept after
@@ -819,7 +819,7 @@ class CanGateway : public Component {
 
  protected:
   uint8_t interrupt_priority_;
-  std::atomic<bool> enabled_{true};
+  std::atomic<uint8_t> enabled_{1};
   StaticVector<GatewayPort *, 2> ports_;
   StaticVector<GatewayRoute *, 2> routes_;
 #ifdef ESPT_MEMORY_GAUGE

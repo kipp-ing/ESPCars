@@ -244,7 +244,7 @@ TEST(gateway_diagnostics_rx_counts_each_outcome_once) {
   Port source, dest;
   GatewayRoute route(&source, &dest, 0, true);
   source.route_out_ = &route;
-  std::atomic<bool> enabled{false};
+  std::atomic<uint8_t> enabled{false};
   source.gateway_enabled_ = &enabled;
   for (int i = 0; i < 3; i++)
     source.handle_rx_isr();
@@ -289,7 +289,7 @@ TEST(gateway_diagnostics_decode_sees_pre_patch_bytes) {
   route.rules_.push_back(rule);
   route.table_.rules = route.rules_.data();
   route.table_.rule_count = 1;
-  std::atomic<bool> enabled{true};
+  std::atomic<uint8_t> enabled{true};
   source.gateway_enabled_ = &enabled;
   source.route_out_ = &route;
   CanGatewayDecodeSensor numeric;
@@ -380,7 +380,7 @@ TEST(gateway_diagnostics_tap_exists_at_enable_and_observes_route) {
   Port port, idle;
   port.set_log_tap(true);
   GatewayRoute route(&port, &idle, 0, true);
-  std::atomic<bool> enabled{false};
+  std::atomic<uint8_t> enabled{false};
   bool saw_ring = false;
   at_enable = [&]() {
     saw_ring = port.log_tap_ring() != nullptr;
@@ -402,7 +402,7 @@ TEST(gateway_diagnostics_shed_tap_flags_source_and_rx_overflow) {
   source.log_tap_ring_ = new ObserveRing<4, TapRecord>();
   GatewayRoute route(&source, &dest, 0, true);
   source.route_out_ = &route;
-  std::atomic<bool> enabled{false};
+  std::atomic<uint8_t> enabled{false};
   source.gateway_enabled_ = &enabled;
   for (uint32_t i = 0; i < 7; i++) {
     wire_id = 0x100 + i;

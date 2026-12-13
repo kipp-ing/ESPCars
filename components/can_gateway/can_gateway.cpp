@@ -174,7 +174,7 @@ void GatewayRoute::set_last_rule_e2e(uint8_t crc_index, uint8_t first, uint8_t l
 // GatewayPort: bring-up and control plane (loop context)
 // ---------------------------------------------------------------------------
 
-bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<bool> *gateway_enabled,
+bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *gateway_enabled,
                          uint8_t interrupt_priority) {
 #ifdef USE_CAN_GATEWAY_OBSERVE
   this->observation_built_ = true;
