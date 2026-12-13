@@ -78,11 +78,18 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   (bench ELFs had 4/3/2 such calls, now 0). CI runs `script/isr_flash_calls.py` on the bench ELFs. The guarantee
   holds at -Os and -O2. -O0 debug builds are outside it, because libstdc++ atomics and core `wake_loop_isrsafe()`
   stay out of line there. Gate ALL GREEN, 8.3 laps/s.
+- **2026-12-13 (loop profile, #243):** an A/B run showed that the long loop passes are the periodic stats logging.
+  Over USB-Serial-JTAG each byte costs about 6–7 µs, written synchronously. Yellow's `cg_fwd` tail
+  (max ~3.4–3.7 ms) persists with the stats off, so it is bus queuing.
+- **2026-12-13 (train w5, #256, closes #254):** linbus has `statistics: log_interval` (default 60 s; rig YAMLs
+  set 10 s). The LIN and CAN statistics are one line each, and can_gateway emits at most one statistics line per
+  loop pass. Loop max: Cyan 15.3 → 5.7 ms, Yellow 3.7 → 1.7 ms. Gate ALL GREEN, 17.2 laps/s.
+  Cyan's remaining 5.7 ms pass is the LIN line plus one CAN port line falling into the same pass.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
-1. The traced timing diagram, before and after the wake.
-2. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree).
-3. #247.
+1. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree). This is the
+   lever for Yellow's `cg_fwd` tail.
+2. #247.
 
 **Before any code change:**
 
