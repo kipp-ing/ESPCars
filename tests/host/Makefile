@@ -226,7 +226,7 @@ $(GEN): extract_rule_patch.py coverage_mapping.py $(CORE_DIR)/can_gateway.h $(CO
 	@echo "  GEN   $@"
 	@python3 extract_rule_patch.py "$@"
 
-$(BUILD)/test_glue_gateway_diagnostics.o $(BUILD)/test_glue_gateway_statistics.o $(BUILD)/test_glue_gateway_hal_v1.o $(BUILD)/test_glue_gateway_hal_v2.o $(BUILD)/test_glue_gateway_decode.o $(BUILD)/test_glue_gateway_port.o $(BUILD)/test_glue_gateway_rx.o $(BUILD)/test_glue_gateway_switch.o $(BUILD)/test_glue_gateway_frame_data.o $(BUILD)/test_glue_gateway_forward.o $(BUILD)/test_glue_gateway_senders.o: $(RUNTIME_GEN)
+$(BUILD)/test_glue_gateway_diagnostics.o $(BUILD)/test_glue_gateway_statistics.o $(BUILD)/test_glue_gateway_hal_v1.o $(BUILD)/test_glue_gateway_hal_v2.o $(BUILD)/test_glue_gateway_priority_v1.o $(BUILD)/test_glue_gateway_priority_v2.o $(BUILD)/test_glue_gateway_decode.o $(BUILD)/test_glue_gateway_port.o $(BUILD)/test_glue_gateway_rx.o $(BUILD)/test_glue_gateway_switch.o $(BUILD)/test_glue_gateway_frame_data.o $(BUILD)/test_glue_gateway_forward.o $(BUILD)/test_glue_gateway_senders.o: $(RUNTIME_GEN)
 
 $(RUNTIME_GEN): extract_gateway_runtime.py coverage_mapping.py $(CORE_DIR)/can_gateway.h $(CORE_DIR)/can_gateway.cpp | $(BUILD)
 	@echo "  GEN   gateway runtime (repository code only)"

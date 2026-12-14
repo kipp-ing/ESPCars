@@ -38,6 +38,9 @@ write_mapped(
 )
 
 for name, signature in (
+    ("tx_pending", "uint8_t tx_pending_() const {"),
+    ("tx_submit", "bool submit_to_driver_(TxSlot *slot) {"),
+    ("tx_admit", "bool submit_or_hold_(TxSlot *slot) {"),
     ("owns_slot_", "bool owns_slot_(const TxSlot *slot) const {"),
     ("release_slot", "void release_slot_(TxSlot *slot) {"),
     ("rx_taps_active_", "bool rx_taps_active_() const {"),
@@ -56,6 +59,9 @@ write_mapped(
 )
 
 for name, marker in (
+    ("tx_kick", "void IRAM_ATTR GatewayPort::kick_held_("),
+    ("tx_drop", "void GatewayPort::drop_held_("),
+    ("set_enabled", "void CanGateway::set_enabled("),
     ("patch_context", "bool RulePatch::writer_context_()"),
     ("switch_write", "void CanGatewaySwitch::write_state("),
     ("port_start", "bool GatewayPort::start_("),

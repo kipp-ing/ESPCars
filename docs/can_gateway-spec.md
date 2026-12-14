@@ -98,16 +98,16 @@ and an exhausted pool (`tx_full`).
 
 **CG-ISR-7** After a frame is retrieved into a route slot, the RX ISR shall run the rule table;
 on `DROP_FILTERED` release the slot and count `filtered`; on `FORWARD` clamp a data frame's DLC
-to 8 (an RTR keeps its raw DLC), set `buffer_len` to agree, clear `trigger_time`, and call
-`twai_node_transmit(dest, frame, 0)` only while the destination's `outstanding_` is below its
-`tx_queue_depth`. An accepted frame shall be pushed onto the destination's tracker and counted
-`forwarded`; a frame not handed over, or refused by the driver, shall release its slot and count
+to 8 (an RTR keeps its raw DLC), set `buffer_len` to agree, clear `trigger_time`, and admit
+the frame only while the destination's driver-owned plus held frames are below
+`tx_queue_depth`. A frame accepted into either queue shall count as `forwarded`; a frame
+refused at admission shall release its slot and count
 `tx_full`. A failed forward-path retrieve counts nothing. Every driver refusal counts as `tx_full`, whatever
 its cause (full queue, node not ready); #171 kept this by decision.
 *Acceptance:* `forwarded + filtered + tx_full + bus_off + disabled` equals RX events on the
-source port minus failed forward-path retrieves; with the destination's tracker at depth, the
+source port minus failed forward-path retrieves; with the destination at its shared TX depth, the
 driver is not called.
-*Source:* `can_gateway/can_gateway.cpp:780-849`; `can_gateway/gateway_core.h:511-525`.
+*Source:* `can_gateway/can_gateway.cpp:790-866`; `can_gateway/can_gateway.h:603-635`.
 *Rationale:* a driver call that would reject logs from ISR context (busy-wait UART write, fatal in a cache-off window) — comment `can_gateway/can_gateway.cpp:825-832`.
 
 **CG-ISR-8** The TX-done ISR shall count `tx_fail` on a failed completion; push a TX tap record
@@ -216,13 +216,14 @@ drain share it, and a drain that reaches its bound with records queued re-arms t
 
 ### 3.3 Transmit (CG-TX)
 
-**CG-TX-1** The component shall call `twai_node_transmit` from exactly two places, the forwarding
-hand-off in the RX ISR and the hand-off in `GatewayPort::inject_task_`. The send/inject
+**CG-TX-1** Forwarding and injection shall share one admission path, and their immediate
+hand-offs and priority queue retries shall share one call site for `twai_node_transmit`.
+The send/inject
 actions, cyclic sends, isotp, uds, ccp and lambdas shall enter through `inject`. Apart from these, only the controller's ACK/error frames (row (a)) and the driver's
 retries and bus-off replay (row (n)) put bits on the bus.
-*Acceptance:* `grep twai_node_transmit components/` finds two call sites; every registered
+*Acceptance:* `grep twai_node_transmit components/` finds one call site; every registered
 action appears in the TX gate matrix.
-*Source:* `can_gateway/can_gateway.cpp:404`, `:839`; [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matrix).
+*Source:* `can_gateway/can_gateway.h:603-635`; [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#tx-gate-matrix).
 *Rationale:* one choke point is what makes the switch and the health gates complete.
 
 **CG-TX-2** `CanGateway::setup()` shall start every port before it publishes any route or sets
@@ -262,21 +263,23 @@ RTR call submits DLC 0.
 *Source:* `can_gateway/can_gateway.cpp:347-361`.
 
 **CG-TX-6** `inject` shall, inside one `mux_` critical section, re-read bus-off and the switch,
-check `outstanding_.size() < tx_queue_depth`, call `twai_node_transmit` with timeout 0, and push
-the slot onto the tracker on acceptance; a refusal there shall release the slot and report
+check the total occupancy against `tx_queue_depth`, then admit the frame to the driver
+with timeout 0 and track it, or add it to the priority queue (CG-TX-15).
+A refusal there shall release the slot and report
 `transmit switched off`, `bus off`, `tx queue full` (the occupancy check refused; no driver
 call) or `driver refused: queue full or not ready` (the driver refused); an acceptance counts
 `injected`, and a refusal counts nothing.
 *Acceptance:* a switch-off that lands between the early gate and the critical section is
 honored with no driver call; a full queue returns `false` without a driver call and logs
 `tx queue full`; a driver refusal returns `false` and logs `driver refused: queue full or not ready`.
-*Source:* `can_gateway/can_gateway.cpp:398-419`.
+*Source:* `can_gateway/can_gateway.cpp:398-417`.
 *Rationale:* reaching the driver while bus-off or full logs with interrupts masked (stall or abort), comment `:365-397`.
 
-**CG-TX-7** Per port, forwarded plus injected frames held by the driver (mounted + queued) shall
+**CG-TX-7** Per port, the sum of forwarded and injected frames owned by the driver or
+held by the gateway shall
 never exceed `tx_queue_depth`, on both HALs.
 *Acceptance:* with one forwarded frame tracked and depth 3, two injects succeed and the third is refused.
-*Source:* `can_gateway/can_gateway.cpp:402`, `:838`.
+*Source:* `can_gateway/can_gateway.cpp:402`, `:860`; `can_gateway/can_gateway.h:603-609`.
 
 **CG-TX-8** Codegen shall size each route's TX slot pool to the largest `tx_queue_depth` + 2 and
 each port's inject pool to `max(4, largest per-port cyclic count + 2, largest tx_queue_depth + 2)`;
@@ -291,9 +294,11 @@ set; any other release shall be refused and counted in `double_release_refusals`
 slot changes no pool bit.
 *Source:* `can_gateway/can_gateway.h:579-598`.
 
-**CG-TX-10** The driver shall retry every admitted frame until it is ACKed (`fail_retry_cnt = -1`),
-and frames queued at bus-off shall stay owned and be replayed after recovery; neither the switch
-nor any action shall flush them.
+**CG-TX-10** The driver shall retry driver-owned frames until ACKed or bus-off
+(`fail_retry_cnt = -1`). In FIFO mode, frames queued in the driver at bus-off stay
+owned and replay after recovery. Switch-off leaves driver-owned frames in place.
+Priority mode holds its waiting frames in the gateway and drops them at bus-off
+(CG-TX-15).
 *Acceptance:* the node config sets `fail_retry_cnt = -1`; after a bus-off and recovery the
 queued frames complete with their original payload.
 *Source:* `can_gateway/can_gateway.cpp:225-227`; `can_gateway/gateway_core.h:412-423`.
@@ -330,6 +335,24 @@ controller's self-test flag and generate no frame of its own.
 *Acceptance:* the node config carries `enable_listen_only` / `enable_self_test` from YAML; inject
 on a listen-only port never reaches the driver, switch on or off.
 *Source:* `can_gateway/can_gateway.cpp:230-231`, `:338`.
+
+**CG-TX-15** The per-port `tx_order` option defaults to `fifo`. Only builds with a
+`priority` port shall include the priority scheduler. Priority shall admit forwarding
+and injection against the combined depth limit, keep at most one frame in the driver,
+and submit the lowest CAN arbitration rank next, preserving admission order at equal rank.
+The completion ISR and the loop may submit the next held frame only with TX enabled,
+the port out of bus-off, and the tracker empty. A refused submission shall keep the frame
+held for loop retry. Switch-off shall release all held slots and count them as
+`tx_switch_drops`. The loop shall also discard any late held frames while TX is off
+and shall discard held frames as `tx_fail` when it observes bus-off, before recovery.
+The existing HAL-specific driver-owned completion and reclaim paths still apply.
+*Acceptance:* host tests cover standard, extended and remote arbitration, equal rank
+FIFO, mixed forward/inject depth, switch-off and a late admission, retry after
+refusal, and clean recovery on both HALs. Schema tests cover the default, invalid
+values and conditional codegen. The rig v2 images select priority on all TX ports.
+*Source:* `can_gateway/__init__.py:689`, `:1540-1542`; `can_gateway/gateway_core.h:65-71`;
+`can_gateway/can_gateway.h:603-642`; `can_gateway/can_gateway.cpp:437-452`,
+`:991-1040`, `:1451-1466`.
 
 ## 4. Health and TX gating
 
@@ -412,18 +435,18 @@ matches stock esphome semantics including `inverted`.
 **CG-GATE-3** With the switch off, no new frame shall be admitted on any port: forwarding sheds
 at the RX ISR's first gate (CG-ISR-6) and `inject` refuses at its early gate and again at the
 hand-off (CG-TX-6). Reception, decode, taps, statistics and bus-off recovery shall continue.
-Not stopped: controller ACK/error frames, the ≤ `tx_queue_depth` frames per port already
-admitted (CG-TX-10), and on a dual-core ESP32 one frame per route from an RX ISR already past
-its check.
+Controller ACK/error frames and driver-owned frames remain active (CG-TX-10).
+In FIFO mode, an RX ISR already past its switch gate may forward one final frame per
+route on dual-core ESP32. In priority mode, the loop drops any held residue (CG-TX-15).
 *Acceptance:* after switch-off, `forwarded` and `injected` stop rising (beyond the admitted
 residue), `disabled` rises with traffic, and `observed` keeps moving.
 *Source:* `can_gateway/can_gateway.cpp:762-766`, `:337-342`; `can_gateway/can_gateway.cpp:398-406`.
 
 **CG-GATE-4** Each switch write shall call `set_enabled()`, log once at INFO (`Transmit switched on`
-or `Transmit switched off: no new CAN frame on any port; up to tx_queue_depth frames already
-queued per port may still go out`) and publish the state.
+or the off message describing what may still transmit) and publish the state.
+Priority builds also describe the held-frame drop and one-driver-frame limit.
 *Acceptance:* three writes give three log lines and three publishes, each log before its publish.
-*Source:* `can_gateway/can_gateway.cpp:1373-1382`.
+*Source:* `can_gateway/can_gateway.cpp:1451-1466`.
 
 **CG-GATE-5** `inject` shall evaluate its early gate before acquiring a slot, in this order:
 `WRONG_TASK` (not the task that ran setup), `NOT_RUNNING`, `CANNOT_TRANSMIT` (no node or
@@ -1010,15 +1033,16 @@ periodic logging) shall arm a set of INFO lines. Over successive loop passes the
 most one line per pass, ports first and routes second. Each port line shall include bus load
 (total/rx/tx %), `bus_err`, `err_events`, `tx_fail`, TEC/REC and `TX ownership` (untracked
 completions, double-release refusals, outstanding frames, inject pool usage and ISR inject
-refusals). The load window is sampled at emission. A port's first line seeds that window and
+refusals). Priority builds also include `tx_switch_drops` on each port line.
+The load window is sampled at emission. A port's first line seeds that window and
 reports ownership only. Each route line reports its forward pool usage. If an interval begins
 with lines still pending, log a WARN and restart the set. ID-timing lines (CG-STAT-7) are paced
 separately, at most one per port per pass, so a pass with `id_timings: true` can carry one statistics line
 plus one ID line per port.
 *Acceptance:* two ports and one route emit three lines over three passes. The first interval has
 no load values. One merged port message fits within 400 bytes at maximum counter widths.
-*Source:* `components/can_gateway/__init__.py:754-763`, `:1639-1649`;
-`components/can_gateway/can_gateway.cpp:624-667`, `:1087-1116`.
+*Source:* `components/can_gateway/__init__.py:755-764`, `:1645-1653`.
+`components/can_gateway/can_gateway.cpp:637-690`, `:1147-1176`.
 
 **CG-STAT-7** — With `id_timings: true`, each port shall track up to `id_timings_max` (1–128,
 default 32) distinct (ID, frame type) keys. A key gets a count and, after its second frame,
@@ -1103,7 +1127,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-RX-7 | `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_full_destination_keeps_rx_consumers` | covered |
 | CG-RX-8 | `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_port.cpp: gateway_offload_each_runtime_disqualifier_blocks_filter`; `tests/host/test_glue_gateway_forward.cpp: gateway_statistics_build_never_offloads_a_filter`; `tests/host/test_glue_gateway_rx.cpp: gateway_observed_forwarding_start_marks_route_and_disables_offload` | covered |
 | CG-RX-9 | `tests/host/test_glue_gateway_forward.cpp: gateway_observe_wakes_the_loop_once_per_drain_and_rearms_a_bounded_drain` | covered |
-| CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `tests/can_gateway/test_runtime_contracts.py::test_transmit_has_exactly_the_two_gateway_choke_points` | covered |
+| CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `tests/can_gateway/test_runtime_contracts.py::test_transmit_has_one_gateway_choke_point` | covered |
 | CG-TX-2 | `tests/host/test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running` | covered |
 | CG-TX-3 | `tests/host/test_rules.cpp: rules_first_match_wins_accept_before_drop`, `rules_first_match_wins_drop_before_accept`, `rules_standard_rule_never_matches_extended_frame`, `rules_extended_rule_never_matches_standard_frame`, `rules_no_match_honours_default_action`, `rules_drop_rule_skips_its_patch`, `patch_and_or_applied_below_dlc_only`, `patch_rtr_frame_gets_new_id_but_keeps_payload`, `patch_process_frame_leaves_dlc_out_of_scope`; `tests/host/test_e2e.cpp: e2e_process_frame_patches_and_repairs`, `e2e_short_frame_is_left_alone` | covered |
 | CG-TX-4 | `tests/host/test_patch.cpp: banks_flip_is_atomic_old_visible_until_commit`, `banks_reader_never_aliases_the_staging_bank`; `tests/host/test_glue_gateway_patch.cpp: rule_patch_changes_are_invisible_until_commit`, `rule_patch_drives_a_live_rule_through_process_frame`, `rule_patch_set_signal_disable_restores_pass_through`, `rule_patch_set_signal_cannot_leave_the_declared_bits`, `rule_patch_foreign_writer_is_refused_while_loop_reads`, `rule_patch_foreign_commit_cannot_publish_loop_stage`, `rule_patch_isr_with_loop_handle_cannot_stage_or_commit` | covered |
@@ -1117,6 +1141,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-TX-12 | `tests/host/test_glue_gateway_senders.cpp: gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry` | covered |
 | CG-TX-13 | `tests/host/test_glue_gateway_senders.cpp: gateway_send_action_calls_inject_once_with_id_and_data` (continuation is structural: void `play`; synchronous automation adapter) | covered |
 | CG-TX-14 | `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_listen_only_ignores_switch` (inject refused both ways); `tests/host/test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` | covered |
+| CG-TX-15 | `tests/host/gateway_priority_test.inc` (both HAL builds); `tests/can_gateway/test_runtime_contracts.py`; `tests/hil/test_rig_v2.py::test_ring_uses_priority_on_every_transmitting_port` | host covered, bench pending |
 | CG-HLT-1 | `tests/host/test_port_health.cpp: port_health_mapping`; `tests/host/test_glue_gateway_port.cpp: gateway_health_follows_setup_and_bus_off`, `gateway_start_failure_persists_reason_and_never_wires_routes` | covered |
 | CG-HLT-2 | `tests/host/test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` | covered |
 | CG-HLT-3 | `tests/host/test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `tests/host/test_tx_gate.cpp: health_watch_tx_off_edges` | covered |

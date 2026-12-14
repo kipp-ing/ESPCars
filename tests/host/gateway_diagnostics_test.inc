@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+#include <mutex>
+#endif
 #include <string>
 #include <vector>
 
@@ -22,14 +25,23 @@
 #define CAN_GATEWAY_LOG_TAP_DEPTH 4
 #define CAN_GATEWAY_LOG_TAP_TX_DEPTH 4
 #define CAN_GATEWAY_ID_STATS_MAX 16
+#define ESP_LOGD(...) log_line(__VA_ARGS__)
 #define ESP_LOGE(...) log_line(__VA_ARGS__)
 #define ESP_LOGI(...) log_line(__VA_ARGS__)
 #define ESP_LOGW(...) log_line(__VA_ARGS__)
 #define LOG_STR_LITERAL(x) x
 #define IRAM_ATTR
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+#define portENTER_CRITICAL(x) (x)->lock()
+#define portEXIT_CRITICAL(x) (x)->unlock()
+#define portMUX_INITIALIZER_UNLOCKED \
+  { \
+  }
+#else
 #define portENTER_CRITICAL(x) ((void) (x))
 #define portEXIT_CRITICAL(x) ((void) (x))
 #define portMUX_INITIALIZER_UNLOCKED 0
+#endif
 
 namespace gateway_diagnostics_test {
 using namespace esphome::can_gateway;
@@ -46,7 +58,7 @@ template<typename... Ts> void log_line(const char *, const char *format, Ts... a
     std::snprintf(text, sizeof(text), format, args...);
   logs.emplace_back(text);
 }
-static size_t matching(const std::string &text) {
+[[maybe_unused]] static size_t matching(const std::string &text) {
   size_t found = 0;
   for (const auto &line : logs)
     found += line.find(text) != std::string::npos;
@@ -98,7 +110,11 @@ template<typename... Ts> struct Trigger {
   }
 };
 using TaskHandle_t = void *;
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+using portMUX_TYPE = std::mutex;
+#else
 using portMUX_TYPE = int;
+#endif
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
 static bool xPortInIsrContext() { return false; }
 static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
@@ -119,7 +135,9 @@ struct twai_tx_done_event_data_t {
   bool is_tx_success;
   const twai_frame_t *done_tx_frame;
 };
-struct twai_state_change_event_data_t {};
+struct twai_state_change_event_data_t {
+  int new_sta;
+};
 using twai_error_flags_t = unsigned;
 struct twai_onchip_node_config_t {
   struct {
@@ -159,11 +177,30 @@ static unsigned filter_calls = 0;
   return ESP_OK;
 }
 static int transmit_result = ESP_OK;
-static int twai_node_transmit(void *, twai_frame_t *, int) { return transmit_result; }
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+static std::function<int(void *, twai_frame_t *)> submit_frame;
+#endif
+static int twai_node_transmit(void *node, twai_frame_t *frame, int) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  if (submit_frame)
+    return submit_frame(node, frame);
+#else
+  (void) node;
+  (void) frame;
+#endif
+  return transmit_result;
+}
 static uint8_t wire_data[8]{};
 static uint8_t wire_dlc = 1;
 static uint32_t wire_id = 0x100;
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+static std::function<void()> before_receive;
+#endif
 static int twai_node_receive_from_isr(void *, twai_frame_t *out) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  if (before_receive)
+    before_receive();
+#endif
   out->header.id = wire_id;
   out->header.dlc = wire_dlc;
   std::memcpy(out->buffer, wire_data, wire_dlc);
@@ -211,6 +248,13 @@ void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forwar
 #include "gateway_tap_shed.inc"
 #include "gateway_tx_done.inc"
 #include "gateway_reclaim.inc"
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+#include "gateway_inject.inc"
+#include "gateway_state_change.inc"
+#include "gateway_tx_kick.inc"
+#include "gateway_tx_drop.inc"
+#include "gateway_set_enabled.inc"
+#endif
 #include "gateway_sensor_update.inc"
 #include "gateway_decode_sensor.inc"
 #include "gateway_decode_binary.inc"

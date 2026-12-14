@@ -1,5 +1,6 @@
 // Same production fixture with statistics compiled in: offload must stay off.
 #define USE_CAN_GATEWAY_STATS
+#define USE_CAN_GATEWAY_TX_PRIORITY
 #define USE_CAN_GATEWAY_ID_STATS
 #include "gateway_diagnostics_test.inc"
 
@@ -131,6 +132,7 @@ TEST(gateway_statistics_merged_port_line_fits_budget_at_max_counters) {
   port.counters_.untracked_completions.store(UINT32_MAX);
   port.counters_.double_release_refusals.store(UINT32_MAX);
   port.counters_.inject_isr_refusals.store(UINT32_MAX);
+  port.tx_switch_drops_.store(UINT32_MAX);
   tec = rec = UINT16_MAX;
   // The smallest positive bitrate and elapsed time bound the load field widths.
   logs.clear();
@@ -138,7 +140,7 @@ TEST(gateway_statistics_merged_port_line_fits_budget_at_max_counters) {
   CHECK_EQ(logs.size(), 1u);
   CHECK_EQ(matching("bus_err 4294967295, err_events 4294967295, tx_fail 4294967295, TEC 65535, REC 65535; "
                     "TX ownership: untracked_completions 4294967295, double_release_refusals 4294967295, "
-                    "outstanding 0, inject_pool_used 0, inject_isr_refusals 4294967295"),
+                    "outstanding 0, inject_pool_used 0, inject_isr_refusals 4294967295, tx_switch_drops 4294967295"),
            1u);
   // Each uint8_t occupancy may use two more digits than the zero in this fixture.
   if (!logs.empty())

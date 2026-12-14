@@ -591,6 +591,7 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `bit_rate` | required, `10kbps`–`1000kbps` |
 | `listen_only` | default `false` — never transmits, including `can_gateway.send`/cyclic; mutually exclusive with `self_test` |
 | `tx_queue_depth` | default `8`, `1`–`64` |
+| `tx_order` | per-port CAN transmit order, `fifo` (default) or `priority` |
 | `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds and defaults `max_frames_per_loop` (V23) |
 | `log_tap` | default `false` — arms the `sd_logger` native tap ring (§3.8) |
 | `log_tap_tx` | default `false` — also taps this port's own transmissions that completed successfully, into a separate TX ring; requires `log_tap: true`; records only, never transmits |
@@ -712,20 +713,40 @@ One instance total per config, and only valid when at least one port is not
 switch is a transmit switch: off refuses every new CAN frame admission on
 every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
 flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
-continue, and up to `tx_queue_depth` frames per port already admitted can
-still transmit, retry or replay after bus-off recovery (ESP-IDF 5.5.6 has no
-TX flush). Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
+continue. In `fifo` mode, up to `tx_queue_depth` frames per port already admitted can
+still transmit or retry, and driver-queued frames can replay after bus-off recovery.
+In `priority` mode, switch-off releases all held frames and increments the port's
+`tx_switch_drops` counter in the statistics log. Up to one frame per port
+already handed to the driver can still transmit or retry. Bus-off discards
+held frames as `tx_fail`, so they never replay after recovery. Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
 ACKing peer the retry duration is unbounded, even after switch-off. A bus
 without an ACKing peer is outside the design envelope (F-069, #161); the bound
 is on the number of admitted frames, not their retries. On a dual-core ESP32, an RX
 interrupt that is already past the switch check when the switch turns off
-can still forward one frame per route; that frame joins the same residue. Reception, decode, diagnostics,
+can still forward one frame per route. In priority mode, the loop also discards
+any held frames left by that race. Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers
 single-frame messages, and isotp/uds/ccp on a `listen_only` port are not
 paused by the switch (such a port never transmits). Defaults `RESTORE_DEFAULT_ON`, and runs its restore
 *before* the TWAI controllers come up, so a persisted OFF is honored from
 boot; **with no switch declared at all, the gateway transmits from boot by
 construction** — see §6.
+
+### CAN transmit order
+
+Priority mode applies to forwarding and injection. It hands at most one frame
+per port to TWAI and holds other admitted frames within the same
+`tx_queue_depth` limit. The next frame is chosen in CAN arbitration order.
+Lower identifiers win when compared in wire bit order. At the same 11-bit
+base identifier, standard frames win over extended frames. At the same
+identifier and format, data frames win over remote frames. Equal ranks
+keep admission order. A frame already handed to TWAI keeps its place.
+
+A firmware build with any priority port adds a fixed pointer array to each port,
+using 4 bytes per entry on ESP32 plus up to 8 bytes for the count, flag and
+counter. The array length is the sum of the build's forward and inject pool
+sizes (`CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS`). FIFO-only builds
+omit this storage.
 
 ## 6. Safety model
 

@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import esphome.config_validation as cv
+
 from .common import PORT_A, PORT_B, gateway, port, setup_c6, validate
 from .test_log_tap import _brace_block
 
@@ -40,6 +42,9 @@ def test_isr_entrypoints_and_reachable_helpers_have_iram_annotations() -> None:
     for name in ISR_METHODS:
         assert re.search(rf"void IRAM_ATTR GatewayPort::{name}\(", source), name
     header = uncomment(HEADER.read_text())
+    assert "void IRAM_ATTR GatewayPort::kick_held_(" in source
+    assert "CAN_GATEWAY_CORE_INLINE bool submit_to_driver_(" in header
+    assert "CAN_GATEWAY_CORE_INLINE bool submit_or_hold_(" in header
     for name in ("rx_taps_active_", "run_rx_taps_", "owns_slot_", "release_slot_"):
         assert re.search(rf"CAN_GATEWAY_CORE_INLINE (?:void|bool) {name}\(", header)
 
@@ -71,36 +76,33 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
     assert "std::memory_order_relaxed" in body
 
 
-def test_transmit_has_exactly_the_two_gateway_choke_points() -> None:
-    # Killed by a third direct driver hand-off anywhere under components/.
-    calls = []
-    for path in (ROOT / "components").rglob("*"):
-        if path.suffix not in {".h", ".cpp"}:
-            continue
-        calls.extend(
-            (path, match.start())
-            for match in re.finditer(
-                r"\btwai_node_transmit\s*\(", uncomment(path.read_text())
-            )
-        )
-    assert len(calls) == 2, calls
-    assert all(path == SOURCE for path, _ in calls)
+def test_transmit_has_one_gateway_choke_point() -> None:
+    calls = [
+        path
+        for path in (ROOT / "components").rglob("*")
+        if path.suffix in {".h", ".cpp"}
+        for _ in re.finditer(r"\btwai_node_transmit\s*\(", uncomment(path.read_text()))
+    ]
+    assert calls == [HEADER]
+    assert "twai_node_transmit(" in _brace_block(
+        uncomment(HEADER.read_text()), "submit_to_driver_(TxSlot"
+    )
     source = uncomment(SOURCE.read_text())
     for method in ("inject_task_", "handle_rx_isr"):
-        assert (
-            len(
-                re.findall(
-                    r"\btwai_node_transmit\s*\(",
-                    _brace_block(source, f"GatewayPort::{method}("),
-                )
-            )
-            == 1
-        )
+        assert "submit_or_hold_(" in _brace_block(source, f"GatewayPort::{method}(")
+
+
+def test_tx_order_schema_default_and_invalid(set_core_config) -> None:
+    setup_c6(set_core_config)
+    assert validate(gateway())["ports"][0]["tx_order"] == "fifo"
+    with pytest.raises(cv.Invalid, match="tx_order"):
+        validate(gateway(ports=[port(PORT_A, tx_order="lifo")], routes=[]))
 
 
 @pytest.mark.parametrize("depths", [(1, 8), (64, 2)])
+@pytest.mark.parametrize("order", ["fifo", "priority"])
 def test_runtime_codegen_emits_cache_safety_and_route_pool_size(
-    set_core_config, monkeypatch, depths
+    set_core_config, monkeypatch, depths, order
 ) -> None:
     # Killed by changing any sdkconfig value or omitting the route pool's +2.
     setup_c6(set_core_config)
@@ -110,7 +112,7 @@ def test_runtime_codegen_emits_cache_safety_and_route_pool_size(
         gateway(
             ports=[
                 port(PORT_A, tx_queue_depth=depths[0]),
-                port(PORT_B, tx_queue_depth=depths[1]),
+                port(PORT_B, tx_queue_depth=depths[1], tx_order=order),
             ],
             routes=[],
         )
@@ -137,3 +139,7 @@ def test_runtime_codegen_emits_cache_safety_and_route_pool_size(
         "CONFIG_FREERTOS_IN_IRAM": True,
     }
     assert defines["CAN_GATEWAY_TX_SLOTS"] == max(depths) + 2
+    assert ("USE_CAN_GATEWAY_TX_PRIORITY" in defines) == (order == "priority")
+    assert (module.cg.new_Pvariable.return_value.set_tx_priority.call_count) == (
+        1 if order == "priority" else 0
+    )

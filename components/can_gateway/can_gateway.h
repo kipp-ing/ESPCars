@@ -244,6 +244,9 @@ class GatewayPort {
   void set_listen_only(bool listen_only) { this->listen_only_ = listen_only; }
   void set_self_test(bool self_test) { this->self_test_ = self_test; }
   void set_open_drain_tx(bool open_drain_tx) { this->open_drain_tx_ = open_drain_tx; }
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  void set_tx_priority() { this->tx_priority_ = true; }
+#endif
   void set_tx_queue_depth(uint8_t tx_queue_depth) { this->tx_queue_depth_ = tx_queue_depth; }
 
   template<typename F> void add_on_bus_off_callback(F &&callback) {
@@ -595,6 +598,49 @@ class GatewayPort {
       slot->port->inject_pool_.release(slot->index);
     }
   }
+  // Caller uses the tracker exclusion. The admission limit covers both
+  // driver-owned and held slots, which share the existing frame pools.
+  CAN_GATEWAY_CORE_INLINE uint8_t tx_pending_() const {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+    return this->outstanding_.size() + this->held_count_;
+#else
+    return this->outstanding_.size();
+#endif
+  }
+  CAN_GATEWAY_CORE_INLINE bool submit_to_driver_(TxSlot *slot) {
+    if (twai_node_transmit(this->node_, &slot->frame, 0) != ESP_OK)
+      return false;
+    this->outstanding_.push(slot);
+    return true;
+  }
+  CAN_GATEWAY_CORE_INLINE bool submit_or_hold_(TxSlot *slot) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+    if (this->tx_priority_ && (this->outstanding_.size() != 0 || this->held_count_ != 0)) {
+      const auto &header = slot->frame.header;
+      const uint32_t rank = tx_arbitration_rank(header.id, header.ide, header.rtr);
+      uint8_t i = this->held_count_;
+      while (i > 0) {
+        const auto &previous = this->held_[i - 1]->frame.header;
+        if (tx_arbitration_rank(previous.id, previous.ide, previous.rtr) <= rank)
+          break;  // Insert after equal ranks.
+        this->held_[i] = this->held_[i - 1];
+        i--;
+      }
+      this->held_[i] = slot;
+      this->held_count_++;
+      return true;
+    }
+#endif
+    return this->submit_to_driver_(slot);
+  }
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  void kick_held_();
+  void drop_held_(std::atomic<uint32_t> &counter);
+  TxSlot *held_[CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS]{};
+  uint8_t held_count_{0};
+  bool tx_priority_{false};
+  std::atomic<uint32_t> tx_switch_drops_{0};
+#endif
   /// Release a bus-off orphan back to its pool and account it (tx_fail).
   void reclaim_orphan_(TxSlot *orphan);
   LazyCallbackManager<void()> bus_off_callback_{};
@@ -801,9 +847,14 @@ class CanGateway : public Component {
 
   /// Gates every new CAN TX admission on every port, including forwarding and inject.
   /// Controller ACK/error frames continue; up to tx_queue_depth frames per port admitted
-  /// before switch-off may still transmit, retry or replay after bus-off recovery.
+  /// before switch-off may still transmit, retry or replay in FIFO mode.
+  /// Priority mode drops held frames and leaves at most one driver-owned frame.
   /// Reception, taps, decode and recovery keep working.
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  void set_enabled(bool enabled);
+#else
   void set_enabled(bool enabled) { this->enabled_.store(enabled, std::memory_order_relaxed); }
+#endif
   bool is_enabled() const { return this->enabled_.load(std::memory_order_relaxed); }
 
 #ifdef USE_BINARY_SENSOR

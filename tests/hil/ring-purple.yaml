@@ -28,6 +28,7 @@ can_gateway:
   id: gw
   ports:
     - id: can0
+      tx_order: priority
       tx_pin: GPIO26
       rx_pin: GPIO25
       bit_rate: 125kbps

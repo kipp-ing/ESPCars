@@ -1,6 +1,11 @@
 packages:
   can_gateway: !include common.yaml
 
+can_gateway:
+  ports:
+    - id: !extend port_a
+      tx_order: priority
+
 # Compile the templated ID setter without adding a boot-time action or TX.
 script:
   - id: stage_patch_id
