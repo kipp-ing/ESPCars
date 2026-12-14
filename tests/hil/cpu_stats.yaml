@@ -9,6 +9,14 @@
 # CPU = 100 - idle-task share, sampled as a delta between reports so it is the
 # load over the last window, not since boot.
 #
+# It does NOT include interrupt time. FreeRTOS run-time stats charge an ISR to
+# whichever task it interrupted, which on a lightly loaded board is mostly IDLE.
+# can_gateway forwards inside the TWAI ISR, so this number misses the driver's
+# main cost. Measured on the C5 at 500 kbit/s and 80 % load: esp_timing showed
+# IDLE with ~139 ms/s of "ISR stolen" time while this file reported 2.6 %
+# (#243). Use it for task-level load; ISR cost needs esp_timing with
+# `--isr events --events-jsonl` (the compact default records no ISR durations).
+#
 # Measured, not inferred. Main-loop iteration rate is NOT a CPU proxy: this
 # board runs ~1000 loop passes/s whether it is forwarding 4000 frames/s or
 # sitting idle, because the loop blocks on its own scheduling, not on work.
