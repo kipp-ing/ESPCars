@@ -443,7 +443,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
     if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
       this->drop_held_(this->counters_.tx_fail);
     } else if (!this->gateway_enabled_->load(std::memory_order_relaxed)) {
-      // Catch an RX ISR that was already past its admission gate at switch-off.
+      // Drop the backlog, including frames from an RX ISR already past its switch gate.
       this->drop_held_(this->tx_switch_drops_);
     } else {
       this->kick_held_();
@@ -1025,19 +1025,6 @@ void GatewayPort::drop_held_(std::atomic<uint32_t> &counter) {
     count(counter);
   }
 }
-
-void CanGateway::set_enabled(bool enabled) {
-  this->enabled_.store(enabled, std::memory_order_relaxed);
-  if (!enabled) {
-    for (auto *port : this->ports_) {
-      if (!port->tx_priority_)
-        continue;
-      portENTER_CRITICAL(&port->mux_);
-      port->drop_held_(port->tx_switch_drops_);
-      portEXIT_CRITICAL(&port->mux_);
-    }
-  }
-}
 #endif
 
 void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
@@ -1454,7 +1441,8 @@ void CanGatewaySwitch::write_state(bool state) {
     ESP_LOGI(TAG, "Transmit switched on");
   } else {
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
-    ESP_LOGI(TAG, "Transmit switched off: priority ports drop held frames; already submitted frames may still go out "
+    ESP_LOGI(TAG, "Transmit switched off: priority ports drop held frames on the next loop pass; already submitted "
+                  "frames may still go out "
                   "(one per priority port, up to tx_queue_depth per FIFO port)");
 #else
     ESP_LOGI(TAG, "Transmit switched off: no new CAN frame on any port; up to tx_queue_depth frames already queued per "

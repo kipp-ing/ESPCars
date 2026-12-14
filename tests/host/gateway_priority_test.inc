@@ -49,21 +49,16 @@ struct PriorityFixture {
 
   void forward(uint32_t id) {
     wire_id = id;
-    std::lock_guard<std::mutex> exclusion(dest.mux_);
     source.handle_rx_isr();
   }
   bool inject(uint32_t id, uint8_t payload = 0xB2) { return dest.inject(id, false, false, &payload, 1); }
-  void complete_locked(bool success) {
+  void complete(bool success = true) {
     CHECK(mounted != nullptr);
     if (mounted == nullptr)
       return;
     const twai_tx_done_event_data_t event{success, mounted};
     mounted = nullptr;
     dest.handle_tx_done_isr(&event);
-  }
-  void complete(bool success = true) {
-    std::lock_guard<std::mutex> exclusion(dest.mux_);
-    complete_locked(success);
   }
   void check_mounted(uint32_t id, uint8_t payload) {
     CHECK_EQ(dest.outstanding_.size(), 1);
@@ -79,7 +74,6 @@ struct PriorityFixture {
   }
 };
 
-#if SOC_TWAI_SUPPORT_FD
 TEST(gateway_priority_can_arbitration_rank) {
   constexpr uint32_t base = 0x123;
   constexpr uint32_t ext = base << 18;
@@ -120,43 +114,62 @@ TEST(gateway_priority_interleaves_forward_and_inject_and_preserves_equal_rank_fi
   CHECK_EQ(f.dest.inject_pool_.in_use(), 0);
 }
 
-TEST(gateway_priority_switch_sweep_excludes_completion_on_another_thread) {
+TEST(gateway_priority_switch_off_blocks_kick_until_loop_drops_held_frames) {
   PriorityFixture f;
   CHECK(f.inject(0x700));
   f.forward(0x200);
   CHECK(f.inject(0x100));
-  const auto submit_dest = submit_frame;
-  submit_frame = [&](void *node, twai_frame_t *frame) { return node == &f.source ? ESP_OK : submit_dest(node, frame); };
-  CHECK(f.source.inject(0x600, false, false, nullptr, 0));
-  CHECK(f.source.inject(0x050, false, false, nullptr, 0));
+  f.gateway.set_enabled(false);
+  CHECK_EQ(f.dest.held_count_, 2);
+  CHECK_EQ(f.dest.tx_switch_drops_.load(), 0u);
 
-  std::unique_lock<std::mutex> exclusion(f.dest.mux_);
-  std::thread switch_task([&] { f.gateway.set_enabled(false); });
-  while (f.gateway.is_enabled())
-    std::this_thread::yield();
-  f.complete_locked(true);
-  exclusion.unlock();
-  switch_task.join();
-
+  f.complete();
   CHECK_EQ(f.attempts, 1u);
+  CHECK_EQ(f.dest.outstanding_.size(), 0);
+  CHECK_EQ(f.dest.held_count_, 2);
+  CHECK(!f.inject(0x001));
+
+  f.dest.loop_(1);
+  CHECK_EQ(f.dest.held_count_, 0);
   CHECK_EQ(f.dest.tx_switch_drops_.load(), 2u);
-  CHECK_EQ(f.source.tx_switch_drops_.load(), 1u);
-  CHECK_EQ(f.source.outstanding_.size(), 1);
-  CHECK_EQ(f.source.inject_pool_.in_use(), 1);
   CHECK_EQ(f.dest.counters_.tx_fail.load(), 0u);
   CHECK_EQ(f.route.pool_.in_use(), 0);
   CHECK_EQ(f.dest.inject_pool_.in_use(), 0);
-  f.dest.loop_(1);
   f.gateway.set_enabled(true);
   f.dest.loop_(2);
   CHECK_EQ(f.attempts, 1u);
 }
 
+TEST(gateway_fifo_port_in_priority_build_submits_in_arrival_order) {
+  PriorityFixture f;
+  f.dest.tx_priority_ = false;
+  std::vector<uint32_t> submitted_ids;
+  submit_frame = [&](void *node, twai_frame_t *frame) {
+    CHECK(node == &f.dest);
+    submitted_ids.push_back(frame->header.id);
+    return ESP_OK;
+  };
+  f.forward(0x700);
+  CHECK(f.inject(0x200));
+  f.forward(0x100);
+  CHECK(f.inject(0x050));
+  CHECK(!f.inject(0x001));
+  f.forward(0x002);
+  CHECK(submitted_ids == (std::vector<uint32_t>{0x700, 0x200, 0x100, 0x050}));
+  CHECK_EQ(f.dest.outstanding_.size(), 4);
+  CHECK_EQ(f.dest.held_count_, 0);
+  CHECK_EQ(f.route.counters_.tx_full.load(), 1u);
+}
+
 TEST(gateway_priority_loop_drops_a_late_forward_while_disabled) {
   PriorityFixture f;
   CHECK(f.inject(0x700));
-  // Model the switch store after this RX ISR passed the switch gate.
-  before_receive = [&] { f.gateway.enabled_.store(0); };
+  // The other task can complete its switch write while the RX ISR is
+  // already past the switch gate. The ISR takes no task-side mutex.
+  before_receive = [&] {
+    std::thread switch_task([&] { f.gateway.set_enabled(false); });
+    switch_task.join();
+  };
   f.forward(0x100);
   CHECK_EQ(f.dest.held_count_, 1);
   f.complete();
@@ -187,7 +200,6 @@ TEST(gateway_priority_kick_refusal_keeps_the_best_frame_for_loop_retry) {
   f.complete();
   CHECK_EQ(f.dest.tx_pending_(), 0);
 }
-#endif
 
 TEST(gateway_priority_bus_off_discards_held_and_recovers_cleanly) {
   PriorityFixture f;

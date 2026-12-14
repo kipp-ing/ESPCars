@@ -253,7 +253,6 @@ void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forwar
 #include "gateway_state_change.inc"
 #include "gateway_tx_kick.inc"
 #include "gateway_tx_drop.inc"
-#include "gateway_set_enabled.inc"
 #endif
 #include "gateway_sensor_update.inc"
 #include "gateway_decode_sensor.inc"

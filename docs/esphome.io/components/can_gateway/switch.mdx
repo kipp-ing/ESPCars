@@ -34,13 +34,15 @@ isotp keeps delivering single-frame messages; it drops first and consecutive fra
 control. A `listen_only` port never transmits, so the switch does not pause isotp, uds or ccp there.
 In `fifo` mode, up to `tx_queue_depth` frames per port already admitted can
 still transmit or retry, and driver-queued frames can replay after bus-off recovery.
-In `priority` mode, switch-off releases all held frames and increments the port's
+In `priority` mode, held frames stay out of the driver while TX is off.
+The next loop pass that sees TX off releases them and increments the port's
 `tx_switch_drops` counter in the statistics log. Up to one frame per port
 already handed to the driver can still transmit or retry. Bus-off discards
 held frames as `tx_fail`, so they never replay after recovery.
 On a dual-core ESP32, an RX interrupt already past the switch check may admit
-one final frame per route. In priority mode, the loop discards any frames
-that this race leaves held. The default `tx_order` is `fifo`. Priority builds
+one final frame per route. An empty priority port can hand that frame directly
+to the driver. The loop discards any frames this race leaves held when it sees TX off.
+The default `tx_order` is `fifo`. Priority builds
 reserve a fixed pointer array and bookkeeping per port. See the [CAN gateway guide](/components/can_gateway/).
 
 isotp, uds and ccp pause as for a down port. Their log names the cause, `"transmit switched off"`: one warning

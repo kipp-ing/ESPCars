@@ -336,23 +336,24 @@ controller's self-test flag and generate no frame of its own.
 on a listen-only port never reaches the driver, switch on or off.
 *Source:* `can_gateway/can_gateway.cpp:230-231`, `:338`.
 
-**CG-TX-15** The per-port `tx_order` option defaults to `fifo`. Only builds with a
+**CG-TX-15** The per-port `tx_order` option defaults to `fifo`. A `listen_only` port
+shall reject `priority`. Only builds with a
 `priority` port shall include the priority scheduler. Priority shall admit forwarding
 and injection against the combined depth limit, keep at most one frame in the driver,
 and submit the lowest CAN arbitration rank next, preserving admission order at equal rank.
 The completion ISR and the loop may submit the next held frame only with TX enabled,
 the port out of bus-off, and the tracker empty. A refused submission shall keep the frame
-held for loop retry. Switch-off shall release all held slots and count them as
-`tx_switch_drops`. The loop shall also discard any late held frames while TX is off
-and shall discard held frames as `tx_fail` when it observes bus-off, before recovery.
+held for loop retry. The next loop pass that observes TX off shall release held slots,
+including any late admissions, and count them as `tx_switch_drops`. When the loop
+observes bus-off it shall discard held frames as `tx_fail` before recovery.
 The existing HAL-specific driver-owned completion and reclaim paths still apply.
 *Acceptance:* host tests cover standard, extended and remote arbitration, equal rank
 FIFO, mixed forward/inject depth, switch-off and a late admission, retry after
-refusal, and clean recovery on both HALs. Schema tests cover the default, invalid
-values and conditional codegen. The rig v2 images select priority on all TX ports.
-*Source:* `can_gateway/__init__.py:689`, `:1540-1542`; `can_gateway/gateway_core.h:65-71`;
+refusal, clean recovery and FIFO ports in priority builds, on both HALs.
+Schema tests cover the default, invalid values, listen-only rejection and conditional codegen. The rig v2 images select priority on all TX ports.
+*Source:* `can_gateway/__init__.py:348-356`, `:694`, `:1545-1547`; `can_gateway/gateway_core.h:65-71`;
 `can_gateway/can_gateway.h:603-642`; `can_gateway/can_gateway.cpp:437-452`,
-`:991-1040`, `:1451-1466`.
+`:991-1028`, `:1438-1454`.
 
 ## 4. Health and TX gating
 
@@ -422,7 +423,7 @@ tap ignores the switch; isotp on a listen-only port is not paused by the switch.
 **CG-GATE-1** The switch state shall be one atomic `enabled_`, default `true`, written by
 `set_enabled()` from any task; with no switch declared the gateway transmits from boot.
 *Acceptance:* a fresh `CanGateway` admits an inject without any switch write.
-*Source:* `can_gateway/can_gateway.h:808`, `:822`.
+*Source:* `can_gateway/can_gateway.h:848-852`, `:865`.
 *Rationale:* default-on is a TX-relevant default; it must not widen ([user guide §6](can_gateway-user-guide.md#6-safety-model)).
 
 **CG-GATE-2** The switch entity shall set up before `CanGateway` (`HARDWARE + 1`) and apply its
@@ -430,23 +431,25 @@ restored state before any controller starts; `RESTORE_DISABLED` shall write noth
 the default.
 *Acceptance:* a persisted OFF is in `enabled_` before `twai_node_enable`; every restore mode
 matches stock esphome semantics including `inverted`.
-*Source:* `can_gateway/can_gateway.h:847-863`, `:782`.
+*Source:* `can_gateway/can_gateway.h:890-907`.
 
 **CG-GATE-3** With the switch off, no new frame shall be admitted on any port: forwarding sheds
 at the RX ISR's first gate (CG-ISR-6) and `inject` refuses at its early gate and again at the
 hand-off (CG-TX-6). Reception, decode, taps, statistics and bus-off recovery shall continue.
 Controller ACK/error frames and driver-owned frames remain active (CG-TX-10).
-In FIFO mode, an RX ISR already past its switch gate may forward one final frame per
-route on dual-core ESP32. In priority mode, the loop drops any held residue (CG-TX-15).
+On dual-core ESP32, an RX ISR already past its switch gate can still admit one
+final frame per route. In priority mode it can go directly to the driver if the
+destination has no pending frames. If the frame is held, it follows CG-TX-15.
 *Acceptance:* after switch-off, `forwarded` and `injected` stop rising (beyond the admitted
 residue), `disabled` rises with traffic, and `observed` keeps moving.
-*Source:* `can_gateway/can_gateway.cpp:762-766`, `:337-342`; `can_gateway/can_gateway.cpp:398-406`.
+*Source:* `can_gateway/can_gateway.cpp:337-342`, `:398-406`, `:437-452`, `:784-789`,
+`:860-865`, `:1007-1013`; `can_gateway/can_gateway.h:616-635`.
 
 **CG-GATE-4** Each switch write shall call `set_enabled()`, log once at INFO (`Transmit switched on`
 or the off message describing what may still transmit) and publish the state.
 Priority builds also describe the held-frame drop and one-driver-frame limit.
 *Acceptance:* three writes give three log lines and three publishes, each log before its publish.
-*Source:* `can_gateway/can_gateway.cpp:1451-1466`.
+*Source:* `can_gateway/can_gateway.cpp:1438-1454`.
 
 **CG-GATE-5** `inject` shall evaluate its early gate before acquiring a slot, in this order:
 `WRONG_TASK` (not the task that ran setup), `NOT_RUNNING`, `CANNOT_TRANSMIT` (no node or
@@ -1041,8 +1044,8 @@ separately, at most one per port per pass, so a pass with `id_timings: true` can
 plus one ID line per port.
 *Acceptance:* two ports and one route emit three lines over three passes. The first interval has
 no load values. One merged port message fits within 400 bytes at maximum counter widths.
-*Source:* `components/can_gateway/__init__.py:755-764`, `:1645-1653`.
-`components/can_gateway/can_gateway.cpp:637-690`, `:1147-1176`.
+*Source:* `components/can_gateway/__init__.py:760-769`, `:1650-1658`.
+`components/can_gateway/can_gateway.cpp:637-690`, `:1134-1163`.
 
 **CG-STAT-7** — With `id_timings: true`, each port shall track up to `id_timings_max` (1–128,
 default 32) distinct (ID, frame type) keys. A key gets a count and, after its second frame,

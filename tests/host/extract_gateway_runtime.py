@@ -61,7 +61,6 @@ write_mapped(
 for name, marker in (
     ("tx_kick", "void IRAM_ATTR GatewayPort::kick_held_("),
     ("tx_drop", "void GatewayPort::drop_held_("),
-    ("set_enabled", "void CanGateway::set_enabled("),
     ("patch_context", "bool RulePatch::writer_context_()"),
     ("switch_write", "void CanGatewaySwitch::write_state("),
     ("port_start", "bool GatewayPort::start_("),

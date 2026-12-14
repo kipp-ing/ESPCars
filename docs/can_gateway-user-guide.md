@@ -715,7 +715,8 @@ every port — forwarding, `can_gateway.send`, `cyclic_sends`, isotp (including
 flow control), uds, ccp and lambda inject calls. Controller ACK/error frames
 continue. In `fifo` mode, up to `tx_queue_depth` frames per port already admitted can
 still transmit or retry, and driver-queued frames can replay after bus-off recovery.
-In `priority` mode, switch-off releases all held frames and increments the port's
+In `priority` mode, held frames stay out of the driver while TX is off.
+The next loop pass that sees TX off releases them and increments the port's
 `tx_switch_drops` counter in the statistics log. Up to one frame per port
 already handed to the driver can still transmit or retry. Bus-off discards
 held frames as `tx_fail`, so they never replay after recovery. Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
@@ -723,8 +724,8 @@ ACKing peer the retry duration is unbounded, even after switch-off. A bus
 without an ACKing peer is outside the design envelope (F-069, #161); the bound
 is on the number of admitted frames, not their retries. On a dual-core ESP32, an RX
 interrupt that is already past the switch check when the switch turns off
-can still forward one frame per route. In priority mode, the loop also discards
-any held frames left by that race. Reception, decode, diagnostics,
+can still admit one frame per route. An empty priority port can hand that
+frame directly to the driver. Held frames from that race are dropped when the loop sees TX off. Reception, decode, diagnostics,
 recovery and the sd_logger tap keep running; isotp still delivers
 single-frame messages, and isotp/uds/ccp on a `listen_only` port are not
 paused by the switch (such a port never transmits). Defaults `RESTORE_DEFAULT_ON`, and runs its restore
@@ -734,7 +735,7 @@ construction** — see §6.
 
 ### CAN transmit order
 
-Priority mode applies to forwarding and injection. It hands at most one frame
+Priority mode requires a transmit-capable port and applies to forwarding and injection. It hands at most one frame
 per port to TWAI and holds other admitted frames within the same
 `tx_queue_depth` limit. The next frame is chosen in CAN arbitration order.
 Lower identifiers win when compared in wire bit order. At the same 11-bit

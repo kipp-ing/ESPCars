@@ -349,6 +349,11 @@ def _validate_port(port: ConfigType) -> ConfigType:
     """V12: bench aids that contradict each other. V23: drain cap vs ring depth."""
     if port[CONF_SELF_TEST] and port[CONF_LISTEN_ONLY]:
         raise cv.Invalid("self_test and listen_only are mutually exclusive")
+    if port[CONF_LISTEN_ONLY] and port[CONF_TX_ORDER] == "priority":
+        raise cv.Invalid(
+            "tx_order: priority requires a transmit-capable port (listen_only: false)",
+            path=[CONF_TX_ORDER],
+        )
     if port[CONF_LOG_TAP_TX] and not port[CONF_LOG_TAP]:
         raise cv.Invalid(
             "log_tap_tx: true requires log_tap: true; without log_tap the TX tap has no ring"

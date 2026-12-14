@@ -845,16 +845,10 @@ class CanGateway : public Component {
   void set_id_timings_enabled(bool enabled) { this->id_timings_ = enabled; }
 #endif
 
-  /// Gates every new CAN TX admission on every port, including forwarding and inject.
-  /// Controller ACK/error frames continue; up to tx_queue_depth frames per port admitted
-  /// before switch-off may still transmit, retry or replay in FIFO mode.
-  /// Priority mode drops held frames and leaves at most one driver-owned frame.
-  /// Reception, taps, decode and recovery keep working.
-#ifdef USE_CAN_GATEWAY_TX_PRIORITY
-  void set_enabled(bool enabled);
-#else
+  /// Any-task switch write. The next port loop pass that sees TX off drops
+  /// held priority frames. Driver-owned frames can still transmit or retry,
+  /// and frames queued in the FIFO driver can replay after bus-off.
   void set_enabled(bool enabled) { this->enabled_.store(enabled, std::memory_order_relaxed); }
-#endif
   bool is_enabled() const { return this->enabled_.load(std::memory_order_relaxed); }
 
 #ifdef USE_BINARY_SENSOR

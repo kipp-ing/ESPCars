@@ -99,6 +99,20 @@ def test_tx_order_schema_default_and_invalid(set_core_config) -> None:
         validate(gateway(ports=[port(PORT_A, tx_order="lifo")], routes=[]))
 
 
+def test_tx_order_priority_requires_a_transmit_capable_port(set_core_config) -> None:
+    setup_c6(set_core_config)
+    config = validate(gateway(ports=[port(PORT_A, listen_only=True)], routes=[]))
+    assert config["ports"][0]["tx_order"] == "fifo"
+    with pytest.raises(
+        cv.Invalid, match="tx_order: priority requires a transmit-capable port"
+    ):
+        validate(
+            gateway(
+                ports=[port(PORT_A, listen_only=True, tx_order="priority")], routes=[]
+            )
+        )
+
+
 @pytest.mark.parametrize("depths", [(1, 8), (64, 2)])
 @pytest.mark.parametrize("order", ["fifo", "priority"])
 def test_runtime_codegen_emits_cache_safety_and_route_pool_size(
