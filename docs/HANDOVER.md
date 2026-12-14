@@ -86,10 +86,14 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   loop pass. Loop max: Cyan 15.3 → 5.7 ms, Yellow 3.7 → 1.7 ms. Gate ALL GREEN, 17.2 laps/s.
   Cyan's remaining 5.7 ms pass is the LIN line plus one CAN port line falling into the same pass.
 
+- **2026-12-14 (train w6, #260, closes #258):** per-port `tx_order: fifo | priority` (default `fifo`; rig YAMLs
+  use `priority`). At most one frame per port sits in the driver; the rest are ordered by arbitration rank. Switch-off
+  and bus-off drop the held frames. Yellow `cg_fwd`: p99 ≤2048 → ≤1920 µs, max 2792 → 3417 µs (high-priority IDs
+  overtake the token). At full load the throughput is unchanged (97.1 % TX bus load in both modes). Gate ALL GREEN, 17.8 laps/s.
+  Whether `priority` becomes the default is still open and needs more bench data (per-ID `cg_fwd`).
+
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
-1. The TX priority queue (branch `tinker/cg-fwd-order`, stress configs untracked in its worktree). This is the
-   lever for Yellow's `cg_fwd` tail.
-2. #247.
+1. #247 (`cyclic_send` fires at most once per loop pass).
 
 **Before any code change:**
 
