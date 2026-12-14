@@ -393,17 +393,15 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
       // spare queue capacity before calling the driver. This conservatively
       // sheds mounted capacity the driver could still accept:
       // one slot on v1, up to tx_slot_num on v2. Keep the SAME total limit on
-      // both HALs: mounted + queued <= tx_queue_depth_. A batch was already
+      // both HALs: mounted + queued + held <= tx_queue_depth_. A batch was already
       // tracked at submission, so it needs no extra tracker/pool capacity.
       portENTER_CRITICAL(&this->mux_);
       bool bus_off = this->is_bus_off();
       bool tx_enabled = this->gateway_enabled_ && this->gateway_enabled_->load(std::memory_order_relaxed);
-      bool accepted = false, driver_called = false;
-      if (!bus_off && tx_enabled && this->outstanding_.size() < this->tx_queue_depth_) {
-        driver_called = true;
-        accepted = twai_node_transmit(this->node_, &slot.frame, 0) == ESP_OK;
-        if (accepted)
-          this->outstanding_.push(&slot);
+      bool accepted = false, has_capacity = false;
+      if (!bus_off && tx_enabled && this->tx_pending_() < this->tx_queue_depth_) {
+        has_capacity = true;
+        accepted = this->submit_or_hold_(&slot);
       }
       portEXIT_CRITICAL(&this->mux_);
       if (!accepted) {
@@ -412,7 +410,7 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
         // Only the occupancy gate proves a full queue; a refusal past it may be a node not ready (#171).
         fail_reason = refusal != InjectRefusal::NONE
                           ? inject_refusal_str(refusal)
-                          : (driver_called ? "driver refused: queue full or not ready" : "tx queue full");
+                          : (has_capacity ? "driver refused: queue full or not ready" : "tx queue full");
       } else {
         count(this->counters_.injected);
         return true;
@@ -438,6 +436,21 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
 
 void GatewayPort::loop_(uint32_t now_ms) {
   uint8_t state = this->state_.load(std::memory_order_relaxed);
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  if (this->tx_priority_) {
+    portENTER_CRITICAL(&this->mux_);
+    state = this->state_.load(std::memory_order_relaxed);
+    if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
+      this->drop_held_(this->counters_.tx_fail);
+    } else if (!this->gateway_enabled_->load(std::memory_order_relaxed)) {
+      // Drop the backlog, including frames from an RX ISR already past its switch gate.
+      this->drop_held_(this->tx_switch_drops_);
+    } else {
+      this->kick_held_();
+    }
+    portEXIT_CRITICAL(&this->mux_);
+  }
+#endif
   if (state != this->last_loop_state_) {
     bool was_bus_off = this->last_loop_state_ == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF);
     this->last_loop_state_ = state;
@@ -635,9 +648,17 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
   const uint32_t double_release = this->counters_.double_release_refusals.load(std::memory_order_relaxed);
   const uint32_t inject_refusals = this->counters_.inject_isr_refusals.load(std::memory_order_relaxed);
 
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  const uint32_t switch_drops = this->tx_switch_drops_.load(std::memory_order_relaxed);
+#define TX_SWITCH_DROP_FORMAT ", tx_switch_drops %" PRIu32
+#define TX_SWITCH_DROP_ARG , switch_drops
+#else
+#define TX_SWITCH_DROP_FORMAT
+#define TX_SWITCH_DROP_ARG
+#endif
 #define TX_OWNERSHIP_FORMAT \
   "TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32 \
-  ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32
+  ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32 TX_SWITCH_DROP_FORMAT
   // Seed the load window on the first sample, excluding idle boot time.
   if (this->log_seeded_ && elapsed_ms > 0) {
     const uint32_t rx_delta = rx - this->last_log_rx_bits_;
@@ -654,12 +675,14 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
              this->index_, rx_load + tx_load, rx_load, tx_load, this->counters_.bus_err.load(std::memory_order_relaxed),
              this->counters_.err_events.load(std::memory_order_relaxed),
              this->counters_.tx_fail.load(std::memory_order_relaxed), tec, rec, untracked, double_release, tracked,
-             inject_used, inject_refusals);
+             inject_used, inject_refusals TX_SWITCH_DROP_ARG);
   } else {
     ESP_LOGI(TAG, "Port %u stats: " TX_OWNERSHIP_FORMAT, this->index_, untracked, double_release, tracked, inject_used,
-             inject_refusals);
+             inject_refusals TX_SWITCH_DROP_ARG);
   }
 #undef TX_OWNERSHIP_FORMAT
+#undef TX_SWITCH_DROP_FORMAT
+#undef TX_SWITCH_DROP_ARG
   this->log_seeded_ = true;
   this->last_log_rx_bits_ = rx;
   this->last_log_tx_bits_ = tx;
@@ -828,22 +851,17 @@ void IRAM_ATTR GatewayPort::handle_rx_isr() {
   // during a cache-off OTA/NVS window). outstanding_ mirrors the driver FIFO;
   // never call the driver when it would reject and log. Reading it here is
   // safe: dest's tx_done ISR runs at the same priority (never preempts), and
-  // loop-context accesses mask interrupts.
+  // loop-context accesses mask interrupts. Held slots consume the same
+  // admission budget as tracker entries.
 #ifdef ESPT_LATENCY
   slot.latency_key = forward_latency_sequence++;
   loop_metrics::latency_start(FORWARD_LATENCY_ENDPOINT, slot.latency_key);
 #endif
-  bool accepted = false;
-  if (dest->outstanding_.size() < dest->tx_queue_depth_) {
-    accepted = twai_node_transmit(dest->node_, &slot.frame, 0) == ESP_OK;
-  }
-  if (!accepted) {
+  if (dest->tx_pending_() >= dest->tx_queue_depth_ || !dest->submit_or_hold_(&slot)) {
     route->pool_.release(slot_index);
     count(route->counters_.tx_full);
     return;
   }
-  // Track the hand-off for bus-off orphan reclamation.
-  dest->outstanding_.push(&slot);
   count(route->counters_.forwarded);
 }
 
@@ -975,11 +993,39 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
       loop_metrics::latency_end(FORWARD_LATENCY_ENDPOINT, slot->latency_key);
 #endif
     this->release_slot_(slot);
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+    // The driver can queue the next frame before this callback returns.
+    this->kick_held_();
+#endif
   } else {
     count(this->counters_.untracked_completions);
     count(this->counters_.double_release_refusals);
   }
 }
+
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+void IRAM_ATTR GatewayPort::kick_held_() {
+  if (this->held_count_ == 0 || this->outstanding_.size() != 0 ||
+      !this->gateway_enabled_->load(std::memory_order_relaxed) ||
+      this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF))
+    return;
+  if (!this->submit_to_driver_(this->held_[0]))
+    return;  // Keep ownership and retry from loop_().
+  // Volatile pointer accesses prevent the compiler from replacing the shift
+  // with an out-of-line memmove on the IRAM path.
+  TxSlot *volatile *held = this->held_;
+  for (uint8_t i = 1; i < this->held_count_; i++)
+    held[i - 1] = held[i];
+  this->held_count_--;
+}
+
+void GatewayPort::drop_held_(std::atomic<uint32_t> &counter) {
+  while (this->held_count_ != 0) {
+    this->release_slot_(this->held_[--this->held_count_]);
+    count(counter);
+  }
+}
+#endif
 
 void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
   // A frame the driver halted at bus-off and will never complete: its
@@ -1394,8 +1440,14 @@ void CanGatewaySwitch::write_state(bool state) {
   if (state) {
     ESP_LOGI(TAG, "Transmit switched on");
   } else {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+    ESP_LOGI(TAG, "Transmit switched off: priority ports drop held frames on the next loop pass; already submitted "
+                  "frames may still go out "
+                  "(one per priority port, up to tx_queue_depth per FIFO port)");
+#else
     ESP_LOGI(TAG, "Transmit switched off: no new CAN frame on any port; up to tx_queue_depth frames already queued per "
                   "port may still go out");
+#endif
   }
   this->publish_state(state);
 }

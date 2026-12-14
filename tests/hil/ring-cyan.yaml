@@ -48,6 +48,7 @@ can_gateway:
   id: gw
   ports:
     - id: can1
+      tx_order: priority
       tx_pin: GPIO2
       rx_pin: GPIO3
       bit_rate: 125kbps
@@ -55,6 +56,7 @@ can_gateway:
       on_bus_off:
         - lambda: ESP_LOGE("ring", "CAN bus-off");
     - id: can2
+      tx_order: priority
       tx_pin: GPIO10
       rx_pin: GPIO11
       bit_rate: 125kbps

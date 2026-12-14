@@ -199,6 +199,9 @@ struct GatewayPort {
   TxSlot inject_slots_[4];
   OutstandingTracker<TxSlot *, 16> outstanding_;
   int mux_ = 0;
+#include "gateway_tx_pending.inc"
+#include "gateway_tx_submit.inc"
+#include "gateway_tx_admit.inc"
   PortCounters counters_;
   std::atomic<uint32_t> last_inject_warn_ms_{0};
   std::atomic<uint32_t> last_inject_off_ms_{0};

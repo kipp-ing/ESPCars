@@ -42,6 +42,7 @@ can_gateway:
   - **listen_only** (*Optional*, boolean): Disable transmission and ACKs. Defaults to `false`;
     set `true` for passive observation.
   - **tx_queue_depth** (*Optional*, int): Transmit queue slots, 1–64. Defaults to `8`.
+  - **tx_order** (*Optional*, string): Per-port transmit order, `fifo` (default) or `priority`.
   - **observe_queue_depth** (*Optional*, int): Observation ring slots, 4–128. Defaults to `32`.
     Set per port, but every observing port's ring is sized to the largest value across all ports.
   - **max_frames_per_loop** (*Optional*, int): Per-loop observation drain cap, 1–128, no larger than
@@ -348,10 +349,32 @@ then:
 Warning: routes and enabled cyclic senders transmit on the CAN bus, beginning at boot.
 Configure transmit-capable ports only after passive observation. The gateway transmit switch gates all new CAN
 frame admissions, including forwarding, send actions, cyclic senders and isotp/uds/ccp. Controller ACK/error frames
-continue, and up to `tx_queue_depth` frames per port already admitted can still transmit, retry or replay after
-bus-off recovery. Retries remain unlimited (`fail_retry_cnt = -1`): without an ACKing peer,
-retry duration is unbounded even after switch-off. A bus without an ACKing peer is outside the design
-envelope (F-069, #161); the frame-count bound does not bound retries.
+continue. In `fifo` mode, up to `tx_queue_depth` frames per port already admitted can
+still transmit or retry, and driver-queued frames can replay after bus-off recovery.
+In `priority` mode, held frames stay out of the driver while TX is off.
+The next loop pass that sees TX off releases them and increments the port's
+`tx_switch_drops` counter in the statistics log. Up to one frame per port
+already handed to the driver can still transmit or retry. Bus-off discards
+held frames as `tx_fail`, so they never replay after recovery. Retries remain unlimited
+(`fail_retry_cnt = -1`). Without an ACKing peer, retry duration is unbounded
+even after switch-off. A bus without an ACKing peer is outside the design
+envelope (F-069, #161). On a dual-core ESP32, an RX interrupt already past
+the switch check can still admit one frame per route. An empty priority port
+can hand that frame directly to the driver.
+
+Priority mode requires a transmit-capable port and applies to forwarding and injection. It hands at most one frame
+per port to TWAI and holds other admitted frames within the same
+`tx_queue_depth` limit. The next frame is chosen in CAN arbitration order.
+Lower identifiers win when compared in wire bit order. At the same 11-bit
+base identifier, standard frames win over extended frames. At the same
+identifier and format, data frames win over remote frames. Equal ranks
+keep admission order. A frame already handed to TWAI keeps its place.
+
+A firmware build with any priority port adds a fixed pointer array to each port,
+using 4 bytes per entry on ESP32 plus up to 8 bytes for the count, flag and
+counter. The array length is the sum of the build's forward and inject pool
+sizes (`CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS`). FIFO-only builds
+omit this storage.
 
 The C++ `GatewayPort::inject()` entry point refuses ISR callers before task APIs or TX state access,
 returns `false`, increments `inject_isr_refusals` and does not log. Foreign-task calls are refused

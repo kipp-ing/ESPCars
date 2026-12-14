@@ -174,6 +174,7 @@ CONF_ROUTES = "routes"
 CONF_INTERRUPT_PRIORITY = "interrupt_priority"
 CONF_BIT_RATE = "bit_rate"
 CONF_LISTEN_ONLY = "listen_only"
+CONF_TX_ORDER = "tx_order"
 CONF_TX_QUEUE_DEPTH = "tx_queue_depth"
 CONF_SELF_TEST = "self_test"
 CONF_OPEN_DRAIN_TX = "open_drain_tx"
@@ -348,6 +349,11 @@ def _validate_port(port: ConfigType) -> ConfigType:
     """V12: bench aids that contradict each other. V23: drain cap vs ring depth."""
     if port[CONF_SELF_TEST] and port[CONF_LISTEN_ONLY]:
         raise cv.Invalid("self_test and listen_only are mutually exclusive")
+    if port[CONF_LISTEN_ONLY] and port[CONF_TX_ORDER] == "priority":
+        raise cv.Invalid(
+            "tx_order: priority requires a transmit-capable port (listen_only: false)",
+            path=[CONF_TX_ORDER],
+        )
     if port[CONF_LOG_TAP_TX] and not port[CONF_LOG_TAP]:
         raise cv.Invalid(
             "log_tap_tx: true requires log_tap: true; without log_tap the TX tap has no ring"
@@ -685,6 +691,7 @@ PORT_SCHEMA = cv.All(
             cv.Required(CONF_TX_PIN): pins.internal_gpio_output_pin_number,
             cv.Required(CONF_BIT_RATE): validate_bit_rate,
             cv.Optional(CONF_LISTEN_ONLY, default=False): cv.boolean,
+            cv.Optional(CONF_TX_ORDER, default="fifo"): cv.one_of("fifo", "priority"),
             cv.Optional(CONF_TX_QUEUE_DEPTH, default=8): cv.int_range(min=1, max=64),
             # v0.6 observation ring depth (A13) and per-loop drain cap (B21).
             cv.Optional(
@@ -1535,6 +1542,9 @@ async def to_code(config: ConfigType) -> None:
         if port_config[CONF_OPEN_DRAIN_TX]:
             cg.add(port.set_open_drain_tx(True))
         cg.add(port.set_tx_queue_depth(port_config[CONF_TX_QUEUE_DEPTH]))
+        if port_config[CONF_TX_ORDER] == "priority":
+            cg.add_define("USE_CAN_GATEWAY_TX_PRIORITY")
+            cg.add(port.set_tx_priority())
         if port_config[CONF_LOG_TAP]:
             cg.add(port.set_log_tap(True))
         if port_config[CONF_LOG_TAP_TX]:
