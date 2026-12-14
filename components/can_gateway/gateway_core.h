@@ -61,14 +61,14 @@ constexpr PortHealth port_tx_state(PortHealth health, bool listen_only, bool tx_
 
 enum class InjectRefusal : uint8_t { NONE, WRONG_TASK, CANNOT_TRANSMIT, NOT_RUNNING, TX_OFF, BUS_OFF };
 
-#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+// Unguarded on purpose: this header does not include defines.h, so a
+// USE_CAN_GATEWAY_TX_PRIORITY guard here depends on include order (clang-tidy).
 // ISO 11898-1 arbitration field: the base ID comes first. At equal base IDs,
 // standard data wins at RTR/SRR and standard remote wins at IDE. Within
 // extended frames, the extension comes before RTR. Lower rank wins.
 CAN_GATEWAY_CORE_INLINE uint32_t tx_arbitration_rank(uint32_t id, bool extended, bool rtr) {
   return extended ? ((id >> 18) << 20) | (1u << 19) | ((id & 0x3FFFFu) << 1) | rtr : (id << 20) | rtr;
 }
-#endif
 
 constexpr InjectRefusal inject_gate(bool on_loop_task, bool can_transmit, bool running, bool tx_enabled, bool bus_off) {
   // Preserve A4's refusal precedence, including NOT_RUNNING before CANNOT_TRANSMIT.
