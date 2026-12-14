@@ -137,6 +137,9 @@ struct GatewayPort {
   bool hw_filter_engaged_ = false;
   void try_hw_filter_offload_(const GatewayRoute *);
   int loop_task_ = 1, mux_ = 0;
+#include "gateway_tx_pending.inc"
+#include "gateway_tx_submit.inc"
+#include "gateway_tx_admit.inc"
   PortCounters counters_;
   OutstandingTracker<TxSlot *, 16> outstanding_;
   SlotPool<4> inject_pool_;

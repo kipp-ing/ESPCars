@@ -576,3 +576,21 @@ def test_p9_factory_upload_cannot_bypass_foreign_guard(monkeypatch, tmp_path):
     with pytest.raises(measure.bench_lock.LockError, match="never flash or reset"):
         measure.flash_image(entry, tmp_path / "manifest.json")
     upload.assert_not_called()
+
+
+def test_ring_uses_priority_on_every_transmitting_port():
+    import yaml
+
+    # BaseLoader leaves ESPHome-specific tagged YAML as plain data.
+    root = Path(__file__).parent
+    for board in ("cyan", "yellow", "purple"):
+        config = yaml.load(
+            (root / f"ring-{board}.yaml").read_text(), Loader=yaml.BaseLoader
+        )
+        ports = config["can_gateway"]["ports"]
+        assert ports
+        assert all(
+            port.get("tx_order") == "priority"
+            for port in ports
+            if port.get("listen_only") != "true"
+        )
