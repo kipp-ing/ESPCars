@@ -76,6 +76,19 @@ parts = [
         "void SdLogger::report_tap_health_()",
     )
 ]
+# The size check after open(), up to the header write, and the mount-time fill read.
+begin = SOURCE.index("  const off_t pos = lseek(this->fd_, 0, SEEK_END);")
+end = SOURCE.index("  // Settled at the top", begin)
+parts.append(
+    "bool SdLogger::seed_size(const char *path) {\n"
+    + SOURCE[begin:end]
+    + "  return true;\n}\n"
+)
+begin = SOURCE.index("  // Read the fill once, here")
+end = SOURCE.index(
+    "\n#endif\n#ifdef USE_SD_LOGGER_COLLECTION_SERVER\n  // The gate", begin
+)
+parts.append("void SdLogger::mount_fill() {\n" + SOURCE[begin:end] + "\n}\n")
 # Preserve the setup writer creation branch, including its failure return.
 start = SOURCE.index("void SdLogger::setup()")
 begin = SOURCE.index(
@@ -169,6 +182,9 @@ for source, names in (
             "WRITER_POLL_MS",
             "MONITOR_POLL_MS",
             "VCC_TRIP_SAMPLES",
+            "VCC_READ_FAIL_LIMIT",
+            "COLLECTION_RETRY_FIRST_MS",
+            "COLLECTION_RETRY_MAX_MS",
             "CARD_POWER_OFF_MS",
             "CARD_POWER_SETTLE_MS",
             "RETENTION_POLL_MS",

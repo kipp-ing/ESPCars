@@ -460,6 +460,11 @@ class FakeDevice:
             "tap_accepted": 0,
             "tap_drained": 0,
             "tap_record_ring_accepted": 0,
+            "tap_dropped": 0,
+            "text_dropped": 0,
+            "write_lost_text": 0,
+            "vcc_read_failures": 0,
+            "confirm_rename_failed": 0,
         }
 
     # -- the request log
@@ -608,6 +613,11 @@ def test_the_fake_device_serves_the_complete_status_contract(
         "tap_accepted",
         "tap_drained",
         "tap_record_ring_accepted",
+        "tap_dropped",
+        "text_dropped",
+        "write_lost_text",
+        "vcc_read_failures",
+        "confirm_rename_failed",
     }
     assert payload["mounted"] is True
     assert payload["degraded"] is False

@@ -5,6 +5,19 @@
 #include "gateway_diagnostics_test.inc"
 
 namespace gateway_diagnostics_test {
+TEST(gateway_switch_drop_sensor_publishes_held_losses) {
+  Port port;
+  sensor::Sensor drops;
+  CanGatewaySensorHub hub;
+  hub.set_port(&port);
+  hub.set_counter_sensor(CanGatewaySensorHub::KIND_TX_SWITCH_DROPS, &drops);
+  port.tx_switch_drops_.store(7);
+  hub.update();
+  CHECK_EQ(drops.samples.size(), 1u);
+  if (!drops.samples.empty())
+    CHECK_EQ(drops.samples.back(), 7.0f);
+}
+
 TEST(gateway_single_sample_has_no_period) {
   Port port;
   port.id_timing_ = new IdTimingTable<16>();

@@ -394,7 +394,7 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
 
 // #171 (D9): the occupancy gate passed and the driver itself refused. The cause may
 // be a full driver queue or a node that is not ready, so the log names the
-// driver, not the queue. Inject counts nothing, as before.
+// driver, not the queue.
 TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
   fail_step = 0;
   submissions = 0;
@@ -404,9 +404,11 @@ TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
   gateway.ports_ = {&port};
   gateway.setup();
   transmit_result = -1;
-  CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  for (int i = 0; i < 3; i++)
+    CHECK(!port.inject(0x100, false, false, nullptr, 0));
   transmit_result = ESP_OK;
-  CHECK_EQ(submissions, 1u);
+  CHECK_EQ(submissions, 3u);
+  CHECK_EQ(port.counters_.inject_refused.load(), 3u);
   CHECK_EQ(port.inject_pool_.in_use(), 0u);
   CHECK_EQ(port.outstanding_.size(), 0u);
   CHECK_EQ(port.counters_.injected.load(), 0u);
@@ -613,6 +615,7 @@ TEST(gateway_inject_switch_off_debug_does_not_mask_warn) {
     CHECK(!port.inject(0x100, false, false, nullptr, 0));
   CHECK_EQ(debug_logs, 1u);
   CHECK_EQ(warnings, 0u);
+  CHECK_EQ(port.counters_.inject_refused.load(), 0u);
   // A WRONG_TASK refusal in the same second still warns.
   bool accepted = true;
   std::thread other([&]() { accepted = port.inject(0x100, false, false, nullptr, 0); });
@@ -621,6 +624,7 @@ TEST(gateway_inject_switch_off_debug_does_not_mask_warn) {
   CHECK_EQ(warnings, 1u);
   CHECK(!port.inject(0x100, false, false, nullptr, 0));
   CHECK_EQ(debug_logs, 1u);
+  CHECK_EQ(port.counters_.inject_refused.load(), 1u);
 }
 TEST(gateway_inject_warn_does_not_mask_switch_off_debug) {
   fail_step = 0;

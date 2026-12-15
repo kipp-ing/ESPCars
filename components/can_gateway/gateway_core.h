@@ -542,6 +542,8 @@ struct RouteCounters {
 /// is expected to climb on any bus the gateway transmits into a lower-id flood.
 struct PortCounters {
   std::atomic<uint32_t> injected{0};
+  /// Task-context refusals except intentional TX_OFF, including foreign tasks.
+  std::atomic<uint32_t> inject_refused{0};
   /// Rejected before task APIs, TX state or logging; ISR writers only.
   std::atomic<uint32_t> inject_isr_refusals{0};
   std::atomic<uint32_t> tx_fail{0};
@@ -605,8 +607,7 @@ template<uint8_t N> class SnapshotRing {
   bool read_latest(FrameSnapshot &out) {
     for (uint8_t attempt = 0; attempt < 3; attempt++) {
       uint32_t head = this->head_.load(std::memory_order_acquire);
-      if (head == 0)
-        return false;
+      // Both start at zero. After rollover zero is a valid new head.
       if (head == this->last_seen_)
         return false;  // nothing new since the last drain
       uint32_t ticket = head - 1;

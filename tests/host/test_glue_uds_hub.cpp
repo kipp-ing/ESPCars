@@ -1211,6 +1211,19 @@ TEST(uds_hub_disabled_drops_and_refuses_actions) {
   CHECK(r.errors.empty());
 }
 
+TEST(uds_hub_superseded_reassembly_keeps_request_pending) {
+  MiniRig r(1000);
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.hub.on_error(isotp::IsoTpError::RX_SUPERSEDED);
+  r.answer();
+  r.tick(1);
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(r.value.state, 2.5f);
+  CHECK(r.errors.empty());
+}
+
 TEST(uds_hub_disable_does_not_cancel_in_flight) {
   MiniRig r(1000);
   r.hub.setup();

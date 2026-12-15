@@ -297,6 +297,8 @@ class SdLogger final : public Component {
   bool capacity_degraded() const { return this->capacity_state_ != CapacityState::CAPACITY_STATE_HEALTHY; }
   bool is_degraded() const { return this->identification_degraded() || this->capacity_degraded(); }
   const char *capacity_status() const;
+  /// Frame records formatted into the writer block. Includes the ones later lost with a failed block
+  /// (write_lost), so the records whose complete lines reached write() are records - write_lost.
   uint32_t get_records_written() const { return this->records_written_; }
   uint32_t get_dropped_records() const { return this->dropped_records_; }
   uint32_t get_bytes_written() const { return this->bytes_written_; }
@@ -310,6 +312,12 @@ class SdLogger final : public Component {
   /// Frame records formatted into the writer block but discarded when the file failed before their
   /// complete lines reached write(). Kept separate from card_dropped_: these had entered logging.
   uint32_t get_write_lost_records() const { return this->write_lost_.load(std::memory_order_relaxed); }
+  /// The text twin of write_lost: captured log lines formatted into the block and lost with it.
+  uint32_t get_write_lost_text_records() const { return this->write_lost_text_.load(std::memory_order_relaxed); }
+  /// VCC monitor ADC reads that returned no sample (lifetime). A failed read never counts as low.
+  uint32_t get_vcc_read_failures() const { return this->vcc_read_failures_.load(std::memory_order_relaxed); }
+  /// Confirmed chunks whose `.LOG` -> `.UPL` rename failed on the card for a reason other than ENOENT.
+  uint32_t get_confirm_rename_failed() const { return this->confirm_rename_failed_.load(std::memory_order_relaxed); }
   /// Minimum free bytes ever seen on the writer task stack; 0 until first sampled.
   uint32_t get_writer_stack_free() const { return this->writer_stack_min_free_.load(std::memory_order_relaxed); }
   /// Tap entries intentionally left behind at emergency close; one counter per port is retained
@@ -741,6 +749,9 @@ class SdLogger final : public Component {
   std::atomic<uint32_t> text_dropped_{0};
   std::atomic<uint32_t> card_dropped_{0};
   std::atomic<uint32_t> write_lost_{0};
+  std::atomic<uint32_t> write_lost_text_{0};
+  // Confirm renames that failed with an error other than ENOENT. Writer task writes, httpd reads.
+  std::atomic<uint32_t> confirm_rename_failed_{0};
   // Chunks the index would not take: the boot scan past capacity, and every rotation once the index
   // is full. Written by the writer task (and setup's scan), read from loop() — atomic for the same
   // reason the drop counters are, not because it is hot. It moves once per rotation at worst.
@@ -829,6 +840,10 @@ class SdLogger final : public Component {
   // so the first pass is the earliest point at which the stack is guaranteed up — and it is still
   // long before any association, which keeps the original intent intact.
   bool collection_server_pending_{false};
+  // Start retry after a failed start (loop() only): 0 = no failure outstanding, else the current
+  // backoff, measured from collection_server_failed_ms_.
+  uint32_t collection_server_backoff_ms_{0};
+  uint32_t collection_server_failed_ms_{0};
   // `confirm <seq, mount_generation>` intents, httpd task -> writer task (§8). Shallow on purpose: the collector is
   // strictly sequential, so more than one confirm can only be in flight if the writer has not run,
   // and a full queue is a 503 the client retries rather than a backlog nobody is draining.
@@ -842,7 +857,8 @@ class SdLogger final : public Component {
   // Card fill, published by the writer for `GET /sdlog/status`. > 100 is "not known yet". Published
   // rather than read on demand because reading it is an SD access and the httpd task may not make
   // one (§9.4).
-  std::atomic<uint32_t> card_fill_pub_{0xFFFFFFFFu};
+  static constexpr uint32_t CARD_FILL_UNKNOWN = 0xFFFFFFFFu;
+  std::atomic<uint32_t> card_fill_pub_{CARD_FILL_UNKNOWN};
   // Chunk transfers the httpd task currently holds a read fd for. Not a diagnostic: it is what
   // `unmount_card_()` waits on, because unmounting frees the VFS context those fds live in.
   std::atomic<uint32_t> transfers_in_flight_{0};
@@ -894,6 +910,11 @@ class SdLogger final : public Component {
   // Completion is published after file, card and server cleanup, not inferred from a raw handle.
   std::atomic<bool> writer_stopped_{true};
   bool vcc_monitor_unavailable_{false};
+  // Monitor task writes, loop()/httpd read. `failing` is VCC_READ_FAIL_LIMIT consecutive failed
+  // reads, cleared by the next good read; the log line is once per boot.
+  std::atomic<uint32_t> vcc_read_failures_{0};
+  std::atomic<bool> vcc_read_failing_{false};
+  bool vcc_read_fail_logged_{false};
   TaskHandle_t monitor_task_{nullptr};
 #ifdef USE_SWITCH
   // Both are runtime-only diagnostics. The switch always starts OFF and its

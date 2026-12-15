@@ -240,7 +240,8 @@ While isotp is still sending, only isotp's own timers bound the slot.
 before; a response receiving from 49 to 500 extends the deadline; both survive the `millis()` wrap.
 *Source:* `uds/uds.cpp:334-359`, `:518-528`; `uds/uds_sched.h:82`, `:84-89`, `:171-183`, `:199-209`.
 
-**UDS-RX-10** An isotp error shall be handled as: `PORT_DOWN` → abort per UDS-HLT-2; a send-side
+**UDS-RX-10** An isotp error shall be handled as: `PORT_DOWN` → abort per UDS-HLT-2; `RX_SUPERSEDED` → not acted on and not latched, because the
+replacement may be our response; a send-side
 error (`TIMEOUT_FC`, `OVERFLOW_REMOTE`, `TX_STALLED`) while our request is still being sent (before
 `on_sent`) → fail it with `on_error` "transport error" (nrc 0) without waiting for P2; any other error,
 or nothing in flight → not acted on (isotp logs it; a DEBUG line notes it was not attributed). isotp
@@ -252,7 +253,8 @@ times out, the `on_error` reason is "response timeout after transport error (<ca
 *Acceptance:* a TIMEOUT_FC while sending sets the warning, raises one error, counts no timeout, and the
 poll is reissued at 2× interval; N_Cr, sequence and overflow errors before or after `on_sent`, and a
 TIMEOUT_FC after it, raise nothing and the real answer is still accepted; a timeout after a wrong
-sequence names it, and the next request times out with the plain reason.
+sequence names it, and the next request times out with the plain reason; an RX_SUPERSEDED keeps
+the request pending and its answer is accepted.
 *Source:* `uds/uds.cpp:666-674`.
 
 **UDS-RX-11** A numeric field shall be extracted per [format §5.1](uds-catalog-format.md#51-extraction--normative-algorithm):
@@ -698,7 +700,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-RX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x21: warning, one error), `uds_hub_busy_nrc_is_failure_as_is` (2× interval, threshold) | covered |
 | UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published), `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_raw_success_does_not_decode_bindings` | covered |
 | UDS-RX-9 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_p2_start_and_receive_extension_survive_clock_wrap`; `tests/host/test_uds_sched.cpp: uds_sched_silent_ecu_fails_on_its_own_deadline`, `uds_sched_arm_deadline_rebases_from_end_of_transmission`, `uds_sched_deadline_survives_the_counter_wrap` | covered |
-| UDS-RX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_rx_errors_do_not_fail_the_request_in_flight`, `uds_hub_send_side_error_after_on_sent_is_not_ours`, `uds_hub_timeout_after_rx_error_names_the_error_once`, `uds_hub_communication_failure_sets_warning`, `uds_hub_transport_errors_idle_and_direct_port_down` | covered |
+| UDS-RX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_rx_errors_do_not_fail_the_request_in_flight`, `uds_hub_send_side_error_after_on_sent_is_not_ours`, `uds_hub_timeout_after_rx_error_names_the_error_once`, `uds_hub_communication_failure_sets_warning`, `uds_hub_transport_errors_idle_and_direct_port_down`, `uds_hub_superseded_reassembly_keeps_request_pending` | covered |
 | UDS-RX-11 | `tests/host/test_uds_decode.cpp: uds_extract_unsigned_vectors`, `uds_extract_signed_vectors`, `uds_extract_64_bit`, `uds_extract_every_width_1_through_64`, `uds_extract_repeat_array_with_stride`, `uds_extract_skips_fields_the_response_does_not_cover`, `uds_extract_rejects_degenerate_geometry`; `tests/host/test_uds_fixture.cpp: uds_fixture_64_bit_spec_vectors`; `tests/uds/test_golden_mini.py::test_mini_64_bit_spec_vectors` | covered |
 | UDS-RX-12 | `tests/host/test_uds_decode.cpp: uds_extract_ascii`, `uds_extract_hexdump_requires_byte_alignment`, `uds_format_hexdump_uppercase_pairs` | covered |
 | UDS-RX-13 | `tests/host/test_uds_decode.cpp: uds_scale_linear`, `uds_scale_sentinel_is_not_available`, `uds_scale_enum_text`, `uds_scale_first_match_wins`, `uds_scale_no_row_matches_is_not_available`, `uds_scale_invalid_without_text_is_still_not_available`, `uds_scale_count_zero_is_raw_passthrough`, `uds_scale_negative_bounds`, `uds_decode_numeric_end_to_end`; `tests/host/test_uds_fixture.cpp: uds_fixture_unsigned_64_never_matches_negative_scale`, `uds_fixture_names_resolve_and_decode` | covered |

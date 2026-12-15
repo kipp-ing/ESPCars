@@ -260,7 +260,7 @@ uint8_t LinProtocolHandler::commander_send() {
         this->echo_push_(0x55);
         this->echo_push_(this->calculate_pid_(id));
       }
-      return id;
+      return sent ? id : 0;
     }
   }
   this->unlock_data_();

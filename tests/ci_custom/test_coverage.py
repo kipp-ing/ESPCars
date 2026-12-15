@@ -379,7 +379,7 @@ def test_every_extract_line_has_an_origin_or_explicit_synthetic_allowance(tmp_pa
                 '#include "espcars_task_priorities.h"': 1,
                 "using esphome::sd_logger::SD_WRITER_PRIORITY;": 1,
                 "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;": 1,
-                # Seven wrapper heads, with one synthetic closing brace each.
+                # Nine wrapper heads, with one synthetic closing brace each.
                 "void SdLogger::setup_writer() {": 1,
                 "void SdLogger::format_remount() {": 1,
                 "void SdLogger::setup_mount() {": 1,
@@ -387,7 +387,11 @@ def test_every_extract_line_has_an_origin_or_explicit_synthetic_allowance(tmp_pa
                 "void SdLogger::open_log(const char *path) {": 1,
                 "void SdLogger::header_baselines() {": 1,
                 "void SdLogger::loop() {": 1,
-                "}": 7,
+                "bool SdLogger::seed_size(const char *path) {": 1,
+                "void SdLogger::mount_fill() {": 1,
+                "}": 9,
+                # seed_size's success exit; the production code goes on to the header write.
+                "return true;": 1,
                 "size_t allocation_unit() { MountConfig mount_cfg;": 1,
                 "return mount_cfg.allocation_unit_size; }": 1,
                 # Test-only sentinel and optional fallback when teardown is absent.

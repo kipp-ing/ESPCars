@@ -107,7 +107,8 @@ enum class IsoTpError {
   OVERFLOW_LOCAL,
   OVERFLOW_REMOTE,
   TX_STALLED,
-  PORT_DOWN
+  PORT_DOWN,
+  RX_SUPERSEDED
 };
 struct MessageView {
   const uint8_t *data;
