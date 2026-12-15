@@ -190,15 +190,11 @@ template<typename... Ts> class UpdateResponseAction : public Action<Ts...> {
 
   void play(const Ts &...x) override {
     auto lin_id = this->lin_id_.value(x...);
-    std::vector<uint8_t> data;
-
     if (this->data_func_.has_value()) {
-      data = this->data_func_.value()(x...);
+      this->parent_->update_response(lin_id, this->data_func_.value()(x...));
     } else {
-      data = this->data_static_;
+      this->parent_->update_response(lin_id, this->data_static_);
     }
-
-    this->parent_->update_response(lin_id, data);
   }
 
  protected:

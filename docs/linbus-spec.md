@@ -384,13 +384,16 @@ The loop logs a length-conflict warning while holding the table mutex
 
 **LIN-RES-5** The event task shall not allocate after start; heap shall be used at setup (the
 `LINCommunication`, `LinSerial` and `LinProtocolHandler` objects, mutex, task, UART driver, staging
-vectors) and, as-is, in the loop per fired `on_frame` update (a `std::vector`), on the first update
-of each trigger ID (an `unordered_map` node) and per `linbus.update_response` (a `std::vector`;
-`on_error` builds a short `std::string` per fire, within small-string storage for the six class names) ([#64](https://github.com/kipp-ing/ESPCars/issues/64)).
+vectors). The loop builds one `std::vector` per changed ID with `on_frame` triggers and shares it
+among all matching triggers. The first update per triggered ID also allocates an `unordered_map` node.
+`linbus.update_response` reuses static data by reference. A template returns a vector on each play
+and may allocate. `on_error` builds a short `std::string` per fire, within small-string storage for
+the six class names ([#64](https://github.com/kipp-ing/ESPCars/issues/64)).
 Static per instance: 16 schedule slots, 16 response entries, 32 frame entries, 16-entry echo FIFO,
 self-test snapshots of both tables and of 64 derived lengths, 64 test framing override bytes and a
 64-bit configured response ID bitmap.
-*Acceptance:* a counting allocator sees no allocation from the decoder, `on_id` or `commander_send`.
+*Acceptance:* a counting allocator sees no allocation from the decoder, `on_id`, `commander_send`
+or repeated static `linbus.update_response` plays with log capture disabled.
 *Source:* `linbus/lin_protocol_handler.h:138-140`, `:219-223`; `linbus/lin_communication.h:112-117`, `:144-150`;
 `linbus/linbus.cpp:236`, `:243`, `:138`; `linbus/linbus.h:39`, `:186-197`.
 
@@ -574,7 +577,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-RES-2 | `tests/host/test_glue_linbus_runtime.cpp: linbus_response_update_and_header_snapshot_share_tx_lock`, `linbus_response_length_change_keeps_inflight_frame_boundary`, `linbus_self_test_length_install_serializes_with_header`; `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` | covered |
 | LIN-RES-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_uart_owner_refused_before_reconfiguration`; `tests/host/test_glue_linbus_runtime.cpp: linbus_task_and_uart_parameters_are_observed_at_setup` | covered |
 | LIN-RES-4 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` (loop blocks while the event task holds the mutex); `tests/host/test_glue_linbus_runtime.cpp: linbus_runtime_mutex_wait_contract`; `tests/linbus/test_spec.py: test_unbounded_wait_inventory` | covered |
-| LIN-RES-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates` | covered |
+| LIN-RES-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates`, `linbus_update_response_reuses_static_data_and_evaluates_templates_each_play` | covered |
 | LIN-RES-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_task_failure_unwinds_resources_and_retains_reason`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_self_test_preserves_initial_classic_rx_preference` (response checksum becomes the RX hint); `tests/host/test_glue_linbus_runtime.cpp: linbus_setup_failures_explain_reason_and_create_no_worker` | covered; `linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure` checks CS on all setup failures. Scope measurement pending (#173) |
 | LIN-RES-7 | `tests/linbus/test_multi_instance.py::test_component_is_multi_conf`, `::test_two_segments_accepted`; compiles `tests/components/linbus/test-dual.esp32-idf.yaml`, config-validates `validate-dual.esp32-idf.yaml` | partial. **GAP (bench)**: two instances on one chip running at once (bench re-check #141, P9-05 dual listener). |
 | LIN-V5 | `tests/linbus/test_spec.py: test_rx_id_requires_information` | covered |

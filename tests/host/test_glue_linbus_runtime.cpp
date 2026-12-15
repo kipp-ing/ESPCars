@@ -1452,6 +1452,34 @@ TEST(linbus_setup_failures_explain_reason_and_create_no_worker) {
   }
 }
 
+TEST(linbus_update_response_reuses_static_data_and_evaluates_templates_each_play) {
+  reset();
+  Bus bus;
+  bus.add_response(0x12, {9, 8}, true);
+  bus.setup();
+  UpdateResponseAction<> update(&bus);
+  update.lin_id_.stored = 0x12;
+  update.set_data_static({1, 2});
+  linbus_test::capture_logs = false;
+  allocation_count = 0;
+  count_allocations = true;
+  update.play();
+  update.play();
+  count_allocations = false;
+  linbus_test::capture_logs = true;
+  CHECK_EQ(allocation_count, 0);
+  const auto &response = bus.lin_comm_->responses_[0];
+  CHECK_EQ(response.response_data[0], 1);
+  CHECK_EQ(response.response_data[1], 2);
+
+  uint8_t value = 2;
+  update.set_data_template([&]() { return std::vector<uint8_t>{++value, 5}; });
+  update.play();
+  CHECK_EQ(response.response_data[0], 3);
+  update.play();
+  CHECK_EQ(response.response_data[0], 4);
+}
+
 TEST(linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates) {
   reset();
   Bus bus;
