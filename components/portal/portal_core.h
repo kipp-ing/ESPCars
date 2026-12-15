@@ -2210,7 +2210,8 @@ inline ActionOutcome evaluate_action_json(const ActionDef &def, const ActionSamp
     return detail::refuse(400, ActionCode::ACTION_CODE_BODY_TOO_LARGE);
   detail::JsonValue jv;
   bool empty = false;
-  if (!detail::parse_json_body(body == nullptr ? "" : body, body_len, &jv, &empty))
+  if ((body == nullptr && body_len != 0) ||
+      !detail::parse_json_body(body == nullptr ? "" : body, body_len, &jv, &empty))
     return detail::refuse(400, ActionCode::ACTION_CODE_INVALID_BODY);
   if (def.control == Control::CONTROL_BUTTON) {
     if (!empty)

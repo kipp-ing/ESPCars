@@ -1084,7 +1084,9 @@ show the prerequisite error next to the control; the success scenario sends firs
 
 **PTL-ACT-16** Shutdown and teardown shall destroy nothing the httpd task uses (mutex, buffers), and
 the streamed POST body shall belong to the request that streamed it: restarted at index 0 or for a
-new request, cleared after every handled request, and read only when `body_req_` is this request.
+new request, cleared after every handled request, and read only when the request address matches
+and both the streamed total and stored byte count equal the current Content-Length.
+Oversized bodies still return `body_too_large` without parsing.
 *Acceptance:* the portal has no `on_shutdown`/`teardown`/destructor that deletes or frees, no
 `vSemaphoreDelete`; a body from request N is never evaluated for N+1.
 *Source:* `portal/portal.cpp:543-553`, `:576-578`, `:770-771`; `portal/portal.h:252-256`.
@@ -1297,7 +1299,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-ACT-13 | `tests/portal/test_daumen.py::test_ui_hints_json_shape`, `::test_codegen_injects_hints_into_a_web_asset_with_the_token` (hints reach the page); `tests/portal/test_codegen.py::test_action_calls_ignore_page_only_hints` | covered |
 | PTL-ACT-14 | `tests/portal/test_daumen.py::test_before_accepts_and_types_select_number_switch`, `::test_before_rejections`, `::test_before_on_itself_is_rejected`, `::test_unknown_ref_error_lists_the_valid_ones`, `::test_before_select_value_must_be_an_option`, `::test_before_number_value_must_be_in_range`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PTL-ACT-15 | `tests/portal/test_page_actions.py::test_failed_prerequisite_aborts_main_action_with_visible_error` (parametrized over nine failure scenarios incl. `late`, `refused`, `timeout`), `::test_prerequisites_complete_in_order_before_main_action` | covered |
-| PTL-ACT-16 | `tests/portal/test_handler_rules.py::test_shutdown_destroys_nothing_the_httpd_task_uses`, `::test_mutex_is_created_once_and_never_deleted_anywhere`, `::test_post_body_state_is_reset_per_request` (static) | partial. **GAP (bench)**: POST loop across an OTA/restart, no crash (`tests/portal/BENCH.md`, #143). |
+| PTL-ACT-16 | `tests/portal/test_handler_rules.py::test_shutdown_destroys_nothing_the_httpd_task_uses`, `::test_mutex_is_created_once_and_never_deleted_anywhere`, `::test_post_body_state_is_reset_per_request` (static), `tests/host/test_glue_portal.cpp: portal_aborted_upload_cannot_supply_a_reused_request` | partial. **GAP (bench)**: POST loop across an OTA/restart, no crash (`tests/portal/BENCH.md`, #143). |
 | PTL-V-1 | `tests/test_platform_limits.py::test_platform_rejected` (parametrized over `portal`) | covered |
 | PTL-V-2 | `tests/portal/test_config_full.py::test_portal_with_web_server_is_rejected`, `::test_portal_without_web_server_loads_with_captive_portal_and_ap`; `tests/portal/test_codegen.py::test_web_server_base_is_loaded_and_web_server_is_not` | covered |
 | PTL-V-3 | `tests/portal/test_schema.py::test_ota_wedging_ports_are_rejected`, `::test_in_range_ports_are_accepted`, `::test_out_of_range_ports_are_rejected`; `tests/portal/test_codegen.py::test_port_reaches_web_server_base`, `::test_default_port_is_80` | covered |
