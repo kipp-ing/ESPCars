@@ -231,9 +231,12 @@ and an FF escape (length 0) are ignored.
 *Source:* `isotp/isotp_core.h:219-282`, `:629-632`.
 
 **ITP-RX-4** An accepted SF shall be delivered at once as a complete message, replacing any
-reassembly in progress without an error event.
-*Acceptance:* an SF mid-transfer delivers the SF, the old transfer stops receiving and no `on_error`
-fires.
+reassembly in progress. Before processing a replacement SF or FF, report the interrupted
+reception once as `RX_SUPERSEDED` through the consumer and `on_error`, incrementing
+`transfers_failed` once. An oversized replacement FF additionally reports its own overflow.
+*Acceptance:* an SF mid-transfer delivers the SF, and a replacement FF starts a fresh transfer.
+Each interruption gives one error with no later timeout for the old transfer; an oversized
+replacement FF gives `RX_SUPERSEDED` then `OVERFLOW_LOCAL`; a malformed SF leaves the reassembly running.
 *Source:* `isotp/isotp_core.h:560-566`; `isotp/isotp.cpp:66-68`, `:88-91`.
 
 **ITP-RX-5** An accepted FF declaring at most `max_message_size` bytes shall start, or restart, a
@@ -487,8 +490,8 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ITP-RX-1 | `tests/isotp/test_codegen.py::test_codegen_subscribes_once_per_instance_with_id_and_ide`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_dispatch_filters_id_and_ide` | covered |
 | ITP-RX-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc`, `isotp_runtime_foreign_cf_does_not_extend_receive_timeout`; `tests/isotp/test_codegen.py::test_codegen_configures_distinct_extended_receive_address`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_foreign_frames_count_and_timeout_reason` | covered |
 | ITP-RX-3 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (SF DLC 0/1), `isotp_b2_empty_cf_cannot_extend_n_cr`, `isotp_b2_empty_cf_does_not_consume_sequence`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_malformed_pci_vectors_count_once` | covered |
-| ITP-RX-4 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames` (SF delivery), `isotp_b2_pending_fc_dropped_on_transfer_end` (SF mid-transfer); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_sf_replaces_reassembly_silently_as_is` | covered |
-| ITP-RX-5 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_overflow_notifies_even_when_fc_is_refused`, `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_b2_pending_fc_dropped_on_transfer_end` (replacement FF); `tests/host/test_isotp_core.cpp: rx_abort_with_error_only_when_receiving` | covered |
+| ITP-RX-4 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames` (SF delivery), `isotp_b2_pending_fc_dropped_on_transfer_end` (SF mid-transfer); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_replacement_reports_interrupted_reassembly`, `isotp_spec_oversized_replacement_reports_both_failed_receptions` | covered |
+| ITP-RX-5 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_overflow_notifies_even_when_fc_is_refused`, `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_b2_pending_fc_dropped_on_transfer_end` (replacement FF); `tests/host/test_isotp_core.cpp: rx_abort_with_error_only_when_receiving`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_oversized_replacement_reports_both_failed_receptions` | covered |
 | ITP-RX-6 | `tests/host/test_isotp_core.cpp: isotp_core_eight_flow_controls_430_bytes`; `tests/host/test_glue_transport_runtime.cpp: isotp_b2_pending_fc_dropped_on_transfer_end` (wrong N ends the transfer); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wrong_sequence_reports_reason_and_stray_cf_counts` | covered |
 | ITP-RX-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_foreign_cf_does_not_extend_receive_timeout`, `isotp_b2_empty_cf_cannot_extend_n_cr`, `isotp_b2_pending_fc_live_retry_and_clock_wrap`; `tests/host/test_isotp_core.cpp: isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_n_cr_boundary_and_wrap_reports_once` | covered |
 | ITP-RX-8 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames`, `isotp_listen_only_port_unaffected_by_switch_as_is`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer` | covered |
@@ -535,9 +538,7 @@ binds to the concrete `GatewayPort`, `isotp/isotp.h:58`), [#162](https://github.
 - **D2 (documented in #184; behavior kept).** `PORT_DOWN` also reports a switch-off abort or
   refusal. The enum comment (`isotp/isotp_core.h:65` at HEAD) and the ESPHome page now name the
   switch and point to the WARN line at the down edge for the cause.
-- **D4 (documented in #184; behavior kept).** An SF or a new FF accepted during a reassembly ends
-  it with no error event and no counter (ITP-RX-4, ITP-RX-5). The user guide and the ESPHome page now
-  say so.
+- **D4 (fixed in w10, #264).** A replacement SF or FF reports `RX_SUPERSEDED` (ITP-RX-4, ITP-RX-5).
 - **D6 (documented in #184; behavior kept).** On a `listen_only` port the instance still
   reassembles multi-frame messages that another node's FC releases, and its own FCs are refused by
   `inject` with a rate-limited WARN (ITP-HLT-7). The ESPHome pages and ARCHITECTURE row (f) now say

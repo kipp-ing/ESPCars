@@ -141,6 +141,10 @@ sensor:
       name: "Mini partial responses"
     fields_uncovered:
       name: "Mini fields uncovered"
+    foreign_responses:
+      name: "Mini foreign responses"
+    short_responses:
+      name: "Mini short responses"
     last_nrc:
       name: "Mini last NRC"
 

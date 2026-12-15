@@ -5,7 +5,8 @@
 // existing clients that append-read the tail keep that simple invariant. The write-failure fields
 // inserted before it, and F2c's `torn_unsealed` after `index_refused`, push the maximum-value object
 // to 1457 bytes; the boundary cases below pin the exact byte where a too-small caller buffer
-// truncates.
+// truncates. The #266 counters (tap_dropped, text_dropped, write_lost_text, vcc_read_failures,
+// confirm_rename_failed) sit just before writer_stack_free and bring it to 1603 bytes.
 
 #include "harness.h"
 #include "status_json.h"
@@ -17,6 +18,7 @@
 #include <string>
 
 using esphome::sd_logger::format_status_json;
+using esphome::sd_logger::SD_LOG_STATUS_BODY_SIZE;
 using esphome::sd_logger::StatusFields;
 
 namespace {
@@ -44,7 +46,20 @@ StatusFields representative_fields(uint32_t writer_stack_free = 47) {
                       62500000u,   63u,
                       62499937u,   1000u,
                       900u,        800u,
-                      700u,        writer_stack_free};
+                      700u,        writer_stack_free,
+                      59u,         61u,
+                      67u,         71u,
+                      73u};
+}
+
+// The fields appended after writer_stack_free in the struct (#266 items 5, 6, 9, 11); positional
+// initialisers above leave them zero.
+void set_appended_fields_to_max(StatusFields &fields) {
+  fields.tap_dropped = std::numeric_limits<uint32_t>::max();
+  fields.text_dropped = std::numeric_limits<uint32_t>::max();
+  fields.write_lost_text = std::numeric_limits<uint32_t>::max();
+  fields.vcc_read_failures = std::numeric_limits<uint32_t>::max();
+  fields.confirm_rename_failed = std::numeric_limits<uint32_t>::max();
 }
 
 size_t occurrences(const char *text, const char *needle) {
@@ -59,7 +74,7 @@ size_t occurrences(const char *text, const char *needle) {
 }  // namespace
 
 TEST(status_json_has_the_complete_additive_wire_contract) {
-  char body[1280];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields();
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -82,6 +97,7 @@ TEST(status_json_has_the_complete_additive_wire_contract) {
       "\"dropped\":",
       "\"card_dropped\":",
       "\"write_lost\":",
+      "\"tap_dropped\":",
       "\"tap_shutdown_lost\":",
       "\"tap_accepted\":",
       "\"tap_drained\":",
@@ -110,6 +126,10 @@ TEST(status_json_has_the_complete_additive_wire_contract) {
       "\"last_write_heap_default_largest\":",
       "\"last_write_heap_dma_free\":",
       "\"last_write_heap_dma_largest\":",
+      "\"text_dropped\":",
+      "\"write_lost_text\":",
+      "\"vcc_read_failures\":",
+      "\"confirm_rename_failed\":",
       "\"writer_stack_free\":",
   };
   for (const char *key : KEYS)
@@ -134,7 +154,7 @@ TEST(status_json_has_the_complete_additive_wire_contract) {
 }
 
 TEST(status_json_last_write_fields_are_absent_until_a_failure_exists) {
-  char body[1280];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   StatusFields fields = representative_fields();
   fields.write_failures = 0;
   const int n = format_status_json(body, sizeof(body), fields);
@@ -177,7 +197,7 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
   // sampled") rather than an absent/default value — worth its own exact-string case rather than
   // folding it into the boundary test, where a reader would have to go hunting for which field
   // is 0 and why.
-  char body[1280];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields(0);
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -195,13 +215,15 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
       "\"last_write_spi_worst_err\":-7,\"last_write_card_sectors\":62500000,"
       "\"last_write_volume_first_lba\":63,\"last_write_volume_sectors\":62499937,"
       "\"last_write_heap_default_free\":1000,\"last_write_heap_default_largest\":900,"
-      "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,\"writer_stack_free\":0}";
+      "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,"
+      "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
+      "\"confirm_rename_failed\":73,\"writer_stack_free\":0}";
   CHECK_EQ(n, static_cast<int>(sizeof(kExpected) - 1));
   CHECK(std::string(body) == kExpected);
 }
 
 TEST(status_json_no_failure_full_object_exact_string) {
-  char body[1280];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   StatusFields fields = representative_fields();
   fields.write_failures = 0;
   const int n = format_status_json(body, sizeof(body), fields);
@@ -220,7 +242,9 @@ TEST(status_json_no_failure_full_object_exact_string) {
       "\"last_write_spi_worst_err\":null,\"last_write_card_sectors\":null,"
       "\"last_write_volume_first_lba\":null,\"last_write_volume_sectors\":null,"
       "\"last_write_heap_default_free\":null,\"last_write_heap_default_largest\":null,"
-      "\"last_write_heap_dma_free\":null,\"last_write_heap_dma_largest\":null,\"writer_stack_free\":47}";
+      "\"last_write_heap_dma_free\":null,\"last_write_heap_dma_largest\":null,"
+      "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
+      "\"confirm_rename_failed\":73,\"writer_stack_free\":47}";
   CHECK_EQ(n, static_cast<int>(sizeof(EXPECTED) - 1));
   CHECK(std::string(body) == EXPECTED);
 }
@@ -229,7 +253,7 @@ TEST(status_json_every_buffer_capacity_preserves_length_prefix_and_bounds) {
   for (uint32_t has_failure = 0; has_failure < 2; has_failure++) {
     StatusFields fields = representative_fields();
     fields.write_failures = has_failure == 0 ? 0 : 53;
-    char expected[1500];
+    char expected[SD_LOG_STATUS_BODY_SIZE];
     const int n = format_status_json(expected, sizeof(expected), fields);
     CHECK(n > 0);
     CHECK(static_cast<size_t>(n) < sizeof(expected));
@@ -237,7 +261,7 @@ TEST(status_json_every_buffer_capacity_preserves_length_prefix_and_bounds) {
 
     // Exercise every split inside the common prefix, every appended field, and the final brace.
     for (size_t capacity = 0; capacity <= static_cast<size_t>(n) + 1; capacity++) {
-      char guarded[1502];
+      char guarded[SD_LOG_STATUS_BODY_SIZE + 2];
       std::memset(guarded, '#', sizeof(guarded));
       CHECK_EQ(format_status_json(guarded + 1, capacity, fields), n);
       CHECK(guarded[0] == '#');
@@ -258,7 +282,7 @@ TEST(status_json_writer_stack_free_full_object_exact_string) {
   // reordered, mistyped (%d vs %u would only show up under a negative — covered by the max case
   // below — or a stray space/comma) is caught even when every individual key still appears
   // exactly once.
-  char body[1280];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields();
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -276,7 +300,9 @@ TEST(status_json_writer_stack_free_full_object_exact_string) {
       "\"last_write_spi_worst_err\":-7,\"last_write_card_sectors\":62500000,"
       "\"last_write_volume_first_lba\":63,\"last_write_volume_sectors\":62499937,"
       "\"last_write_heap_default_free\":1000,\"last_write_heap_default_largest\":900,"
-      "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,\"writer_stack_free\":47}";
+      "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,"
+      "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
+      "\"confirm_rename_failed\":73,\"writer_stack_free\":47}";
   CHECK_EQ(n, static_cast<int>(sizeof(kExpected) - 1));
   CHECK(std::string(body) == kExpected);
 }
@@ -286,59 +312,60 @@ TEST(status_json_maximum_values_fit_the_status_response_buffer) {
   // writer_stack_free existed. 548 = 517 + strlen(',"writer_stack_free":4294967295') (32 bytes:
   // the comma, the quoted 17-char key, the colon, and 10 digits for UINT32_MAX). Also doubles as
   // the UINT32_MAX case for the new field, since every other field here is already UINT32_MAX.
-  char body[1500];
-  const std::string device(39, 'x');  // CollectionServer::device_ reserves one byte for NUL.
-  const StatusFields fields{device.c_str(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint64_t>::max(),
-                            true,
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            false,
-                            true,
-                            "self_test_failed",
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            "stopped_no_bus_traffic",
-                            std::numeric_limits<uint32_t>::max(),
-                            "stop_no_bus_traffic",
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max()};
+  char body[SD_LOG_STATUS_BODY_SIZE];  // collection_server.cpp's status buffer
+  const std::string device(39, 'x');   // CollectionServer::device_ reserves one byte for NUL.
+  StatusFields fields{device.c_str(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint64_t>::max(),
+                      true,
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      false,
+                      true,
+                      "self_test_failed",
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      "stopped_no_bus_traffic",
+                      std::numeric_limits<uint32_t>::max(),
+                      "stop_no_bus_traffic",
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max()};
+  set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1457);
+  CHECK_EQ(n, 1603);
   CHECK(static_cast<size_t>(n) < sizeof(body));
-  CHECK_EQ(std::strlen(body), 1457u);
+  CHECK_EQ(std::strlen(body), 1603u);
   CHECK(std::strstr(body, "\"mounted\":false") != nullptr);
   CHECK(std::strstr(body, "\"degraded\":true") != nullptr);
   CHECK(std::strstr(body, "\"recovery_state\":\"stopped_no_bus_traffic\"") != nullptr);
@@ -351,61 +378,62 @@ TEST(status_json_buffer_exactly_the_required_capacity_does_not_truncate) {
   // snprintf always writes when len > 0) is the smallest buffer that holds the maximum-value
   // object whole. Exercised at the exact figure, not just "some generously large buffer", so a
   // future off-by-one in whoever sizes a real caller's buffer has a test to check itself against.
-  constexpr size_t kRequiredCapacity = 1458;  // 1457 content bytes + NUL
+  constexpr size_t kRequiredCapacity = 1604;  // 1603 content bytes + NUL
   char body[kRequiredCapacity];
   const std::string device(39, 'x');
-  const StatusFields fields{device.c_str(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint64_t>::max(),
-                            true,
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            false,
-                            true,
-                            "self_test_failed",
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            "stopped_no_bus_traffic",
-                            std::numeric_limits<uint32_t>::max(),
-                            "stop_no_bus_traffic",
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max()};
+  StatusFields fields{device.c_str(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint64_t>::max(),
+                      true,
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      false,
+                      true,
+                      "self_test_failed",
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      "stopped_no_bus_traffic",
+                      std::numeric_limits<uint32_t>::max(),
+                      "stop_no_bus_traffic",
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max()};
+  set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1457);
+  CHECK_EQ(n, 1603);
   CHECK_EQ(static_cast<size_t>(n), sizeof(body) - 1);  // exact fit, zero bytes to spare
-  CHECK_EQ(std::strlen(body), 1457u);
-  CHECK(body[1456] == '}');  // the object's own closing brace, not a truncated digit
+  CHECK_EQ(std::strlen(body), 1603u);
+  CHECK(body[1602] == '}');  // the object's own closing brace, not a truncated digit
 }
 
 TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
@@ -420,58 +448,59 @@ TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
   // too-small buffer drops here is `}`, not a digit, which is the more dangerous failure — a
   // parser reading char-by-char sees a well-formed-looking number with no terminator rather than
   // an obviously broken document.
-  constexpr size_t kOneByteShort = 1457;  // 1458 required - 1
+  constexpr size_t kOneByteShort = 1603;  // 1604 required - 1
   char body[kOneByteShort];
   const std::string device(39, 'x');
-  const StatusFields fields{device.c_str(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint64_t>::max(),
-                            true,
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            false,
-                            true,
-                            "self_test_failed",
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            "stopped_no_bus_traffic",
-                            std::numeric_limits<uint32_t>::max(),
-                            "stop_no_bus_traffic",
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max(),
-                            std::numeric_limits<uint32_t>::max()};
+  StatusFields fields{device.c_str(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint64_t>::max(),
+                      true,
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      false,
+                      true,
+                      "self_test_failed",
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      "stopped_no_bus_traffic",
+                      std::numeric_limits<uint32_t>::max(),
+                      "stop_no_bus_traffic",
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<int32_t>::min(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max(),
+                      std::numeric_limits<uint32_t>::max()};
+  set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1457);                              // snprintf still reports the full length
+  CHECK_EQ(n, 1603);                              // snprintf still reports the full length
   CHECK(static_cast<size_t>(n) >= sizeof(body));  // ...which is how a caller detects this
   CHECK_EQ(std::strlen(body), sizeof(body) - 1);  // 547 bytes actually written, then NUL
   CHECK(body[sizeof(body) - 2] != '}');           // the closing brace is exactly what got dropped

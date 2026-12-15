@@ -221,7 +221,9 @@ struct Component {
   const char *failure_reason{nullptr};
 };
 inline struct Application {
-  uint32_t get_loop_component_start_time() const { return millis(); }
+  // The loop pass started `loop_delay` ms before now: a test can make a publish land after it.
+  uint32_t get_loop_component_start_time() const { return millis() - loop_delay; }
+  uint32_t loop_delay{0};
 } App;
 namespace sensor {
 struct Sensor {

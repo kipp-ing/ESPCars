@@ -84,3 +84,26 @@ TEST(snapshot_retry_exhaustion_preserves_reader_state) {
   CHECK_EQ(out.can_id, 2u);
   CHECK_EQ(ring.missed(), 1u);
 }
+
+TEST(snapshot_zero_head_after_rollover_is_new) {
+  SnapshotRing<4> ring;
+  ring.head_.store(UINT32_MAX - 1);
+  ring.last_seen_ = UINT32_MAX - 1;
+  FrameSnapshot frame{}, out{};
+  std::thread producer([&]() {
+    ring.push(frame);
+    frame.can_id = 42;
+    ring.push(frame);
+  });
+  producer.join();
+  CHECK_EQ(ring.pushed(), 0u);
+  CHECK(ring.read_latest(out));
+  CHECK_EQ(out.can_id, 42u);
+  CHECK_EQ(ring.missed(), 1u);
+  CHECK(!ring.read_latest(out));
+  frame.can_id = 43;
+  ring.push(frame);
+  CHECK(ring.read_latest(out));
+  CHECK_EQ(out.can_id, 43u);
+  CHECK_EQ(ring.missed(), 1u);
+}

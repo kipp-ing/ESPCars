@@ -148,8 +148,9 @@ CONFLICTS_WITH = ["esp32_can"]
 # CanGatewaySensorHub : PollingComponent
 #   void set_route(GatewayRoute *) / void set_port(GatewayPort *)
 #   void set_counter_sensor(uint8_t kind, sensor::Sensor *)
-#   // kind = COUNTER_* index below, same order as ROUTE_COUNTERS+PORT_COUNTERS
-#   //        +PORT_GAUGES+PORT_STATS (bus_load == index 11 == KIND_BUS_LOAD)
+#   // kind = KindIndex in can_gateway.h, same order as sensor.py ALL_KINDS:
+#   //        ROUTE_COUNTERS+PORT_COUNTERS+PORT_GAUGES+PORT_STATS+PORT_OBSERVE
+#   //        +PORT_TX_REFUSALS (bus_load == index 11 == KIND_BUS_LOAD)
 # ---------------------------------------------------------------------------
 
 can_gateway_ns = cg.esphome_ns.namespace("can_gateway")
@@ -1262,9 +1263,24 @@ def _final_validate(config: ConfigType) -> ConfigType:
     # where the gauge is offered; it does not guard a port that cannot receive.
     source_ports = {str(route[CONF_FROM]) for route in routes}
     dest_only_ports = {str(route[CONF_TO]) for route in routes} - source_ports
+    priority_ports = {
+        str(port[CONF_ID])
+        for port in config[CONF_PORTS]
+        if port[CONF_TX_ORDER] == "priority"
+    }
     for entry in full_config.get("sensor", []):
         if entry.get("platform") != "can_gateway":
             continue
+        # A FIFO port holds no backlog, so tx_switch_drops would read 0 forever.
+        if (
+            "tx_switch_drops" in entry
+            and (port_ref := entry.get(CONF_PORT_ID)) is not None
+            and str(port_ref) not in priority_ports
+        ):
+            raise cv.Invalid(
+                f"tx_switch_drops on port '{port_ref}' requires tx_order: priority; "
+                f"a FIFO port holds no backlog to drop"
+            )
         if (
             "bus_load" in entry
             and (port_ref := entry.get(CONF_PORT_ID)) is not None

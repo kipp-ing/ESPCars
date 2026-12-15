@@ -63,6 +63,7 @@ enum class IsoTpError : uint8_t {
   TX_STALLED,       ///< the CAN layer refused our frame for too long
   ABORTED,          ///< never reported: IsoTpProtocol offers no cancel, so nothing ends a transfer this way
   PORT_DOWN,        ///< port not UP: controller stopped, bus-off, or the can_gateway transmit switch off
+  RX_SUPERSEDED,    ///< a new single or first frame interrupted an incomplete reception
 };
 
 /// One CAN frame's payload, as produced by the codec. The caller supplies the identifier.

@@ -10,6 +10,7 @@
 // get_mac_address_raw(): `#ident`'s MAC, the same six bytes ESPHome logs as "Local MAC".
 #include "esphome/core/helpers.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdarg>
 #include <cinttypes>
@@ -95,12 +96,20 @@ static constexpr uint32_t MONITOR_POLL_MS = 5;
 // Consecutive under-threshold samples before we declare the supply dying, to
 // reject a single noisy read.
 static constexpr uint8_t VCC_TRIP_SAMPLES = 2;
+// Consecutive failed ADC reads (20 ms at MONITOR_POLL_MS) after which the monitor counts as blind:
+// the component warning is raised until a read succeeds again. A failed read never counts as low.
+static constexpr uint32_t VCC_READ_FAIL_LIMIT = 4;
+// Collection server start retry: first retry after this long, doubling up to the cap.
+static constexpr uint32_t COLLECTION_RETRY_FIRST_MS = 5000;
+static constexpr uint32_t COLLECTION_RETRY_MAX_MS = 300000;
 // The writer's own output buffer (spec D6). Lines are formatted directly into
 // it at the write cursor and it hands write() whole 512 B sectors, so FATFS
 // never does a read-modify-write on a partial one. Eight sectors: big enough
 // that a full drain pass rarely flushes twice, small enough to stay off the
 // heap's back.
 static constexpr size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
+// UnflushedRecordTracker keeps line ends in 15 bits and uses bit 15 for the line kind.
+static_assert(BLOCK_BUF_SIZE <= UnflushedRecordTracker::MAX_LINE_END, "UnflushedRecordTracker line ends need 15 bits");
 // How long card power stays off during a recovery power cycle. A wedged card
 // holds its state through a brief dip — this has to be long enough for its
 // internal rail to actually collapse, which is the whole point of the exercise.
@@ -956,6 +965,10 @@ void SdLogger::unmount_card_() {
   }
   this->drop_unflushed_gap_();
   this->block_.reset();
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  // No card, no fill: `GET /sdlog/status` says null until the next mount reads it again.
+  this->card_fill_pub_.store(CARD_FILL_UNKNOWN, std::memory_order_relaxed);
+#endif
   // Instrument only — does not change whether/when an unmount is attempted (contract §0/§4.5).
   this->last_unmount_skipped_ = (this->card_ == nullptr);
   if (this->card_ != nullptr) {
@@ -1135,12 +1148,18 @@ bool SdLogger::mount_card_(bool allow_format) {
   // on the writer task mid-run would stall the drain long enough to overflow the ring, which is
   // the one thing retention must never cost (design §6). Both callers of mount_card_() reach it
   // with producers still gated on `mounted_`.
-  if (this->collection_.enabled()) {
-    uint8_t fill = 0;
-    if (this->card_fill_percent_(&fill)) {
-      ESP_LOGI(TAG, "card %u%% full at mount (retention arms at %u%%)", fill, this->collection_.retention_percent());
-    }
+  //
+  // Only with retention on, as before: with it off, the walk is not paid at mount. The published fill
+  // is then null until retention_pass_() reads it (never on a read-only mount, which opens no file),
+  // but never the previous card's value.
+  uint8_t fill = 0;
+  const bool fill_known = this->collection_.enabled() && this->card_fill_percent_(&fill);
+  if (fill_known) {
+    ESP_LOGI(TAG, "card %u%% full at mount (retention arms at %u%%)", fill, this->collection_.retention_percent());
   }
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  this->card_fill_pub_.store(fill_known ? fill : CARD_FILL_UNKNOWN, std::memory_order_relaxed);
+#endif
 #endif
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   // The gate `unmount_card_()` closed. Reopened only on the success path and only once the VFS
@@ -1647,7 +1666,15 @@ bool SdLogger::open_next_file_() {
   // append, so a resumed sequence may already hold data. This is also what the
   // header pad is measured against, so an appended file stays sector-aligned.
   const off_t pos = lseek(this->fd_, 0, SEEK_END);
-  this->file_bytes_ = pos > 0 ? static_cast<uint32_t>(pos) : 0;
+  if (pos < 0) {
+    // Not "empty": an appended file of unknown size would get a `#pad` sized for offset 0, a wrong
+    // rotation bound and wrong committed offsets for its whole life. Refuse it like a failed open.
+    ESP_LOGE(TAG, "open %s: size unknown (lseek errno %d)", path, errno);
+    close(this->fd_);
+    this->fd_ = -1;
+    return false;
+  }
+  this->file_bytes_ = static_cast<uint32_t>(pos);
   // Settled at the top of this function, deliberately not here: by now `file_bytes_` names the new
   // file and the question "did that `#gap` line reach the card" has no answer any more.
   this->block_.reset();
@@ -2277,8 +2304,12 @@ void SdLogger::enter_failed_(const char *why, WriteFailureAction action) {
   // discovers the dead card.
   this->drop_unflushed_gap_();
   // These records entered the logger and were formatted, but their complete lines never reached
-  // write(). They are not card_dropped_, which means a producer found no writable file.
+  // write(). They are not card_dropped_, which means a producer found no writable file. Captured log
+  // lines get their own counter, the same split as dropped/text_dropped. Meta lines are not counted:
+  // `#drop` and `#gap` are replayed into the next file, and the header/clock lines are re-written
+  // by the next file's header.
   this->write_lost_.fetch_add(this->unflushed_records_.count(), std::memory_order_relaxed);
+  this->write_lost_text_.fetch_add(this->unflushed_records_.text_count(), std::memory_order_relaxed);
   this->unflushed_records_.reset();
   this->block_.reset();
   // The index describes a card that is no longer reachable, and its OPEN entry names a file whose
@@ -2295,6 +2326,10 @@ void SdLogger::enter_failed_(const char *why, WriteFailureAction action) {
     IndexLock lock(this->index_mux_);
     this->collection_.clear();
   }
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  // The card is the suspect now; its last fill is not a current reading.
+  this->card_fill_pub_.store(CARD_FILL_UNKNOWN, std::memory_order_relaxed);
+#endif
   if (!was_running)
     return;  // already failed; a ladder is running and must not be restarted
 
@@ -2858,6 +2893,7 @@ void SdLogger::write_text_(const TextRecord &rec, uint64_t now64) {
       format_text(this->block_.cursor(), this->block_.room(), this->stamps_, reconstruct_us(now64, rec.t_us), rec.level,
                   tag, rec.tag_len, msg, rec.len, rec.truncated != 0);
   this->commit_line_(n);
+  this->unflushed_records_.commit_text(this->block_.pending());
   // Deliberately NOT counted in records_written_. That counter is the rec/s
   // figure the bench compares against the measured ceiling (spec F1g), and
   // folding firmware log lines into it would quietly inflate exactly the number
@@ -3319,6 +3355,9 @@ void SdLogger::retention_pass_() {
     // the open file is still writable, and taking logging down over it would lose data to protect
     // free space.
     ESP_LOGW(TAG, "retention: %s did not report its fill — nothing discarded this pass", this->mount_point_.c_str());
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+    this->card_fill_pub_.store(CARD_FILL_UNKNOWN, std::memory_order_relaxed);
+#endif
     return;
   }
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
@@ -3465,14 +3504,22 @@ void SdLogger::drain_confirms_() {
       // card failure between the POST and this rename clears the index, and the rescan that follows
       // re-adds the chunk as SEALED from a `.LOG` file this is about to rename away. Without this
       // the index would list a name that no longer exists and every fetch of it would 500 forever.
-      if (renamed || rename_errno == ENOENT)
+      if (renamed || rename_errno == ENOENT) {
         this->collection_.confirm(seq);
+      } else if (!this->collection_.enabled()) {
+        // Without retention nothing would ever reclaim the `.LOG` left behind under a CONFIRMED
+        // entry, and nothing lists it until the next mount. Back to SEALED, which is what the card
+        // says: listed again, the collector re-proves its copy instead of fetching it, and its
+        // confirm retries this rename.
+        this->collection_.unconfirm(seq);
+      }
     }
     if (!renamed && rename_errno != ENOENT) {
-      // Not retried and not re-queued: a rename that fails for a reason other than "already gone"
-      // is a card fault, and spinning on it would turn one bad directory entry into a permanent
-      // busy loop on the writer task. The entry stays CONFIRMED, so retention will pick it — and
-      // the ENOENT branch there reclaims the `.LOG` this left behind.
+      // Not retried here and not re-queued: a rename that fails for a reason other than "already
+      // gone" is a card fault, and spinning on it would turn one bad directory entry into a
+      // permanent busy loop on the writer task. With retention on the entry stays CONFIRMED and
+      // retention's ENOENT branch reclaims the `.LOG` this left behind; without it, see above.
+      this->confirm_rename_failed_.fetch_add(1, std::memory_order_relaxed);
       ESP_LOGW(TAG, "confirm: rename %s -> %s failed (errno %d)", from, to, rename_errno);
       continue;
     }
@@ -4187,9 +4234,31 @@ void SdLogger::emergency_close_() {
 
 void SdLogger::monitor_loop_() {
   uint8_t under = 0;
+  uint32_t failed_reads = 0;
   for (;;) {
     int raw = 0;
-    if (adc_oneshot_read(this->adc_handle_, static_cast<adc_channel_t>(this->vcc_adc_gpio_), &raw) == ESP_OK) {
+    const esp_err_t read_err =
+        adc_oneshot_read(this->adc_handle_, static_cast<adc_channel_t>(this->vcc_adc_gpio_), &raw);
+    if (read_err != ESP_OK) {
+      // No sample, so never a low one: a failed read must not trip a power loss. It also breaks the
+      // low streak, because VCC_TRIP_SAMPLES means consecutive *measured* samples. What it must not
+      // be is silent: counted always, and past the limit the protection is blind and says so.
+      under = 0;
+      this->vcc_read_failures_.fetch_add(1, std::memory_order_relaxed);
+      if (++failed_reads == VCC_READ_FAIL_LIMIT) {
+        this->vcc_read_failing_.store(true, std::memory_order_release);
+        if (!this->vcc_read_fail_logged_) {
+          this->vcc_read_fail_logged_ = true;
+          ESP_LOGW(TAG,
+                   "VCC monitor: %" PRIu32 " ADC reads failed in a row (%s) — power-loss protection blind until "
+                   "a read succeeds (vcc_read_failures counts every one)",
+                   failed_reads, esp_err_to_name(read_err));
+        }
+      }
+    } else {
+      if (failed_reads >= VCC_READ_FAIL_LIMIT)
+        this->vcc_read_failing_.store(false, std::memory_order_release);
+      failed_reads = 0;
       const float v_rail = this->vcc_rail_volts_(raw);
       if (v_rail < this->vcc_threshold_v_) {
         if (++under >= VCC_TRIP_SAMPLES && !this->dying_.load(std::memory_order_acquire)) {
@@ -4222,21 +4291,48 @@ void SdLogger::loop() {
       this->debug_writer_freeze_switch_ != nullptr)
     this->debug_writer_freeze_switch_->publish_frozen(this->is_debug_writer_frozen());
 #endif
-  // Component status belongs to the main loop, including failures observed by the writer.
-  if (!this->mounted_.load(std::memory_order_acquire) || this->vcc_monitor_unavailable_) {
-    this->status_set_warning();
-  } else {
-    this->status_clear_warning();
-  }
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   // Before the stats early-return, because `statistics:` is optional and a config without it must
   // still get a server. One branch on a bool per main-loop pass for the life of the run, which is
   // the price of not having a second "has it started yet" state to keep consistent.
-  if (this->collection_server_pending_) {
-    this->collection_server_pending_ = false;
-    this->collection_server_.start(this->collection_port_);
+  //
+  // A failed start (heap, sockets) stays pending and is retried with a doubling backoff, and the
+  // component warning stays up meanwhile: `/sdlog/status` cannot report it, because that route is
+  // served by the server that did not start. Never once a close was requested — the writer stops the
+  // server on that path and must not find a new one behind it.
+  if (this->collection_server_pending_ && !this->dying_.load(std::memory_order_acquire)) {
+    const uint32_t now_ms = millis();
+    if (this->collection_server_backoff_ms_ == 0 ||
+        now_ms - this->collection_server_failed_ms_ >= this->collection_server_backoff_ms_) {
+      if (this->collection_server_.start(this->collection_port_)) {
+        this->collection_server_pending_ = false;
+        this->collection_server_backoff_ms_ = 0;
+        // A close requested between the check above and the start may already have run the
+        // writer's stop(); stop() is idempotent and claims the handle, so stop the new server here.
+        if (this->dying_.load(std::memory_order_acquire))
+          this->collection_server_.stop();
+      } else {
+        this->collection_server_failed_ms_ = now_ms;
+        this->collection_server_backoff_ms_ =
+            this->collection_server_backoff_ms_ == 0
+                ? COLLECTION_RETRY_FIRST_MS
+                : std::min(this->collection_server_backoff_ms_ * 2, COLLECTION_RETRY_MAX_MS);
+        ESP_LOGW(TAG, "collection server not running — retrying in %" PRIu32 " s",
+                 this->collection_server_backoff_ms_ / 1000);
+      }
+    }
   }
+  const bool server_down = this->collection_server_backoff_ms_ != 0;
+#else
+  const bool server_down = false;
 #endif
+  // Component status belongs to the main loop, including failures observed by the writer.
+  if (!this->mounted_.load(std::memory_order_acquire) || this->vcc_monitor_unavailable_ ||
+      this->vcc_read_failing_.load(std::memory_order_acquire) || server_down) {
+    this->status_set_warning();
+  } else {
+    this->status_clear_warning();
+  }
   if (this->stats_log_interval_ms_ == 0)
     return;
   const uint32_t now = millis();
@@ -4292,6 +4388,24 @@ void SdLogger::loop() {
   if (this->degraded_identification_) {
     ESP_LOGW(TAG, "  card mounted with a latched idle bit masked — working, but still owed a power cycle");
   }
+  // Same rule: own lines, only once true. `records` above includes write_lost; records that reached
+  // write() are records - write_lost.
+  const uint32_t write_lost = this->write_lost_.load(std::memory_order_relaxed);
+  const uint32_t write_lost_text = this->write_lost_text_.load(std::memory_order_relaxed);
+  if (write_lost > 0 || write_lost_text > 0) {
+    ESP_LOGW(TAG, "  write_lost=%" PRIu32 " write_lost_text=%" PRIu32 " — formatted, then lost with a failed block",
+             write_lost, write_lost_text);
+  }
+  if (this->vcc_read_failures_.load(std::memory_order_relaxed) > 0) {
+    ESP_LOGW(TAG, "  vcc_read_failures=%" PRIu32 " — VCC monitor ADC reads that returned no sample",
+             this->vcc_read_failures_.load(std::memory_order_relaxed));
+  }
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  if (this->confirm_rename_failed_.load(std::memory_order_relaxed) > 0) {
+    ESP_LOGW(TAG, "  confirm_rename_failed=%" PRIu32 " — collected chunk(s) the card could not rename to .UPL",
+             this->confirm_rename_failed_.load(std::memory_order_relaxed));
+  }
+#endif
   if (this->capacity_degraded()) {
     ESP_LOGE(TAG, "  capacity=%s — card remains mounted read-only for collection", this->capacity_status());
   }

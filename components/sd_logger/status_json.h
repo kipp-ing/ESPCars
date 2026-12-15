@@ -59,7 +59,18 @@ struct StatusFields {
   uint32_t last_write_heap_dma_free;
   uint32_t last_write_heap_dma_largest;
   uint32_t writer_stack_free;  // bytes; 0 == never sampled
+  // Added after the fields above so existing positional initialisers stay valid; rendered before
+  // writer_stack_free, which stays the last key.
+  uint32_t tap_dropped;            ///< CAN RX ISR found a tap ring full (all ports)
+  uint32_t text_dropped;           ///< a captured log line found the text ring full
+  uint32_t write_lost_text;        ///< text twin of write_lost
+  uint32_t vcc_read_failures;      ///< VCC monitor ADC reads that returned no sample
+  uint32_t confirm_rename_failed;  ///< confirm renames that failed (not ENOENT)
 };
+
+/// `GET /sdlog/status` response buffer (collection_server.cpp). The maximum-value object is 1603 B
+/// (tests/host/test_status_json.cpp); the httpd stack has 8 KiB with 2752 B measured in use.
+static constexpr size_t SD_LOG_STATUS_BODY_SIZE = 2048;
 
 /// Appends one formatted field to a `format_status_json` result. Counts every append even
 /// after truncation, without advancing beyond the caller's buffer, so `total` keeps
@@ -135,6 +146,11 @@ inline int format_status_json(char *out, size_t len, const StatusFields &fields)
   append_nullable_number("last_write_heap_default_largest", fields.last_write_heap_default_largest);
   append_nullable_number("last_write_heap_dma_free", fields.last_write_heap_dma_free);
   append_nullable_number("last_write_heap_dma_largest", fields.last_write_heap_dma_largest);
+  append_status_json(out, len, total,
+                     ",\"tap_dropped\":%" PRIu32 ",\"text_dropped\":%" PRIu32 ",\"write_lost_text\":%" PRIu32
+                     ",\"vcc_read_failures\":%" PRIu32 ",\"confirm_rename_failed\":%" PRIu32,
+                     fields.tap_dropped, fields.text_dropped, fields.write_lost_text, fields.vcc_read_failures,
+                     fields.confirm_rename_failed);
   append_status_json(out, len, total, ",\"writer_stack_free\":%" PRIu32 "}", fields.writer_stack_free);
   return total;
 }

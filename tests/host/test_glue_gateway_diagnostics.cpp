@@ -110,6 +110,23 @@ TEST(gateway_diagnostics_real_gateway_default_is_enabled) {
   CHECK(gateway.is_enabled());
 }
 
+TEST(gateway_fifo_loss_sensors_without_statistics) {
+  Port port;
+  CanGatewaySensorHub hub;
+  sensor::Sensor refused, drops;
+  hub.set_port(&port);
+  hub.set_counter_sensor(CanGatewaySensorHub::KIND_INJECT_REFUSED, &refused);
+  hub.set_counter_sensor(CanGatewaySensorHub::KIND_TX_SWITCH_DROPS, &drops);
+  port.counters_.inject_refused = 9;
+  hub.update();
+  CHECK_EQ(refused.samples.size(), 1u);
+  CHECK_EQ(drops.samples.size(), 1u);
+  if (!refused.samples.empty() && !drops.samples.empty()) {
+    CHECK_EQ(refused.samples.back(), 9.0f);
+    CHECK_EQ(drops.samples.back(), 0.0f);
+  }
+}
+
 TEST(gateway_diagnostics_hub_publishes_matching_counters) {
   Port port;
   GatewayRoute route(&port, &port, 0, true);

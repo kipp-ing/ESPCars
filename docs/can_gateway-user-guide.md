@@ -688,7 +688,7 @@ A **diagnostic sensor** names counters/gauges instead — exactly one of
 | scope | keys |
 |---|---|
 | route (`route_id`) | `forwarded`, `filtered`, `tx_full`, `bus_off`, `disabled` — all counters |
-| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, received plus own transmitted traffic; offered on a route source or a port without routes, rejected on a port that is only a route destination (V24), although such a port does receive); `observed`, `observe_overflow` (counters) |
+| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, received plus own transmitted traffic; offered on a route source or a port without routes, rejected on a port that is only a route destination (V24), although such a port does receive); `observed`, `observe_overflow` (counters); `inject_refused` (inject calls refused, except while the transmit switch is off; not a loss count, retries count again); `tx_switch_drops` (held frames dropped at switch-off, already counted `forwarded`/`injected`; requires `tx_order: priority`) |
 
 Owner is a shared polling hub, `update_interval` default `60s`.
 
@@ -717,7 +717,7 @@ continue. In `fifo` mode, up to `tx_queue_depth` frames per port already admitte
 still transmit or retry, and driver-queued frames can replay after bus-off recovery.
 In `priority` mode, held frames stay out of the driver while TX is off.
 The next loop pass that sees TX off releases them and increments the port's
-`tx_switch_drops` counter in the statistics log. Up to one frame per port
+`tx_switch_drops` counter (statistics log and optional port sensor). Up to one frame per port
 already handed to the driver can still transmit or retry. Bus-off discards
 held frames as `tx_fail`, so they never replay after recovery. Hardware retries remain unlimited (`fail_retry_cnt = -1`): without an
 ACKing peer the retry duration is unbounded, even after switch-off. A bus
@@ -811,9 +811,10 @@ and the log.
 | `self_test and listen_only are mutually exclusive` | both set on one port — pick one |
 | `max_frames_per_loop (N) cannot exceed observe_queue_depth (M)` | raise `observe_queue_depth` or lower `max_frames_per_loop` |
 | `'<action>' needs a 'port': more than one port is declared, so it cannot be inferred` | `can_gateway.send`/`inject` with no `port:` on a gateway with 2 ports |
+| `tx_switch_drops on port '<id>' requires tx_order: priority; a FIFO port holds no backlog to drop` | a `tx_switch_drops` sensor on a FIFO port, where it would read 0 forever; set `tx_order: priority` or remove the sensor |
 | `bus_load on port '<id>' is not supported: the port is a route destination only, and bus_load is offered only on a route source or on a port without routes` | `bus_load` diagnostic sensor on a port that is a route's `to` and no route's `from`. V24 keeps the gauge off such a port by design, although the port does receive; remove the sensor from it |
 | `port '<id>' subscribes N distinct CAN IDs for its decode entities, isotp and ccp, but a port without on_frame observes at most 128` | the port's decode entities (sensor, binary_sensor and text_sensor together), isotp `rx_id`s (uds included) and ccp hub receive IDs (`response_id`, `daq_ids`, literal `ccp.daq_read` `dto_id`s) name more than 128 distinct `can_id`/`use_extended_id` pairs. Owners of one ID share a slot; each listed ID names its owners. The IDs listed after "A surplus over the cap" are a surplus, not necessarily the ones the runtime would have dropped. Drop subscribers until 128 IDs remain, or move some to another port (V48). A port with `on_frame` observes every frame and is exempt |
-| `Port N: inject failed (driver refused: queue full or not ready)` | the TWAI driver refused an inject that had passed the gateway's own queue check — a full driver queue or a node that is not ready. The inject came from a `send` action, a `cyclic_sends` entry, or an isotp, uds or ccp frame. `tx queue full` in that place means the gateway's own check refused it before the driver was called. Neither counts in `tx_full`; check the port's state and TX load |
+| `Port N: inject failed (driver refused: queue full or not ready)` | the TWAI driver refused an inject that had passed the gateway's own queue check — a full driver queue or a node that is not ready. The inject came from a `send` action, a `cyclic_sends` entry, or an isotp, uds or ccp frame. `tx queue full` in that place means the gateway's own check refused it before the driver was called. Neither counts in `tx_full`; both count in the port's `inject_refused`. Check the port's state and TX load |
 | `sna (N) does not fit this W-bit signal` | `sna:` value wider than the signal itself — give the raw unsigned bit pattern, not a filtered/signed one |
 | a decode sensor never publishes | check the frame is actually ≥ `offset+length`/`bit_offset+bit_length` bytes — a too-short frame is skipped, not zero-filled; confirm with a `last_frame` text sensor or `on_frame:` sniffer first |
 | `Port N stats: ... err_events` climbing but `bus_err` staying flat | expected — `err_events` counts every raw controller error flag including benign arbitration loss on a bus this port transmits into; `bus_err` (genuine TEC/REC movement) is the one to actually watch |

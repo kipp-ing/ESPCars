@@ -302,7 +302,9 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
 void Portal::sample_() {
   if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, 0) != pdTRUE)
     return;
-  const uint32_t now = App.get_loop_component_start_time();
+  // The same clock as mark_published_(): the loop start time predates a publish that an action in
+  // run_actions_() triggered synchronously this pass, and `now - last_publish_ms` would wrap.
+  const uint32_t now = millis();
   for (size_t i = 0; i < this->node_count_; i++)
     this->absent_samples_[i] = core::node_is_absent(this->nodes_[i]);
   for (size_t i = 0; i < this->value_count_; i++) {

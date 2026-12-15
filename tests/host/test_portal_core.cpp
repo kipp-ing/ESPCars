@@ -1005,6 +1005,25 @@ TEST(resolve_unknown_when_non_matching_value_falls_through) {
   CHECK_EQ(r.states[0], State::STATE_OK);
 }
 
+TEST(resolve_empty_text_is_degraded_unless_unknown_when_matches_it) {
+  // An empty text is no reading (DEGRADED); `unknown_when: equals: ""` still wins, as the portal
+  // user guide promises.
+  ValueSample values[] = {fresh_text("wake_state", "", 10)};
+  NodeDef plain[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl")};
+  NodeDef mapped[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl", nullptr, nullptr, nullptr, "wake_state", "",
+                           "no_rail_instrument")};
+  State states[1];
+  uint32_t ages[1];
+  bool known[1];
+  Resolved r{states, ages, known, 1};
+  Snapshot snap = make_snapshot(plain, 1, values, 1);
+  resolve(snap, r);
+  CHECK_EQ(r.states[0], State::STATE_DEGRADED);
+  snap = make_snapshot(mapped, 1, values, 1);
+  resolve(snap, r);
+  CHECK_EQ(r.states[0], State::STATE_UNKNOWN);
+}
+
 // --- resolve(): the five per-node rules and child propagation ----------------------
 
 namespace {

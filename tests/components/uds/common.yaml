@@ -183,6 +183,10 @@ sensor:
       name: "UDS partial responses"
     fields_uncovered:
       name: "UDS fields uncovered"
+    foreign_responses:
+      name: "UDS foreign responses"
+    short_responses:
+      name: "UDS short responses"
     last_nrc:
       name: "UDS last NRC"
 
