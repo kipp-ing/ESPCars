@@ -42,8 +42,8 @@ confirmation; White is registered only. All mutation entry points use ports.py.
 
 5. Inside one held session (`bench_lock.py run … --` or `take`):
    `.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/p9/first-green`
-   must exit 0. The rig v2 baseline is 8.3 laps/s (HIL.md, first green run
-   2026-12-06); the retired ring's rate is not comparable.
+   must exit 0. Compare the `RING rtt` line, not laps/s (HIL.md, #282); the
+   retired ring's rate is not comparable.
 
 ## Repeatable P9 comparisons
 

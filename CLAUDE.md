@@ -24,7 +24,7 @@ for b in cyan yellow purple; do .venv/bin/esphome compile tests/hil/ring-$b.yaml
 
 Five things that do not bend — each has already cost a session or ships a hazard:
 
-- **`verify.py` exit 0 gates every component-behavior change.** Rig v2 baseline: 8.3 laps/s at 125 kbit/s, zero errors, LIN within its 10 % fault budget (accepted 2026-12-06). Cyan negotiates the bench 12 V via USB-PD; require its measured rail gate before reading CAN results — `ring-cyan` closes no lap without `rail_ok` (≥ 11 V measured), so a green `verify.py` includes it.
+- **`verify.py` exit 0 gates every component-behavior change.** Rig v2 at 125 kbit/s: zero errors, LIN within its 10 % fault budget (accepted 2026-12-06). The lap rate is timer-phase bound, not a performance figure; the figure is Cyan's CAN round-trip time (`RING rtt`, µs), no threshold yet (#282). Cyan negotiates the bench 12 V via USB-PD; require its measured rail gate before reading CAN results — `ring-cyan` closes no lap without `rail_ok` (≥ 11 V measured), so a green `verify.py` includes it.
 - **TX on a vehicle bus is safety-relevant.** Keep examples and docs observe-first; never widen a default that causes transmission.
 - **Stay external-component-safe** — never require an edit to esphome core.
 - **Never infer a wiring fault from symptoms.** An unpowered transceiver reproduces every one of them, so run `selftest.py` and read its report — it refuses to give a wiring verdict for a port whose transceiver gate failed, and a board it cannot reach at all fails the `reach` gate rather than silently skewing the rest. Identify boards by MAC (`script/hil/ports.py`), never by port path.

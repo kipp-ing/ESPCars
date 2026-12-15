@@ -230,10 +230,12 @@ are refused TX. These generic catcher fixtures are not the ring/selftest images.
 
 `ring-cyan.yaml`, `ring-yellow.yaml`, `ring-purple.yaml` implement:
 
-1. Cyan retransmits lap N on bus0 / `0x3B0` every 50ms.
+1. Cyan retransmits lap N on bus0 / `0x3B0` every 50ms, each send dithered by a
+   uniform 0–19 ms inside the period so the token samples every phase of the 4/10 ms
+   load (#282).
 2. Yellow's `can_gateway` forwards can1→can2, exercising the C5 v2 HAL.
-3. Purple receives through native TWAI and restages N every 50ms on stock
-   MCP2515 and in its LIN0 `0x30` response.
+3. Purple receives through native TWAI, echoes a new N at once on stock MCP2515,
+   and restages N every 50ms there and in its LIN0 `0x30` response.
 4. Cyan receives N on bus1 and polls the LIN response. **Both must equal N**
    before it closes the lap and advances. A stale echo cannot close a new lap.
 
@@ -296,11 +298,55 @@ A dead slave, a wrong baud rate or a missing CS line still fails at ~100 %.
 commander silently dropped unanswered headers (799 requests, 763 frames,
 12 checksum errors: 24 lost, none reported).
 
-**Rig v2 baseline: 8.3 laps/s at 125 kbit/s**, zero errors, LIN 2.5 % / 3.2 %
-lost within the 10 % budget, 0 unaccounted — `verify.py` ALL GREEN on
-2026-12-06, accepted by Jan the same day. It is below the retired firmware's
-rate; the explanation is deferred ([#89](https://github.com/kipp-ing/ESPCars/issues/89)). Never apply the retired ring's
-lap rate to this topology.
+### Performance figure: CAN round-trip time
+
+Opening a console resets the boards (#164). On Cyan's USB-Serial-JTAG that
+reset sometimes drops the device for a moment, and the first read failed with
+`[Errno 6] Device not configured` in 2 of 15 study runs. `verify.py` reopens the
+same port, at most twice, and prints `note: port dropped and was reopened`; a
+board that keeps dropping still fails the gate.
+
+The lap rate is not a performance figure
+([#282](https://github.com/kipp-ing/ESPCars/issues/282)). Cyan's token, Purple's
+restage and Cyan's LIN poll each run on their own 50 ms timer, so a lap takes
+k × 50 ms and the rate jumps as the phases drift: the same images gave 5.6 to
+17.8 laps/s. `verify.py` still prints the lap count, and a rate over the steady
+window (first to last logged lap, by host receive time), for orientation only.
+
+The figure is Cyan's CAN round-trip time per token, in µs
+(`tests/hil/ring_rtt.h`): first submit of token N on bus0 → first return
+carrying N on bus1, through Yellow's gateway and Purple's immediate echo. The
+clock starts after the send-phase dither, so the dither is not counted; without
+the dither p50 locked to the token/load timer phase: eight 90 s runs gave
+p50 2320–3720 µs (drifting within a run too) and p99 3420–6360 µs, while min
+stayed at 2057–2103 µs. With the dither, five 90 s runs (one more lost its
+capture, below) gave mean 2821–2937 µs, p99 5760–6180 µs and min 2038–2069 µs
+from run to run; p50 still moved, 2240–2800 µs, because the distribution has two
+humps (direct pass vs. waiting behind a load frame) and the median sits between
+them. Read mean and p99, not p50. Only a
+return matching the token in flight makes a sample; the first one after boot
+only arms the histogram. Every 10 s Cyan logs one cumulative line:
+
+```text
+RING rtt n=<samples> p50=<us>us p99=<us>us min=<us>us max=<us>us mean=<us>us lost=<n> over=<n>
+```
+
+- Histogram: 20 µs buckets to 10 ms, 1 ms buckets to 110 ms; `over` counts
+  samples above that. p50/p99 are the bucket's upper edge (capped at the exact
+  `max`), so they read "at most".
+- `lost`: tokens whose return came only after Cyan resent them 50 ms later; the
+  sample is still timed from the first submit.
+- Both ends are taken in loop context (decode `on_value`, after the RX ISR wakes
+  the loop; Purple echoes from its decode `on_value` over SPI), so loop latency
+  on Cyan and Purple is part of the figure.
+
+`verify.py` prints the last line for Cyan. It does not gate on it yet: the
+baseline and its tolerance come from the measured run-to-run spread (#282).
+
+Rig v2 acceptance (2026-12-06): `verify.py` ALL GREEN, zero errors, LIN 2.5 % /
+3.2 % lost within the 10 % budget, 0 unaccounted. Never apply the retired
+ring's lap rate to this topology
+([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
 
 ## LEDs
 

@@ -117,7 +117,8 @@ LIN transceiver (e.g. TJA1021) works.
   CAN segments and a LIN link; the C5 forwards it with an ESPCars gateway, and
   every lap needs both the CAN token and the LIN echo, under cyclic background
   load. The release gate requires at least 75 laps in 45 s with no error counter
-  moving and LIN faults within budget; the baseline is 8.3 laps/s.
+  moving and LIN faults within budget. Its performance figure is the CAN
+  round-trip time (`RING rtt`, µs); the lap rate is timer-phase bound (#282).
   See [`tests/hil/HIL.md`](tests/hil/HIL.md).
 
 ## Safety

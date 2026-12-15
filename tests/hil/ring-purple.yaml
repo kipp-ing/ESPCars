@@ -1,5 +1,6 @@
 # Rig v2 relay: segB native TWAI -> stock MCP2515 segC; no SPI can_gateway backend.
 # CAN token and LIN response are level state, restaged each 50ms even after a lost frame.
+# A new CAN token is also echoed immediately on receipt, so Cyan can time the round trip (#282).
 # No LED: console and ring progress show state.
 packages:
   base: !include 'purple_common.yaml'
@@ -46,12 +47,22 @@ sensor:
     byte_order: big
     id: token
     internal: true
+    # Fires once per new token (the decode publishes on change). Echo it at once (#282),
+    # before logging; the 50ms restage below stays the fallback for a lost frame.
     on_value:
       - lambda: 'id(token_n) = (uint16_t)x;
 
-          id(last_token_ms) = millis();
-
-          if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515", id(token_n));'
+          id(last_token_ms) = millis();'
+      - if:
+          condition:
+            lambda: return id(rail_ok);
+          then:
+            - canbus.send:
+                canbus_id: mcp
+                can_id: 944
+                data: !lambda |-
+                  return {(uint8_t)(id(token_n) >> 8), (uint8_t)id(token_n)};
+      - lambda: 'if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515", id(token_n));'
 linbus:
   statistics:
     log_interval: 10s
