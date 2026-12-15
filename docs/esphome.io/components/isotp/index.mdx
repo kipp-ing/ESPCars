@@ -111,9 +111,14 @@ Nothing refused or dropped is sent later. With the switch off, single-frame mess
 first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,
 while still attempting overflow flow control. A single or first frame that arrives during a reassembly ends it
-without an error: the interrupted message is dropped, not reported and not counted. `ABORTED` is never reported:
+with one `RX_SUPERSEDED` error and one increment of `transfers_failed` for the interrupted message.
+An oversized replacement also reports its own overflow. `ABORTED` is never reported:
 a transfer in flight cannot be cancelled; it ends by completion, by a failure, or when the port goes down or the
 transmit switch goes off.
+
+**Migration note:** since #264, `on_error` and `transfers_failed` also fire for an interrupted reception
+(`RX_SUPERSEDED`, logged at DEBUG). Nothing of ours was lost on the send side, so a handler that transmits,
+for example a retry via `isotp.send`, should skip that code, as the example does:
 
 ```yaml
 isotp:
@@ -123,7 +128,11 @@ isotp:
   rx_id: 0x601
   on_error:
     then:
-      - logger.log: "ISO-TP transfer failed"
+      - if:
+          condition:
+            lambda: 'return x != isotp::IsoTpError::RX_SUPERSEDED;'
+          then:
+            - logger.log: "ISO-TP transfer failed"
 ```
 
 **Configuration variables:**

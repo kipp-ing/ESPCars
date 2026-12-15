@@ -667,6 +667,9 @@ bool UdsHub::check_port_() {
 }
 
 void UdsHub::on_error(isotp::IsoTpError error) {
+  // The interrupted message may be unrelated, and its replacement may be our response.
+  if (error == isotp::IsoTpError::RX_SUPERSEDED)
+    return;
   if (error == isotp::IsoTpError::PORT_DOWN) {
     this->abort_port_down_();
     return;
