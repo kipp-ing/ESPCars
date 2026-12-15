@@ -701,11 +701,14 @@ bool Portal::authorized_(AsyncWebServerRequest *request) {
 #ifdef USE_WEBSERVER_AUTH
   if (this->auth_enabled_) {
     httpd_req_t *req = *request;
-    const auto header = request->get_header("Authorization");
+    // The serialized httpd task has no active response writer during header parsing.
+    const size_t len = request->get_header_to("Authorization", this->chunk_buf_);
     bool stale = false;
-    if (header.has_value()) {
+    if (len == SIZE_MAX) {
+      ESP_LOGD(TAG, "action refused: Authorization header too large or unreadable");
+    } else if (len != 0) {
       DigestFields fields;
-      const DigestParse parsed = parse_digest_fields(header->data(), header->size(), req->uri, &fields);
+      const DigestParse parsed = parse_digest_fields(this->chunk_buf_, len, req->uri, &fields);
       if (parsed == DigestParse::MALFORMED) {
         ESP_LOGD(TAG, "action refused: Authorization is not a well-formed Digest qop=auth response");
       } else if (parsed == DigestParse::URI_MISMATCH) {
@@ -918,10 +921,13 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
   }
 
   const core::ActionDef &def = this->action_defs_[found];
-  const bool is_form = [&] {
-    auto type = request->get_header("Content-Type");
-    return type.has_value() && type.value().find("application/x-www-form-urlencoded") != std::string::npos;
-  }();
+  // Digest views have expired, so the same httpd scratch buffer is free again.
+  const size_t type_len = request->get_header_to("Content-Type", this->chunk_buf_);
+  if (type_len == SIZE_MAX) {
+    this->send_status_(req, "400 Bad Request");
+    return;
+  }
+  const bool is_form = type_len != 0 && std::strstr(this->chunk_buf_, "application/x-www-form-urlencoded") != nullptr;
   std::string form_text;
   bool form_has_value = false;
   if (is_form) {

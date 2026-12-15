@@ -168,12 +168,19 @@ struct AsyncWebServerRequest {
     password = pass;
     return authenticated;
   }
-  std::optional<std::string> get_header(const char *name) {
+  std::string content_type{"application/x-www-form-urlencoded"};
+  template<size_t N> size_t get_header_to(const char *name, char (&out)[N]) const {
+    const std::string *value = nullptr;
     if (std::strcmp(name, "Content-Type") == 0 && form)
-      return std::string("application/x-www-form-urlencoded");
-    if (std::strcmp(name, "Authorization") == 0 && !authorization.empty())
-      return authorization;
-    return std::nullopt;
+      value = &content_type;
+    if (std::strcmp(name, "Authorization") == 0)
+      value = &authorization;
+    if (value == nullptr || value->empty())
+      return 0;
+    if (value->size() >= N)
+      return SIZE_MAX;
+    std::memcpy(out, value->c_str(), value->size() + 1);
+    return value->size();
   }
   bool hasArg(const char *) { return form && form_has_value; }
   std::string arg(const char *) { return form_value; }
