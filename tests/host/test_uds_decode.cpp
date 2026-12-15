@@ -483,3 +483,26 @@ TEST(uds_decode_field_covered_matches_field_bytes_for_ascii) {
   CHECK(field_covered(f, 7));
   CHECK(!field_covered(f, 6));
 }
+
+TEST(uds_field_refusals_leave_outputs_and_missing_scale_is_invalid) {
+  FieldView f = make_field(24, 8, 0);
+  const uint8_t *bytes = RESP;
+  size_t len = 42;
+  CHECK(!field_bytes(nullptr, sizeof(RESP), f, 0, &bytes, &len));
+  CHECK(!field_bytes(RESP, sizeof(RESP), f, 0, nullptr, &len));
+  CHECK(!field_bytes(RESP, sizeof(RESP), f, 0, &bytes, nullptr));
+  CHECK(!field_bytes(RESP, sizeof(RESP), f, 1, &bytes, &len));
+  f.repeat_count = 0;
+  CHECK(!field_bytes(RESP, sizeof(RESP), f, 0, &bytes, &len));
+  f.repeat_count = 1;
+  f.bit_size = 0;
+  CHECK(!field_bytes(RESP, sizeof(RESP), f, 0, &bytes, &len));
+  CHECK(bytes == RESP);
+  CHECK_EQ(len, 42u);
+  f.bit_size = 8;
+  f.scale_count = 1;
+  Catalog cat;
+  const auto decoded = evaluate_scales(cat, f, 12);
+  CHECK(!decoded.valid);
+  CHECK(std::isnan(decoded.value));
+}

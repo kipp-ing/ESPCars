@@ -232,6 +232,23 @@ struct CanGateway {
 #include "gateway_state_change.inc"
 #include "gateway_setup.inc"
 
+TEST(gateway_inject_pool_exhaustion_preserves_submissions) {
+  GatewayPort port;
+  CanGateway gateway;
+  gateway.ports_ = {&port};
+  gateway.setup();
+  port.tx_queue_depth_ = 8;
+  submissions = 0;
+  warning_text.clear();
+  for (unsigned i = 0; i < 4; ++i)
+    CHECK(port.inject(0x123, false, false, nullptr, 0));
+  CHECK(!port.inject(0x124, false, false, nullptr, 0));
+  CHECK_EQ(submissions, 4u);
+  CHECK_EQ(port.outstanding_.size(), 4);
+  CHECK_EQ(port.counters_.injected.load(), 4u);
+  CHECK(warning_text.size() == 1 && warning_text.front().find("no inject slot free") != std::string::npos);
+}
+
 TEST(gateway_inject_rejects_other_task_before_touching_tracker) {
   fail_step = 0;
   submissions = 0;

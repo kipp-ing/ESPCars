@@ -1172,3 +1172,44 @@ TEST(drop_marker_baseline_survives_a_simulated_outage) {
   CHECK_EQ(delta, 3u);
   CHECK_EQ(drop_marker_due(17, 17, &delta), false);
 }
+
+TEST(sd_pre_sync_records) {
+  uint64_t utc = 0;
+  UtcAnchor anchor{50, 100, true};
+  CHECK(resolve_utc_us(anchor, 90, &utc));
+  CHECK_EQ(utc, 40u);
+  CHECK(resolve_utc_us(anchor, 49, &utc));
+  CHECK_EQ(utc, 0u);
+}
+
+TEST(sd_short_output) {
+  using namespace esphome::sd_logger;
+  char b[] = "!";
+  DeltaClock clock;
+  CHECK_EQ(format_text(b, 1, clock, 1, 0, "a", 1, "b", 1), 0u);
+  CHECK_EQ(format_header(b, 1, 0, 1, "dev"), 0u);
+  CHECK_EQ(format_utc(b, 1, 1, 2), 0u);
+  CHECK_EQ(format_origin(b, 1, "test"), 0u);
+  CHECK_EQ(format_src(b, 1, KIND_USER, "a", 0, "test", "data"), 0u);
+  CHECK_EQ(format_src_num(b, 1, KIND_CAN, "a", 1, "test", 10), 0u);
+  CHECK_EQ(format_types(b, 1), 0u);
+  CHECK_EQ(format_flags_legend(b, 1), 0u);
+  CHECK_EQ(format_layout(b, 1), 0u);
+  CHECK_EQ(format_drop(b, 1, 1, "ring", nullptr, 1, 1), 0u);
+  CHECK_EQ(format_close(b, 1, 1, "clean"), 0u);
+  CHECK_EQ(format_rotate(b, 1, 1, 2), 0u);
+  bool truncated = true;
+  CHECK_EQ(copy_log_payload(b, 0, "x", 1, &truncated), 0u);
+  CHECK(!truncated);
+  CHECK_EQ(b[0], '!');
+}
+
+TEST(sd_source_refusal) {
+  SourceTable sources;
+  CHECK(!sources.add(1, KIND_CAN, ""));
+  CHECK_EQ(sources.size(), 0);
+  CHECK(sources.add(1, KIND_CAN, "test"));
+  CHECK_EQ(sources.at(0).tag, 1);
+  CHECK_EQ(line([](char *b, size_t r) { return format_src(b, r, KIND_USER, "act", 0, "action", "data"); }),
+           std::string("#src,U,act,0,action,data\n"));
+}

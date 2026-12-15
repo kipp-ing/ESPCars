@@ -32,6 +32,23 @@ namespace observe_only {
 #undef RX_TEST_NAME
 #include "gateway_subscribe_test.inc"
 namespace subscribe_test {
+TEST(gateway_registered_consumer_receives_only_matching_frames) {
+  struct Consumer : CanGatewayFrameConsumer {
+    std::vector<uint32_t> ids;
+    void on_frame(const FrameView &view) override { ids.push_back(view.can_id); }
+  } consumer;
+  GatewayPort port;
+  port.subscribe_consumer(0x123, false, &consumer);
+  CHECK(port.start_(nullptr, nullptr, 2));
+  for (uint32_t id : {0x123, 0x124}) {
+    FrameRecord record{};
+    record.can_id = id;
+    CHECK(port.observe_ring_->push(record));
+  }
+  port.drain_observations_();
+  CHECK(consumer.ids == std::vector<uint32_t>{0x123});
+}
+
 TEST(gateway_observed_forwarding_start_marks_route_and_disables_offload) {
   GatewayPort port;
   GatewayRoute route;

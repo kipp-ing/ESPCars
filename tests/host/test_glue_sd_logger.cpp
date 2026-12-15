@@ -102,6 +102,7 @@ struct ConfirmIntent {
 };
 struct Queue {
   std::deque<ConfirmIntent> values;
+  bool receive_ok = true;
 };
 using QueueHandle_t = Queue *;
 struct IndexLock {
@@ -144,7 +145,7 @@ static int xQueuePeek(Queue *q, ConfirmIntent *v, int) {
   return pdTRUE;
 }
 static int xQueueReceive(Queue *q, ConfirmIntent *v, int n) {
-  if (!xQueuePeek(q, v, n))
+  if (!q->receive_ok || !xQueuePeek(q, v, n))
     return 0;
   q->values.pop_front();
   return pdTRUE;
@@ -162,7 +163,10 @@ static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, voi
     create_hook();
   return create_result;
 }
-static int closed = 0, unmounted = 0;
+static int closed = 0, unmounted = 0, unmount_result = ESP_OK;
+static int failed_lba = -1;
+static std::optional<ssize_t> write_result;
+static uint32_t spi_commands = 0;
 static std::function<void()> close_hook, unmount_hook;
 static int fake_close(int) {
   events.push_back("close");
@@ -177,7 +181,7 @@ static int esp_vfs_fat_sdcard_unmount(const char *, sdmmc_card_t *) {
   if (unmount_hook)
     unmount_hook();
   unmounted++;
-  return ESP_OK;
+  return unmount_result;
 }
 static void spi_bus_free(int) { events.push_back("bus_free"); }
 static void vTaskDelete(void *) {}
@@ -189,7 +193,9 @@ struct {
   SdSpiTraceSummary summarize(uint32_t, uint32_t) {
     if (trace_hook)
       trace_hook();
-    return {};
+    SdSpiTraceSummary summary{};
+    summary.commands = spi_commands;
+    return summary;
   }
   uint32_t write_index() { return 0; }
   void append(const SdSpiTraceEntry &) {}
@@ -202,7 +208,7 @@ static uint8_t sectors[3][512];
 static std::vector<uint32_t> sector_reads;
 static int sdmmc_read_sectors(sdmmc_card_t *, void *out, uint32_t lba, int) {
   sector_reads.push_back(lba);
-  if (lba >= 3)
+  if (lba >= 3 || static_cast<int>(lba) == failed_lba)
     return -1;
   std::memcpy(out, sectors[lba], 512);
   return ESP_OK;
@@ -233,6 +239,10 @@ static ssize_t fake_write(int, const void *buf, size_t n) {
   if (write_hook)
     write_hook();
   write_lengths.push_back(n);
+  if (write_result) {
+    errno = *write_result < 0 ? EIO : 0;
+    return *write_result;
+  }
   if (write_cap != 0 && write_cap < n) {
     n = write_cap;
     write_cap = 0;
@@ -322,8 +332,9 @@ struct TapPort {
   uint32_t lost = 0;
   uint32_t log_tap_dropped() const { return lost; }
   can_gateway::ObserveRing<8, can_gateway::TapRecord> rx, tx;
-  auto *log_tap_ring() { return &rx; }
-  auto *log_tap_tx_ring() { return &tx; }
+  bool enabled = true;
+  auto *log_tap_ring() { return enabled ? &rx : nullptr; }
+  auto *log_tap_tx_ring() { return enabled ? &tx : nullptr; }
 };
 class SdLogger {
  public:
@@ -355,7 +366,11 @@ class SdLogger {
   void retire_gap_if_durable_();
   bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *);
   bool is_mounted() const { return mounted_; }
-  void write_clock_line_(uint64_t) { events.push_back("clock"); }
+  void write_clock_line_(uint64_t now) {
+    events.push_back("clock");
+    clock_bytes_since_ = 0;
+    clock_last_us_ = now;
+  }
   void write_utc_marker_() {}
   void sample_writer_stack_() {}
   bool mount_card_(bool allow_format) {
@@ -370,7 +385,8 @@ class SdLogger {
     return 42;
   }
   void learn_clock_() { events.push_back("learn_clock"); }
-  bool logging_permitted_() const { return true; }
+  bool writable = true, fill_ok = true;
+  bool logging_permitted_() const { return writable; }
   const char *capacity_status() const { return "healthy"; }
   CardResetResult run_card_reset_(uint32_t budget) {
     events.push_back("reset");
@@ -382,7 +398,7 @@ class SdLogger {
   bool card_fill_percent_(uint8_t *fill) {
     events.push_back("fill");
     *fill = 99;
-    return true;
+    return fill_ok;
   }
   void discard_reserved_chunk_(uint32_t, uint64_t, ChunkState, const char *, uint8_t, bool) {
     events.push_back("discard");
@@ -506,7 +522,7 @@ class SdLogger {
   int reopens = 0;
   struct {
     void stop() { events.push_back("server_stop"); }
-    void start(int) {}
+    void start(int) { events.push_back("server_start"); }
   } collection_server_;
   bool collection_server_pending_ = false;
   uint16_t collection_port_ = 0;
@@ -554,6 +570,10 @@ static void reset_fakes() {
   events.clear();
   sleeps.clear();
   write_lengths.clear();
+  write_result.reset();
+  spi_commands = 0;
+  failed_lba = -1;
+  unmount_result = ESP_OK;
   write_cap = 0;
   written_bytes.clear();
   rename_from.clear();
@@ -2055,6 +2075,404 @@ TEST(sdl_pending_drops_refuses_overflow_without_spending_baseline) {
   CHECK_EQ(baseline, last);
   pending.rollback();
   CHECK_EQ(baseline, 0u);
+}
+
+TEST(sd_write_failure) {
+  for (int result : {0, -1}) {
+    reset_fakes();
+    SdLogger log;
+    log.recovery_.configure(1000, 30000, 0);
+    log.write_record_(LogRecord{}, 0);
+    log.commit_line_(log.block_.room());
+    write_result = result;
+    spi_commands = result < 0 ? 1 : 0;
+    log.write_record_(LogRecord{}, 1);
+    log.write_text_(TextRecord{}, 2);
+    CHECK_EQ(log.get_write_failures(), 1u);
+    CHECK_EQ(log.get_last_write_result(), result);
+    CHECK_EQ(log.get_last_write_errno(), result < 0 ? EIO : 0);
+    CHECK_EQ(log.get_last_write_len(), 4096u);
+    CHECK_EQ(log.get_last_write_committed_end(), 4096u);
+    CHECK_EQ(log.get_last_write_derived_offset(), 0u);
+    CHECK_EQ(log.get_last_write_spi_commands(), spi_commands);
+    CHECK_EQ(std::string(log.get_last_write_action()), result < 0 ? "retry_recovery" : "stop_no_bus_traffic");
+    CHECK_EQ(log.recovery_.armed(), result < 0);
+    CHECK_EQ(log.write_lost_.load(), 1u);
+    CHECK_EQ(log.card_dropped_.load(), 2u);
+    CHECK_EQ(log.block_.pending(), 0u);
+    CHECK(!log.mounted_);
+    CHECK_EQ(closed, 1);
+    log.sync_file_();
+    CHECK(!log.close_file_("clean"));
+    CHECK(!log.flush_block_(true));
+    CHECK(written_bytes.empty());
+    CHECK_EQ(write_lengths.size(), 1u);
+  }
+}
+
+TEST(sd_failed_flush) {
+  for (bool rotate : {true, false}) {
+    reset_fakes();
+    SdLogger log;
+    log.commit_line_(512);
+    write_result = -1;
+    if (rotate)
+      log.rotate_file_();
+    else
+      log.sync_file_();
+    CHECK(!log.mounted_);
+    CHECK_EQ(log.reopens, 0);
+    CHECK_EQ(log.seq_.load(), 0u);
+    CHECK_EQ(closed, 1);
+    CHECK(std::find(events.begin(), events.end(), "fsync") == events.end());
+  }
+}
+
+TEST(sd_gap_retry) {
+  reset_fakes();
+  SdLogger log;
+  log.owe_gap_({1, 200, 3, 3});
+  CHECK(log.collection_.add(7, 300, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.discard(7));
+  log.write_drop_markers_(0);
+  write_result = -1;
+  CHECK(!log.flush_block_(true));
+  CHECK_EQ(log.gap_owed_.chunks, 2u);
+  write_result.reset();
+  CHECK(log.try_recover_());
+  log.write_drop_markers_(1);
+  CHECK(log.flush_block_(true));
+  log.write_drop_markers_(2);
+  CHECK_EQ(log.block_.pending(), 0u);
+  CHECK(written_bytes.find(",2,500,3,7\n") != std::string::npos);
+}
+
+TEST(sd_mount_modes) {
+  for (int mode : {0, 1, 2}) {
+    reset_fakes();
+    SdLogger log;
+    log.fd_ = -1;
+    log.mounted_ = false;
+    log.writable = mode != 0;
+    log.open_next_ok = mode == 2;
+    log.recovery_.configure(1000, 30000, 0);
+    log.setup_mount();
+    CHECK_EQ(log.mounted_.load(), mode == 2);
+    CHECK_EQ(log.recovery_.armed(), mode == 1);
+    CHECK_EQ(log.reopens, mode == 0 ? 0 : 1);
+    CHECK_EQ(log.card_ == nullptr, mode == 1);
+    if (mode == 1) {
+      CHECK(!log.try_recover_());
+      CHECK(log.card_ == nullptr);
+      CHECK_EQ(unmounted, 2);
+      log.open_next_ok = true;
+      CHECK(log.try_recover_());
+      CHECK(log.mounted_);
+    }
+  }
+}
+
+TEST(sd_retry_limit) {
+  for (bool readonly : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    log.mounted_ = false;
+    log.fd_ = -1;
+    log.card_ = nullptr;
+    log.recovery_.configure(1000, 30000, 2);
+    log.recovery_.configure_reset(true, 2000, 10000);
+    log.recovery_.arm(0);
+    log.mount_result = false;
+    log.writable = false;
+    log.reset_result.reached = CardResetStep::CARD_RESET_STEP_STATUS;
+    log.reset_result.status_valid = true;
+    log.reset_result.outcome = CardResetOutcome::CARD_RESET_OUTCOME_IDLE;
+    int passes = 0;
+    wait_hook = [&] {
+      timer_us += 4000000;
+      if (log.recovery_.attempts() == 1)
+        log.mount_result = readonly;
+      if (++passes > 5) {
+        CHECK_EQ(log.recovery_.exhausted(), !readonly);
+        log.dying_ = true;
+      }
+    };
+    log.writer_loop_();
+    CHECK_EQ(std::count(events.begin(), events.end(), "mount_no_format"), 2);
+    CHECK_EQ(log.reset_budgets.size(), 1u);
+    CHECK_EQ(log.reopens, 0);
+
+    CHECK_EQ(sd_glue_test_health::count_logs(readonly ? "card recovered read-only" : "card recovery gave up"), 1u);
+  }
+}
+
+TEST(sd_freeze_failures) {
+  for (int mode : {0, 1, 2}) {
+    reset_fakes();
+    SdLogger log;
+    log.debug_writer_freeze_requested_ = true;
+    fsync_result = mode == 0 ? -1 : 0;
+    log.open_next_ok = mode == 2;
+    wait_hook = [&] {
+      CHECK(log.debug_writer_frozen_);
+      log.debug_writer_freeze_requested_ = false;
+    };
+    log.debug_freeze_writer_();
+    CHECK_EQ(log.reopens, mode == 0 ? 0 : 1);
+    CHECK_EQ(log.mounted_.load(), mode == 2);
+    CHECK(!log.debug_writer_frozen_);
+  }
+}
+
+TEST(sd_format_stop) {
+  reset_fakes();
+  SdLogger log;
+  create_result = pdPASS;
+  log.setup_writer();
+  CHECK(log.writer_task_.load() != nullptr);
+  log.confine_format_stop_requested_ = true;
+  log.writer_loop_();
+  CHECK(log.writer_stopped_);
+  CHECK(!log.writer_task_.load());
+  CHECK(!log.mounted_);
+  CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
+  log.confine_format_stop_requested_ = false;
+  log.restart_writer();
+  CHECK(log.writer_task_.load() != nullptr);
+  CHECK(!log.writer_stopped_);
+}
+
+TEST(sd_confirm_defer) {
+  reset_fakes();
+  SdLogger log;
+  using Result = SdLogger::ConfirmResult;
+  CHECK(log.collection_confirm(5) == Result::CONFIRM_RESULT_NOT_TRACKED);
+  CHECK(log.collection_.add(5, 23, ChunkState::CHUNK_STATE_SEALED));
+  log.serving_open_ = false;
+  CHECK(log.collection_confirm(5) == Result::CONFIRM_RESULT_BUSY);
+  log.serving_open_ = true;
+  log.confirm_q_ = nullptr;
+  CHECK(log.collection_confirm(5) == Result::CONFIRM_RESULT_BUSY);
+  CHECK(log.collection_.find(5)->state == ChunkState::CHUNK_STATE_SEALED);
+  log.confirm_q_ = &log.queue;
+  CHECK(log.collection_confirm(5) == Result::CONFIRM_RESULT_CONFIRMED);
+  CHECK(log.collection_.mark_serving(5));
+  log.drain_confirms_();
+  CHECK_EQ(log.queue.values.size(), 1u);
+  CHECK(rename_from.empty());
+  log.collection_.clear_serving(5);
+  log.fd_ = -1;
+  log.drain_confirms_();
+  CHECK_EQ(log.queue.values.size(), 1u);
+  log.fd_ = 10;
+  log.queue.receive_ok = false;
+  log.drain_confirms_();
+  CHECK(!log.collection_.is_serving(5));
+  CHECK_EQ(log.queue.values.size(), 1u);
+  log.mount_generation_++;
+  log.drain_confirms_();
+  CHECK_EQ(log.queue.values.size(), 1u);
+  CHECK(rename_from.empty());
+  log.queue.receive_ok = true;
+  log.mount_generation_--;
+  log.collection_.clear();
+  CHECK(log.collection_.add(5, 0, ChunkState::CHUNK_STATE_OPEN));
+  log.drain_confirms_();
+  CHECK(log.queue.values.empty());
+  CHECK(rename_from.empty());
+}
+
+TEST(sd_fill_failure) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.fill_ok = false;
+  CHECK(log.collection_.add(3, 100, ChunkState::CHUNK_STATE_SEALED));
+  log.retention_pass_();
+  CHECK(log.mounted_);
+  CHECK(!log.collection_.is_serving(3));
+  CHECK_EQ(std::count(events.begin(), events.end(), "discard"), 0);
+  log.fill_ok = true;
+  log.retention_pass_();
+  CHECK(log.collection_.is_serving(3));
+  log.retention_pass_();
+  CHECK_EQ(std::count(events.begin(), events.end(), "discard"), 1);
+}
+
+TEST(sd_geometry_io) {
+  for (int bad : {0, 1}) {
+    reset_fakes();
+    partition_fixture();
+    failed_lba = bad;
+    SdLogger log;
+    uint32_t first = 99, count = 88;
+    RawFat32Geometry g{};
+    char error[128]{};
+    CHECK(!mounted_volume_bounds(log.card_, &first, &count));
+    CHECK_EQ(first, 99u);
+    CHECK_EQ(count, 88u);
+    CHECK(!load_raw_fat32_geometry(log.card_, &g, error, sizeof(error)));
+    CHECK(std::string(error).find("LBA " + std::to_string(bad)) != std::string::npos);
+    log_fat_geometry(log.card_);
+    CHECK_EQ(sd_glue_test_health::count_logs(bad ? "LBA 2" : "LBA 0 failed"), 1u);
+    uint8_t sector[512]{};
+    CHECK(!log.collection_raw_read_sector(bad, sector, error, sizeof(error)));
+    failed_lba = -1;
+    CHECK(log.collection_raw_read_sector(2, sector, error, sizeof(error)));
+    CHECK_BYTES(sector, sectors[2], 512);
+  }
+}
+
+TEST(sd_geometry_bounds) {
+  reset_fakes();
+  partition_fixture();
+  sdmmc_card_t card;
+  uint32_t first = 0, count = 0;
+  RawFat32Geometry g{};
+  char error[128]{};
+  CHECK(!load_raw_fat32_geometry(nullptr, &g, error, sizeof(error)));
+  CHECK(std::strstr(error, "not mounted") != nullptr);
+  card.csd.sector_size = 1024;
+  CHECK(!load_raw_fat32_geometry(&card, &g, error, sizeof(error)));
+  CHECK(!mounted_volume_bounds(&card, &first, &count));
+  log_fat_geometry(&card);
+  CHECK(sector_reads.empty());
+  card.csd.sector_size = 512;
+  sectors[0][454] = 0;
+  sectors[2][13] = 0;
+  CHECK(!mounted_volume_bounds(&card, &first, &count));
+  CHECK(!load_raw_fat32_geometry(&card, &g, error, sizeof(error)));
+  CHECK(std::strstr(error, "no readable") != nullptr);
+  log_fat_geometry(&card);
+  CHECK_EQ(sd_glue_test_health::count_logs("could not find a readable BPB"), 1u);
+  partition_fixture();
+  std::memcpy(sectors[0], sectors[2], 512);
+  sectors[0][12] = 4;
+  CHECK(!mounted_volume_bounds(&card, &first, &count));
+  sectors[0][12] = 2;
+  card.csd.capacity = 99;
+  CHECK(!mounted_volume_bounds(&card, &first, &count));
+  card.csd.capacity = 100;
+  CHECK(mounted_volume_bounds(&card, &first, &count));
+  CHECK_EQ(count, 100u);
+  CHECK(load_raw_fat32_geometry(&card, &g, error, sizeof(error)));
+  CHECK_EQ(g.volume_lba, 0u);
+}
+
+TEST(sd_unmount_error) {
+  reset_fakes();
+  SdLogger log;
+  unmount_result = -1;
+  log.unmount_card_();
+  CHECK_EQ(log.last_unmount_err_, -1);
+  CHECK_EQ(log.unmounts_ok_, 0u);
+  CHECK_EQ(sd_glue_test_health::count_logs("unmount failed"), 1u);
+  CHECK(log.card_ == nullptr);
+  CHECK(!log.spi_bus_ok_);
+}
+
+TEST(sd_drop_flush_failure) {
+  reset_fakes();
+  SdLogger log;
+  write_result = -1;
+  for (unsigned i = 1; i <= 100 && log.mounted_; i++) {
+    log.card_dropped_ = i;
+    log.write_drop_markers_(i);
+  }
+  CHECK(!log.mounted_);
+  CHECK_EQ(log.marked_card_dropped_, 0u);
+  CHECK_EQ(log.marked_write_lost_, 0u);
+  CHECK(written_bytes.empty());
+  write_result.reset();
+  CHECK(log.try_recover_());
+  log.write_drop_markers_(200);
+  CHECK(log.flush_block_(true));
+  const auto total = std::to_string(log.card_dropped_.load());
+  CHECK(written_bytes.find(",card," + total + "," + total + "\n") != std::string::npos);
+}
+
+TEST(sd_sync_stall) {
+  reset_fakes();
+  SdLogger log;
+  sync_hook = [] { timer_us += 5000000; };
+  log.sync_file_();
+  CHECK_EQ(sd_glue_test_health::count_logs("fsync() held"), 1u);
+  CHECK(log.mounted_);
+  sync_hook = {};
+  fsync_result = -1;
+  log.recovery_.configure(1000, 30000, 0);
+  log.sync_file_();
+  CHECK(!log.mounted_);
+  CHECK(log.recovery_.armed());
+  CHECK_EQ(closed, 1);
+}
+
+TEST(sd_clock_restate) {
+  for (bool text : {true, false}) {
+    reset_fakes();
+    SdLogger log;
+    log.clock_bytes_since_ = SD_LOG_CLOCK_RESTATE_BYTES - 1;
+    if (text) {
+      log.texts[0] = TextRecord{};
+      log.texts[0].len = 1;
+      log.texts[0].buf[0] = 'q';
+      log.text_head_ = 1;
+    } else {
+      log.text_ring_ = nullptr;
+      CHECK(log.push_record(LogRecord{}));
+    }
+    wait_hook = [&] {
+      // Check before close_file_() makes its own final clock statement.
+      CHECK_EQ(std::count(events.begin(), events.end(), "clock"), 1);
+      log.confine_format_stop_requested_ = true;
+    };
+    log.writer_loop_();
+    CHECK_EQ(log.records_written_.load(), text ? 0u : 1u);
+    if (text)
+      CHECK(written_bytes.find("q\n") != std::string::npos);
+  }
+}
+
+TEST(sd_drop_no_room) {
+  reset_fakes();
+  SdLogger log;
+  log.commit_line_(log.block_.room());
+  log.card_dropped_ = 3;
+  write_result = -1;
+  log.write_drop_markers_(0);
+  CHECK(!log.mounted_);
+  CHECK_EQ(log.marked_card_dropped_, 0u);
+  CHECK_EQ(log.block_.pending(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 3u);
+}
+
+TEST(sd_disabled_tap) {
+  reset_fakes();
+  SdLogger log;
+  log.port.enabled = false;
+  delay_hook = [&] { log.dying_ = true; };
+  log.tap_drain_loop_();
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.can_taps_[0].drained.load(), 0u);
+  CHECK_EQ(sleeps.size(), 1u);
+}
+
+TEST(sd_status_without_card) {
+  reset_fakes();
+  SdLogger log;
+  log.mounted_ = false;
+  log.collection_server_pending_ = true;
+  log.loop();
+  log.loop();
+  CHECK(log.warning);
+  CHECK_EQ(std::count(events.begin(), events.end(), "server_start"), 1);
+}
+
+TEST(sd_calibrated_rail) {
+  SdLogger log;
+  log.adc_cali_ = &log;
+  // The fake returns the sample in millivolts. The uncalibrated formula would trip at this voltage.
+  CHECK_EQ(log.vcc_rail_volts_(3000), 12.0f);
 }
 
 namespace action_test {

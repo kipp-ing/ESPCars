@@ -47,6 +47,26 @@ struct CanGatewayEnumEntry {
 #include "gateway_decode_binary.inc"
 #include "gateway_decode_text.inc"
 
+TEST(gateway_decode_cross_byte_short_then_signed) {
+  for (bool motorola : {false, true}) {
+    CanGatewayDecodeSensor sensor;
+    // Intel starts at bit 7, Motorola at bit 0. Both need byte 1.
+    sensor.set_signal(motorola ? 0 : 7, 2, true, motorola, true);
+    sensor.set_throttle(100);
+    uint8_t bytes[]{0, 1};
+    if (motorola) {
+      bytes[0] = 1;
+      bytes[1] = 0;
+    }
+    FrameView view{0x123, bytes, 1, false, false};
+    sensor.on_frame(view);
+    CHECK(sensor.samples.empty());
+    view.dlc = 2;
+    sensor.on_frame(view);
+    CHECK(sensor.samples == std::vector<float>{-2});
+  }
+}
+
 TEST(gateway_decode_rtr_after_data_never_publishes) {
   CanGatewayDecodeSensor numeric;
   numeric.set_signal(0, 1, false, false, false);

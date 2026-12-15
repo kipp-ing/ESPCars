@@ -1406,3 +1406,16 @@ TEST(collection_time_bound_does_not_overflow_thirty_two_bits) {
   CHECK(!huge.should_rotate(0, 4294967294ull * 1000000ull));
   CHECK(huge.should_rotate(0, 4294967295ull * 1000000ull));
 }
+
+TEST(sd_invalid_chunk) {
+  CollectionPolicy policy;
+  policy.configure(80);
+  CHECK(!policy.add(1, 1, ChunkState::CHUNK_STATE_NONE));
+  CHECK(!policy.add(10000000, 1, ChunkState::CHUNK_STATE_OPEN));
+  CHECK_EQ(policy.count(), 0);
+  CHECK(policy.add(1, 1, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.index_pressure_victim() == nullptr);
+  char name[16] = "stale";
+  format_chunk_name(name, 1, ChunkState::CHUNK_STATE_NONE);
+  CHECK_EQ(name[0], '\0');
+}

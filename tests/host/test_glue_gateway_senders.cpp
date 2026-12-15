@@ -45,6 +45,24 @@ template<typename T, typename... Ts> struct TemplatableValue {
 };
 #include "gateway_inject_action.inc"
 
+TEST(gateway_sender_payload_limits) {
+  GatewayPort port;
+  CyclicSend cyclic(&port, 0x123, false, false, 10, true);
+  uint8_t bytes[]{1, 2, 3, 4, 5, 6, 7, 8, 9};
+  cyclic.set_data(bytes, sizeof(bytes));
+  cyclic.loop(10);
+  CHECK(port.last_data == std::vector<uint8_t>(bytes, bytes + 8));
+  InjectAction<unsigned> action;
+  action.parent_ = &port;
+  action.set_can_id(0x321);
+  action.set_data_template([](unsigned size) { return std::vector<uint8_t>(size, 0xAB); });
+  action.play(256);
+  CHECK(port.last_data == std::vector<uint8_t>(8, 0xAB));
+  action.play(0);
+  CHECK(port.last_data.empty());
+  CHECK_EQ(port.calls, 3u);
+}
+
 TEST(gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry) {
   GatewayPort port;
   CyclicSend cyclic(&port, 0x321, false, false, 100, true);

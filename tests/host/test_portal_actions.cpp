@@ -260,6 +260,157 @@ ActionSample plain() {
   return s;
 }
 
+TEST(portal_rejects_broken_json_after_valid_fields) {
+  const auto sw = def("power", Control::CONTROL_SWITCH);
+  for (const char *body : {R"({"value":)",
+                           R"({"value":true "x":1})",
+                           R"({"value":true,"x":[1,]})",
+                           R"({"value":{"x" 1}})",
+                           R"({"value":{1:2}})",
+                           R"({"value":[1 2]})",
+                           R"({"value":[1)",
+                           R"({"value":[)",
+                           R"({"value":[[[[[[[[[0]]]]]]]]]})",
+                           R"({"value":"unfinished)",
+                           R"({"value":"end\)",
+                           R"({"value":"\u01)",
+                           R"({"value":"\u00xz"})",
+                           R"({"value":"\q"})",
+                           "{\"value\":\"a\nb\"}",
+                           R"({"value":1x})",
+                           R"({"value":-01})",
+                           R"({"value":1.})",
+                           R"({"value":.1})",
+                           R"({"value":1e-})"}) {
+    const auto o = json(sw, plain(), body);
+    CHECK_EQ_MSG(o.http, 400, body);
+    CHECK(o.verdict == Verdict::VERDICT_REFUSE && o.code == ActionCode::ACTION_CODE_INVALID_BODY);
+  }
+  auto ok = json(sw, plain(), R"({"extra":[{},{"a":"b"},2],"\u0076alue":true})");
+  CHECK(ok.verdict == Verdict::VERDICT_ACCEPT && ok.value.boolean);
+}
+
+TEST(portal_action_decode_boundaries) {
+  auto d = def("mode", Control::CONTROL_SELECT);
+  const char *options[] = {"\"\\/\b\f\n\r\t\xc3\xa9\xe2\x82\xac"};
+  d.options = options;
+  d.option_count = 1;
+  auto o = json(d, plain(), R"({"value":"\"\\\/\b\f\n\r\t\u00e9\u20AC"})");
+  CHECK_EQ(o.http, 202);
+  CHECK_EQ(std::string(o.value.text), std::string(options[0]));
+  auto disabled = plain();
+  disabled.enabled = false;
+  CHECK(evaluate_action_text(d, disabled, false, true, "one", 9).code == ActionCode::ACTION_CODE_DISABLED);
+  char sentinel = '!';
+  CHECK(!form_value("value=x", 7, &sentinel, 0));
+  CHECK_EQ(sentinel, '!');
+  const auto n = def("level", Control::CONTROL_NUMBER);
+  auto s = number_sample(1, 1, 10, 1);
+  CHECK(evaluate_action_text(n, s, false, true, "1", ACTION_BODY_MAX).http == 202);
+  CHECK(evaluate_action_text(n, s, false, true, "1", ACTION_BODY_MAX + 1).code ==
+        ActionCode::ACTION_CODE_BODY_TOO_LARGE);
+  for (auto text : {"NaN", "-inf", "Infinity", "1e+401", "1E-401"}) {
+    auto refused = evaluate_action_text(n, s, false, true, text, std::strlen(text) + 6);
+    CHECK_EQ_MSG(refused.http, 422, text);
+    CHECK(refused.code == ActionCode::ACTION_CODE_OUT_OF_RANGE);
+  }
+}
+
+// A one-byte frame lets us interrupt every token, even in the middle of an escape.
+TEST(portal_stream_failure_at_every_byte) {
+  Tree t;
+  auto s = number_sample(-2.5f, -10, 10, 0.1f);
+  s.result.state = ActionState::ACTION_STATE_REFUSED;
+  s.result.code = ActionCode::ACTION_CODE_OUT_OF_RANGE;
+  s.result.value.kind = ValueKind::VALUE_KIND_NUMBER;
+  s.result.value.number = -11.5f;
+  t.add(def("level", Control::CONTROL_NUMBER), s);
+  t.add(def("mode", Control::CONTROL_SELECT), plain());
+  t.nodes[1].label = "A\"\\\b\f\n\r\t\x01";
+  ValueSample reading{};
+  reading.key = "level";
+  reading.label = "Level";
+  reading.has_value = true;
+  reading.age_known = true;
+  reading.number = 1.5f;
+  reading.decimals = 1;
+  reading.limit_slot = 1;
+  ValueLimit limit{};
+  limit.bad.has_above = true;
+  limit.bad.above = 1.25f;
+  SeriesDef series{"series", "Series", "V", nullptr, 0, 0, false, 2, 1, nullptr, nullptr};
+  series.element = [](void *, uint16_t index, SeriesElement *out) {
+    *out = {'r', true, 1.5f};
+    return index == 0;
+  };
+  t.nodes[1].series = &series;
+  t.nodes[0].role = "demo";
+  t.nodes[0].roles_available = "demo,other";
+  t.nodes[1].value_count = 1;
+  auto &snap = t.build();
+  snap.limits = &limit;
+  snap.limit_count = 1;
+  snap.values = &reading;
+  snap.value_count = 1;
+  const LinkDef links[] = {{"test", "Test", "/test"}};
+  snap.links = links;
+  snap.link_count = 1;
+  const char *components[] = {"one", "two"};
+  snap.identity.components = components;
+  snap.identity.components_count = 2;
+  State states[2];
+  uint32_t ages[2];
+  bool known[2];
+  Resolved resolved{states, ages, known, 2};
+  resolve(snap, resolved);
+  auto exercise = [](auto write) {
+    char frame[4096];
+    Capture reference;
+    ChunkWriter w;
+    w.init(frame, sizeof frame, capture_flush, &reference);
+    CHECK(write(w));
+    CHECK(w.finish());
+    CHECK(!reference.data.empty());
+    struct Sink {
+      size_t remaining;
+      std::string bytes;
+      unsigned failures;
+    };
+    auto flush = +[](void *ctx, const char *data, size_t size) {
+      auto &sink = *static_cast<Sink *>(ctx);
+      if (size > sink.remaining) {
+        sink.failures++;
+        return false;
+      }
+      sink.remaining -= size;
+      sink.bytes.append(data, size);
+      return true;
+    };
+    for (size_t i = 0; i < reference.data.size(); i++) {
+      Sink sink{i, {}, 0};
+      w.init(frame, 1, flush, &sink);
+      CHECK(!write(w));
+      CHECK(!w.finish());
+      CHECK(!w.literal("retry"));
+      CHECK_EQ(sink.failures, 1u);
+      CHECK_EQ(sink.bytes, reference.data.substr(0, i));
+    }
+    Sink tail{0, {}, 0};
+    w.init(frame, sizeof frame, flush, &tail);
+    CHECK(write(w));
+    CHECK(!w.finish());
+    CHECK(!w.finish());
+    CHECK_EQ(tail.failures, 1u);
+    Capture recovered;
+    w.init(frame, 7, capture_flush, &recovered);
+    CHECK(write(w) && w.finish());
+    CHECK_EQ(recovered.data, reference.data);
+  };
+  exercise([](ChunkWriter &w) { return w.number_float(-3.40282347e+38f, 2); });
+  exercise([&](ChunkWriter &w) { return write_envelope(w, snap, resolved, "dev"); });
+  exercise([&](ChunkWriter &w) { return detail::write_action_response(w, 42, "dev", "level", s.result, 2); });
+}
+
 TEST(actions_ps_m3_04_switch_json_accepts_bool) {
   auto o = json(def("a", Control::CONTROL_SWITCH), plain(), "{\"value\":true}");
   CHECK(o.verdict == Verdict::VERDICT_ACCEPT);

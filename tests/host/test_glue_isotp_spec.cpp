@@ -1310,3 +1310,38 @@ TEST(isotp_spec_inflight_port_down_logs_one_warn_and_debug_failure) {
   CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), 1);
   CHECK_EQ(logs('D', "synthetic_transport: transfer failed: CAN port down"), 1u);
 }
+
+TEST(isotp_repeated_wait_then_silence_releases_sender_across_wrap) {
+  transport_now = UINT32_MAX - 25;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.set_n_bs_timeout(20);
+  tp.setup();
+  uint8_t data[8]{};
+  CHECK(tp.send(data, 8));
+  tp.loop();
+  for (unsigned i = 0; i < 5; ++i) {
+    transport_now += 19;
+    receive(tp, {0x31, 0, 0});
+    tp.loop();
+    CHECK(tp.is_busy());
+    CHECK_EQ(consumer.errors, 0u);
+  }
+  transport_now += 19;
+  tp.loop();
+  CHECK(tp.is_busy());
+  ++transport_now;
+  tp.loop();
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_FC);
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK(!tp.is_busy());
+  CHECK(tp.send(data, 1));
+  tp.loop();
+  CHECK_EQ(consumer.sent, 1u);
+  CHECK_EQ(port.sent.size(), 2u);
+}

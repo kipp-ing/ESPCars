@@ -5,6 +5,18 @@
 #include "gateway_diagnostics_test.inc"
 
 namespace gateway_diagnostics_test {
+TEST(gateway_single_sample_has_no_period) {
+  Port port;
+  port.id_timing_ = new IdTimingTable<16>();
+  port.id_timing_->record(0x123, true, 1000);
+  logs.clear();
+  port.arm_id_timings_log_();
+  port.log_id_timings_step_();
+  port.log_id_timings_step_();
+  CHECK_EQ(matching("ID 0x123 X: n 1"), 1u);
+  CHECK_EQ(matching("avg"), 0u);
+}
+
 TEST(gateway_statistics_build_disables_offload) {
   Port port;
   GatewayRoute route(&port, &port, 1, false);

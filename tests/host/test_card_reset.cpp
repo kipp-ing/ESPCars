@@ -111,6 +111,7 @@ class FakeCard : public CardResetIo {
   uint32_t now_ms() override { return now_ms_; }
   bool aborted() override { return cfg_.abort_at_ms != 0 && now_ms_ >= cfg_.abort_at_ms; }
 
+  bool selected() const { return selected_; }
   bool stop_token_seen() const { return stop_token_seen_; }
   bool open_write() const { return open_write_; }
   uint32_t bytes() const { return bytes_; }
@@ -475,4 +476,32 @@ TEST(card_probe_ready_does_not_need_cmd8_to_recover_a_v1_card) {
   CHECK(!r.cmd8_echoed);
   CHECK(!r.high_capacity);
   CHECK(r.block_read);
+}
+
+TEST(card_reset_abort_releases_chip_select) {
+  for (bool stop : {true, false}) {
+    FakeCard::Config cfg;
+    cfg.open_write = stop;
+    cfg.busy_after_stop_ms = 1000;
+    cfg.answers_cmd0 = false;
+    cfg.abort_at_ms = stop ? 25 : 45;
+    FakeCard card(cfg);
+    const auto result = card_reset(card, fast_config());
+    CHECK(result.outcome == CardResetOutcome::CARD_RESET_OUTCOME_ABORTED);
+    CHECK(result.reached == (stop ? CardResetStep::CARD_RESET_STEP_STOP_TRAN : CardResetStep::CARD_RESET_STEP_GO_IDLE));
+    CHECK_EQ(result.cmd0_tries, stop ? 0 : 1);
+    CHECK(!card.selected());
+  }
+}
+
+TEST(card_probe_abort_stops_retries) {
+  FakeCard::Config cfg;
+  cfg.answers_cmd0 = false;
+  cfg.abort_at_ms = 10;
+  FakeCard card(cfg);
+  CardReadyResult result;
+  CHECK(!card_probe_ready(card, &result));
+  CHECK(!result.idle);
+  CHECK_EQ(card.commands_seen(), 1);
+  CHECK(!card.selected());
 }
