@@ -89,8 +89,18 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
 - **2026-12-14 (train w6, #260, closes #258):** per-port `tx_order: fifo | priority` (default `fifo`; rig YAMLs
   use `priority`). At most one frame per port sits in the driver; the rest are ordered by arbitration rank. Switch-off
   and bus-off drop the held frames. Yellow `cg_fwd`: p99 ≤2048 → ≤1920 µs, max 2792 → 3417 µs (high-priority IDs
-  overtake the token). At full load the throughput is unchanged (97.1 % TX bus load in both modes). Gate ALL GREEN, 17.8 laps/s.
+  overtake the token). At full load the throughput is unchanged (97.1 % TX bus load in both modes). Gate ALL GREEN, 7.8 laps/s
+  (final gate after #261; an earlier run's 17.8 was an outlier, the rig's usual rate is 6–9 laps/s).
   Whether `priority` becomes the default is still open and needs more bench data (per-ID `cg_fwd`).
+
+- **2026-12-14 (heap/quality push, H1/H2/Q1):** static heap sweep refreshed on #64 (no allocation reachable
+  from ISR/IRAM). The esp_timing untraced memory gauge gives the first heap/stack baseline (#118, #120). The heap
+  is flat over a 1 h soak at 80 % load on all three boards; the linbus task peaks at about 700 B of its 4096 B
+  stack. The baseline memory.json files live outside the repo. Silent-failure review filed as #264, #265, #266.
+- **2026-12-15 (train w7, #271):** heap churn fixes (#64: ccp, the `play()` copies in linbus and sd_logger, sd_logger
+  paths, portal headers) and the three Q1 blockers (#264 ccp `read_memory` callback, #265 stale UDS value after
+  an on-demand read, #266 `#drop` durability). Gate ALL GREEN, 8.3 laps/s. The memory gauge is unchanged
+  against the baseline. Next in this push: Q2, tests for the untested error paths in the coverage report.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
 1. #247 (`cyclic_send` fires at most once per loop pass).
