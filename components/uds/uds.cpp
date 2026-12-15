@@ -360,17 +360,19 @@ void UdsHub::loop() {
       if (to.slot != SCHED_NONE) {
         const uint16_t gi = this->sched_.entry(static_cast<uint8_t>(to.slot)).group_index;
         this->timeouts_++;
+        const char *what = this->timeout_reason_("response timeout");
         this->finish_in_flight_();
         if (to.publish_unavailable)
           this->publish_group_unavailable_(gi);
-        this->report_group_error_(gi, "response timeout", 0);
+        this->report_group_error_(gi, what, 0);
       }
     } else if (this->response_waiting_ && this->in_flight_ != InFlight::IN_FLIGHT_NONE &&
                sched_time_reached(now, this->own_deadline_ms_)) {
       const uint16_t gi = this->in_flight_group_;
       this->timeouts_++;
+      const char *what = this->timeout_reason_("response timeout (on demand)");
       this->finish_in_flight_();
-      this->report_group_error_(gi, "response timeout (on demand)", 0);
+      this->report_group_error_(gi, what, 0);
     }
 
     if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_)
@@ -547,6 +549,23 @@ void UdsHub::finish_in_flight_() {
   this->response_waiting_ = false;
   this->req_len_ = 0;
   this->pending_streak_ = 0;
+  this->rx_error_latched_ = false;
+}
+
+const char *UdsHub::timeout_reason_(const char *plain) const {
+  if (!this->rx_error_latched_)
+    return plain;
+  // Static texts only: UdsError carries the pointer across delayed automations.
+  switch (this->rx_error_) {
+    case isotp::IsoTpError::TIMEOUT_CF:
+      return "response timeout after transport error (N_Cr timeout)";
+    case isotp::IsoTpError::WRONG_SEQUENCE:
+      return "response timeout after transport error (wrong sequence)";
+    case isotp::IsoTpError::OVERFLOW_LOCAL:
+      return "response timeout after transport error (response exceeds max_message_size)";
+    default:
+      return "response timeout after transport error";
+  }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -697,6 +716,12 @@ void UdsHub::on_error(isotp::IsoTpError error) {
   const bool send_side = error == isotp::IsoTpError::TIMEOUT_FC || error == isotp::IsoTpError::OVERFLOW_REMOTE ||
                          error == isotp::IsoTpError::TX_STALLED;
   if (!send_side || this->response_waiting_) {
+    if (!send_side && this->response_waiting_) {
+      // Latched for this request only: if it then times out, the timeout names the error, so an ECU
+      // whose answer always overflows or breaks its sequence does not read as a silent one.
+      this->rx_error_latched_ = true;
+      this->rx_error_ = error;
+    }
     ESP_LOGD(TAG, "%s: transport error %u not attributed to the request in flight; waiting for P2", this->log_name_,
              static_cast<unsigned>(error));
     return;

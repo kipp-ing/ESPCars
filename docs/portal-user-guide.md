@@ -23,3 +23,9 @@ expired, nonce count not increasing, credentials do not match).
 
 Button POSTs accept an empty body or `{}`. A JSON object with any key or a nonempty form body is
 refused with `400 invalid_body`, including `{"value":false}`, `{"x":1}` and `value=off`.
+
+A text sensor that publishes an empty string `""` is shown as not available (the value is SNA and
+its node `degraded` with `entities_unavailable`), because a text sensor has no NaN and sources such
+as uds publish `""` for "no data". For a different display, declare `unknown_when` on the node with
+`equals: ""` (the node then shows `unknown`), or bind a template text sensor that maps `""` to a
+placeholder of your choice.

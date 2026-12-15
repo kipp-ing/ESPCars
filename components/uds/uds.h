@@ -267,6 +267,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   bool check_ready_();
   bool check_group_access_(uint16_t group_index);
   void finish_in_flight_();
+  const char *timeout_reason_(const char *plain) const;
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
   void abort_port_down_();
@@ -360,6 +361,10 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   InFlight in_flight_{InFlight::IN_FLIGHT_NONE};
   /// False while ISO-TP is sending; its bounded transport timers own that wait.
   bool response_waiting_{false};
+  /// An isotp RX error seen while waiting for this request's answer (cleared per request): a later
+  /// timeout names it, see timeout_reason_().
+  bool rx_error_latched_{false};
+  isotp::IsoTpError rx_error_{};
   uint32_t own_deadline_ms_{0};
   uint8_t pending_streak_{0};
 

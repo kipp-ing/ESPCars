@@ -533,9 +533,9 @@ TEST(uds_hub_busy_ondemand_retries_byte_identical) {
   CHECK(!r.hub.warning);
 }
 
-TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
-  // UDS-HLT-6: a raw request over isotp's capacity sets the warning at the action; the
-  // WARN-only refusals at the action leave it clear.
+TEST(uds_hub_warning_set_by_send_refusals_not_by_action_refusals) {
+  // UDS-HLT-6: a raw request over isotp's capacity sets the warning at the action; the other
+  // action-time refusals leave it clear (some raise a deferred on_error, counted after a tick).
   {
     Rig r;
     r.tp.capacity = 8;
@@ -558,6 +558,8 @@ TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
     CHECK(!r.hub.request_read("other"));  // queue full
     CHECK(!r.hub.warning);
     CHECK(r.errors.empty());
+    r.hub.loop();
+    CHECK_EQ(r.errors.size(), 2u);  // unknown group, queue full; the SAFE_READ and flag refusals stay WARN-only
   }
   {
     Rig r;
@@ -571,6 +573,9 @@ TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
     CHECK(!r.hub.send_raw(raw, sizeof(raw)));  // raw slot busy
     CHECK(!r.hub.warning);
     CHECK(r.errors.empty());
+    r.hub.loop();
+    CHECK(!r.hub.warning);
+    CHECK_EQ(r.errors.size(), 4u);  // unknown group, size 0, size 33, slot busy
   }
 }
 
@@ -2047,6 +2052,26 @@ TEST(uds_hub_rx_errors_do_not_fail_the_request_in_flight) {
     CHECK_EQ(r.hub.responses_accepted(), 1u);
     CHECK_EQ(r.hub.foreign_responses(), 0u);
   }
+}
+
+TEST(uds_hub_timeout_after_rx_error_names_the_error_once) {
+  // An RX error does not fail the request (item 6), but an ECU whose answer always breaks must not
+  // look silent: the timeout that follows names it. The latch is per request.
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.hub.on_error(isotp::IsoTpError::WRONG_SEQUENCE);
+  CHECK(r.errors.empty());
+  r.tick(150);
+  check_error(r.errors, "response timeout after transport error (wrong sequence)");
+  CHECK_EQ(r.hub.timeouts(), 1u);
+  r.errors.clear();
+  CHECK(r.hub.request_read("other"));
+  r.tick(151);
+  r.tp.complete_send();
+  r.tick(301);
+  check_error(r.errors, "response timeout (on demand)");  // the next request starts clean
 }
 
 TEST(uds_hub_send_side_error_after_on_sent_is_not_ours) {
