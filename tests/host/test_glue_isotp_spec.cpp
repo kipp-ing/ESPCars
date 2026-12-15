@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdlib>
 #include <new>
+#include <vector>
 
 namespace {
 bool count_allocations = false;
@@ -517,29 +518,63 @@ TEST(isotp_spec_malformed_pci_vectors_count_once) {
   }
 }
 
-TEST(isotp_spec_sf_replaces_reassembly_silently_as_is) {
-  // D4, kept and documented (#184): a behavior change must invert this assertion, do not delete
+TEST(isotp_spec_replacement_reports_interrupted_reassembly) {
+  for (bool single : {true, false}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    unsigned errors = 0;
+    tp.add_on_error_callback([&](IsoTpError) { ++errors; });
+    tp.setup();
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    CHECK(tp.receiving());
+    if (single) {
+      receive(tp, {3, 0x62, 1, 2});
+    } else {
+      receive(tp, {0x10, 8, 0x62, 1, 2, 3, 4, 5});
+      CHECK(tp.receiving());
+      CHECK_EQ(port.sent.size(), 2u);
+      receive(tp, {0x21, 6, 7});
+    }
+    CHECK(!tp.receiving());
+    CHECK_EQ(consumer.messages, 1u);
+    const uint8_t expected[]{0x62, 1, 2, 3, 4, 5, 6, 7};
+    CHECK_EQ(consumer.size, single ? 3 : 8);
+    CHECK_BYTES(consumer.bytes.data(), expected, consumer.size);
+    transport_now = 1000;
+    tp.loop();
+    CHECK_EQ(errors, 1u);
+    CHECK_EQ(consumer.errors, 1u);
+    CHECK_EQ(consumer.error, IsoTpError::RX_SUPERSEDED);
+    CHECK_EQ(tp.transfers_failed(), 1u);
+  }
+}
+
+TEST(isotp_spec_oversized_replacement_reports_both_failed_receptions) {
   transport_now = 0;
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
-  Consumer consumer;
-  tp.set_consumer(&consumer);
-  unsigned errors = 0;
-  tp.add_on_error_callback([&](IsoTpError) { ++errors; });
+  tp.set_max_message_size(16);
+  std::vector<IsoTpError> seen;
+  tp.add_on_error_callback([&](IsoTpError e) { seen.push_back(e); });
   tp.setup();
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
   CHECK(tp.receiving());
-  receive(tp, {3, 0x62, 1, 2});
+  receive(tp, {0x10, 17, 1, 2, 3, 4, 5, 6});  // one byte over max_message_size
   CHECK(!tp.receiving());
-  CHECK_EQ(consumer.messages, 1u);
-  const uint8_t expected[]{0x62, 1, 2};
-  CHECK_EQ(consumer.size, 3);
-  CHECK_BYTES(consumer.bytes.data(), expected, 3);
-  transport_now = 1000;
-  tp.loop();
-  CHECK_EQ(errors, 0u);
-  CHECK_EQ(consumer.errors, 0u);
-  CHECK_EQ(tp.transfers_failed(), 0u);
+  CHECK_EQ(seen.size(), 2u);
+  if (seen.size() == 2) {
+    CHECK_EQ(seen[0], IsoTpError::RX_SUPERSEDED);
+    CHECK_EQ(seen[1], IsoTpError::OVERFLOW_LOCAL);
+  }
+  CHECK_EQ(tp.transfers_failed(), 2u);
+  // A malformed SF (SF_DL 0) mid-transfer is ignored and leaves the reassembly alone.
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  receive(tp, {0x00, 1, 2});
+  CHECK(tp.receiving());
+  CHECK_EQ(tp.transfers_failed(), 2u);
 }
 
 TEST(isotp_spec_wrong_sequence_reports_reason_and_stray_cf_counts) {

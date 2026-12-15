@@ -28,6 +28,8 @@ static const char *error_to_string(IsoTpError error) {
       return "transmit stalled";
     case IsoTpError::PORT_DOWN:
       return "CAN port down";
+    case IsoTpError::RX_SUPERSEDED:
+      return "reassembly interrupted by a new message";
     case IsoTpError::ABORTED:
       return "aborted";
   }
@@ -64,8 +66,11 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   }
 
   // Accepted SF/FF replaces the old receive transfer, including its refused FC.
-  if (info.type == PciType::PCI_TYPE_SINGLE || info.type == PciType::PCI_TYPE_FIRST)
+  if (info.type == PciType::PCI_TYPE_SINGLE || info.type == PciType::PCI_TYPE_FIRST) {
     this->has_pending_fc_ = false;
+    if (this->rx_.abort(IsoTpError::RX_SUPERSEDED))
+      this->report_error_(IsoTpError::RX_SUPERSEDED);
+  }
 
   Frame out{};
   const RxAction action = this->rx_.on_frame(this->cfg_, view.data, view.dlc, millis(), &out);

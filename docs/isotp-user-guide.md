@@ -37,9 +37,10 @@ existing retry behavior but expire after `n_cr_timeout`, without another error e
 
 A Single Frame or a new First Frame that arrives during a reassembly ends it: the
 Single Frame is delivered, a valid First Frame restarts reassembly, and the
-interrupted message is dropped with no `on_error`, no `transfers_failed` count and
-no N_UNEXP_PDU-style report. An oversized First Frame reports only its own
-`OVERFLOW_LOCAL`.
+interrupted reception now fires `on_error(RX_SUPERSEDED)` and adds one to
+`transfers_failed`. An oversized replacement First Frame also reports `OVERFLOW_LOCAL`,
+so the two failed receptions count separately. UDS keeps waiting for a matching response
+on `RX_SUPERSEDED`.
 
 On a transmit-capable port with the can_gateway transmit switch on, every First
 Frame on `rx_id` is answered with flow control, and so is every `block_size`-th
