@@ -96,6 +96,7 @@ struct httpd_req_t {
   const char *uri{"/api/v1/state"};
   std::string query, status{"200 OK"}, response, type;
   std::map<std::string, std::string> headers;
+  unsigned chunk_calls{0}, fail_chunk{0};
   bool query_extractable{true};
 };
 inline size_t httpd_req_get_url_query_len(httpd_req_t *r) { return r->query.size(); }
@@ -144,11 +145,17 @@ inline int httpd_resp_send(httpd_req_t *r, const char *data, int size) {
   return ESP_OK;
 }
 inline int httpd_resp_send_chunk(httpd_req_t *r, const char *data, size_t size) {
+  if (++r->chunk_calls == r->fail_chunk)
+    return -1;
   if (data != nullptr)
     r->response.append(data, size);
   return ESP_OK;
 }
-inline int httpd_resp_send_err(httpd_req_t *, int, const char *) { return ESP_OK; }
+inline int httpd_resp_send_err(httpd_req_t *r, int status, const char *message) {
+  r->status = std::to_string(status);
+  r->response = message;
+  return ESP_OK;
+}
 inline void esp_fill_random(void *data, size_t size) {
   static unsigned char next = 0;
   std::memset(data, ++next, size);
@@ -156,6 +163,7 @@ inline void esp_fill_random(void *data, size_t size) {
 struct AsyncWebServerRequest {
   httpd_req_t req;
   std::string form_value, authorization;
+  bool origin_allowed{true};
   bool form{false}, form_has_value{true}, authenticated{true};
   size_t content_length{SIZE_MAX};
   unsigned authentication_calls{0};
@@ -219,7 +227,8 @@ namespace sensor {
 struct Sensor {
   float state{0};
   bool has_state() const { return true; }
-  template<typename F> void add_on_state_callback(F) {}
+  std::function<void(float)> publish;
+  template<typename F> void add_on_state_callback(F callback) { publish = callback; }
 };
 }  // namespace sensor
 namespace text_sensor {
@@ -350,7 +359,7 @@ namespace web_server_base {
 namespace internal {
 struct GuardMiddlewareHandler : AsyncWebHandler {
   explicit GuardMiddlewareHandler(AsyncWebHandler *next) : next_(next) {}
-  bool check_origin_(AsyncWebServerRequest *) { return true; }
+  bool check_origin_(AsyncWebServerRequest *request) { return request->origin_allowed; }
   AsyncWebHandler *next_;
 };
 }  // namespace internal
