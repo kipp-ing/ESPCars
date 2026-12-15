@@ -323,7 +323,8 @@ than its interval while it fails, and one whose interval lies between 30 s and 6
 
 **UDS-SCHED-7** The failure that reaches `max_consecutive_failures` shall publish the group's
 bindings unavailable exactly once; polling shall continue backed off, and the next success shall
-republish real values.
+republish real values. An accepted on-demand response for that group clears the unavailable
+flag and failure streak while preserving the next poll deadline and backoff.
 *Acceptance:* with threshold 3, the third failure signals once and the fourth does not.
 *Source:* `uds/uds_sched.h:236-240`; `uds/uds.cpp:345-351`, `:618-621`.
 
@@ -695,7 +696,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-SCHED-4 | `tests/host/test_uds_sched.cpp: uds_sched_add_capacity_and_horizon`, `uds_sched_due_ordering_across_the_counter_wrap`, `uds_sched_deadline_survives_the_counter_wrap` | covered |
 | UDS-SCHED-5 | `tests/host/test_uds_sched.cpp: uds_sched_backoff_resets_on_success` | covered |
 | UDS-SCHED-6 | `tests/host/test_uds_sched.cpp: uds_sched_exact_backoff_schedule`, `uds_sched_zero_interval_backoff_still_escapes`; `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_large_interval_retries_at_sixty_seconds_as_is` (30.001 s and 90 s intervals retry 60 s after the failure) | covered |
-| UDS-SCHED-7 | `tests/host/test_uds_sched.cpp: uds_sched_failure_threshold_publishes_unavailable_once`, `uds_sched_deadline_expiry_reaches_the_unavailable_threshold` | covered |
+| UDS-SCHED-7 | `tests/host/test_uds_sched.cpp: uds_sched_failure_threshold_publishes_unavailable_once`, `uds_sched_deadline_expiry_reaches_the_unavailable_threshold`, `tests/host/test_glue_uds_hub.cpp: uds_hub_ondemand_recovery_rearms_polled_unavailability` | covered |
 | UDS-SCHED-8 | `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently`, `uds_sched_success_and_suspend_abandon_the_deadline` | covered |
 | UDS-SCHED-9 | `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure`, `uds_sched_cancel_with_nothing_in_flight_is_harmless`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_in_flight_reports_once_without_backoff` | covered |
 | UDS-SCHED-10 | `tests/host/test_uds_sched.cpp: uds_sched_one_silent_group_does_not_stop_the_others` | covered |

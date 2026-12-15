@@ -582,6 +582,8 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   }
   if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED)
     this->sched_.on_success(this->in_flight_slot_, now);
+  else if (this->in_flight_ == InFlight::IN_FLIGHT_ONDEMAND)
+    this->sched_.on_ondemand_success(this->in_flight_group_);
   this->finish_in_flight_();
 }
 

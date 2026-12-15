@@ -608,7 +608,12 @@ buffer never grows with the tree.
 Decoded NUL bytes in JSON keys/strings (including ignored fields) or form values are refused as
 `invalid_body`; a suffix following a NUL cannot alias a key or option.
 
-Request body, one of:
+An unreadable or oversized Authorization header gets 401. After authentication, an unreadable
+or oversized Content-Type gets 400. Each header value must fit in the 4096-byte HTTP chunk
+buffer including its terminating NUL.
+
+The portal accepts either request body format.
+
 - `Content-Type: application/json`: `{"value": <bool|string|number>}`; for a button the body
   may be empty (whitespace only is allowed) or `{}`; any object key is `400 invalid_body`.
 - `Content-Type: application/x-www-form-urlencoded`: `value=<text>`; switch accepts
