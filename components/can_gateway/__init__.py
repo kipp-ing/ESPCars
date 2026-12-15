@@ -1262,9 +1262,24 @@ def _final_validate(config: ConfigType) -> ConfigType:
     # where the gauge is offered; it does not guard a port that cannot receive.
     source_ports = {str(route[CONF_FROM]) for route in routes}
     dest_only_ports = {str(route[CONF_TO]) for route in routes} - source_ports
+    priority_ports = {
+        str(port[CONF_ID])
+        for port in config[CONF_PORTS]
+        if port[CONF_TX_ORDER] == "priority"
+    }
     for entry in full_config.get("sensor", []):
         if entry.get("platform") != "can_gateway":
             continue
+        # A FIFO port holds no backlog, so tx_switch_drops would read 0 forever.
+        if (
+            "tx_switch_drops" in entry
+            and (port_ref := entry.get(CONF_PORT_ID)) is not None
+            and str(port_ref) not in priority_ports
+        ):
+            raise cv.Invalid(
+                f"tx_switch_drops on port '{port_ref}' requires tx_order: priority; "
+                f"a FIFO port holds no backlog to drop"
+            )
         if (
             "bus_load" in entry
             and (port_ref := entry.get(CONF_PORT_ID)) is not None

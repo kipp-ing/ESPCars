@@ -36,7 +36,7 @@ In `fifo` mode, up to `tx_queue_depth` frames per port already admitted can
 still transmit or retry, and driver-queued frames can replay after bus-off recovery.
 In `priority` mode, held frames stay out of the driver while TX is off.
 The next loop pass that sees TX off releases them and increments the port's
-`tx_switch_drops` counter in the statistics log. Up to one frame per port
+`tx_switch_drops` counter (statistics log and optional port sensor). Up to one frame per port
 already handed to the driver can still transmit or retry. Bus-off discards
 held frames as `tx_fail`, so they never replay after recovery.
 On a dual-core ESP32, an RX interrupt already past the switch check may admit

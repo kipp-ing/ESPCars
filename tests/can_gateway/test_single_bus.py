@@ -171,6 +171,36 @@ def test_v24_bus_load_on_pure_destination_rejected(
         )
 
 
+def _switch_drops_sensor(port_id: str) -> list[dict]:
+    return [
+        {
+            "platform": "can_gateway",
+            "port_id": port_id,
+            "tx_switch_drops": {"name": "drops"},
+        }
+    ]
+
+
+def test_tx_switch_drops_on_fifo_port_rejected(
+    set_core_config, set_component_config
+) -> None:
+    # A FIFO port holds no backlog; the sensor would read 0 forever (#264 I3).
+    setup_c6(set_core_config)
+    config = validate(gateway())
+    with pytest.raises(cv.Invalid, match="requires tx_order: priority"):
+        _final_validate(
+            config, set_component_config, sensor=_switch_drops_sensor("port_a")
+        )
+
+
+def test_tx_switch_drops_on_priority_port_accepted(
+    set_core_config, set_component_config
+) -> None:
+    setup_c6(set_core_config)
+    config = validate(gateway(ports=[port(PORT_A, tx_order="priority"), dict(PORT_B)]))
+    _final_validate(config, set_component_config, sensor=_switch_drops_sensor("port_a"))
+
+
 @pytest.mark.parametrize("count", [1, 2])
 def test_v21_switch_on_all_listen_only_rejected(
     set_core_config, set_component_config, count
