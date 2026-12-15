@@ -568,7 +568,9 @@ class SdLogger final : public Component {
   // intent, leaving a `.LOG` file the rebuilt index calls SEALED and the collector fetches again.
   void drain_confirms_();
 #endif
-  uint32_t scan_next_seq_();
+  bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
+  void restart_after_format_(bool success, uint64_t total);
+  const char *card_failure_{nullptr};
   void emergency_close_();
   bool pop_record_(LogRecord &out);
   bool pop_text_(TextRecord &out);

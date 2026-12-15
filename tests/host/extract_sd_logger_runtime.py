@@ -34,6 +34,8 @@ parts = [
         "bool raw_read_sector(",
         "bool parse_raw_fat32_bpb(",
         "bool load_raw_fat32_geometry(",
+        "bool SdLogger::scan_next_seq_()",
+        "void SdLogger::restart_after_format_(",
         "void SdLogger::unmount_card_()",
         "bool SdLogger::close_file_(",
         "void SdLogger::sync_file_()",
@@ -74,23 +76,24 @@ parts = [
         "void SdLogger::report_tap_health_()",
     )
 ]
-# These are real setup/restart branches, with every return preserved in a void wrapper.
-for label, start in (
-    ("setup_writer", SOURCE.index("void SdLogger::setup()")),
-    ("restart_writer", SOURCE.index("void SdLogger::confine_format(")),
-):
-    begin = SOURCE.index(
-        "  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline", start
-    )
-    begin = SOURCE.rfind("  this->publish_runtime_status_();", start, begin)
-    closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
-    end = SOURCE.index(closing, begin) + len(closing)
-    parts.append(f"void SdLogger::{label}() {{\n" + SOURCE[begin:end] + "\n}\n")
+# Preserve the setup writer creation branch, including its failure return.
+start = SOURCE.index("void SdLogger::setup()")
+begin = SOURCE.index(
+    "  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline", start
+)
+begin = SOURCE.rfind("  this->publish_runtime_status_();", start, begin)
+closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
+end = SOURCE.index(closing, begin) + len(closing)
+parts.append("void SdLogger::setup_writer() {\n" + SOURCE[begin:end] + "\n}\n")
+# Resume the action after the raw FatFs work, including the remount failure exits.
+begin = SOURCE.index('  ESP_LOGI(TAG, "confine format: remounting")')
+end = SOURCE.index("\n#endif", begin)
+parts.append("void SdLogger::format_remount() {\n" + SOURCE[begin:end] + "\n}\n")
 # The boot mount branch of setup(), verbatim up to the writer-task start. Its early return (no card,
 # recovery off) is preserved; the appended sentinel line is reached only when setup() would go on to
 # start the writer task, so a test can tell the two exits apart.
 begin = SOURCE.index(
-    "  if (this->mount_card_(this->format_if_mount_failed_)) {",
+    "  if (this->mount_card_(this->format_if_mount_failed_) && this->scan_next_seq_()) {",
     SOURCE.index("void SdLogger::setup()"),
 )
 end = SOURCE.index("\n  // Writer task at SD_WRITER_PRIORITY", begin)

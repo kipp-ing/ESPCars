@@ -509,8 +509,15 @@ being deliberate about anyway:
 
 ## 7. Troubleshooting
 
+When recovery is enabled, `scan_failed` and `format_failed` mean the writer
+is retrying. A complete directory scan clears the reason. Until then,
+`stopped_no_bus_traffic` takes precedence over `exhausted`, and both take
+precedence over the reason.
+
 | symptom | what it means |
 |---|---|
+| `recovery_state: scan_failed` | directory scan failed, including during a format remount. No log opens until a complete scan succeeds |
+| `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
 | `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` to see the cost |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
 | `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key |

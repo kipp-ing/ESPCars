@@ -858,8 +858,13 @@ eras apart on a card that holds both, without sniffing.
   > (~14/s measured) and **every record produced during the walk is dropped**,
   > getting one file worse on each boot. Measured on the bench before the fix:
   > 201 693 records lost across a 397-file walk. After: 1 rotation, `dropped ==
-  > 0`. Any future change to how the sequence is recovered must keep a loud
-  > failure path — `scan_next_seq_()` logs a warning naming the consequence.
+  > 0`. An `opendir()` or `readdir()` error now aborts the mount before any
+  > append and records `scan_failed`, including on a format remount. A failed
+  > `confine_format` after writer retirement sets `format_failed` only if no reason
+  > is set. A successful scan clears the reason. While unmounted, `recovery_state`
+  > reports the first applicable state in this order — `stopped_no_bus_traffic`,
+  > `exhausted`, the failure reason, `retrying`, `idle`, `off`. Either failure
+  > reason means recovery is retrying when enabled.
 
 - **F2b — sequence exhaustion is not handled.** `L9999999.LOG` is the last
   representable name; the counter is `uint32_t` and `open_next_file_()` would
@@ -1851,8 +1856,9 @@ them `push_record`, `pop_record_`, `enter_failed_`, `unmount_card_`, `close_file
 `emergency_close_`, `monitor_loop_`, `try_recover_`, `maybe_rotate_`, `rotate_file_`,
 `writer_loop_`, `drain_confirms_`, `collection_confirm`, `collection_begin_serve`, `on_shutdown`,
 `request_emergency_close`, the header baselines, and three branches of `setup()`: the boot mount,
-the writer-task start and the monitor start. Not extracted, and replaced by fakes: `mount_card_`,
-`open_next_file_`, `scan_next_seq_`, the card probe, and the in-band reset's `CardResetIo` adapter
+the writer-task start and the monitor start. The host also runs `scan_next_seq_` and the format
+remount and restart paths. Fakes replace directory access, `mount_card_`, `open_next_file_`,
+the card probe, and the in-band reset's `CardResetIo` adapter
 with its 400 kHz raw SPI device (`run_card_reset_`, `aborted()` at `sd_logger.cpp:2347`). Status:
 **covered** (the tests assert the acceptance criterion), **partial** (the GAP line names the rest),
 **GAP (host|compile|bench)**.
