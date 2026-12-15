@@ -81,15 +81,17 @@ queued intent, not a finished rename. The writer renames `.LOG` → `.UPL` on it
 next pass, unless it defers the intent (the chunk is being served) or drops it
 (a stale mount generation, or the chunk is the open file), and sets CONFIRMED
 again, idempotently, after a rename that succeeded or found the file already
-gone (`ENOENT`). A rename that fails for any other reason is logged and not
-retried, and the chunk stays CONFIRMED over a file still named `.LOG`. Nothing
-lists or serves that file until the next mount: the boot or recovery scan
-re-indexes every `.LOG` as SEALED, so it is listed and served again, and a new
-confirm retries the rename. Until then, with retention enabled
-(`collection.enabled: true`), retention reclaims it when it deletes that chunk:
-the `.UPL` unlink finds nothing and the `.LOG` is unlinked instead. With
-retention disabled the file stays on the card as a `.LOG`. No logged data is
-lost either way, because the collector already has the bytes.
+gone (`ENOENT`). A rename that fails for any other reason is logged, counted
+in `confirm_rename_failed` (`GET /sdlog/status`), and not retried by the
+writer. With retention enabled (`collection.enabled: true`) the chunk stays
+CONFIRMED over a file still named `.LOG`, and retention reclaims it when it
+deletes that chunk: the `.UPL` unlink finds nothing and the `.LOG` is unlinked
+instead. With retention disabled nothing would ever reclaim it, so the chunk
+goes back to SEALED — what the card says: it is listed again, the collector's
+dedup re-proves its archived copy instead of fetching it, and its confirm
+retries the rename. A remount re-indexes
+every `.LOG` as SEALED either way. No logged data is lost, because the
+collector already has the bytes.
 
 **The order is fixed and only one order is safe:**
 

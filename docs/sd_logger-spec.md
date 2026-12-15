@@ -1643,8 +1643,12 @@ tail dropped, idempotent on a second boot, each failing step named.
 
 **SDL-W-6** — Every discovery of an unusable file or card (write, fsync, rotate failure) shall go
 through `enter_failed_()`, which sets `mounted_` false, closes the fd, counts the records still in
-the block buffer into `write_lost`, resets the block, clears the chunk index, and then arms the
-retry ladder, or with recovery off logs that logging stops for the run.
+the block buffer into `write_lost` (frame records) and `write_lost_text` (captured log lines; meta
+lines are not counted — `#drop`/`#gap` are replayed and the next header restates clock lines),
+publishes `card_percent` as unknown, resets the block, clears the chunk index, and then arms the
+retry ladder, or with recovery off logs that logging stops for the run. `records` counts frame
+records formatted into the block, so it includes `write_lost`; `records - write_lost` reached
+`write()`.
 *Acceptance:* after an injected failure `mounted_` is false, `fd_` < 0, unflushed records are counted
 before the block reset, and the next `loop()` raises the component warning, cleared on recovery.
 *Source:* `:2251-2316`.
@@ -1798,8 +1802,10 @@ mount generation or one pending across an unmount shall be dropped.
 
 **SDL-COL-4** — The handler shall mark a SEALED chunk CONFIRMED when it queues the rename intent,
 before any rename runs. The writer shall rename `L<seq>.LOG` to `L<seq>.UPL` and
-re-apply CONFIRMED after a rename that succeeded or hit ENOENT; a failed rename leaves the chunk
-CONFIRMED. A confirm of the OPEN chunk shall be refused by the handler and dropped by the writer;
+re-apply CONFIRMED after a rename that succeeded or hit ENOENT; any other failed rename is counted
+in `confirm_rename_failed` and leaves the chunk CONFIRMED with retention on (retention reclaims the
+`.LOG`), or returns it to SEALED with retention off, so it is listed again and the next confirm
+retries the rename. A confirm of the OPEN chunk shall be refused by the handler and dropped by the writer;
 confirm shall be idempotent and never resurrect a discarded chunk.
 *Acceptance:* POST confirm answers exactly 200; the chunk is listed `.UPL` after the next writer
 pass; a second confirm changes nothing.
@@ -1916,7 +1922,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-W-13 | `tests/host/test_recovery_policy.cpp: recovery_second_attempt_resets_at_the_configured_budget`, `recovery_busy_budget_doubles_then_clamps`, `recovery_busy_budget_clamp_does_not_overflow`, `recovery_success_rearms_the_reset_ladder`, `recovery_exhausted_budget_stops_the_reset_ladder_too`, `recovery_final_attempt_gets_its_full_busy_budget` | covered |
 | SDL-W-14 | `tests/host/test_card_reset.cpp: card_probe_ready_accepts_a_latched_but_working_card`, `card_probe_ready_refuses_a_card_still_powering_up`, `card_probe_ready_refuses_an_absent_card`, `card_probe_ready_refuses_a_card_that_answers_but_will_not_read`, `card_probe_ready_accepts_a_card_whose_sector_zero_is_not_a_boot_record`, `card_probe_ready_does_not_need_cmd8_to_recover_a_v1_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w14_idle_override_preserves_every_other_response_bit`, `sdl_w14_latched_idle_retry_only_after_a_usable_probe` (the retry decision, with a scripted init) | partial. **GAP (bench)**: a latched card mounts and logs again. |
 | SDL-W-15 | `tests/host/test_glue_sd_logger.cpp: sdc11_rotation_preserves_text_loss`; `tests/sd_logger/test_collection_server.py::test_outage_marker_baselines_are_not_reset_by_a_new_file_header`; `tests/host/test_log_format.cpp: drop_marker_baseline_survives_a_simulated_outage`; `tests/host/test_glue_sd_logger.cpp: sdl_w15_all_loss_baselines_survive_header_as_is` (pins the documented behaviour, #194) | covered |
-| SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is` (as-is reproduction of D14, not acceptance) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
+| SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_failed_read_breaks_the_low_streak_and_is_counted`, `sdl_w16_monitor_blind_after_failed_reads_warns_logs_once_and_recovers` (D14, fixed) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
 | SDL-W-17 | `tests/host/test_glue_sd_logger.cpp: sdc12_monitor_task_creation_failure_visible`, `sdc12_monitor_warning_survives_healthy_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w17_adc_initialization_failures_disable_monitor_visibly` | covered |
 | SDL-W-18 | `tests/host/test_glue_sd_logger.cpp: sdc5_emergency_notifies_frozen_writer`, `sdc3_task_retirement_cannot_overlap_notification`; `tests/host/test_glue_sd_logger.cpp: sdl_w18_request_only_notifies_without_card_access` | covered |
 | SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_clean_close_drains_the_whole_ring_without_the_budget`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain` | partial. **GAP (bench)**: sag test with hold-up (#86). |
@@ -1925,7 +1931,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-COL-1 | `tests/host/test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `tests/host/test_glue_sd_logger.cpp: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |
 | SDL-COL-2 | `tests/host/test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
 | SDL-COL-3 | `tests/host/test_glue_sd_logger.cpp: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `tests/host/test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |
-| SDL-COL-4 | `tests/host/test_collection_policy.cpp: collection_confirm_promotes_a_sealed_chunk`, `collection_confirm_is_idempotent`, `collection_confirm_of_a_discarded_seq_does_not_resurrect_it`; `tests/sd_logger/test_collection_server.py::test_a_successful_confirm_is_exactly_200_and_never_204`; puller side: `tests/sd_logger/test_collect.py::test_a_confirm_never_precedes_the_verified_bytes_on_disk`, `::test_the_wire_order_is_serve_then_confirm`; `tests/host/test_glue_sd_logger.cpp: sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is` (pins the documented behaviour, #194) | covered |
+| SDL-COL-4 | `tests/host/test_collection_policy.cpp: collection_confirm_promotes_a_sealed_chunk`, `collection_confirm_is_idempotent`, `collection_confirm_of_a_discarded_seq_does_not_resurrect_it`; `tests/sd_logger/test_collection_server.py::test_a_successful_confirm_is_exactly_200_and_never_204`; puller side: `tests/sd_logger/test_collect.py::test_a_confirm_never_precedes_the_verified_bytes_on_disk`, `::test_the_wire_order_is_serve_then_confirm`; `tests/host/test_glue_sd_logger.cpp: sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_is_counted` (#194, #266 item 11) | covered |
 | SDL-COL-5 | `tests/host/test_collection_policy.cpp: collection_retention_is_off_until_configured`, `collection_next_victim_arms_at_the_threshold_not_before`, `collection_next_victim_prefers_the_oldest_confirmed`, `collection_next_victim_takes_a_confirmed_chunk_newer_than_every_sealed_one`, `collection_next_victim_falls_back_to_the_oldest_sealed`, `collection_next_victim_is_never_the_open_chunk`, `collection_next_victim_skips_a_chunk_being_served`, `collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback`, `collection_next_victim_across_the_seq_wrap`, `collection_every_chunk_confirmed_drains_oldest_first_and_costs_nothing`; `tests/host/test_collection_concurrency.cpp: sdlog_retention_never_unlinks_a_chunk_a_reader_holds` | covered |
 | SDL-COL-6 | `tests/host/test_collection_policy.cpp: collection_discard_of_a_confirmed_chunk_is_not_a_gap`, `collection_discard_of_a_sealed_chunk_bills_the_gap`, `collection_every_chunk_sealed_over_threshold_is_billed_as_loss`, `collection_a_confirm_mid_run_punctures_the_window_without_widening_the_loss`, `collection_discard_window_spans_the_seq_wrap`, `collection_take_pending_discards_clears_the_window_but_not_the_totals`; `tests/host/test_log_format.cpp: the_gap_line_is_the_documented_shape`; `tests/sd_logger/test_sdlog_reader.py::test_a_punctured_window_never_claims_the_seqs_inside_it`, `::test_a_window_that_straddles_the_seq_wrap_is_not_the_whole_card`, `::test_a_healthy_run_carries_no_gap_markers` | covered |
 | SDL-COL-7 | `tests/host/test_collection_policy.cpp: collection_clear_forgets_the_chunks_but_not_the_losses`; `tests/host/test_glue_sd_logger.cpp: sdl_col7_gap_restatement_depends_on_written_bytes` | covered |
@@ -1953,11 +1959,9 @@ close silently off). Both are tracked in #86.
   (`docs/sd_logger-spec.md:1161-1162`) lists V4 as not implemented. Pinned by
   `tests/sd_logger/test_schema.py::test_v4_inconsistent_threshold_validates_as_is`. **Data loss**;
   tracked in [#86](https://github.com/kipp-ing/ESPCars/issues/86).
-- **D14 (monitor read failures).** The code comment on `VCC_TRIP_SAMPLES` (`sd_logger.cpp:94-96`)
-  speaks of consecutive under-threshold samples;
-  `monitor_loop_()` has no branch for a failed `adc_oneshot_read()` (`sd_logger.cpp:4151`), so failed
-  reads between two low samples neither count nor reset the run, and the monitor still trips. A read
-  that keeps failing leaves Layer B off with no log line, no `vcc_monitor_unavailable_` and no
-  component warning. Pinned by `sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is`.
-  **Data loss** (no emergency close on a real sag); tracked in
-  [#86](https://github.com/kipp-ing/ESPCars/issues/86). Affects SDL-W-16, SDL-W-17.
+- **D14 (monitor read failures) — fixed (#266 item 9).** A failed `adc_oneshot_read()` is no
+  sample: it never counts as low and it breaks a low streak (`VCC_TRIP_SAMPLES` means consecutive
+  measured samples). Every failed read is counted in `vcc_read_failures` (`/sdlog/status`, stats
+  line); `VCC_READ_FAIL_LIMIT` (4) failures in a row raise the component warning and log one `W`
+  line per boot until a read succeeds. Pinned by `sdl_w16_monitor_failed_read_breaks_the_low_streak_and_is_counted`
+  and `sdl_w16_monitor_blind_after_failed_reads_warns_logs_once_and_recovers`.

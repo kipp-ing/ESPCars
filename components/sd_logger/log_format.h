@@ -1066,32 +1066,50 @@ class PendingDrops {
   size_t count_{0};
 };
 
-/// Frame-line ends currently resident in BlockBuffer. `write()` may consume only part of a line
-/// before its next call fails, so a plain count reset on every flush would under-report exactly the
-/// record the reader sees as a torn line. This tracks line ends relative to the pending buffer and
-/// retains a partially written record until its complete line reached the card.
+/// Frame-line and text-line ends currently resident in BlockBuffer. `write()` may consume only part
+/// of a line before its next call fails, so a plain count reset on every flush would under-report
+/// exactly the line the reader sees as torn. This tracks line ends relative to the pending buffer and
+/// retains a partially written line until its complete line reached the card. Text lines (captured
+/// firmware log lines) carry a flag bit so a lost block is counted per unit: frame records into
+/// `write_lost`, text lines into `write_lost_text`.
 class UnflushedRecordTracker {
  public:
   static constexpr size_t MAX_RECORDS = 512;  // 4096-byte writer block / 9-byte shortest record.
 
-  void commit_record(size_t end) {
-    if (this->count_ < MAX_RECORDS)
-      this->ends_[this->count_++] = static_cast<uint16_t>(end);
-  }
+  void commit_record(size_t end) { this->commit_(end, 0); }
+  void commit_text(size_t end) { this->commit_(end, TEXT_FLAG); }
 
   void consume(size_t bytes) {
     size_t first = 0;
-    while (first < this->count_ && this->ends_[first] <= bytes)
+    while (first < this->count_ && (this->ends_[first] & END_MASK) <= bytes)
       first++;
-    for (size_t i = first; i < this->count_; i++)
-      this->ends_[i - first] = static_cast<uint16_t>(this->ends_[i] - bytes);
+    for (size_t i = first; i < this->count_; i++) {
+      const uint16_t flag = this->ends_[i] & TEXT_FLAG;
+      this->ends_[i - first] = static_cast<uint16_t>(((this->ends_[i] & END_MASK) - bytes) | flag);
+    }
     this->count_ = static_cast<uint16_t>(this->count_ - first);
   }
 
-  uint16_t count() const { return this->count_; }
+  /// Frame records only, as before text lines were tracked.
+  uint16_t count() const { return static_cast<uint16_t>(this->count_ - this->text_count()); }
+  uint16_t text_count() const {
+    uint16_t texts = 0;
+    for (size_t i = 0; i < this->count_; i++)
+      texts += (this->ends_[i] & TEXT_FLAG) != 0;
+    return texts;
+  }
   void reset() { this->count_ = 0; }
 
  private:
+  // Ends are offsets into a block of at most 4096 bytes, so bit 15 is free for the kind.
+  static constexpr uint16_t TEXT_FLAG = 0x8000;
+  static constexpr uint16_t END_MASK = 0x7FFF;
+
+  void commit_(size_t end, uint16_t flag) {
+    if (this->count_ < MAX_RECORDS)
+      this->ends_[this->count_++] = static_cast<uint16_t>((end & END_MASK) | flag);
+  }
+
   uint16_t ends_[MAX_RECORDS]{};
   uint16_t count_{0};
 };

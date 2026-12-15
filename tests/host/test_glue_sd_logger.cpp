@@ -251,7 +251,8 @@ static ssize_t fake_write(int, const void *buf, size_t n) {
   written_bytes.append(static_cast<const char *>(buf), n);
   return static_cast<ssize_t>(n);
 }
-static off_t fake_lseek(int, off_t, int) { return written_bytes.size(); }
+static bool seek_error = false;
+static off_t fake_lseek(int, off_t, int) { return seek_error ? -1 : static_cast<off_t>(written_bytes.size()); }
 static int fake_open(const char *, int flags, int) {
   open_flags = flags;
   return 10;
@@ -523,8 +524,19 @@ class SdLogger {
   int reopens = 0;
   struct {
     void stop() { events.push_back("server_stop"); }
-    void start(int) { events.push_back("server_start"); }
+    bool ok = true;
+    bool start(int) {
+      events.push_back("server_start");
+      return ok;
+    }
   } collection_server_;
+  bool seed_size(const char *path);
+  void mount_fill();
+  static constexpr uint32_t CARD_FILL_UNKNOWN = 0xFFFFFFFFu;
+  uint32_t collection_server_backoff_ms_ = 0, collection_server_failed_ms_ = 0;
+  std::atomic<uint32_t> write_lost_text_{0}, vcc_read_failures_{0}, confirm_rename_failed_{0};
+  std::atomic<bool> vcc_read_failing_{false};
+  bool vcc_read_fail_logged_ = false;
   bool collection_server_pending_ = false;
   uint16_t collection_port_ = 0;
   LogRecord records[4];
@@ -624,6 +636,7 @@ static void reset_fakes() {
   create_result = 0;
   timer_us = 0;
   closed = unmounted = 0;
+  seek_error = false;
   notifications = 0;
   logs.clear();
   sector_reads.clear();
@@ -1514,28 +1527,46 @@ TEST(sdl_w21_shutdown_requests_clean_without_blocking) {
   CHECK(log.teardown());
 }
 
-TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_stays_confirmed_as_is) {
-  // Documented behaviour (sdlog-collection-design.md §3, SDL-COL-4; #194). Do not delete.
-  // Seeded through the production handler, the only way an intent reaches the queue: the chunk is
-  // CONFIRMED when the intent is queued, so the writer's rename outcome cannot demote it.
-  for (int error : {0, ENOENT, EIO}) {
-    reset_fakes();
-    SdLogger log;
-    log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
-    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
-    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
-    CHECK_EQ(log.queue.values.size(), 1u);
-    CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
-    CHECK_EQ(log.queue.values.size(), 1u);
-    rename_result = error == 0 ? 0 : -1;
-    rename_error = error;
-    log.drain_confirms_();
-    CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
-    CHECK(!log.collection_.is_serving(7));
-    CHECK(log.queue.values.empty());
-    CHECK_EQ(rename_from, std::string("sdlog-host-missing/L0000007.LOG"));
-    CHECK_EQ(rename_to, std::string("sdlog-host-missing/L0000007.UPL"));
-    CHECK_EQ(sd_glue_test_health::count_logs("failed (errno"), error == EIO ? 1u : 0u);
+TEST(sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_is_counted) {
+  // Documented behaviour (sdlog-collection-design.md §3, SDL-COL-4; #194, #266 item 11). Seeded
+  // through the production handler, the only way an intent reaches the queue: the chunk is CONFIRMED
+  // when the intent is queued. A rename that fails (not ENOENT) is counted; with retention on the
+  // entry stays CONFIRMED (retention reclaims the `.LOG`), without it the entry goes back to SEALED,
+  // because nothing else would ever list or reclaim that file before the next mount.
+  for (bool retention : {true, false}) {
+    for (int error : {0, ENOENT, EIO}) {
+      reset_fakes();
+      SdLogger log;
+      if (retention)
+        log.collection_.configure(90);
+      log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
+      CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
+      CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
+      CHECK_EQ(log.queue.values.size(), 1u);
+      CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
+      CHECK_EQ(log.queue.values.size(), 1u);
+      rename_result = error == 0 ? 0 : -1;
+      rename_error = error;
+      log.drain_confirms_();
+      const bool relisted = error == EIO && !retention;
+      CHECK_EQ(log.collection_.find(7)->state,
+               relisted ? ChunkState::CHUNK_STATE_SEALED : ChunkState::CHUNK_STATE_CONFIRMED);
+      CHECK_EQ(log.confirm_rename_failed_.load(), error == EIO ? 1u : 0u);
+      CHECK(!log.collection_.is_serving(7));
+      CHECK(log.queue.values.empty());
+      CHECK_EQ(rename_from, std::string("sdlog-host-missing/L0000007.LOG"));
+      CHECK_EQ(rename_to, std::string("sdlog-host-missing/L0000007.UPL"));
+      CHECK_EQ(sd_glue_test_health::count_logs("failed (errno"), error == EIO ? 1u : 0u);
+      if (relisted) {
+        // Listed again, so the collector's next confirm retries the rename.
+        rename_result = 0;
+        rename_error = 0;
+        CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
+        log.drain_confirms_();
+        CHECK_EQ(log.collection_.find(7)->state, ChunkState::CHUNK_STATE_CONFIRMED);
+        CHECK_EQ(log.confirm_rename_failed_.load(), 1u);
+      }
+    }
   }
   reset_fakes();
   SdLogger log;
@@ -1969,59 +2000,188 @@ TEST(sdl_w8_boot_without_card_arms_ladder_and_logs_once_a_card_appears) {
   reset_fakes();
 }
 
-TEST(sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is) {
-  // D14: as-is; a fix must invert this assertion, do not delete
+TEST(sdl_w16_monitor_failed_read_breaks_the_low_streak_and_is_counted) {
+  // #266 item 9, inverting the D14 as-is pin: VCC_TRIP_SAMPLES means consecutive *measured*
+  // samples, so two low samples with failed reads between them do not trip, and every failed read
+  // is counted. Three failures stay below VCC_READ_FAIL_LIMIT: no warning, no log line.
   struct StopMonitor {};
-  {
-    // Two low samples separated by three failed reads still trip: they were not consecutive reads.
-    reset_fakes();
-    SdLogger log;
-    log.monitor_task_ = reinterpret_cast<void *>(2);
-    adc_samples = {1000, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, 1000};
-    // A monitor that did not trip polls on: stop it after the last sample, so that a fix lets
-    // this test fail by name instead of running out of samples.
-    delay_hook = [&] {
-      if (sleeps.size() == adc_samples.size())
-        throw StopMonitor{};
-    };
-    bool stopped = false;
-    try {
-      log.monitor_loop_();
-    } catch (const StopMonitor &) {
-      stopped = true;
-    }
-    CHECK(!stopped);
-    CHECK_EQ(adc_position, 5u);
-    CHECK(log.dying_);
-    CHECK_EQ(notifications.load(), 1);
-    CHECK_EQ(sd_glue_test_health::count_logs("VCC sag"), 1u);
+  reset_fakes();
+  SdLogger log;
+  log.monitor_task_ = reinterpret_cast<void *>(2);
+  adc_samples = {1000, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, 1000};
+  delay_hook = [&] {
+    if (sleeps.size() == adc_samples.size())
+      throw StopMonitor{};
+  };
+  bool stopped = false;
+  try {
+    log.monitor_loop_();
+  } catch (const StopMonitor &) {
+    stopped = true;
   }
-  {
-    // A read that keeps failing leaves the monitor running blind: no log line, no flag, no warning.
-    reset_fakes();
-    SdLogger log;
-    log.monitor_task_ = reinterpret_cast<void *>(2);
-    adc_samples.assign(50, ADC_READ_FAILS);
-    delay_hook = [&] {
-      if (sleeps.size() == adc_samples.size())
-        throw StopMonitor{};
-    };
-    bool stopped = false;
-    try {
-      log.monitor_loop_();
-    } catch (const StopMonitor &) {
-      stopped = true;
-    }
-    CHECK(stopped);
-    CHECK_EQ(adc_position, 50u);
-    CHECK(!log.dying_);
-    CHECK_EQ(notifications.load(), 0);
-    CHECK(logs.empty());
-    CHECK(!log.vcc_monitor_unavailable_);
-    CHECK(log.monitor_task_ != nullptr);
+  CHECK(stopped);
+  CHECK_EQ(adc_position, 5u);
+  CHECK(!log.dying_);
+  CHECK_EQ(notifications.load(), 0);
+  CHECK_EQ(log.vcc_read_failures_.load(), 3u);
+  CHECK(!log.vcc_read_failing_);
+  CHECK(logs.empty());
+  log.loop();
+  CHECK(!log.warning);
+  reset_fakes();
+}
+
+TEST(sdl_w16_monitor_blind_after_failed_reads_warns_logs_once_and_recovers) {
+  // #266 item 9: VCC_READ_FAIL_LIMIT failed reads in a row raise the component warning and log
+  // once per boot; the next good read clears the warning. A failed read never trips a power loss.
+  static_assert(VCC_READ_FAIL_LIMIT == 4, "the sample script below assumes four");
+  struct StopMonitor {};
+  reset_fakes();
+  SdLogger log;
+  log.monitor_task_ = reinterpret_cast<void *>(2);
+  const int high = 4000;  // well above the 10.5 V threshold through the uncalibrated estimate
+  adc_samples = {ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, high,
+                 ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS, ADC_READ_FAILS};
+  std::vector<bool> warnings;
+  delay_hook = [&] {
     log.loop();
-    CHECK(!log.warning);
+    warnings.push_back(log.warning);
+    if (sleeps.size() == adc_samples.size())
+      throw StopMonitor{};
+  };
+  bool stopped = false;
+  try {
+    log.monitor_loop_();
+  } catch (const StopMonitor &) {
+    stopped = true;
   }
+  CHECK(stopped);
+  CHECK(warnings == std::vector<bool>({false, false, false, true, false, false, false, false, true}));
+  CHECK_EQ(log.vcc_read_failures_.load(), 8u);
+  CHECK_EQ(sd_glue_test_health::count_logs("ADC reads failed in a row"), 1u);
+  CHECK(!log.dying_);
+  CHECK_EQ(notifications.load(), 0);
+  reset_fakes();
+}
+
+TEST(sdl_col_server_start_failure_retries_with_backoff_and_warns) {
+  // #266 item 4: a failed start stays pending, is retried after 5 s, then 10 s, and the component
+  // warning stays up until a start succeeds.
+  reset_fakes();
+  SdLogger log;
+  log.collection_server_pending_ = true;
+  log.collection_server_.ok = false;
+  const auto starts = [] { return std::count(events.begin(), events.end(), std::string("server_start")); };
+  log.loop();
+  CHECK_EQ(starts(), 1);
+  CHECK(log.warning);
+  CHECK(log.collection_server_pending_);
+  timer_us = 4999000;
+  log.loop();
+  CHECK_EQ(starts(), 1);
+  CHECK(log.warning);
+  timer_us = 5000000;
+  log.loop();
+  CHECK_EQ(starts(), 2);
+  timer_us = 14999000;
+  log.loop();
+  CHECK_EQ(starts(), 2);
+  log.collection_server_.ok = true;
+  timer_us = 15000000;
+  log.loop();
+  CHECK_EQ(starts(), 3);
+  CHECK(!log.warning);
+  CHECK(!log.collection_server_pending_);
+  log.loop();
+  CHECK_EQ(starts(), 3);
+  CHECK_EQ(sd_glue_test_health::count_logs("collection server not running"), 2u);
+  reset_fakes();
+}
+
+TEST(sdl_col_server_start_is_not_retried_once_closing) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_server_pending_ = true;
+  log.request_emergency_close("clean");
+  log.loop();
+  CHECK_EQ(std::count(events.begin(), events.end(), std::string("server_start")), 0);
+  reset_fakes();
+}
+
+TEST(sdl_col_card_fill_is_unknown_without_a_card_and_read_at_mount) {
+  // #266 item 8: an outage and an unmount stop the old card's fill being served as current, and a
+  // mount (also a read-only one, which never reaches retention_pass_) publishes its own reading.
+  reset_fakes();
+  SdLogger log;
+  log.card_fill_pub_ = 95;
+  log.enter_failed_("write");
+  CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  log.card_fill_pub_ = 95;
+  log.unmount_card_();
+  CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  log.mount_fill();
+  CHECK_EQ(log.card_fill_pub_.load(), 99u);
+  log.fill_ok = false;
+  log.mount_fill();
+  CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  reset_fakes();
+}
+
+TEST(sdl_open_seek_failure_refuses_the_file) {
+  // #266 item 10: a failed lseek(SEEK_END) is an unknown size, not an empty file.
+  reset_fakes();
+  {
+    SdLogger log;
+    seek_error = true;
+    CHECK(!log.seed_size("sdlog-host-missing/L0000001.LOG"));
+    CHECK_EQ(log.fd_, -1);
+    CHECK_EQ(closed, 1);
+    CHECK_EQ(sd_glue_test_health::count_logs("size unknown"), 1u);
+  }
+  reset_fakes();
+  {
+    SdLogger log;
+    written_bytes.assign(700, 'x');
+    CHECK(log.seed_size("sdlog-host-missing/L0000001.LOG"));
+    CHECK_EQ(log.fd_, 10);
+    CHECK_EQ(log.file_bytes_, 700u);
+    CHECK_EQ(closed, 0);
+  }
+  reset_fakes();
+}
+
+TEST(sdl_write_lost_text_counts_log_lines_lost_with_the_block) {
+  // #266 item 6: captured log lines lost with a failed block are counted in their own twin of
+  // write_lost; lines that already reached write() and meta lines (#drop replays) are not.
+  reset_fakes();
+  SdLogger log;
+  log.write_text_(TextRecord{}, 0);
+  CHECK(log.flush_block_(true));
+  log.write_text_(TextRecord{}, 1);
+  log.write_record_(LogRecord{}, 1);
+  log.dropped_records_ = 1;
+  log.write_drop_markers_(2);
+  log.enter_failed_("write");
+  CHECK_EQ(log.write_lost_text_.load(), 1u);
+  CHECK_EQ(log.write_lost_.load(), 1u);
+  reset_fakes();
+}
+
+TEST(sdl_records_include_write_lost_and_the_difference_reached_write) {
+  // #266 item 7, the documented contract: `records` counts frame records formatted into the block,
+  // including those later lost with it; records - write_lost is what reached write().
+  reset_fakes();
+  SdLogger log;
+  log.write_record_(LogRecord{}, 1);
+  CHECK(log.flush_block_(true));
+  const size_t flushed = written_bytes.size();
+  log.write_record_(LogRecord{}, 2);
+  log.write_record_(LogRecord{}, 3);
+  log.enter_failed_("write");
+  CHECK_EQ(written_bytes.size(), flushed);
+  CHECK_EQ(log.records_written_.load(), 3u);
+  CHECK_EQ(log.write_lost_.load(), 2u);
+  CHECK_EQ(log.records_written_.load() - log.write_lost_.load(), 1u);
   reset_fakes();
 }
 

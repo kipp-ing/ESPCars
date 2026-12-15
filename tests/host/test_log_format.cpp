@@ -1163,6 +1163,29 @@ TEST(unflushed_frame_records_survive_partial_write_accounting_until_their_line_f
   CHECK_EQ(pending.count(), 0u);
 }
 
+TEST(unflushed_text_lines_are_counted_apart_from_frame_records) {
+  // #266 item 6: text lines share the tracker but not the counter. Their kind must survive the
+  // offset shift in consume(), including a line end near the 4096-byte block limit.
+  UnflushedRecordTracker pending;
+  pending.commit_text(30);
+  pending.commit_record(60);
+  pending.commit_text(4000);
+  pending.commit_record(4096);
+  CHECK_EQ(pending.count(), 2u);
+  CHECK_EQ(pending.text_count(), 2u);
+  pending.consume(30);  // the first text line reached the card
+  CHECK_EQ(pending.count(), 2u);
+  CHECK_EQ(pending.text_count(), 1u);
+  pending.consume(3000);  // the record and part of the second text line
+  CHECK_EQ(pending.count(), 1u);
+  CHECK_EQ(pending.text_count(), 1u);
+  pending.consume(970);  // the second text line completes; the last record remains
+  CHECK_EQ(pending.count(), 1u);
+  CHECK_EQ(pending.text_count(), 0u);
+  pending.consume(96);
+  CHECK_EQ(pending.count(), 0u);
+}
+
 TEST(drop_marker_baseline_survives_a_simulated_outage) {
   // A recovered file must compare against the marker written before the outage, not reset to the
   // current value at header time. That makes the three losses incurred while no file was writable
