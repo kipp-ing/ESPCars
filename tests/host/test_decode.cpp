@@ -39,6 +39,16 @@ std::string tag(const char *what, int a, int b, int c) {
 
 }  // namespace
 
+TEST(gateway_invalid_signal_widths) {
+  for (uint8_t width : {0, 33}) {
+    unsigned visits = 0;
+    for_each_signal_bit(0, width, false, [&](uint8_t, uint8_t, uint8_t) { ++visits; });
+    CHECK_EQ(visits, 0u);
+  }
+  CHECK_EQ(physical_to_raw(42, 1, 0, 0, false), 0u);
+  CHECK_EQ(physical_to_raw(1e12, 1, 0, 33, false), UINT32_MAX);
+}
+
 // ---------------------------------------------------------------------------
 // extract_bytes
 // ---------------------------------------------------------------------------

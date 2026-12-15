@@ -93,6 +93,18 @@ static void twai_node_recover(int) {}
 #include "gateway_reclaim.inc"
 
 #if SOC_TWAI_SUPPORT_FD
+TEST(gateway_null_release_preserves_live_slot) {
+  GatewayPort port;
+  port.submit(1);
+  port.release_slot_(nullptr);
+  CHECK_EQ(port.counters_.double_release_refusals.load(), 1u);
+  CHECK_EQ(port.inject_pool_.in_use(), 1);
+  port.done(0);
+  CHECK_EQ(port.counters_.tx_fail.load(), 1u);
+  CHECK_EQ(port.inject_pool_.in_use(), 0);
+  CHECK_EQ(port.outstanding_.size(), 0);
+}
+
 TEST(v2_bus_off_mounted_batch_and_queued) {
   for (uint8_t batch = 1; batch <= 8; ++batch) {
     GatewayPort p;

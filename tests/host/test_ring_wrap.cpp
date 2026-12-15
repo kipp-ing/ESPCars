@@ -66,3 +66,21 @@ TEST(observe_ring_depth48_threaded_rollover) {
   producer.join();
   CHECK(ring.empty());
 }
+
+TEST(snapshot_retry_exhaustion_preserves_reader_state) {
+  SnapshotRing<4> ring;
+  FrameSnapshot frame{}, out{};
+  frame.can_id = 1;
+  ring.push(frame);
+  // Model an overwritten slot on all three attempts without racing the plain payload.
+  ring.entries_[0].seq.store(3);
+  out.can_id = 0x123;
+  CHECK(!ring.read_latest(out));
+  CHECK_EQ(out.can_id, 0x123u);
+  CHECK_EQ(ring.missed(), 0u);
+  frame.can_id = 2;
+  ring.push(frame);
+  CHECK(ring.read_latest(out));
+  CHECK_EQ(out.can_id, 2u);
+  CHECK_EQ(ring.missed(), 1u);
+}

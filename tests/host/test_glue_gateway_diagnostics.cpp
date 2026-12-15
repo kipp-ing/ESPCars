@@ -2,6 +2,109 @@
 
 namespace gateway_diagnostics_test {
 
+TEST(gateway_yield_request_consumed_once) {
+  Port port;
+  CHECK(!port.take_rx_isr_yield());
+  port.rx_isr_yield_ = true;
+  CHECK(port.take_rx_isr_yield());
+  CHECK(!port.take_rx_isr_yield());
+}
+
+TEST(gateway_failed_completion_refuses_foreign_slot) {
+  Port owner, other;
+  CHECK_EQ(owner.inject_pool_.acquire(), 0);
+  auto &slot = owner.inject_slots_[0];
+  slot.port = &owner;
+  slot.index = 0;
+  CHECK(other.outstanding_.push(&slot));
+  twai_tx_done_event_data_t failed{false, &slot.frame};
+  other.handle_tx_done_isr(&failed);
+  CHECK_EQ(other.counters().tx_fail.load(), 1u);
+  CHECK_EQ(other.counters().double_release_refusals.load(), 1u);
+  CHECK_EQ(owner.inject_pool_.in_use(), 1);
+  CHECK_EQ(other.outstanding_.size(), 0);
+}
+
+TEST(gateway_patch_writer_guard_preserves_pending_edit) {
+  RulePatch patch;
+  PatchData initial{};
+  initial.and_mask[0] = 0;
+  patch.init_(initial, 0xFF, 0x123);
+  patch.set_byte(0, 42);
+  logs.clear();
+  in_isr = true;
+  patch.set_byte(0, 1);
+  patch.commit();
+  in_isr = false;
+  CHECK(logs.empty());
+  CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[0], 0);
+  current_task = &patch;
+  const auto saved = now_ms;
+  now_ms = 10;
+  CHECK(!patch.set_signal(0, 8, false, 2, true));
+  patch.commit();
+  CHECK_EQ(matching("rewrite requires"), 1u);
+  now_ms += 1000;
+  patch.set_byte(0, 3);
+  CHECK_EQ(matching("rewrite requires"), 2u);
+  current_task = nullptr;
+  now_ms = saved;
+  CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[0], 0);
+  patch.commit();
+  CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[0], 42);
+  CHECK(!patch.set_signal(7, 2, false, 3, true));  // crosses into undeclared byte 1
+  patch.commit();
+  CHECK_EQ(patch.banks_ptr_()->active_patch().or_value[0], 0xAA);  // declared bit 7 still applies
+  CHECK_EQ(patch.banks_ptr_()->active_patch().and_mask[1], 0xFF);
+}
+
+TEST(gateway_failed_poll_keeps_last_good_baseline) {
+  Port port;
+  tec = 8;
+  rec = 1;
+  port.loop_(500);
+  counters_ok = false;
+  tec = rec = 100;
+  port.loop_(1000);
+  CHECK_EQ(port.counters().bus_err.load(), 0u);
+  counters_ok = true;
+  tec = 16;
+  rec = 2;
+  port.loop_(1500);
+  CHECK_EQ(port.counters().bus_err.load(), 9u);
+  tec = rec = 0;
+}
+
+TEST(gateway_late_subscriptions_and_staging_failure) {
+  Port port;
+  port.snapshot_ring_ = new SnapshotRing<4>();
+  CanGatewayDecodeSensor early, late;
+  port.subscribe_consumer(wire_id, false, &early);
+  CHECK(port.start_(nullptr, nullptr, 2));
+  logs.clear();
+  port.subscribe_consumer(wire_id, false, &late);
+  port.subscribe_all(&can_gateway_consumer_trampoline, &late);
+  CHECK_EQ(matching("before setup"), 2u);
+  CHECK(!port.observe_all_);
+  CHECK_EQ(port.subscribers_.size(), 1u);
+  FrameSnapshot snapshot{};
+  port.handle_rx_isr();
+  CHECK(port.snapshot_ring_->read_latest(snapshot));
+  port.drain_observations_();
+  CHECK_EQ(early.samples.size(), 1u);
+  receive_result = -1;
+  port.handle_rx_isr();
+  receive_result = ESP_OK;
+  CHECK(!port.snapshot_ring_->read_latest(snapshot));
+  CHECK_EQ(port.counters().observed.load(), 1u);
+  wire_data[0] ^= 1;
+  port.handle_rx_isr();
+  port.drain_observations_();
+  wire_data[0] ^= 1;
+  CHECK_EQ(early.samples.size(), 2u);
+  CHECK(late.samples.empty());
+}
+
 TEST(gateway_diagnostics_real_gateway_default_is_enabled) {
   CanGateway gateway(2);
   CHECK(gateway.is_enabled());
@@ -274,6 +377,7 @@ TEST(gateway_diagnostics_rx_counts_each_outcome_once) {
   transmit_result = ESP_OK;
   source.handle_rx_isr();
   check_route_counts(route, 1, 1, 3, 1, 3);
+  CHECK_EQ(route.counters().total(), 9u);
 }
 
 TEST(gateway_diagnostics_decode_sees_pre_patch_bytes) {
@@ -379,11 +483,12 @@ TEST(gateway_diagnostics_observation_counts_overflow_and_keeps_order) {
 TEST(gateway_diagnostics_tap_exists_at_enable_and_observes_route) {
   Port port, idle;
   port.set_log_tap(true);
+  port.set_log_tap_tx(true);
   GatewayRoute route(&port, &idle, 0, true);
   std::atomic<uint8_t> enabled{false};
   bool saw_ring = false;
   at_enable = [&]() {
-    saw_ring = port.log_tap_ring() != nullptr;
+    saw_ring = port.log_tap_ring() != nullptr && port.log_tap_tx_ring_ != nullptr;
     // The real route-less ISR is live at node enable, before routes are wired.
     port.handle_rx_isr();
   };
