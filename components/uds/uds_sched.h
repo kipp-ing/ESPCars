@@ -81,6 +81,13 @@ struct PollEntry {
 /// rejects intervals at or beyond the horizon so the invariant holds by construction.
 inline bool sched_time_reached(uint32_t now_ms, uint32_t due_ms) { return (now_ms - due_ms) < 0x80000000u; }
 
+/// Reassembly can extend P2 but must preserve a later P2* until the response is identified.
+inline void sched_slide_deadline(uint32_t &deadline_ms, uint32_t now_ms, uint32_t p2_ms) {
+  const uint32_t candidate = now_ms + p2_ms;
+  if (sched_time_reached(candidate, deadline_ms))
+    deadline_ms = candidate;
+}
+
 class GroupScheduler {
  public:
   /// Supply the entry table. Called once, from the component's setup().
@@ -169,6 +176,11 @@ class GroupScheduler {
   /// NRC 0x78, response pending: the ECU is working on it, so extend to the catalog's p2_ext_ms
   /// and keep waiting rather than counting a failure (design §4).
   void extend_deadline(uint32_t now_ms, uint32_t p2_ext_ms) { this->arm_deadline(now_ms, p2_ext_ms); }
+
+  void slide_deadline(uint32_t now_ms, uint32_t p2_ms) {
+    if (this->in_flight_ != SCHED_NONE)
+      sched_slide_deadline(this->deadline_ms_, now_ms, p2_ms);
+  }
 
   bool deadline_pending() const { return this->in_flight_ != SCHED_NONE; }
   uint32_t deadline_ms() const { return this->deadline_ms_; }

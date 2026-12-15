@@ -545,8 +545,7 @@ void Portal::serve_redirect_(httpd_req_t *req) {
 }
 
 void Portal::handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-  // A body belongs to the request that streamed it: an aborted stream's leftovers are ignored
-  // by the next request (serve_action_ checks body_req_).
+  // The server can reuse a request address after an abort. Always restart at index zero.
   if (index == 0 || this->body_req_ != request) {
     this->body_stored_ = 0;
     this->body_req_ = request;
@@ -943,11 +942,13 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
   auto &rt = this->action_rt_[found];
   const core::ActionSample &sample = this->action_samples_[found];
   const bool busy = rt.pending;
+  const size_t length = request->contentLength();
+  // An aborted upload can leave a valid JSON prefix and an old tail at the same address.
+  const bool complete = this->body_req_ == request && this->body_total_ == length && this->body_stored_ == length;
   core::ActionOutcome outcome =
-      is_form ? core::evaluate_action_text(def, sample, busy, form_has_value, form_text.c_str(),
-                                           request->contentLength(), form_text.size())
-              : core::evaluate_action_json(def, sample, busy, this->body_req_ == request ? this->body_buf_ : "",
-                                           this->body_req_ == request ? this->body_total_ : request->contentLength());
+      is_form
+          ? core::evaluate_action_text(def, sample, busy, form_has_value, form_text.c_str(), length, form_text.size())
+          : core::evaluate_action_json(def, sample, busy, complete ? this->body_buf_ : nullptr, length);
 
   if (outcome.verdict == core::Verdict::VERDICT_BUSY) {
     xSemaphoreGive(this->mutex_);

@@ -204,7 +204,8 @@ and set `last_nrc`.
 row per request; the 6th consecutive 0x78 shall fail the request with "too many 'response pending'
 answers".
 *Acceptance:* after a 0x78 at t, no timeout before t + 2000 ms and one at t + 2000 ms, for a poll and
-for an on-demand or raw request; six 0x78 in a row produce one `on_error` with NRC 0x78.
+for an on-demand or raw request, even after a foreign reassembly ends at t + 110 ms.
+Six 0x78 in a row produce one `on_error` with NRC 0x78.
 *Source:* `uds/uds.cpp:590-603`; `uds/uds.h:77`.
 *Rationale:* without the bound an ECU answering only 0x78 holds the single slot and stops all polling.
 
@@ -227,13 +228,14 @@ free the slot.
 *Source:* `uds/uds.cpp:569-586`.
 
 **UDS-RX-9** The response deadline shall start when isotp reports the request sent (`on_sent`):
-P2 from then; while isotp is receiving the response the deadline shall slide to now + P2 each loop
-pass; on expiry the request shall fail with `timeouts`+1 and `on_error` "response timeout" (poll)
+P2 from then. While isotp is receiving, each loop pass shall keep the later of the current
+deadline and now + P2, preserving any longer P2* wait. On expiry the request shall fail with
+`timeouts`+1 and `on_error` "response timeout" (poll)
 or "response timeout (on demand)" (on-demand, raw); a poll timeout counts a scheduler failure.
 While isotp is still sending, only isotp's own timers bound the slot.
 *Acceptance:* a request accepted at 0 and fully sent at 500 times out at 650, not at 649 and not
 before; a response receiving from 49 to 500 extends the deadline; both survive the `millis()` wrap.
-*Source:* `uds/uds.cpp:334-359`, `:518-528`; `uds/uds_sched.h:82`, `:164-167`, `:187-197`.
+*Source:* `uds/uds.cpp:334-359`, `:518-528`; `uds/uds_sched.h:82`, `:84-89`, `:171-183`, `:199-209`.
 
 **UDS-RX-10** An isotp error shall be handled as: `PORT_DOWN` → abort per UDS-HLT-2; any other error
 with a request in flight → fail it with `on_error` "transport error" (nrc 0) without waiting for P2;
@@ -678,7 +680,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-RX-2 | `tests/host/test_uds_proto.cpp: uds_proto_accepts_a_good_response`, `uds_proto_rejects_wrong_sid`, `uds_proto_rejects_stale_identifier_echo`, `uds_proto_short_but_valid_response_is_partial`, `uds_proto_rejects_a_response_too_short_to_verify`, `uds_proto_rejects_empty_and_null_inputs`, `uds_proto_negative_for_another_sid_is_not_ours`, `uds_proto_malformed_negative_is_too_short`, `uds_proto_echo_len_by_service`, `uds_proto_local_identifier_echo_guards_0x21`, `uds_proto_echo_len_zero_for_other_safe_sids_as_is` (0x03/0x07/0x17 echo nothing) | covered |
 | UDS-RX-3 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (foreign answer neither clears nor completes), `uds_hub_idle_and_unrelated_frames_only_count_their_event`, `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_foreign_answer_does_not_extend_deadline` (deadline untouched for poll, on-demand and raw) | covered |
 | UDS-RX-4 | `tests/host/test_uds_proto.cpp: uds_proto_classifies_every_nrc_row`; `tests/host/test_glue_uds_hub.cpp: uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_pending_sixth_answer_fails`, `uds_hub_busy_nrc_is_failure_as_is` | covered |
-| UDS-RX-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_pending_before_sent_hook_keeps_extended_deadline` (poll), `uds_hub_ondemand_pending_extends_to_p2_star` (on-demand, raw), `uds_hub_communication_failure_sets_warning` (0x78 keeps waiting), `uds_hub_pending_sixth_answer_fails`; `tests/host/test_uds_sched.cpp: uds_sched_extend_deadline_on_response_pending` | covered |
+| UDS-RX-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_pending_before_sent_hook_keeps_extended_deadline` (poll), `uds_hub_ondemand_pending_extends_to_p2_star` (on-demand, raw), `uds_hub_communication_failure_sets_warning` (0x78 keeps waiting), `uds_hub_pending_sixth_answer_fails`, `uds_hub_foreign_reassembly_preserves_p2_star`; `tests/host/test_uds_sched.cpp: uds_sched_extend_deadline_on_response_pending`, `uds_sched_slide_only_extends_across_wrap` | covered |
 | UDS-RX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x31: warning, one error), `uds_hub_denied_suspends_only_polled_group` (unguarded NRC handling retained; guarded requests refused); `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently` | covered |
 | UDS-RX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x21: warning, one error), `uds_hub_busy_nrc_is_failure_as_is` (2× interval, threshold) | covered |
 | UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published), `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_raw_success_does_not_decode_bindings` | covered |

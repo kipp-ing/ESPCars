@@ -302,7 +302,7 @@ def test_extractor_maps_preserve_real_origins_and_exclude_sd_logger_scaffolding(
             for marker in (
                 "void SdLogger::setup_mount()",
                 "void SdLogger::setup_writer()",
-                "void SdLogger::restart_writer()",
+                "void SdLogger::format_remount()",
                 "reached_writer_start_ = true",
                 "bool SdLogger::teardown() { return true; }",
             )
@@ -381,7 +381,7 @@ def test_every_extract_line_has_an_origin_or_explicit_synthetic_allowance(tmp_pa
                 "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;": 1,
                 # Seven wrapper heads, with one synthetic closing brace each.
                 "void SdLogger::setup_writer() {": 1,
-                "void SdLogger::restart_writer() {": 1,
+                "void SdLogger::format_remount() {": 1,
                 "void SdLogger::setup_mount() {": 1,
                 "void SdLogger::start_monitor() {": 1,
                 "void SdLogger::open_log(const char *path) {": 1,

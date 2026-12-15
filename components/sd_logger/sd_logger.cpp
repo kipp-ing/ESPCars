@@ -566,8 +566,7 @@ void SdLogger::setup() {
   // default) the writer task starts regardless and retries on its own ladder. That is what turns
   // the bench's oldest sharp edge — a reset mid-write wedges the card until 12 V on J8 is cycled
   // — from a session-ender into a gap of a few seconds.
-  if (this->mount_card_(this->format_if_mount_failed_)) {
-    this->seq_ = this->scan_next_seq_();
+  if (this->mount_card_(this->format_if_mount_failed_) && this->scan_next_seq_()) {
     this->learn_clock_();
     if (!this->logging_permitted_()) {
       ESP_LOGE(TAG, "card mounted read-only: capacity=%s; writer will not start", this->capacity_status());
@@ -1218,11 +1217,12 @@ void SdLogger::publish_runtime_status_() {
   this->recovery_busy_timeout_pub_.store(this->recovery_.busy_timeout_ms(), std::memory_order_relaxed);
   this->recovery_attempts_pub_.store(this->recovery_.attempts(), std::memory_order_relaxed);
   this->recovery_delay_pub_.store(this->recovery_.delay_ms(), std::memory_order_relaxed);
-  const char *state = this->write_recovery_stopped_ ? "stopped_no_bus_traffic"
-                      : this->recovery_.armed()     ? "retrying"
-                      : this->recovery_.exhausted() ? "exhausted"
-                      : this->recovery_.enabled()   ? "idle"
-                                                    : "off";
+  const char *state = this->write_recovery_stopped_    ? "stopped_no_bus_traffic"
+                      : this->recovery_.exhausted()    ? "exhausted"
+                      : this->card_failure_ != nullptr ? this->card_failure_
+                      : this->recovery_.armed()        ? "retrying"
+                      : this->recovery_.enabled()      ? "idle"
+                                                       : "off";
   this->recovery_state_pub_.store(state, std::memory_order_release);
 }
 
@@ -1293,9 +1293,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
   esp_err_t err = spi_bus_initialize(host_slot, &bus_cfg, SPI_DMA_CH_AUTO);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "confine format failed at spi_bus_initialize: %s", esp_err_to_name(err));
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
 
@@ -1306,9 +1304,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "confine format failed at sdspi_host_init: %s", esp_err_to_name(err));
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   sdspi_device_config_t dev_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
@@ -1324,9 +1320,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ESP_LOGE(TAG, "confine format failed at %s: %s", step, esp_err_to_name(err));
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
 
@@ -1339,9 +1333,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
              card_sectors > SD_CONFINE_FIRST_LBA ? (card_sectors - SD_CONFINE_FIRST_LBA) * SD_CONFINE_SECTOR_BYTES : 0);
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
 
@@ -1350,9 +1342,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ESP_LOGE(TAG, "confine format failed: no usable FatFs physical drive");
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   const BYTE registered_pdrv = pdrv;
@@ -1365,9 +1355,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ff_diskio_unregister(registered_pdrv);
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   // RAMAllocator selects explicit INTERNAL/SPIRAM + 8BIT caps instead of malloc's default
@@ -1378,9 +1366,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ff_diskio_unregister(pdrv);
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   LBA_t plist[4] = {sectors, 0, 0, 0};
@@ -1397,9 +1383,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ff_diskio_unregister(pdrv);
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   uint8_t mbr[SD_LOGGER_CARD_SECTOR_BYTES];
@@ -1412,9 +1396,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     ff_diskio_unregister(pdrv);
     release_sdspi_direct_device(&card_attempt);
     spi_bus_free(host_slot);
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
 
@@ -1440,18 +1422,14 @@ void SdLogger::confine_format(const std::string &confirmation) {
   spi_bus_free(host_slot);
   if (result != FR_OK) {
     ESP_LOGE(TAG, "confine format failed at f_mkfs: %d", static_cast<int>(result));
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
 
   ESP_LOGI(TAG, "confine format: remounting");
   if (!this->mount_card_(/*allow_format=*/false)) {
     ESP_LOGE(TAG, "confine format failed at remount");
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   uint64_t total = 0;
@@ -1459,23 +1437,38 @@ void SdLogger::confine_format(const std::string &confirmation) {
   if (!this->logging_permitted_() || esp_vfs_fat_info(this->mount_point_.c_str(), &total, &free_bytes) != ESP_OK) {
     ESP_LOGE(TAG, "confine format failed after remount: capacity=%s", this->capacity_status());
     this->unmount_card_();
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
-  this->seq_ = this->scan_next_seq_();
+  if (!this->scan_next_seq_()) {
+    this->restart_after_format_(false, 0);
+    return;
+  }
   this->learn_clock_();
   if (!this->open_next_file_()) {
     ESP_LOGE(TAG, "confine format failed after remount: could not open log file");
     this->unmount_card_();
-    this->mounted_ = false;
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
-    this->confine_format_in_progress_.store(false, std::memory_order_release);
+    this->restart_after_format_(false, 0);
     return;
   }
   this->last_sync_ms_ = millis();
   this->mounted_ = true;
+  this->restart_after_format_(true, total);
+#endif
+}
+
+#ifdef SD_LOG_CONFINE_BYTES
+void SdLogger::restart_after_format_(bool success, uint64_t total) {
+  // The retired writer was also the only task driving recovery. A new format
+  // attempt starts a fresh retry budget even if the previous one was exhausted.
+  if (!success) {
+    this->mounted_ = false;
+    if (this->card_failure_ == nullptr)
+      this->card_failure_ = "format_failed";
+    this->status_set_warning();
+    this->recovery_.reset();
+    this->recovery_.arm(millis());
+  }
   this->confine_format_stop_requested_.store(false, std::memory_order_release);
   this->publish_runtime_status_();
   this->writer_task_.store(nullptr, std::memory_order_relaxed);
@@ -1498,11 +1491,12 @@ void SdLogger::confine_format(const std::string &confirmation) {
   if (!this->writer_stopped_.load(std::memory_order_acquire))
     this->writer_task_.store(writer_task, std::memory_order_relaxed);
   portEXIT_CRITICAL(&this->writer_mux_);
-  ESP_LOGI(TAG, "confine format complete: %" PRIu64 " B volume; self-test passed", total);
+  if (success) {
+    ESP_LOGI(TAG, "confine format complete: %" PRIu64 " B volume; self-test passed", total);
+  }
   this->confine_format_in_progress_.store(false, std::memory_order_release);
-
-#endif
 }
+#endif
 
 bool SdLogger::card_fill_percent_(uint8_t *fill_out) const {
   uint64_t total = 0;
@@ -1515,7 +1509,7 @@ bool SdLogger::card_fill_percent_(uint8_t *fill_out) const {
   return true;
 }
 
-uint32_t SdLogger::scan_next_seq_() {
+bool SdLogger::scan_next_seq_() {
   // Files are 8.3 names "L#######.LOG" (format v1) or "L#######.CSV" (M1-era);
   // pick max seq + 1 so we never overwrite a previous boot's logs (no RTC/NVS
   // needed). Both extensions match — the sequence has to stay monotonic across
@@ -1541,25 +1535,26 @@ uint32_t SdLogger::scan_next_seq_() {
   // This needs CONFIG_VFS_SUPPORT_DIR, which ESPHome disables by default —
   // sd_logger's _final_validate() calls esp32.require_vfs_dir() to force it back
   // on. Without that, opendir() is compiled out and returns nullptr *and leaves
-  // errno untouched*, so the failure is invisible: the scan quietly returns 0,
-  // every boot reopens L0000000.CSV, and because open_next_file_() seeds
-  // file_bytes_ from a real ftell(), each already-full file trips the rotate
-  // check immediately. The writer then walks the entire existing file set one
-  // open at a time (~14/s) and every record produced meanwhile is dropped —
-  // 201 693 of them across a 397-file walk on the bench, growing every boot.
-  // Hence the warning below: this must never fail silently again.
+  // errno untouched*. Never open for append on an incomplete directory walk.
+  const auto fail_scan = [this]() {
+    this->card_failure_ = "scan_failed";
+    this->unmount_card_();
+    this->publish_runtime_status_();
+    return false;
+  };
   char root[SD_LOG_PATH_SIZE];
   snprintf(root, sizeof(root), "%s/", this->mount_point_.c_str());
+  errno = 0;
   DIR *dir = opendir(root);
   if (dir == nullptr) {
-    ESP_LOGW(TAG,
-             "scan: opendir(%s) failed (errno %d) - starting at seq 0; expect a slow "
-             "rotate-walk and heavy record loss if the card already holds logs",
-             root, errno);
-    return 0;
+    ESP_LOGW(TAG, "scan: opendir(%s) failed (errno %d)", root, errno);
+    return fail_scan();
   }
-  struct dirent *ent;
-  while ((ent = readdir(dir)) != nullptr) {
+  while (true) {
+    errno = 0;  // stat() and other work in the previous iteration may have set it.
+    struct dirent *ent = readdir(dir);
+    if (ent == nullptr)
+      break;
     uint32_t seq = 0;
     if (parse_log_seq(ent->d_name, &seq) && seq + 1 > next)
       next = seq + 1;
@@ -1604,14 +1599,21 @@ uint32_t SdLogger::scan_next_seq_() {
       this->collection_.add(chunk_seq, bytes, state);
     }
   }
+  const int scan_error = errno;
   closedir(dir);
+  if (scan_error != 0) {
+    ESP_LOGW(TAG, "scan: readdir(%s) failed (errno %d)", root, scan_error);
+    return fail_scan();
+  }
   uint16_t indexed;
   {
     IndexLock lock(this->index_mux_);
     indexed = this->collection_.count();
   }
   ESP_LOGI(TAG, "scan: next seq=%" PRIu32 ", %u chunk(s) indexed", next, indexed);
-  return next;
+  this->seq_ = next;
+  this->card_failure_ = nullptr;
+  return true;
 }
 
 bool SdLogger::open_next_file_() {
@@ -2487,7 +2489,8 @@ bool SdLogger::try_recover_() {
     return false;
   // Rescan rather than reusing seq_: the card may be a different one, and appending to a
   // sequence that belonged to the old card would interleave two runs in one file.
-  this->seq_ = this->scan_next_seq_();
+  if (!this->scan_next_seq_())
+    return false;
   this->learn_clock_();
   if (!this->logging_permitted_()) {
     ESP_LOGE(TAG, "card remounted read-only: capacity=%s; recovery will not write", this->capacity_status());

@@ -373,6 +373,35 @@ TEST(portal_query_and_route_failures_recover) {
   CHECK(valid.response.find("\"path\":\"dev\"") != std::string::npos);
 }
 
+TEST(portal_aborted_upload_cannot_supply_a_reused_request) {
+  std::string body = R"({"value":true})";
+  for (size_t length : {size_t{0}, size_t{1}, body.size()}) {
+    Rig r;
+    switch_::Switch sw;
+    r.portal.add_action_switch("power", "Power", &sw);
+    r.portal.setup();
+    r.portal.sample_();
+    AsyncWebServerRequest req;
+    req.req.method = HTTP_POST;
+    req.req.uri = "/api/v1/actions/dev/power";
+    auto &guard = *r.base.handler;
+    auto *data = reinterpret_cast<uint8_t *>(body.data());
+    // Seed the buffer, then abort a second upload before its closing brace.
+    req.content_length = body.size();
+    guard.handleBody(&req, data, body.size(), 0, body.size());
+    guard.handleBody(&req, data, body.size() - 1, 0, body.size());
+
+    // The server reuses the address without delivering any new JSON chunks.
+    req.content_length = length;
+    r.portal.login(req);
+    guard.handleRequest(&req);
+    CHECK_EQ(req.req.status, std::string("400 Bad Request"));
+    CHECK(req.req.response.find("invalid_body") != std::string::npos);
+    r.portal.loop();
+    CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
+  }
+}
+
 TEST(portal_origin_and_body_reset) {
   Rig r;
   switch_::Switch sw;
