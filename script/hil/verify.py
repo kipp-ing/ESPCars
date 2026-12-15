@@ -21,6 +21,7 @@ Exit 0 iff every criterion on every board passes.
 from __future__ import annotations
 
 import argparse
+import contextlib
 from pathlib import Path
 import re
 import sys
@@ -211,45 +212,91 @@ def assess(name, text, min_laps):
     return ok, need_hits, forbid_hits, progress
 
 
+REOPEN_LIMIT = (
+    2  # a reboot loop drops the port more often than this and still fails the gate
+)
+REOPEN_WAIT_S = 5.0
+
+
 def capture(
-    port: str, seconds: float, out: dict, key: str, stamps: dict | None = None
+    port: str,
+    seconds: float,
+    out: dict,
+    key: str,
+    stamps: dict | None = None,
+    reopens: dict | None = None,
 ) -> None:
     try:
         bench_lock.require_port(port)
     except ValueError as e:  # renumbered away since main resolved it: a failed open
         out[key] = f"__CAPTURE_ERROR__ {e}"
         return
+    # Opening a console resets the board (#164). On the C6's USB-Serial-JTAG that
+    # reset can drop the device for a moment, and the first read then fails with
+    # "[Errno 6] Device not configured" (#282, #243). Reopen the same port, at most
+    # REOPEN_LIMIT times; every reopen is reported, and a board that keeps
+    # dropping still fails on the limit, on boot banners and on lap progress.
+    buf = b""
+    stamper = LineStamper()
+    events: list[str] = []
+    end = time.time() + seconds
+    s = None
     try:
-        # Deassert DTR/RTS *before* the port is opened, not after. On the C6's
-        # USB-Serial-JTAG these two lines are the boot-mode controls (DTR drives
-        # GPIO9, RTS drives reset), and macOS asserts both on open. Opening with
-        # them asserted and clearing them afterwards can leave the chip in the
-        # ROM download stub — it then sits at "waiting for download" with no
-        # firmware running, which reads on the bench as a dead board or a
-        # silent bus. Observed on Mr. Orange 2026-07-27; costs a full
-        # investigation every time it happens.
-        s = serial.Serial()
-        s.port = port
-        s.baudrate = 115200
-        # Short timeout and read-what-is-waiting: each line gets a host receive
-        # time within ~0.1 s, for the steady-window lap count.
-        s.timeout = 0.1
-        s.dtr = False
-        s.rts = False
-        s.open()
-        end = time.time() + seconds
-        buf = b""
-        stamper = LineStamper()
-        while time.time() < end:
-            data = s.read(s.in_waiting or 1)
+        # The first open happens even for a zero-length capture; later opens
+        # are reopens after a drop, bounded by REOPEN_WAIT_S.
+        while s is None or time.time() < end:
+            if s is None:
+                deadline = time.time() + REOPEN_WAIT_S if events else 0.0
+                while s is None:
+                    try:
+                        if events:  # identity again: the port path was gone
+                            bench_lock.require_port(port)
+                        # Deassert DTR/RTS *before* the port is opened, not after. On
+                        # the C6's USB-Serial-JTAG these two lines are the boot-mode
+                        # controls (DTR drives GPIO9, RTS drives reset), and macOS
+                        # asserts both on open. Opening with them asserted and
+                        # clearing them afterwards can leave the chip in the ROM
+                        # download stub — it then sits at "waiting for download" with
+                        # no firmware running, which reads on the bench as a dead
+                        # board or a silent bus. Observed on Mr. Orange 2026-07-27;
+                        # costs a full investigation every time it happens.
+                        candidate = serial.Serial()
+                        candidate.port = port
+                        candidate.baudrate = 115200
+                        # Short timeout and read-what-is-waiting: each line gets a
+                        # host receive time within ~0.1 s, for the steady-window
+                        # lap count.
+                        candidate.timeout = 0.1
+                        candidate.dtr = False
+                        candidate.rts = False
+                        candidate.open()
+                        s = candidate
+                    except (serial.SerialException, OSError, ValueError):
+                        if not events or time.time() >= deadline:
+                            raise
+                        time.sleep(0.2)
+                continue
+            try:
+                data = s.read(s.in_waiting or 1)
+            except (serial.SerialException, OSError) as e:
+                if len(events) >= REOPEN_LIMIT:
+                    raise
+                events.append(str(e))
+                with contextlib.suppress(Exception):  # the device is already gone
+                    s.close()
+                s = None
+                continue
             buf += data
             stamper.feed(data, time.time())
-        s.close()
+        if s is not None:
+            s.close()
         out[key] = strip_ansi(buf.decode("utf-8", "replace"))
         if stamps is not None:
             stamps[key] = stamper.lines
     except Exception as e:  # noqa: BLE001 -- Port failures remain capture errors, not worker crashes.
         out[key] = f"__CAPTURE_ERROR__ {e}"
+    if reopens is not None:
+        reopens[key] = events
 
 
 @bench_lock.cli_guard
@@ -303,9 +350,11 @@ def main() -> int:
 
     logs: dict[str, str] = {}
     stamps: dict[str, list[tuple[float, str]]] = {}
+    reopens: dict[str, list[str]] = {}
     threads = [
         bench_lock.HardwareThread(
-            target=capture, args=(b["port"], args.seconds, logs, b["name"], stamps)
+            target=capture,
+            args=(b["port"], args.seconds, logs, b["name"], stamps, reopens),
         )
         for b in bench
     ]
@@ -344,6 +393,8 @@ def main() -> int:
         if err:
             print(f"  capture failed: {text}")
             continue
+        for event in reopens.get(name, []):
+            print(f"  note: port dropped and was reopened ({event}; #164)")
         for p, hit in need_hits.items():
             print(f"  {'ok  ' if hit else 'MISS'} {p!r}")
         for p, hit in forbid_hits.items():

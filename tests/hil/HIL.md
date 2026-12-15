@@ -300,6 +300,12 @@ commander silently dropped unanswered headers (799 requests, 763 frames,
 
 ### Performance figure: CAN round-trip time
 
+Opening a console resets the boards (#164). On Cyan's USB-Serial-JTAG that
+reset sometimes drops the device for a moment, and the first read failed with
+`[Errno 6] Device not configured` in 2 of 15 study runs. `verify.py` reopens the
+same port, at most twice, and prints `note: port dropped and was reopened`; a
+board that keeps dropping still fails the gate.
+
 The lap rate is not a performance figure
 ([#282](https://github.com/kipp-ing/ESPCars/issues/282)). Cyan's token, Purple's
 restage and Cyan's LIN poll each run on their own 50 ms timer, so a lap takes
@@ -313,7 +319,11 @@ carrying N on bus1, through Yellow's gateway and Purple's immediate echo. The
 clock starts after the send-phase dither, so the dither is not counted; without
 the dither p50 locked to the token/load timer phase: eight 90 s runs gave
 p50 2320–3720 µs (drifting within a run too) and p99 3420–6360 µs, while min
-stayed at 2057–2103 µs. Only a
+stayed at 2057–2103 µs. With the dither, five 90 s runs (one more lost its
+capture, below) gave mean 2821–2937 µs, p99 5760–6180 µs and min 2038–2069 µs
+from run to run; p50 still moved, 2240–2800 µs, because the distribution has two
+humps (direct pass vs. waiting behind a load frame) and the median sits between
+them. Read mean and p99, not p50. Only a
 return matching the token in flight makes a sample; the first one after boot
 only arms the histogram. Every 10 s Cyan logs one cumulative line:
 

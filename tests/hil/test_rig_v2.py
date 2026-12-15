@@ -691,3 +691,65 @@ def test_verify_capture_stamps_lines(monkeypatch):
         (1.0, "RING lap 25 closed"),
         (3.0, "RING lap 50 closed"),
     ]
+
+
+def _fake_serial_factory(script):
+    """Each opened port pops one list of read results; an Exception is raised."""
+
+    class FakeSerial:
+        in_waiting = 0
+
+        def __init__(self):
+            self.reads = script.pop(0)
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def read(self, _size):
+            if not self.reads:
+                return b""
+            item = self.reads.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    return FakeSerial
+
+
+def _ticking_clock(step=0.5):
+    calls = []
+
+    def clock():
+        calls.append(None)
+        return step * (len(calls) - 1)
+
+    return clock
+
+
+def test_verify_capture_reopens_a_dropped_port_and_reports_it(monkeypatch):
+    drop = verify.serial.SerialException("read failed: [Errno 6] Device not configured")
+    script = [[drop], [b"RING lap 25 closed\n"]]
+    monkeypatch.setattr(verify.bench_lock, "require_port", lambda port: None)
+    monkeypatch.setattr(verify.serial, "Serial", _fake_serial_factory(script))
+    monkeypatch.setattr(verify.time, "time", _ticking_clock())
+    monkeypatch.setattr(verify.time, "sleep", lambda _s: None)
+    out, reopens = {}, {}
+    verify.capture("fictional-port", 5, out, "mr-cyan", None, reopens)
+    assert out["mr-cyan"] == "RING lap 25 closed\n"
+    assert reopens["mr-cyan"] == ["read failed: [Errno 6] Device not configured"]
+
+
+def test_verify_capture_fails_a_port_that_keeps_dropping(monkeypatch):
+    drop = verify.serial.SerialException("read failed: [Errno 6] Device not configured")
+    script = [[drop] for _ in range(verify.REOPEN_LIMIT + 1)]
+    monkeypatch.setattr(verify.bench_lock, "require_port", lambda port: None)
+    monkeypatch.setattr(verify.serial, "Serial", _fake_serial_factory(script))
+    monkeypatch.setattr(verify.time, "time", _ticking_clock())
+    monkeypatch.setattr(verify.time, "sleep", lambda _s: None)
+    out, reopens = {}, {}
+    verify.capture("fictional-port", 30, out, "mr-cyan", None, reopens)
+    assert out["mr-cyan"].startswith("__CAPTURE_ERROR__ read failed")
+    assert len(reopens["mr-cyan"]) == verify.REOPEN_LIMIT
