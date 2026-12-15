@@ -1328,3 +1328,32 @@ TEST(portal_s4_without_captive_portal_never_redirects_or_links) {
   CHECK(get.response.find("\"links\":[]") != std::string::npos);
 }
 #endif
+
+TEST(portal_publish_after_loop_start_is_not_stale) {
+  // #265 item 7: an action can make a bound sensor publish after this loop pass started. Stamping
+  // with millis() but sampling against the loop start time wrapped age_ms to ~4.29e9 (STALE).
+  Rig r;
+  sensor::Sensor reading;
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.setup();
+  App.loop_delay = 2;
+  reading.publish(1);
+  r.portal.sample_();
+  App.loop_delay = 0;
+  core::Snapshot snap{};
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK_EQ(snap.values[0].age_ms, 0u);
+}
+
+TEST(portal_empty_text_is_not_available) {
+  // #265 item 4: a text_sensor has no NaN; uds publishes "" for an unavailable field. An empty text
+  // is no reading, like a non-finite number, never an OK blank.
+  core::ValueSample v{};
+  v.is_text = v.has_value = v.age_known = true;
+  v.text = "";
+  const auto verdict = core::detail::classify_value(v, 1000, true);
+  CHECK(verdict.state == core::State::STATE_ABSENT);
+  CHECK(verdict.classification == core::Classification::CLASSIFICATION_SNA);
+  v.text = "x";
+  CHECK(core::detail::classify_value(v, 1000, true).state == core::State::STATE_OK);
+}

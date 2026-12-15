@@ -640,6 +640,10 @@ inline ValueVerdict classify_value(const ValueSample &v, uint32_t node_budget_ms
     return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
   if (!v.is_text && !v.is_bool && !is_finite_float(v.number))
     return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
+  // A text_sensor has no NaN, so an empty text is how a source says "no data" (uds publishes "" for
+  // an unavailable field): treat it like a non-finite number, never as an OK blank reading.
+  if (v.is_text && (v.text == nullptr || v.text[0] == '\0'))
+    return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
   if (v.is_text && v.text_overflow) {
     return {Classification::CLASSIFICATION_SNA, State::STATE_DEGRADED, "value_not_available",
             "text longer than the configured limit"};
@@ -1866,6 +1870,22 @@ inline int hex_digit(char c) {
   return -1;
 }
 
+/// Reads the four hex digits of a `\u` escape at the cursor and advances past them.
+inline bool parse_hex4(Cursor &c, uint32_t *cp) {
+  if (c.end - c.p < 4)
+    return false;
+  uint32_t v = 0;
+  for (int i = 0; i < 4; i++) {
+    const int h = hex_digit(c.p[i]);
+    if (h < 0)
+      return false;
+    v = (v << 4) | static_cast<uint32_t>(h);
+  }
+  c.p += 4;
+  *cp = v;
+  return true;
+}
+
 /// Parses a JSON string at the cursor (which is on the opening quote). Decoded bytes go to
 /// `out` (NUL-terminated, truncated at `cap - 1`, `*truncated` set); out may be nullptr to skip.
 inline bool parse_json_string(Cursor &c, char *out, size_t cap, bool *truncated) {
@@ -1922,25 +1942,32 @@ inline bool parse_json_string(Cursor &c, char *out, size_t cap, bool *truncated)
         put('\t');
         break;
       case 'u': {
-        if (c.end - c.p < 4)
-          return false;
         uint32_t cp = 0;
-        for (int i = 0; i < 4; i++) {
-          const int h = hex_digit(c.p[i]);
-          if (h < 0)
-            return false;
-          cp = (cp << 4) | static_cast<uint32_t>(h);
-        }
-        c.p += 4;
+        if (!parse_hex4(c, &cp))
+          return false;
         if (cp == 0)
           return false;  // C strings cannot represent a decoded NUL without aliasing a prefix.
-        if (cp < 0x80) {
+        if (cp >= 0xDC00 && cp <= 0xDFFF)
+          return false;  // a lone low surrogate is no character: refuse rather than alias an option
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+          // A high surrogate must be followed by an escaped low surrogate; the pair is one
+          // supplementary-plane code point (RFC 8259 §7), encoded as 4-byte UTF-8.
+          uint32_t low = 0;
+          if (c.end - c.p < 2 || c.p[0] != '\\' || c.p[1] != 'u')
+            return false;
+          c.p += 2;
+          if (!parse_hex4(c, &low) || low < 0xDC00 || low > 0xDFFF)
+            return false;
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+          put(static_cast<char>(0xF0 | (cp >> 18)));
+          put(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+          put(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+          put(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x80) {
           put(static_cast<char>(cp));
         } else if (cp < 0x800) {
           put(static_cast<char>(0xC0 | (cp >> 6)));
           put(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
-          put('?');  // lone surrogate halves are not representable; never matches an option
         } else {
           put(static_cast<char>(0xE0 | (cp >> 12)));
           put(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
@@ -2005,8 +2032,9 @@ inline bool skip_json_value(Cursor &c, int depth) {
     c.p++;
   const size_t len = static_cast<size_t>(c.p - start);
   double ignored;
-  return equals_ci(start, len, "true") || equals_ci(start, len, "false") || equals_ci(start, len, "null") ||
-         parse_number_span(start, len, false, &ignored);
+  // JSON literals are case-sensitive (RFC 8259 §3): `TRUE` in a skipped field is a malformed body.
+  const auto is = [&](const char *word) { return len == std::strlen(word) && std::memcmp(start, word, len) == 0; };
+  return is("true") || is("false") || is("null") || parse_number_span(start, len, false, &ignored);
 }
 
 enum class JsonKind : uint8_t {
