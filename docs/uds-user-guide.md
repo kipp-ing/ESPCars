@@ -248,7 +248,8 @@ A **value sensor** names a field:
 A **diagnostics** entry names counters instead of a field, one polling
 component reporting on the hub itself: `requests_sent`,
 `responses_accepted`, `timeouts`, `negative_responses`, `decode_unmatched`,
-`groups_suspended`, `partial_responses`, `fields_uncovered`, `last_nrc`. Read
+`groups_suspended`, `partial_responses`, `fields_uncovered`, `foreign_responses`,
+`short_responses`, `last_nrc`. Read
 `partial_responses`/`fields_uncovered` together when an entity is
 unexpectedly unavailable — see §7.
 
@@ -293,7 +294,9 @@ refusing to transmit at all):
   step exists. Disabling drops queued read/execute/raw actions and refuses new ones;
   an in-flight request may finish. Re-enable resumes polling without replay. Neither the
   drop nor a refusal while disabled raises `on_error`: each logs a WARN only, like an
-  `allow_active_services` or SAFE_READ refusal.
+  `allow_active_services` or SAFE_READ refusal. Every other action refusal (a group not in
+  the flashed catalog, a full on-demand queue, a raw request outside 1..32 bytes or while
+  one is already queued) logs a WARN and raises one `on_error` on the next loop pass.
 - Declaring a sensor with an `update_interval` *is* the opt-in for polling —
   nothing is read without one being declared somewhere.
 
@@ -342,6 +345,7 @@ need it, and keep it observe-first the way the rest of this repo does.
 | a field reads NaN | the catalog's `INVALID` sentinel matched the raw value — check `on_error`/counters for whether the *group* actually failed (a negative response or timeout) before assuming a decode bug |
 | `partial_responses` climbing, `fields_uncovered` climbing with it | the ECU answered with fewer array elements than the database declares (e.g. an actual pack with fewer cells wired than the catalog's array models) — this is `resp_min_len` acting as a hint, not a gate, and is ordinary |
 | `timeouts` climbing | the ECU is silent for that group — the one counter that means something is actually wrong, along with `negative_responses` |
+| `timeouts` climbing with `foreign_responses` or `short_responses` | the ECU *is* answering, but not this request: a late answer to an earlier one, another tester on the response ID, or a runt — not a silent ECU or a wiring fault |
 | "unknown field" at config time | read the manifest; the closest matches are listed in the error |
 | "field occurs in more than one group" | add `service:` — the error names the candidate groups |
 | "request cannot be assembled" | the catalog and the C++ reader disagree, or a request exceeds the component's limit — see `DESIGN-uds.md` §7a for the one historical case of this |

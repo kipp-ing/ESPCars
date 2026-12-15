@@ -14,9 +14,10 @@
 /// from there could push dozens of states through the API/MQTT/logger stack in one drain. It
 /// decodes into per-binding `float` slots and marks them dirty; `loop()` publishes at most
 /// `UDS_PUBLISH_PER_LOOP` of them (a copy of the response would cost ten times the RAM). The split
-/// covers entity state only: an NRC that fails or suspends the request, and an isotp RX error that
-/// isotp raises inside the drain while a request is in flight, fire the user's `on_error` from inside
-/// it (as-is; #124). An N_Cr timeout comes from isotp's `loop()`; port-down refusals are deferred.
+/// covers entity state only: an NRC that fails or suspends the request, and an isotp send-side error
+/// that isotp raises inside the drain while our request is being sent, fire the user's `on_error`
+/// from inside it (as-is; #124). isotp RX errors never fail a request (they cannot be attributed to
+/// our transfer; P2 decides). Port-down and action refusals are deferred to the next loop pass.
 ///
 /// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
 /// and never again — a diagnostic session runs for weeks and must not fragment the heap.
@@ -320,6 +321,17 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   uint32_t pending_refusals_{0};
   uint32_t pending_not_ready_refusals_{0};
   uint32_t pending_session_refusals_{0};
+  /// Action refusals that used to log a WARN only (#265 item 2). Each raises one `on_error` on the
+  /// next loop pass, like the refusals above, so an automation never waits on a dropped request.
+  enum ActionRefusal : uint8_t {
+    ACTION_REFUSAL_UNKNOWN_GROUP,
+    ACTION_REFUSAL_QUEUE_FULL,
+    ACTION_REFUSAL_RAW_SIZE,
+    ACTION_REFUSAL_RAW_QUEUED,
+    ACTION_REFUSAL_COUNT,
+  };
+  void defer_action_refusal_(ActionRefusal why) { this->pending_action_refusals_[why]++; }
+  uint32_t pending_action_refusals_[ACTION_REFUSAL_COUNT]{};
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};
 #ifdef USE_ESP32
@@ -398,6 +410,8 @@ class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
   void set_groups_suspended_sensor(sensor::Sensor *s) { this->groups_suspended_sensor_ = s; }
   void set_partial_responses_sensor(sensor::Sensor *s) { this->partial_responses_sensor_ = s; }
   void set_fields_uncovered_sensor(sensor::Sensor *s) { this->fields_uncovered_sensor_ = s; }
+  void set_foreign_responses_sensor(sensor::Sensor *s) { this->foreign_responses_sensor_ = s; }
+  void set_short_responses_sensor(sensor::Sensor *s) { this->short_responses_sensor_ = s; }
   void set_last_nrc_sensor(sensor::Sensor *s) { this->last_nrc_sensor_ = s; }
 
  protected:
@@ -413,6 +427,8 @@ class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
   sensor::Sensor *groups_suspended_sensor_{nullptr};
   sensor::Sensor *partial_responses_sensor_{nullptr};
   sensor::Sensor *fields_uncovered_sensor_{nullptr};
+  sensor::Sensor *foreign_responses_sensor_{nullptr};
+  sensor::Sensor *short_responses_sensor_{nullptr};
   sensor::Sensor *last_nrc_sensor_{nullptr};
 
   uint32_t last_requests_sent_{UINT32_MAX};
@@ -423,6 +439,8 @@ class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
   uint32_t last_groups_suspended_{UINT32_MAX};
   uint32_t last_partial_responses_{UINT32_MAX};
   uint32_t last_fields_uncovered_{UINT32_MAX};
+  uint32_t last_foreign_responses_{UINT32_MAX};
+  uint32_t last_short_responses_{UINT32_MAX};
   uint32_t last_last_nrc_{UINT32_MAX};
 };
 #endif

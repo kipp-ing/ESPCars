@@ -293,6 +293,9 @@ void UdsHub::loop() {
   this->pending_refusals_ = 0;
   this->pending_not_ready_refusals_ = 0;
   this->pending_session_refusals_ = 0;
+  uint32_t action_refusals[ACTION_REFUSAL_COUNT];
+  std::memcpy(action_refusals, this->pending_action_refusals_, sizeof(action_refusals));
+  std::memset(this->pending_action_refusals_, 0, sizeof(this->pending_action_refusals_));
   const auto health = this->isotp_->port_health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -320,17 +323,29 @@ void UdsHub::loop() {
     this->report_error_("catalog or ECU unavailable; request refused, no transmission", 0);
   for (uint32_t i = 0; i < session_refusals; i++)
     this->report_error_("group requires session or security access; request refused, no transmission", 0);
+  // The refusal already logged its WARN with the group name or size; only on_error is still owed.
+  static const char *const ACTION_REFUSAL_WHAT[ACTION_REFUSAL_COUNT] = {
+      "group not in the flashed catalog; request refused, no transmission",
+      "on-demand queue full; request dropped, no transmission",
+      "raw request outside 1..32 bytes; request refused, no transmission",
+      "a raw request is already queued; request refused, no transmission",
+  };
+  static_assert(UDS_MAX_REQUEST == 32, "the raw-size refusal text states the request buffer size");
+  for (uint8_t why = 0; why < ACTION_REFUSAL_COUNT; why++) {
+    for (uint32_t i = 0; i < action_refusals[why]; i++)
+      this->error_callback_.call(UdsError{ACTION_REFUSAL_WHAT[why], 0});
+  }
   if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
     // is mid-reassembly, the answer has started: a multi-block response paced at the granted
     // STmin of 20 ms can easily run past half a second of consecutive frames, every one of them
     // on time. So while isotp is receiving, the deadline slides instead of expiring — it cannot
-    // slide forever, because N_Cr bounds every inter-frame gap and its failure releases this
-    // slot through on_error(). Without this, the client killed every response longer than one
-    // flow-control block (~8 CFs ≈ P2 at that pacing) and blamed the ECU: the bench measured
-    // exactly that on 2026-07-30, against the rig and a real battery alike, and the completed
-    // answers then landed as foreign_responses on a freed slot.
+    // slide forever, because N_Cr bounds every inter-frame gap: once it ends the reception,
+    // receiving() is false and the deadline expires one P2 later. Without this, the client
+    // killed every response longer than one flow-control block (~8 CFs ≈ P2 at that pacing) and
+    // blamed the ECU: the bench measured exactly that on 2026-07-30, against the rig and a real
+    // battery alike, and the completed answers then landed as foreign_responses on a freed slot.
     if (this->in_flight_ != InFlight::IN_FLIGHT_NONE && this->isotp_->receiving()) {
       if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
         this->sched_.slide_deadline(now, this->p2_ms_);
@@ -673,6 +688,19 @@ void UdsHub::on_error(isotp::IsoTpError error) {
   }
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
     return;  // a transport failure on someone else's transfer; isotp already logged it
+  // Only a failure of OUR transfer may fail the request. A send-side error belongs to us only while
+  // our request is still being sent (after on_sent() it is another sender's, e.g. an isotp.send).
+  // A receive-side error (N_Cr, sequence, overflow, an aborted reception) cannot be attributed:
+  // isotp has one rx_id, and the reassembly it ends may be another tester's reply. isotp logged it;
+  // P2 decides — the deadline was sliding while isotp received, so our own broken answer still
+  // fails as a timeout one P2 after its last frame.
+  const bool send_side = error == isotp::IsoTpError::TIMEOUT_FC || error == isotp::IsoTpError::OVERFLOW_REMOTE ||
+                         error == isotp::IsoTpError::TX_STALLED;
+  if (!send_side || this->response_waiting_) {
+    ESP_LOGD(TAG, "%s: transport error %u not attributed to the request in flight; waiting for P2", this->log_name_,
+             static_cast<unsigned>(error));
+    return;
+  }
   this->fail_in_flight_(millis(), "transport error", 0);
 }
 
@@ -834,6 +862,7 @@ void UdsHub::copy_bounded(char *dst, size_t cap, const char *src) {
 bool UdsHub::enqueue_(uint16_t group_index, bool allow_active) {
   if (this->ondemand_count_ >= UDS_ONDEMAND_QUEUE) {
     ESP_LOGW(TAG, "%s: on-demand queue full (%u); request dropped", this->log_name_, UDS_ONDEMAND_QUEUE);
+    this->defer_action_refusal_(ACTION_REFUSAL_QUEUE_FULL);
     return false;
   }
   const uint8_t tail = static_cast<uint8_t>((this->ondemand_head_ + this->ondemand_count_) % UDS_ONDEMAND_QUEUE);
@@ -853,6 +882,7 @@ bool UdsHub::request_read(const char *group_name) {
   GroupView g;
   if (!this->find_group_(group_name, &gi) || !this->catalog_.group(gi, &g)) {
     ESP_LOGW(TAG, "%s: uds.read: group '%s' is not in this catalog", this->log_name_, group_name);
+    this->defer_action_refusal_(ACTION_REFUSAL_UNKNOWN_GROUP);
     return false;
   }
   if (!this->check_group_access_(gi))
@@ -878,6 +908,7 @@ bool UdsHub::request_execute(const char *group_name) {
   uint16_t gi = 0;
   if (!this->find_group_(group_name, &gi)) {
     ESP_LOGW(TAG, "%s: uds.execute: group '%s' is not in this catalog", this->log_name_, group_name);
+    this->defer_action_refusal_(ACTION_REFUSAL_UNKNOWN_GROUP);
     return false;
   }
   if (!this->check_group_access_(gi))
@@ -897,6 +928,7 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   if (data == nullptr || len == 0 || len > UDS_MAX_REQUEST) {
     ESP_LOGW(TAG, "%s: uds.raw refused: %u bytes is outside 1..%u", this->log_name_, static_cast<unsigned>(len),
              static_cast<unsigned>(UDS_MAX_REQUEST));
+    this->defer_action_refusal_(ACTION_REFUSAL_RAW_SIZE);
     return false;
   }
   if (len > this->isotp_->get_max_message_size()) {
@@ -906,6 +938,7 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   }
   if (this->raw_pending_len_ != 0) {
     ESP_LOGW(TAG, "%s: uds.raw refused: a raw request is already queued", this->log_name_);
+    this->defer_action_refusal_(ACTION_REFUSAL_RAW_QUEUED);
     return false;
   }
   std::memcpy(this->raw_pending_, data, len);
@@ -993,6 +1026,12 @@ void UdsHub::dump_config() {
     ESP_LOGCONFIG(TAG, "  Partial responses: %" PRIu32 " (%u binding(s) never covered)", this->partial_responses_,
                   uncovered);
   }
+  // A stale answer to an earlier request (or another tester's) and a runt response are dropped and
+  // the request then ends as a timeout; without these, "timeouts" reads as a silent ECU.
+  if (this->foreign_responses_ != 0 || this->short_responses_ != 0) {
+    ESP_LOGCONFIG(TAG, "  Dropped responses: foreign=%" PRIu32 ", short=%" PRIu32, this->foreign_responses_,
+                  this->short_responses_);
+  }
   ESP_LOGCONFIG(TAG, "  Max consecutive failures: %u", this->max_failures_);
   ESP_LOGCONFIG(TAG, "  Active services: %s",
                 this->allow_active_services_ ? LOG_STR_LITERAL("ALLOWED") : LOG_STR_LITERAL("refused"));
@@ -1016,6 +1055,8 @@ void UdsDiagnostics::update() {
   publish_changed(this->groups_suspended_sensor_, p->groups_suspended(), this->last_groups_suspended_);
   publish_changed(this->partial_responses_sensor_, p->partial_responses(), this->last_partial_responses_);
   publish_changed(this->fields_uncovered_sensor_, p->fields_uncovered(), this->last_fields_uncovered_);
+  publish_changed(this->foreign_responses_sensor_, p->foreign_responses(), this->last_foreign_responses_);
+  publish_changed(this->short_responses_sensor_, p->short_responses(), this->last_short_responses_);
   publish_changed(this->last_nrc_sensor_, p->last_nrc(), this->last_last_nrc_);
 }
 
@@ -1030,6 +1071,8 @@ void UdsDiagnostics::dump_config() {
   LOG_SENSOR("  ", "Groups suspended", this->groups_suspended_sensor_);
   LOG_SENSOR("  ", "Partial responses", this->partial_responses_sensor_);
   LOG_SENSOR("  ", "Fields uncovered", this->fields_uncovered_sensor_);
+  LOG_SENSOR("  ", "Foreign responses", this->foreign_responses_sensor_);
+  LOG_SENSOR("  ", "Short responses", this->short_responses_sensor_);
   LOG_SENSOR("  ", "Last NRC", this->last_nrc_sensor_);
 }
 #endif

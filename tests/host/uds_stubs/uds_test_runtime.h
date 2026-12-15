@@ -100,7 +100,15 @@ struct TextSensor {
 };
 }  // namespace text_sensor
 namespace isotp {
-enum class IsoTpError { TIMEOUT, PORT_DOWN };
+enum class IsoTpError {
+  TIMEOUT_FC,
+  TIMEOUT_CF,
+  WRONG_SEQUENCE,
+  OVERFLOW_LOCAL,
+  OVERFLOW_REMOTE,
+  TX_STALLED,
+  PORT_DOWN
+};
 struct MessageView {
   const uint8_t *data;
   uint16_t size;
