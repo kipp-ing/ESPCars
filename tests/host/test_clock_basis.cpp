@@ -482,3 +482,13 @@ TEST(c12_without_a_setup_sample_every_callback_is_a_sync) {
   setup.valid = true;
   CHECK(!clock_unstepped_since(setup, T_2026, 8000));  // boot µs before the sample: not comparable
 }
+
+TEST(sd_clock_fallback) {
+  ClockPoint end;
+  CHECK(scan("#utc,10,100\n#utc,FF,ZZ\n#clock,@FF,AAA,est,card,18446744073709551616\n"
+             "#bad\n#x\n#close,@20,clean\n",
+             false, &end));
+  CHECK_EQ(end.t_us, 0x20u);
+  CHECK_EQ(end.utc_us, 0x110u);
+  CHECK(end.src == ClockSrc::CLOCK_SRC_SYNC);
+}
