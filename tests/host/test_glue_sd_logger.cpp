@@ -6,6 +6,7 @@
 #include "clock_basis.h"
 #include "card_reset.h"
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include "sd_diagnostics.h"
 #include "recovery_policy.h"
@@ -380,10 +381,11 @@ class SdLogger {
     return mount_result;
   }
   bool mount_result = true;
-  uint32_t scan_next_seq_() {
-    events.push_back("scan");
-    return 42;
-  }
+  bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
+  void restart_after_format_(bool success, uint64_t total);
+  const char *card_failure_{nullptr};
+  void format_remount();
+  std::atomic<uint32_t> index_refused_{0};
   void learn_clock_() { events.push_back("learn_clock"); }
   bool writable = true, fill_ok = true;
   bool logging_permitted_() const { return writable; }
@@ -431,7 +433,6 @@ class SdLogger {
   void drain_confirms_();
   void loop();
   void setup_writer();
-  void restart_writer();
   void start_monitor();
   void setup_mount();
   bool format_if_mount_failed_ = false, reached_writer_start_ = false;
@@ -558,6 +559,35 @@ class CollectionServer {
   SdLogger *parent_;
   void backpressure_();
 };
+enum class ScanFault { NONE, OPEN, READ };
+static ScanFault scan_fault;
+struct DIR {
+  bool read;
+};
+struct dirent {
+  char d_name[13];
+};
+static DIR *opendir(const char *) {
+  static DIR dir;
+  dir.read = false;
+  if (scan_fault == ScanFault::OPEN) {
+    errno = EIO;
+    return nullptr;
+  }
+  return &dir;
+}
+static dirent *readdir(DIR *dir) {
+  static dirent entry{"L0000041.LOG"};
+  if (!dir->read) {
+    dir->read = true;
+    return &entry;
+  }
+  if (scan_fault == ScanFault::READ)
+    errno = EIO;
+  return nullptr;
+}
+static int closedir(DIR *) { return 0; }
+static int esp_vfs_fat_info(const char *, uint64_t *, uint64_t *) { return ESP_OK; }
 #include "sd_logger_runtime.inc"
 #undef close
 #undef fsync
@@ -567,6 +597,7 @@ class CollectionServer {
 #undef rename
 
 static void reset_fakes() {
+  scan_fault = ScanFault::NONE;
   events.clear();
   sleeps.clear();
   write_lengths.clear();
@@ -710,7 +741,7 @@ TEST(sdc7_writer_creation_failure_releases_card) {
   CHECK(log.failed);
   SdLogger restart;
   restart.confine_format_in_progress_ = true;
-  restart.restart_writer();
+  restart.restart_after_format_(true, 0);
   CHECK(restart.warning);
   CHECK(!restart.confine_format_in_progress_);
   CHECK(!restart.push_record(LogRecord{}));
@@ -2224,6 +2255,103 @@ TEST(sd_freeze_failures) {
   }
 }
 
+TEST(sd_scan_failure_refuses_append) {
+  for (auto fault : {ScanFault::OPEN, ScanFault::READ}) {
+    reset_fakes();
+    SdLogger log;
+    log.mounted_ = false;
+    log.fd_ = -1;
+    log.recovery_.configure(1000, 30000, 0);
+    scan_fault = fault;
+    log.setup_mount();
+    CHECK_EQ(log.reopens, 0);
+    CHECK(!log.mounted_);
+    CHECK(log.card_ == nullptr);
+    CHECK(log.recovery_.armed());
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+    CHECK(!log.try_recover_());
+    CHECK_EQ(log.collection_.count(), 0);
+    CHECK_EQ(log.reopens, 0);
+    scan_fault = ScanFault::NONE;
+    CHECK(log.try_recover_());
+    CHECK_EQ(log.seq_.load(), 42u);
+    CHECK_EQ(log.reopens, 1);
+  }
+}
+
+TEST(sd_scan_reason_survives_retries_until_exhausted) {
+  reset_fakes();
+  SdLogger log;
+  log.mounted_ = false;
+  log.fd_ = -1;
+  log.recovery_.configure(1000, 30000, 2);
+  scan_fault = ScanFault::READ;
+  log.setup_mount();
+  // First retry fails before reaching the scan. The final retry fails mid-scan.
+  log.mount_result = false;
+  timer_us = 1000000;
+  unsigned passes = 0;
+  wait_hook = [&] {
+    if (++passes == 1) {
+      CHECK(log.recovery_.armed());
+      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+      log.mount_result = true;
+      timer_us += 2000000;
+    } else {
+      CHECK(log.recovery_.exhausted());
+      CHECK_EQ(log.recovery_.attempts(), 2u);
+      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("exhausted"));
+      log.dying_ = true;
+    }
+  };
+  log.writer_loop_();
+  CHECK_EQ(passes, 2u);
+  CHECK_EQ(log.reopens, 0);
+}
+
+TEST(sd_failed_format_restarts_recovery) {
+  for (auto fault : {ScanFault::NONE, ScanFault::OPEN, ScanFault::READ}) {
+    reset_fakes();
+    SdLogger log;
+    create_result = pdPASS;
+    log.recovery_.configure(1000, 30000, 0);
+    log.confine_format_in_progress_ = true;
+    log.confine_format_stop_requested_ = true;
+    log.writer_loop_();
+    log.unmount_card_();
+    scan_fault = fault;
+    log.mount_result = fault != ScanFault::NONE;
+    log.format_remount();
+    CHECK_EQ(log.reopens, 0);
+    CHECK(log.card_ == nullptr);
+    CHECK(!log.mounted_);
+    CHECK(log.writer_task_.load() != nullptr);
+    CHECK(!log.writer_stopped_);
+    CHECK(!log.confine_format_stop_requested_);
+    CHECK(!log.confine_format_in_progress_);
+    CHECK(log.warning);
+    CHECK(log.recovery_.armed());
+    log.publish_runtime_status_();
+    const std::string reason = fault == ScanFault::NONE ? "format_failed" : "scan_failed";
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+    scan_fault = ScanFault::NONE;
+    log.mount_result = false;
+    timer_us += 1000000;
+    wait_hook = [&] {
+      if (!log.mount_result) {
+        CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+        log.mount_result = true;
+        timer_us += 2000000;
+      } else {
+        CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("idle"));
+        log.dying_ = true;
+      }
+    };
+    log.writer_loop_();
+    CHECK_EQ(log.reopens, 1);
+  }
+}
+
 TEST(sd_format_stop) {
   reset_fakes();
   SdLogger log;
@@ -2236,8 +2364,9 @@ TEST(sd_format_stop) {
   CHECK(!log.writer_task_.load());
   CHECK(!log.mounted_);
   CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
-  log.confine_format_stop_requested_ = false;
-  log.restart_writer();
+  log.unmount_card_();
+  log.format_remount();
+  CHECK(log.mounted_);
   CHECK(log.writer_task_.load() != nullptr);
   CHECK(!log.writer_stopped_);
 }

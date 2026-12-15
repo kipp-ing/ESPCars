@@ -644,12 +644,8 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
 
     ESPHome disables that option by default, and with it off `opendir()` is
     compiled out and returns nullptr *without setting errno*. `scan_next_seq_()`
-    then silently restarts at sequence 0 on every boot, and because
-    `open_next_file_()` seeds `file_bytes_` from a real `ftell()`, every
-    already-full file trips the rotate check at once: the writer walks the whole
-    existing file set one `fopen` at a time and drops everything produced
-    meanwhile. Measured on the bench before the fix: 201 693 records lost across
-    a 397-file walk, growing every boot. After: 1 rotation, `dropped == 0`.
+    now refuses to open a log in that case. Restarting at sequence 0 used to
+    open existing files for append and lose records during the rotation walk.
 
     Two things this pins down, both of which were the actual bug:
       * it happens in a validator, not `to_code()` — the esp32 component reads
