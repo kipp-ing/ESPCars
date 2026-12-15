@@ -2494,3 +2494,41 @@ TEST(case16_series_bound_to_a_fake_provider_pairs_class_and_value_correctly_for_
   CHECK(json.find("\"values\":[3439,42,null,null]") != std::string::npos);
   CHECK(json.find("\"class\":\"ri--\"") != std::string::npos);
 }
+
+TEST(portal_unavailable_evidence_cannot_confirm_trust) {
+  ValueSample v = fresh_text("source", "CONFIRMED", 42);
+  NodeDef n = node("dev", NO_PARENT, 0, 1, 2000);
+  n.unknown_value_key = "source";
+  n.unknown_equals = "CONFIRMED";
+  n.trust_value_key = "source";
+  Snapshot snap = make_snapshot(&n, 1, &v, 1);
+  State state;
+  uint32_t age;
+  bool known;
+  Resolved r{&state, &age, &known, 1};
+  resolve(snap, r);
+  CHECK(known && age == 42);
+  CHECK(detail::trust_confirmed(snap, n));
+  v.age_known = false;
+  resolve(snap, r);
+  CHECK(state == State::STATE_UNKNOWN && !known && age == 0);
+  v.text_overflow = true;
+  CHECK(!detail::trust_confirmed(snap, n));
+  CHECK(!detail::unknown_when_matches(snap, n));
+  v.text_overflow = false;
+  n.trust_value_key = n.unknown_value_key = "missing";
+  CHECK(!detail::trust_confirmed(snap, n));
+  CHECK(!detail::unknown_when_matches(snap, n));
+}
+
+TEST(portal_number_writer_bounds) {
+  Capture c;
+  char buf[5];
+  ChunkWriter w;
+  w.init(buf, sizeof buf, capture_flush, &c);
+  CHECK(w.number_float(__builtin_huge_valf(), 2));
+  CHECK(w.literal(",") && w.number_float(2.0f, -1));
+  CHECK(w.literal(",") && w.number_float(1.5f, 7));
+  CHECK(w.finish());
+  CHECK_EQ(c.data, std::string("null,2,1.500000"));
+}

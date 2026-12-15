@@ -335,6 +335,169 @@ std::string header(const httpd_req_t &req, const char *name) {
 }
 }  // namespace
 
+TEST(portal_query_and_route_failures_recover) {
+  Rig r;
+  r.portal.setup();
+  r.portal.sample_();
+  TestPortal empty;
+  web_server_base::WebServerBase base;
+  empty.set_base(&base);
+  empty.setup();
+  httpd_req_t no_tree;
+  empty.serve_state_(&no_tree);
+  CHECK_EQ(no_tree.status, std::string("503 Service Unavailable"));
+  httpd_req_t unavailable;
+  r.portal.serve_frontend_(&unavailable);
+  CHECK_EQ(unavailable.status, std::string("500"));
+  CHECK_EQ(unavailable.response, std::string("frontend unavailable"));
+  AsyncWebServerRequest unknown;
+  unknown.req.method = 99;
+  CHECK(!r.portal.canHandle(&unknown));
+  unknown.req.method = HTTP_GET;
+  unknown.req.uri = "/missing";
+  CHECK(!r.portal.canHandle(&unknown));
+  r.portal.handleRequest(&unknown);
+  CHECK_EQ(unknown.req.status, std::string("404 Not Found"));
+  for (const auto &query :
+       {"path=" + std::string(PORTAL_PATH_MAX, 'x'), std::string("path=dev&after=0000000000000001")}) {
+    httpd_req_t req;
+    req.query = query;
+    CHECK(query.size() < r.portal.query_capacity());
+    r.portal.serve_state_(&req);
+    CHECK_EQ(req.status, std::string("400 Bad Request"));
+    CHECK(req.response.empty());
+  }
+  httpd_req_t valid;
+  valid.query = "path=dev";
+  r.portal.serve_state_(&valid);
+  CHECK(valid.response.find("\"path\":\"dev\"") != std::string::npos);
+}
+
+TEST(portal_origin_and_body_reset) {
+  Rig r;
+  switch_::Switch sw;
+  r.portal.add_action_switch("power", "Power", &sw);
+  r.portal.setup();
+  r.portal.sample_();
+  AsyncWebServerRequest req;
+  req.req.method = HTTP_POST;
+  req.req.uri = "/api/v1/actions/dev/power";
+  auto &guard = *r.base.handler;
+  auto send = [&](std::string body) {
+    r.portal.login(req);
+    req.content_length = body.size();
+    auto *data = reinterpret_cast<uint8_t *>(body.data());
+    guard.handleBody(&req, data, 3, 0, body.size());
+    guard.handleBody(&req, data + 3, body.size() - 3, 3, body.size());
+    guard.handleRequest(&req);
+  };
+  req.origin_allowed = false;
+  send(R"({"value":true})");
+  CHECK_EQ(req.req.status, std::string("403"));
+  CHECK_EQ(req.authentication_calls, 0u);
+  CHECK(!r.portal.pending());
+  req.origin_allowed = true;
+  req.content_length = 0;
+  r.portal.login(req);
+  guard.handleRequest(&req);
+  CHECK_EQ(req.req.status, std::string("400 Bad Request"));
+  CHECK(!r.portal.pending());
+  req.req.response.clear();
+  send(std::string(core::ACTION_BODY_MAX + 1, ' '));
+  CHECK_EQ(req.req.status, std::string("400 Bad Request"));
+  CHECK(req.req.response.find("body_too_large") != std::string::npos);
+  req.req.response.clear();
+  send(R"({"value":tru)");
+  CHECK_EQ(req.req.status, std::string("400 Bad Request"));
+  CHECK(req.req.response.find("invalid_body") != std::string::npos);
+  CHECK(!r.portal.pending());
+  r.portal.loop();
+  CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
+  send(R"({"value":true})");
+  CHECK_EQ(req.req.status, std::string("202 Accepted"));
+  r.portal.loop();
+  CHECK_EQ(sw.on_calls, 1u);
+}
+
+TEST(portal_failed_chunk_stops_stream_and_preserves_accepted_action) {
+  Rig r;
+  number::Number number;
+  r.portal.add_action_number("level", "Level", 1, &number);
+  r.portal.setup();
+  r.portal.sample_();
+  const auto before = state(r.portal);
+  CHECK(!before.empty());
+  httpd_req_t broken;
+  broken.fail_chunk = 1;
+  r.portal.serve_state_(&broken);
+  CHECK_EQ(broken.chunk_calls, 1u);
+  CHECK(broken.response.empty());
+  CHECK_EQ(state(r.portal), before);
+  const char *uri = "/api/v1/actions/dev/level";
+  auto refused = post(r.portal, uri, R"({"value":11})");
+  CHECK_EQ(refused.req.status, std::string("422 Unprocessable Entity"));
+  CHECK(refused.req.response.find("out_of_range") != std::string::npos);
+  CHECK(!r.portal.pending());
+  AsyncWebServerRequest req;
+  req.req.method = HTTP_POST;
+  req.req.uri = uri;
+  req.req.fail_chunk = 1;
+  req.form = true;
+  req.form_value = "2.5";
+  r.portal.login(req);
+  r.portal.handleRequest(&req);
+  CHECK_EQ(req.req.status, std::string("202 Accepted"));
+  CHECK_EQ(req.req.chunk_calls, 1u);
+  CHECK(req.req.response.empty());
+  CHECK(r.portal.pending());
+  r.portal.loop();
+  r.portal.loop();
+  CHECK_EQ(number.perform_calls, 1u);
+  CHECK_EQ(number.requested, 2.5f);
+  CHECK(!r.portal.pending());
+  CHECK(state(r.portal).find("applied") != std::string::npos);
+}
+
+TEST(portal_sample_overflow_and_recovery) {
+  Rig r;
+  text_sensor::TextSensor text;
+  sensor::Sensor reading;
+  binary_sensor::BinarySensor flag;
+  flag.state = true;
+  reading.state = 2.5f;
+  r.portal.add_value_text_sensor("mode", "Mode", nullptr, 0, &text);
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.add_value_binary_sensor("flag", "Flag", nullptr, &flag);
+  r.portal.add_value_sensor("missing", "Missing", nullptr, 0, nullptr);
+  r.portal.setup();
+  text.state.assign(PORTAL_TEXT_MAX, 'x');
+  r.portal.sample_();
+  core::Snapshot snap{};
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(snap.values[0].text_overflow);
+  CHECK_EQ(snap.values[1].number, 2.5f);
+  CHECK_EQ(snap.values[2].number, 1.0f);
+  CHECK(!snap.values[3].has_value && !snap.values[3].age_known);
+  CHECK_EQ(snap.values[0].age_ms, 0u);
+  CHECK(state(r.portal).find(std::string(PORTAL_TEXT_MAX - 1, 'x')) == std::string::npos);
+  portal_test_now_ms += 25;
+  CHECK(reading.publish);
+  reading.publish(reading.state);
+  portal_test_now_ms += 5;
+  text.state.assign(PORTAL_TEXT_MAX - 1, 'y');
+  r.portal.sample_();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK_EQ(snap.values[0].age_ms, 30u);
+  CHECK_EQ(snap.values[1].age_ms, 5u);
+  CHECK(!snap.values[0].text_overflow);
+  CHECK_EQ(std::string(snap.values[0].text), text.state);
+  text.state = "short";
+  r.portal.sample_();
+  CHECK_EQ(std::string(snap.values[0].text), std::string(PORTAL_TEXT_MAX - 1, 'y'));
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK_EQ(std::string(snap.values[0].text), text.state);
+}
+
 TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   Rig r;
   switch_::Switch sw;
@@ -625,7 +788,22 @@ TEST(portal_digest_unknown_expired_and_evicted_nonces_are_refused) {
 }
 
 TEST(portal_digest_malformed_or_ambiguous_replay_fields_are_refused) {
-  for (const char *suffix : {", nc=00000002", ", nonce=\"other\"", ", uri=\"/other\"", ", qop=auth"}) {
+  Rig rig;
+  button::Button push;
+  rig.portal.add_action_button("push", "Push", &push);
+  rig.portal.setup();
+  const char *uri = "/api/v1/actions/dev/push";
+  const std::string wrong_scheme = "Basic demo";
+  CHECK_EQ(post(rig.portal, uri, "{}", true, &wrong_scheme).req.status, std::string("401 Unauthorized"));
+  auto hex = rig.portal.digest(uri, "000000aB");
+  CHECK_EQ(post(rig.portal, uri, "{}", true, &hex).req.status, std::string("202 Accepted"));
+  rig.portal.loop();
+  hex.replace(hex.find("000000aB"), 8, "000000Ab");
+  CHECK_EQ(post(rig.portal, uri, "{}", true, &hex).req.status, std::string("401 Unauthorized"));
+  rig.portal.loop();
+  CHECK_EQ(push.presses, 1u);
+  for (const char *suffix : {", nc=00000002", ", nonce=\"other\"", ", uri=\"/other\"", ", qop=auth", ", bad ",
+                             ", x=\"open", ", x=a\\b", " ,", ", qop=other"}) {
     Rig r;
     button::Button button;
     r.portal.add_action_button("push", "Push", &button);
