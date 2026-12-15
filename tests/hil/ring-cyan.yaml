@@ -7,6 +7,11 @@ substitutions:
   id_g: 100%
   id_b: 100%
   sd_expected: 'false'
+# CAN round-trip time (#282): one sample per lap, first token submit -> first
+# matching return, logged cumulative every 10 s as `RING rtt ...`.
+esphome:
+  includes:
+    - ring_rtt.h
 packages:
   base: !include 'hil_common.yaml'
   power: !include 'cyan_power.yaml'
@@ -126,7 +131,10 @@ sensor:
     id: token_return
     internal: true
     on_value:
-      - lambda: id(can_return) = (uint16_t)x;
+      # Timestamp first. Loop context: the RX ISR wakes the loop, the decode runs on the next pass.
+      - lambda: 'hil::ring_rtt.on_return((uint16_t)x, micros());
+
+          id(can_return) = (uint16_t)x;'
 interval:
   - interval: 50ms
     then:
@@ -134,6 +142,7 @@ interval:
           condition:
             lambda: return id(rail_ok);
           then:
+            - lambda: hil::ring_rtt.on_send(id(lap_n), micros());
             - can_gateway.send:
                 port: can1
                 can_id: 944
@@ -145,6 +154,15 @@ interval:
           \ && id(can_return) == id(lap_n) && id(lin_return) == id(lap_n)) {\n  id(last_lap_ms) = millis();\n  if\
           \ (id(lap_n) % 25 == 0) ESP_LOGI(\"ring\", \"RING lap %u closed\", id(lap_n));\n  id(lap_n)++;\n  if (id(lap_n)\
           \ == 0) id(lap_n) = 1;\n  id(led_token).execute();\n}"
+  - interval: 10s
+    then:
+      - lambda: |-
+          // Cumulative since the first matched return; parsed by script/hil/verify.py (#282).
+          const auto &r = hil::ring_rtt;
+          ESP_LOGI("ring", "RING rtt n=%u p50=%uus p99=%uus min=%uus max=%uus mean=%uus lost=%u over=%u",
+                   (unsigned) r.n, (unsigned) r.percentile(500), (unsigned) r.percentile(990),
+                   (unsigned) r.min_or_zero(), (unsigned) r.max_us, (unsigned) r.mean_us(), (unsigned) r.lost,
+                   (unsigned) r.over);
   - interval: 1s
     then:
       - lambda: "const bool ok = id(rail_ok) && id(last_lap_ms) && millis() - id(last_lap_ms) < 3000;\nif (ok) id(led_health).execute();\n\

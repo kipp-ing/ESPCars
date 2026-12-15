@@ -1235,7 +1235,7 @@ recovery; V21 is likewise a warning, and so is V32.
 6. **HIL (release gate):** add `sd_logger` to an SD-capable rig board running
    CAN and LIN, logging both buses to the card, and
    run `verify.py --seconds 45 --min-laps 75`. Assert **both**: the ring stays
-   green (logger must not regress the rig's baseline, 8.3 laps/s on rig v2) **and** the
+   green (the logger must not regress the ring's CAN round-trip time, `RING rtt`, #282) **and** the
    `dropped_records` counter stays at 0 under the ~40 %/segment ring load.
 7. **Power-loss procedure (manual/HIL, not CI):** with 12 V on J8, pull power
    mid-log; confirm the file replays valid up to the last synced batch and the

@@ -32,8 +32,8 @@ Yellow use identity hues, brightness for state and strictly less than 40%.
 No phased STATUS/coordinator protocol is implemented by R1.
 
 R1 (#68) and C1 (#67, `allow_unverified_hal`) are merged; the rig is cabled
-and `verify.py` ran ALL GREEN on 2026-12-06 at **8.3 laps/s**,
-the rig v2 baseline. Still open: C2 validates bus-off recovery and slot
+and `verify.py` ran ALL GREEN on 2026-12-06 (the rig v2 acceptance; its
+performance figure is the CAN round-trip time, #282). Still open: C2 validates bus-off recovery and slot
 tracking on both Yellow ports, then C3 enables the C5 ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 
 The native GPIO echo and bounded MCP2515 fault-confinement probe qualify

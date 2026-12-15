@@ -107,6 +107,9 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   after an aborted upload, a uds P2* deadline shortened by a reassembly, and sd_logger scan errors and a failed
   `confine_format` (both now enter recovery). Gate ALL GREEN twice. The same images gave 5.6 and 17.8 laps/s
   (#282), so the lap rate is not a regression signal. Still open: #264 B2/I1-I3, #265 P2/P3, #266 findings 4 on.
+- **2026-12-15 (#282, branch `hil/ring-rtt`):** Purple echoes a new CAN token at once; Cyan logs the cumulative CAN
+  round-trip time every 10 s (`RING rtt n= p50= p99= ... us`), and `verify.py` prints it. That is the ring's
+  performance figure now; laps/s is only orientation. No RTT threshold yet: first measure the run-to-run spread.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
 1. #247 (`cyclic_send` fires at most once per loop pass).
@@ -119,7 +122,7 @@ Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp
    - zero heap allocation at runtime;
    - stack headroom per task;
    - drops and sheds under load;
-   - laps/s on the ring.
+   - CAN round-trip time on the ring (`RING rtt` p50/p99, #282), not laps/s.
 2. **Spec re-pin for this driver only** (E15). Bring `docs/can_gateway-spec.md` and
    ARCHITECTURE's can_gateway rows to HEAD, so the tests and cites describe the code
    being rebuilt. The cites drifted in waves 1 and 2, for example the TX-gate-matrix
@@ -127,16 +130,17 @@ Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp
 3. **Memory marks:** phase marks under `#ifdef ESPT_MEMORY_GAUGE` (§0.3).
 4. **Baseline (M3 [#120](https://github.com/kipp-ing/ESPCars/issues/120), this driver only):**
    - the esp_timing ladder plus the memory gauge on the ring boards;
-   - `verify.py` laps/s;
+   - `verify.py` RTT line (#282);
    - all recorded with the esp_timing SHA.
 
    Raw captures stay outside the repo; PR bodies quote only the numbers.
 5. **Draft [#26](https://github.com/kipp-ing/ESPCars/pull/26)** (TX-idle suppression,
    hardware filter offload, episode warnings): take its ideas into the plan or close it.
    Its worktree `.claude/worktrees/perf-gateway-idle-notify` is on the old host only.
-6. **Open rate question [#89](https://github.com/kipp-ing/ESPCars/issues/89):** 8.3
-   laps/s is below the retired firmware's rate, and nobody knows why yet. The baseline
-   should answer it.
+6. **Open rate question [#89](https://github.com/kipp-ing/ESPCars/issues/89):** the
+   rig v2 lap rate is below the retired firmware's, but it is bound to the 50 ms timer
+   phases ([#282](https://github.com/kipp-ing/ESPCars/issues/282)); compare round-trip
+   times, not lap rates.
 
 **Loop:**
 1. Take the largest cost in the profile.
@@ -222,15 +226,16 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
 
 - **The bench is green on the new host.** The first routine gate on the Ultra
   (main `81258f2` plus the hub-prefix change) was ALL GREEN:
-  - 375 laps in 45 s (8.3 laps/s);
+  - 375 laps in 45 s (lap rates are timer-phase bound, #282);
   - LIN 4.0 % / 2.4 % lost, within the 10 % budget;
   - Cyan's `rail_ok` passed; Purple's chip MAC read back `94:B9:7E:E4:80:C0`;
   - 74 s under the lock, compile outside it 3 min 17 s cold.
 
   The ring boards run those `ring-*` images. The last gate on the old host
-  (`train/w2` `e6d34db`) was 8.9 laps/s.
-  - The accepted baseline (2026-12-06) is **8.3 laps/s** at 125 kbit/s, with zero
-    errors and LIN within the 10 % fault budget.
+  (`train/w2` `e6d34db`) was green too.
+  - The accepted rig v2 state (2026-12-06) is 125 kbit/s, zero errors and LIN within
+    the 10 % fault budget. The performance figure is the CAN round-trip time
+    (`RING rtt`, µs); its baseline comes from the run-to-run spread (#282).
 - **Opening a bench console reboots the board**
   ([#164](https://github.com/kipp-ing/ESPCars/issues/164)). It shows as
   `rst:0x15` on the C5/C6 and as `POWERON_RESET` on Purple. A bench step that depends

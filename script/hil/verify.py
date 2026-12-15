@@ -7,6 +7,9 @@ Rig v2: Cyan bus0 -> Yellow gateway -> Purple TWAI -> MCP2515 -> Cyan bus1.
 Cyan closes each lap only after both CAN return and Purple's LIN lap echo.
 Every segment carries cyclic background load. See tests/hil/HIL.md.
 
+Performance figure: Cyan's CAN round-trip time (`RING rtt` lines, #282), in µs.
+The lap rate is bound to the 50 ms timer phases and is not a performance figure.
+
 LIN on this bench is lossy hardware (scope, 2026-12-06: Purple's U6 drops
 dominant bits, Purple misses ~2 % of headers). The gate therefore demands
 that the receiver *detects* every loss and that losses stay within a budget,
@@ -110,6 +113,66 @@ def lin_gate(name, text):
     )
 
 
+# Cumulative since Cyan's first matched return; the last line covers the capture
+# (opening the console reboots the boards, #164).
+RTT_RE = re.compile(
+    r"RING rtt n=(?P<n>\d+) p50=(?P<p50>\d+)us p99=(?P<p99>\d+)us min=(?P<min>\d+)us"
+    r" max=(?P<max>\d+)us mean=(?P<mean>\d+)us lost=(?P<lost>\d+) over=(?P<over>\d+)"
+)
+LAP_RE = re.compile(r"RING lap (\d+) closed")
+
+
+def rtt_summary(text):
+    """The last cumulative `RING rtt` line as ints, or None. Informational only."""
+    matches = list(RTT_RE.finditer(text))
+    if not matches:
+        return None
+    return {k: int(v) for k, v in matches[-1].groupdict().items()}
+
+
+def format_rtt(summary):
+    if summary is None:
+        return "rtt: no 'RING rtt' line (firmware before #282?)"
+    if summary["n"] == 0:
+        return "rtt: no samples yet"
+    return (
+        f"rtt: n={summary['n']} p50={summary['p50']}us p99={summary['p99']}us "
+        f"min={summary['min']}us max={summary['max']}us mean={summary['mean']}us "
+        f"lost={summary['lost']} over={summary['over']} (cumulative, #282)"
+    )
+
+
+def steady_lap_rate(stamped):
+    """(laps, seconds) between the first and last logged lap, by host receive time.
+
+    `stamped` is [(host_time, line)]. Excludes boot and rail negotiation before
+    the first logged lap. None if fewer than two laps were logged.
+    """
+    laps = [
+        (t, int(m[1])) for t, line in stamped if (m := LAP_RE.search(line)) is not None
+    ]
+    if len(laps) < 2 or laps[-1][0] <= laps[0][0]:
+        return None
+    return laps[-1][1] - laps[0][1], laps[-1][0] - laps[0][0]
+
+
+class LineStamper:
+    """Split a serial byte stream into lines, each stamped with its host receive time."""
+
+    def __init__(self):
+        self.lines: list[tuple[float, str]] = []
+        self._partial = b""
+
+    def feed(self, data: bytes, now: float) -> None:
+        *complete, self._partial = (self._partial + data).split(b"\n")
+        for raw in complete:
+            self.lines.append((now, strip_ansi(raw.decode("utf-8", "replace"))))
+
+
+def strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def assess(name, text, min_laps):
     """Judge captured evidence without hardware; missing/reset evidence fails."""
     criteria = CRITERIA[name]
@@ -129,7 +192,7 @@ def assess(name, text, min_laps):
             moved |= key in previous and count > previous[key]
             previous[key] = count
     progress = 0
-    laps = [int(value) for value in re.findall(r"RING lap (\d+) closed", text)]
+    laps = [int(value) for value in LAP_RE.findall(text)]
     monotonic = len(laps) >= 2 and all(
         b > a for a, b in zip(laps, laps[1:], strict=False)
     )
@@ -148,7 +211,9 @@ def assess(name, text, min_laps):
     return ok, need_hits, forbid_hits, progress
 
 
-def capture(port: str, seconds: float, out: dict, key: str) -> None:
+def capture(
+    port: str, seconds: float, out: dict, key: str, stamps: dict | None = None
+) -> None:
     try:
         bench_lock.require_port(port)
     except ValueError as e:  # renumbered away since main resolved it: a failed open
@@ -166,16 +231,23 @@ def capture(port: str, seconds: float, out: dict, key: str) -> None:
         s = serial.Serial()
         s.port = port
         s.baudrate = 115200
-        s.timeout = 1
+        # Short timeout and read-what-is-waiting: each line gets a host receive
+        # time within ~0.1 s, for the steady-window lap count.
+        s.timeout = 0.1
         s.dtr = False
         s.rts = False
         s.open()
         end = time.time() + seconds
         buf = b""
+        stamper = LineStamper()
         while time.time() < end:
-            buf += s.read(4096)
+            data = s.read(s.in_waiting or 1)
+            buf += data
+            stamper.feed(data, time.time())
         s.close()
-        out[key] = re.sub(r"\x1b\[[0-9;]*m", "", buf.decode("utf-8", "replace"))
+        out[key] = strip_ansi(buf.decode("utf-8", "replace"))
+        if stamps is not None:
+            stamps[key] = stamper.lines
     except Exception as e:  # noqa: BLE001 -- Port failures remain capture errors, not worker crashes.
         out[key] = f"__CAPTURE_ERROR__ {e}"
 
@@ -230,9 +302,10 @@ def main() -> int:
         b["port"] = live[b["name"].removeprefix("mr-")]
 
     logs: dict[str, str] = {}
+    stamps: dict[str, list[tuple[float, str]]] = {}
     threads = [
         bench_lock.HardwareThread(
-            target=capture, args=(b["port"], args.seconds, logs, b["name"])
+            target=capture, args=(b["port"], args.seconds, logs, b["name"], stamps)
         )
         for b in bench
     ]
@@ -255,8 +328,14 @@ def main() -> int:
         ok, need_hits, forbid_hits, progress = assess(name, text, args.min_laps)
         lap_note = ""
         if name == "mr-cyan":
-            rate = progress / args.seconds
-            lap_note = f"  laps: progress={progress} (~{rate:.1f}/s; new baseline TBD on first green run)"
+            lap_note = f"  laps: progress={progress}"
+            steady = steady_lap_rate(stamps.get(name, []))
+            if steady:
+                laps, span = steady
+                lap_note += (
+                    f" ({laps / span:.1f}/s over the {span:.0f} s steady window;"
+                    " timer-phase bound, not a performance figure, #282)"
+                )
             if progress < args.min_laps:
                 lap_note += f"  << below --min-laps {args.min_laps}"
 
@@ -272,6 +351,8 @@ def main() -> int:
                 print(f"  HIT  forbidden {p!r}")
         if lap_note:
             print(lap_note)
+        if name == "mr-cyan":
+            print(f"  {format_rtt(rtt_summary(text))}")
         lin_ok, lin_note = lin_gate(name, text)
         if lin_note:
             print(f"  {'ok  ' if lin_ok else 'FAIL'} {lin_note}")

@@ -594,3 +594,100 @@ def test_ring_uses_priority_on_every_transmitting_port():
             for port in ports
             if port.get("listen_only") != "true"
         )
+
+
+RTT_LINE = (
+    "[I][ring:120]: RING rtt n={n} p50=2840us p99=3960us min=2210us max=51230us"
+    " mean=2950us lost=1 over=0\n"
+)
+
+
+def test_verify_rtt_summary_takes_last_cumulative_line():
+    assert verify.rtt_summary("RING lap 25 closed\n") is None
+    assert "no 'RING rtt' line" in verify.format_rtt(None)
+    text = RTT_LINE.format(n=0) + RTT_LINE.format(n=90) + RTT_LINE.format(n=180)
+    summary = verify.rtt_summary(text)
+    assert summary == {
+        "n": 180,
+        "p50": 2840,
+        "p99": 3960,
+        "min": 2210,
+        "max": 51230,
+        "mean": 2950,
+        "lost": 1,
+        "over": 0,
+    }
+    assert "p50=2840us p99=3960us" in verify.format_rtt(summary)
+    assert verify.format_rtt(verify.rtt_summary(RTT_LINE.format(n=0))) == (
+        "rtt: no samples yet"
+    )
+    # A truncated last line is not a sample.
+    assert verify.rtt_summary(text + RTT_LINE.format(n=270)[:40])["n"] == 180
+
+
+def test_verify_rtt_is_informational_not_a_gate():
+    log = (
+        GOOD_LIN["mr-cyan"]
+        + "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+    )
+    assert verify.assess("mr-cyan", log, 75)[0]
+    assert verify.assess("mr-cyan", log + RTT_LINE.format(n=9), 75)[0]
+
+
+def test_verify_steady_lap_rate_spans_first_to_last_logged_lap():
+    stamped = [
+        (0.0, "[I][rail:1]: rail_ok"),
+        (5.0, "RING lap 25 closed"),
+        (7.0, "RING LIN echo 50"),
+        (15.0, "RING lap 100 closed"),
+        (25.0, "RING lap 200 closed"),
+        (30.0, "RING rtt n=3"),
+    ]
+    assert verify.steady_lap_rate(stamped) == (175, 20.0)
+    assert verify.steady_lap_rate(stamped[:2]) is None
+    assert verify.steady_lap_rate([]) is None
+
+
+def test_verify_line_stamper_keeps_receive_time_and_partial_lines():
+    stamper = verify.LineStamper()
+    stamper.feed(b"\x1b[0;32mRING lap 25 cl", 1.0)
+    assert stamper.lines == []
+    stamper.feed(b"osed\x1b[0m\r\nRING lap 50 closed\nRING", 2.5)
+    assert stamper.lines == [
+        (2.5, "RING lap 25 closed\r"),
+        (2.5, "RING lap 50 closed"),
+    ]
+    assert verify.steady_lap_rate(stamper.lines) is None  # same receive time
+
+
+def test_verify_capture_stamps_lines(monkeypatch):
+    chunks = [b"RING lap 25 closed\n", b"", b"RING lap 50 closed\n"]
+
+    class FakeSerial:
+        in_waiting = 0
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def read(self, _size):
+            return chunks.pop(0) if chunks else b""
+
+    calls = []
+
+    def clock():  # +0.5 s per call: deadline, then (loop check, stamp) per read
+        calls.append(None)
+        return 0.5 * (len(calls) - 1)
+
+    monkeypatch.setattr(verify.bench_lock, "require_port", lambda port: None)
+    monkeypatch.setattr(verify.serial, "Serial", FakeSerial)
+    monkeypatch.setattr(verify.time, "time", clock)
+    out, stamps = {}, {}
+    verify.capture("fictional-port", 3, out, "mr-cyan", stamps)
+    assert out["mr-cyan"] == "RING lap 25 closed\nRING lap 50 closed\n"
+    assert stamps["mr-cyan"] == [
+        (1.0, "RING lap 25 closed"),
+        (3.0, "RING lap 50 closed"),
+    ]
