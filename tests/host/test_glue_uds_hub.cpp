@@ -457,6 +457,37 @@ TEST(uds_hub_foreign_answer_does_not_extend_deadline) {
   }
 }
 
+TEST(uds_hub_foreign_reassembly_preserves_p2_star) {
+  // UDS-RX-5: a foreign transfer must not shorten P2* for poll, on-demand or raw.
+  for (unsigned kind : {0u, 1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    r.hub.setup();
+    if (kind == 1)
+      CHECK(r.hub.request_read("other"));
+    if (kind == 2)
+      CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+    r.tick(0);
+    r.tp.complete_send();  // P2 runs from 0
+    uds_test_now = 100;
+    const uint8_t pending[] = {0x7F, 0x22, 0x78};
+    r.hub.on_message({pending, sizeof(pending)});
+    r.tp.rx_busy = true;
+    r.tick(200);
+    uds_test_now = 210;
+    r.tp.rx_busy = false;
+    const uint8_t foreign[] = {0x62, 0xFF, 0xFF, 42};
+    r.hub.on_message({foreign, sizeof(foreign)});
+    CHECK_EQ(r.hub.foreign_responses(), 1u);
+    r.tick(350);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    r.tick(2099);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    r.tick(2100);
+    CHECK_EQ(r.hub.timeouts(), 1u);
+  }
+}
+
 TEST(uds_hub_ondemand_pending_extends_to_p2_star) {
   // UDS-RX-5 for the hub's own deadline: a 0x78 to an on-demand or raw request re-arms P2*.
   for (unsigned kind : {1u, 2u}) {

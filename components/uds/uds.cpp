@@ -333,9 +333,9 @@ void UdsHub::loop() {
     // answers then landed as foreign_responses on a freed slot.
     if (this->in_flight_ != InFlight::IN_FLIGHT_NONE && this->isotp_->receiving()) {
       if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
-        this->sched_.extend_deadline(now, this->p2_ms_);
+        this->sched_.slide_deadline(now, this->p2_ms_);
       } else {
-        this->own_deadline_ms_ = now + this->p2_ms_;
+        sched_slide_deadline(this->own_deadline_ms_, now, this->p2_ms_);
       }
     }
     if (this->response_waiting_ && this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
