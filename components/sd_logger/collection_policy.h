@@ -443,6 +443,17 @@ class CollectionPolicy {
     return true;
   }
 
+  /// CONFIRMED -> SEALED, for a confirm whose rename failed on the card: the index goes back to what
+  /// the card says, so the chunk is listed again and a later confirm retries the rename. `false`,
+  /// and a no-op, for any other state or an untracked seq.
+  bool unconfirm(uint32_t seq) {
+    ChunkEntry *entry = this->find_mut_(seq);
+    if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_CONFIRMED)
+      return false;
+    entry->state = ChunkState::CHUNK_STATE_SEALED;
+    return true;
+  }
+
   uint16_t count() const { return this->count_; }
   bool full() const { return this->count_ >= SD_LOG_MAX_CHUNKS; }
 

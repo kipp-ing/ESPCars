@@ -783,7 +783,7 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
   // The status object is deliberately roomy: it is the remote view during card failures, so new
   // additive diagnostics should not silently turn the route into 500. The handler still fails safe
   // either way (`n >= sizeof(body)` below -> HTTP 500); this is margin, not a live bug.
-  char body[1536];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const auto failure = this->parent_->get_write_failure_snapshot();
   const StatusFields fields{
       this->device_,
@@ -832,6 +832,15 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
       failure.facts.heap_dma_free,
       failure.facts.heap_dma_largest,
       this->parent_->get_writer_stack_free(),
+#ifdef USE_SD_LOGGER_CAN_TAP
+      this->parent_->get_tap_dropped_records(),
+#else
+      0,
+#endif
+      this->parent_->get_text_dropped_records(),
+      this->parent_->get_write_lost_text_records(),
+      this->parent_->get_vcc_read_failures(),
+      this->parent_->get_confirm_rename_failed(),
   };
   const int n = format_status_json(body, sizeof(body), fields);
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(body))
