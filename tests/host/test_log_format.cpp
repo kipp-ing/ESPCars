@@ -1184,6 +1184,11 @@ TEST(unflushed_text_lines_are_counted_apart_from_frame_records) {
   CHECK_EQ(pending.text_count(), 0u);
   pending.consume(96);
   CHECK_EQ(pending.count(), 0u);
+  // An end past MAX_LINE_END is refused, never masked into a wrong offset or kind.
+  pending.commit_record(UnflushedRecordTracker::MAX_LINE_END);
+  pending.commit_text(UnflushedRecordTracker::MAX_LINE_END + 1);
+  CHECK_EQ(pending.count(), 1u);
+  CHECK_EQ(pending.text_count(), 0u);
 }
 
 TEST(drop_marker_baseline_survives_a_simulated_outage) {

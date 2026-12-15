@@ -1075,6 +1075,9 @@ class PendingDrops {
 class UnflushedRecordTracker {
  public:
   static constexpr size_t MAX_RECORDS = 512;  // 4096-byte writer block / 9-byte shortest record.
+  /// Largest line end (block offset) the tracker can hold; the writer block is static_asserted
+  /// against it (sd_logger.cpp), and commit refuses anything larger rather than masking it.
+  static constexpr size_t MAX_LINE_END = 0x7FFF;
 
   void commit_record(size_t end) { this->commit_(end, 0); }
   void commit_text(size_t end) { this->commit_(end, TEXT_FLAG); }
@@ -1101,13 +1104,14 @@ class UnflushedRecordTracker {
   void reset() { this->count_ = 0; }
 
  private:
-  // Ends are offsets into a block of at most 4096 bytes, so bit 15 is free for the kind.
+  // Ends are offsets into a block of at most MAX_LINE_END bytes, so bit 15 is free for the kind.
   static constexpr uint16_t TEXT_FLAG = 0x8000;
   static constexpr uint16_t END_MASK = 0x7FFF;
+  static_assert(MAX_LINE_END == END_MASK, "line ends and the kind bit must not overlap");
 
   void commit_(size_t end, uint16_t flag) {
-    if (this->count_ < MAX_RECORDS)
-      this->ends_[this->count_++] = static_cast<uint16_t>((end & END_MASK) | flag);
+    if (this->count_ < MAX_RECORDS && end <= MAX_LINE_END)
+      this->ends_[this->count_++] = static_cast<uint16_t>(end | flag);
   }
 
   uint16_t ends_[MAX_RECORDS]{};

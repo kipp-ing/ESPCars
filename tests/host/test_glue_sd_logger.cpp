@@ -525,8 +525,11 @@ class SdLogger {
   struct {
     void stop() { events.push_back("server_stop"); }
     bool ok = true;
+    std::function<void()> on_start;
     bool start(int) {
       events.push_back("server_start");
+      if (on_start)
+        on_start();
       return ok;
     }
   } collection_server_;
@@ -2108,6 +2111,19 @@ TEST(sdl_col_server_start_is_not_retried_once_closing) {
   reset_fakes();
 }
 
+TEST(sdl_col_server_started_while_closing_is_stopped_again) {
+  // A close requested between loop()'s dying_ check and start() may already have stopped the
+  // (absent) server; the fresh one must not outlive it.
+  reset_fakes();
+  SdLogger log;
+  log.collection_server_pending_ = true;
+  log.collection_server_.on_start = [&] { log.request_emergency_close("clean"); };
+  log.loop();
+  CHECK(events == std::vector<std::string>({"server_start", "server_stop"}));
+  CHECK(!log.collection_server_pending_);
+  reset_fakes();
+}
+
 TEST(sdl_col_card_fill_is_unknown_without_a_card_and_read_at_mount) {
   // #266 item 8: an outage and an unmount stop the old card's fill being served as current, and a
   // mount (also a read-only one, which never reaches retention_pass_) publishes its own reading.
@@ -2119,6 +2135,12 @@ TEST(sdl_col_card_fill_is_unknown_without_a_card_and_read_at_mount) {
   log.card_fill_pub_ = 95;
   log.unmount_card_();
   CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  // Retention off: the FAT walk is not paid at mount, and the fill is null until retention reads it.
+  log.card_fill_pub_ = 95;
+  log.mount_fill();
+  CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  CHECK_EQ(std::count(events.begin(), events.end(), std::string("fill")), 0);
+  log.collection_.configure(90);
   log.mount_fill();
   CHECK_EQ(log.card_fill_pub_.load(), 99u);
   log.fill_ok = false;

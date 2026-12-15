@@ -1645,7 +1645,8 @@ tail dropped, idempotent on a second boot, each failing step named.
 through `enter_failed_()`, which sets `mounted_` false, closes the fd, counts the records still in
 the block buffer into `write_lost` (frame records) and `write_lost_text` (captured log lines; meta
 lines are not counted — `#drop`/`#gap` are replayed and the next header restates clock lines),
-publishes `card_percent` as unknown, resets the block, clears the chunk index, and then arms the
+publishes `card_percent` as unknown (null; with retention on the next mount reads it, with
+retention off it stays null until the first retention pass), resets the block, clears the chunk index, and then arms the
 retry ladder, or with recovery off logs that logging stops for the run. `records` counts frame
 records formatted into the block, so it includes `write_lost`; `records - write_lost` reached
 `write()`.

@@ -783,9 +783,7 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
   // The status object is deliberately roomy: it is the remote view during card failures, so new
   // additive diagnostics should not silently turn the route into 500. The handler still fails safe
   // either way (`n >= sizeof(body)` below -> HTTP 500); this is margin, not a live bug.
-  // 2048: the maximum-value object is 1603 B (tests/host/test_status_json.cpp). The httpd stack has
-  // 8 KiB with 2752 B measured in use (collection_server.h), so this frame still fits with margin.
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const auto failure = this->parent_->get_write_failure_snapshot();
   const StatusFields fields{
       this->device_,

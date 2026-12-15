@@ -68,6 +68,10 @@ struct StatusFields {
   uint32_t confirm_rename_failed;  ///< confirm renames that failed (not ENOENT)
 };
 
+/// `GET /sdlog/status` response buffer (collection_server.cpp). The maximum-value object is 1603 B
+/// (tests/host/test_status_json.cpp); the httpd stack has 8 KiB with 2752 B measured in use.
+static constexpr size_t SD_LOG_STATUS_BODY_SIZE = 2048;
+
 /// Appends one formatted field to a `format_status_json` result. Counts every append even
 /// after truncation, without advancing beyond the caller's buffer, so `total` keeps
 /// snprintf's would-have-written length, including for a zero-sized buffer. The format

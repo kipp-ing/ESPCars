@@ -109,7 +109,7 @@ static constexpr uint32_t COLLECTION_RETRY_MAX_MS = 300000;
 // heap's back.
 static constexpr size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
 // UnflushedRecordTracker keeps line ends in 15 bits and uses bit 15 for the line kind.
-static_assert(BLOCK_BUF_SIZE <= 0x7FFF, "UnflushedRecordTracker line ends need 15 bits");
+static_assert(BLOCK_BUF_SIZE <= UnflushedRecordTracker::MAX_LINE_END, "UnflushedRecordTracker line ends need 15 bits");
 // How long card power stays off during a recovery power cycle. A wedged card
 // holds its state through a brief dip — this has to be long enough for its
 // internal rail to actually collapse, which is the whole point of the exercise.
@@ -1148,23 +1148,18 @@ bool SdLogger::mount_card_(bool allow_format) {
   // on the writer task mid-run would stall the drain long enough to overflow the ring, which is
   // the one thing retention must never cost (design §6). Both callers of mount_card_() reach it
   // with producers still gated on `mounted_`.
-#ifdef USE_SD_LOGGER_COLLECTION_SERVER
-  // Read for the server too, and published: a read-only remount never opens a file, so
-  // retention_pass_() never refreshes it, and a swapped card must not report the old card's fill.
-  const bool need_fill = true;
-#else
-  const bool need_fill = this->collection_.enabled();
-#endif
-  if (need_fill) {
-    uint8_t fill = 0;
-    const bool fill_known = this->card_fill_percent_(&fill);
-    if (fill_known && this->collection_.enabled()) {
-      ESP_LOGI(TAG, "card %u%% full at mount (retention arms at %u%%)", fill, this->collection_.retention_percent());
-    }
-#ifdef USE_SD_LOGGER_COLLECTION_SERVER
-    this->card_fill_pub_.store(fill_known ? fill : CARD_FILL_UNKNOWN, std::memory_order_relaxed);
-#endif
+  //
+  // Only with retention on, as before: with it off, the walk is not paid at mount. The published fill
+  // is then null until retention_pass_() reads it (never on a read-only mount, which opens no file),
+  // but never the previous card's value.
+  uint8_t fill = 0;
+  const bool fill_known = this->collection_.enabled() && this->card_fill_percent_(&fill);
+  if (fill_known) {
+    ESP_LOGI(TAG, "card %u%% full at mount (retention arms at %u%%)", fill, this->collection_.retention_percent());
   }
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  this->card_fill_pub_.store(fill_known ? fill : CARD_FILL_UNKNOWN, std::memory_order_relaxed);
+#endif
 #endif
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   // The gate `unmount_card_()` closed. Reopened only on the success path and only once the VFS
@@ -4312,6 +4307,10 @@ void SdLogger::loop() {
       if (this->collection_server_.start(this->collection_port_)) {
         this->collection_server_pending_ = false;
         this->collection_server_backoff_ms_ = 0;
+        // A close requested between the check above and the start may already have run the
+        // writer's stop(); stop() is idempotent and claims the handle, so stop the new server here.
+        if (this->dying_.load(std::memory_order_acquire))
+          this->collection_server_.stop();
       } else {
         this->collection_server_failed_ms_ = now_ms;
         this->collection_server_backoff_ms_ =

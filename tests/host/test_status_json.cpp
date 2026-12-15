@@ -18,6 +18,7 @@
 #include <string>
 
 using esphome::sd_logger::format_status_json;
+using esphome::sd_logger::SD_LOG_STATUS_BODY_SIZE;
 using esphome::sd_logger::StatusFields;
 
 namespace {
@@ -73,7 +74,7 @@ size_t occurrences(const char *text, const char *needle) {
 }  // namespace
 
 TEST(status_json_has_the_complete_additive_wire_contract) {
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields();
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -153,7 +154,7 @@ TEST(status_json_has_the_complete_additive_wire_contract) {
 }
 
 TEST(status_json_last_write_fields_are_absent_until_a_failure_exists) {
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   StatusFields fields = representative_fields();
   fields.write_failures = 0;
   const int n = format_status_json(body, sizeof(body), fields);
@@ -196,7 +197,7 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
   // sampled") rather than an absent/default value — worth its own exact-string case rather than
   // folding it into the boundary test, where a reader would have to go hunting for which field
   // is 0 and why.
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields(0);
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -222,7 +223,7 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
 }
 
 TEST(status_json_no_failure_full_object_exact_string) {
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   StatusFields fields = representative_fields();
   fields.write_failures = 0;
   const int n = format_status_json(body, sizeof(body), fields);
@@ -252,7 +253,7 @@ TEST(status_json_every_buffer_capacity_preserves_length_prefix_and_bounds) {
   for (uint32_t has_failure = 0; has_failure < 2; has_failure++) {
     StatusFields fields = representative_fields();
     fields.write_failures = has_failure == 0 ? 0 : 53;
-    char expected[2048];
+    char expected[SD_LOG_STATUS_BODY_SIZE];
     const int n = format_status_json(expected, sizeof(expected), fields);
     CHECK(n > 0);
     CHECK(static_cast<size_t>(n) < sizeof(expected));
@@ -260,7 +261,7 @@ TEST(status_json_every_buffer_capacity_preserves_length_prefix_and_bounds) {
 
     // Exercise every split inside the common prefix, every appended field, and the final brace.
     for (size_t capacity = 0; capacity <= static_cast<size_t>(n) + 1; capacity++) {
-      char guarded[2050];
+      char guarded[SD_LOG_STATUS_BODY_SIZE + 2];
       std::memset(guarded, '#', sizeof(guarded));
       CHECK_EQ(format_status_json(guarded + 1, capacity, fields), n);
       CHECK(guarded[0] == '#');
@@ -281,7 +282,7 @@ TEST(status_json_writer_stack_free_full_object_exact_string) {
   // reordered, mistyped (%d vs %u would only show up under a negative — covered by the max case
   // below — or a stray space/comma) is caught even when every individual key still appears
   // exactly once.
-  char body[2048];
+  char body[SD_LOG_STATUS_BODY_SIZE];
   const StatusFields fields = representative_fields();
   const int n = format_status_json(body, sizeof(body), fields);
 
@@ -311,8 +312,8 @@ TEST(status_json_maximum_values_fit_the_status_response_buffer) {
   // writer_stack_free existed. 548 = 517 + strlen(',"writer_stack_free":4294967295') (32 bytes:
   // the comma, the quoted 17-char key, the colon, and 10 digits for UINT32_MAX). Also doubles as
   // the UINT32_MAX case for the new field, since every other field here is already UINT32_MAX.
-  char body[2048];                    // collection_server.cpp's status buffer
-  const std::string device(39, 'x');  // CollectionServer::device_ reserves one byte for NUL.
+  char body[SD_LOG_STATUS_BODY_SIZE];  // collection_server.cpp's status buffer
+  const std::string device(39, 'x');   // CollectionServer::device_ reserves one byte for NUL.
   StatusFields fields{device.c_str(),
                       std::numeric_limits<uint32_t>::max(),
                       std::numeric_limits<uint32_t>::max(),

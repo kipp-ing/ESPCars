@@ -89,7 +89,10 @@ deletes that chunk: the `.UPL` unlink finds nothing and the `.LOG` is unlinked
 instead. With retention disabled nothing would ever reclaim it, so the chunk
 goes back to SEALED — what the card says: it is listed again, the collector's
 dedup re-proves its archived copy instead of fetching it, and its confirm
-retries the rename. A remount re-indexes
+retries the rename. A rename that keeps failing therefore leaves the entry
+SEALED: every collector run re-proves and re-confirms it, and
+`confirm_rename_failed` rises once per run — that steady rise is the signal.
+A remount re-indexes
 every `.LOG` as SEALED either way. No logged data is lost, because the
 collector already has the bytes.
 
