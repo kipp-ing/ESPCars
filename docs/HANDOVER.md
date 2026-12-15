@@ -101,6 +101,12 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   paths, portal headers) and the three Q1 blockers (#264 ccp `read_memory` callback, #265 stale UDS value after
   an on-demand read, #266 `#drop` durability). Gate ALL GREEN, 8.3 laps/s. The memory gauge is unchanged
   against the baseline. Next in this push: Q2, tests for the untested error paths in the coverage report.
+- **2026-12-15 (train w8, #277, Q2):** 78 host tests for untested error paths in portal, sd_logger, can_gateway,
+  linbus, ccp, isotp and uds (tests only). They reproduced defects that are recorded in #264, #265 and #266.
+- **2026-12-15 (train w9, #281):** fixes for the important ones: a portal action dispatched from a stale body
+  after an aborted upload, a uds P2* deadline shortened by a reassembly, and sd_logger scan errors and a failed
+  `confine_format` (both now enter recovery). Gate ALL GREEN twice. The same images gave 5.6 and 17.8 laps/s
+  (#282), so the lap rate is not a regression signal. Still open: #264 B2/I1-I3, #265 P2/P3, #266 findings 4 on.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
 1. #247 (`cyclic_send` fires at most once per loop pass).
