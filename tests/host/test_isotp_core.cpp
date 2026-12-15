@@ -306,3 +306,42 @@ TEST(tx_begin_resets_pending_before_first_offer) {
     CHECK_EQ(tx.error(), IsoTpError::NONE);
   }
 }
+
+TEST(isotp_single_frame_bounds_and_reserved_stmin) {
+  IsoTpConfig cfg;
+  Frame out{};
+  out.dlc = 5;
+  uint8_t bytes[8]{};
+  CHECK(!encode_single_frame(cfg, bytes, 0, &out));
+  CHECK(!encode_single_frame(cfg, bytes, 8, &out));
+  cfg.address_extension_len = 1;
+  CHECK(!encode_single_frame(cfg, bytes, 7, &out));
+  CHECK_EQ(out.dlc, 5);
+  for (unsigned raw = 0; raw < 256; ++raw)
+    CHECK_EQ(st_min_is_valid(raw), raw < 128 || (raw >= 241 && raw <= 249));
+}
+
+TEST(isotp_reset_discards_partial_and_fc_cannot_extend_n_cr) {
+  IsoTpConfig cfg;
+  RxTransfer rx;
+  Frame out{};
+  uint8_t buffer[16]{};
+  rx.init(buffer, sizeof(buffer));
+  const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
+  const uint8_t wait[]{0x31, 0, 0};
+  const uint8_t cf[]{0x21, 7, 8, 9};
+  CHECK_EQ(rx.on_frame(cfg, ff, 8, 0, &out), RxAction::RX_ACTION_SEND_FLOW_CONTROL);
+  CHECK_EQ(rx.on_frame(cfg, wait, 3, 999, &out), RxAction::RX_ACTION_NOTHING);
+  CHECK_EQ(rx.poll(cfg, 1000), RxAction::RX_ACTION_FAILED);
+  CHECK_EQ(rx.error(), IsoTpError::TIMEOUT_CF);
+  CHECK_EQ(rx.on_frame(cfg, ff, 8, 1001, &out), RxAction::RX_ACTION_SEND_FLOW_CONTROL);
+  rx.reset();
+  CHECK(!rx.is_busy());
+  CHECK_EQ(rx.size(), 0);
+  CHECK_EQ(rx.on_frame(cfg, cf, 4, 1002, &out), RxAction::RX_ACTION_NOTHING);
+  CHECK_EQ(rx.on_frame(cfg, ff, 8, 1003, &out), RxAction::RX_ACTION_SEND_FLOW_CONTROL);
+  CHECK_EQ(rx.on_frame(cfg, cf, 4, 1004, &out), RxAction::RX_ACTION_MESSAGE_COMPLETE);
+  CHECK_EQ(rx.size(), 9);
+  for (unsigned i = 0; i < 9; ++i)
+    CHECK_EQ(rx.data()[i], i + 1);
+}
