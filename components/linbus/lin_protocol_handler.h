@@ -123,7 +123,7 @@ class LinProtocolHandler {
 
   // Send the next due scheduled header (break + sync + PID). Called from the UART event
   // task on every wake (A5 off-loop tick), so the cadence is main-loop-independent (N8).
-  // At most one header per call; returns the ID sent, or 0 if none was due / bus busy.
+  // At most one header per call; returns the ID sent, or 0 if none was due, the bus was busy or TX failed.
   uint8_t commander_send();
 
   // Get data for a specific PID, returns length or 0 if not found
