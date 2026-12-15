@@ -180,3 +180,15 @@ TEST(ccp_s3_oversize_dnload_codec_copies_no_data) {
   const Cro frame = dnload(0x42, data, 6);
   CHECK_BYTES(frame.data, expected, 8);
 }
+
+TEST(ccp_daq_invalid_offsets_and_size_byte_order) {
+  const DaqField field{1, 2, 0x1000};
+  CHECK_EQ(daq_total_size(nullptr, 1), 0);
+  CHECK_EQ(daq_field_offset(nullptr, 1, 0), 0);
+  CHECK_EQ(daq_field_offset(&field, 1, 1), 0);
+  const uint8_t size[]{0x12, 0x34, 0x56, 0x78};
+  CHECK_EQ(get_u32(size, ByteOrder::BIG), 0x12345678u);
+  CHECK_EQ(get_u32(size, ByteOrder::LITTLE), 0x78563412u);
+  const auto cro = sized_u32(BUILD_CHKSUM, 3, 0x12345678, ByteOrder::BIG);
+  CHECK_BYTES(cro.data + 2, size, sizeof(size));
+}

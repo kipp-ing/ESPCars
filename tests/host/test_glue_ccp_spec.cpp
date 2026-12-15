@@ -1760,3 +1760,117 @@ TEST(ccp_read_refusal_releases_idle_storage) {
   CHECK(!f.hub.read_memory(0, 0, 65535, {}));
   CHECK_EQ(f.hub.read_capacity(), 0u);
 }
+
+TEST(ccp_write_failure_stops_chunks_and_releases_sequence) {
+  for (unsigned step : {0u, 1u, 2u}) {
+    for (bool timeout : {false, true}) {
+      Fixture f;
+      unsigned calls = 0, errors = 0;
+      f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+        CHECK_EQ(cmd, step == 0 ? ccp::SET_MTA : (step == 1 ? ccp::DNLOAD_6 : ccp::DNLOAD));
+        CHECK_EQ(rc, timeout ? 0xFE : 0x32);
+        ++errors;
+      });
+      CHECK(f.hub.write_memory(0, 0x1000, {1, 2, 3, 4, 5, 6, 7}, [&](bool ok) {
+        CHECK(!ok);
+        ++calls;
+      }));
+      for (unsigned i = 0; i < step; ++i)
+        f.crm();
+      if (timeout)
+        transport_now = 100;
+      else
+        f.crm(0x32);
+      f.hub.loop();
+      f.hub.loop();
+      CHECK_EQ(calls, 1u);
+      CHECK_EQ(errors, 1u);
+      CHECK_EQ(f.port.sent.size(), step + 1u);
+      CHECK(f.hub.warning);
+      CHECK(!f.hub.in_flight());
+      CHECK(f.hub.write_memory(0, 0x2000, {9}, [&](bool ok) {
+        CHECK(ok);
+        ++calls;
+      }));
+      f.crm();
+      f.crm();
+      CHECK_EQ(calls, 2u);
+      CHECK(!f.hub.warning);
+    }
+  }
+}
+
+TEST(ccp_daq_timeout_broadcast_after_teardown) {
+  Fixture f;
+  unsigned reports = 0;
+  f.hub.add_on_daq_read_callback([&](bool ok, uint16_t anchors, uint16_t frames, const auto &) {
+    CHECK(!ok);
+    CHECK_EQ(anchors, 0);
+    CHECK_EQ(frames, 0);
+    ++reports;
+  });
+  f.setup_daq(f.request(), {});
+  transport_now = 20;
+  f.hub.loop();
+  CHECK_EQ(reports, 0u);
+  f.teardown();
+  f.hub.loop();
+  CHECK_EQ(reports, 1u);
+}
+
+TEST(ccp_typed_commands_cannot_bypass_write_or_busy_gate) {
+  Fixture f;
+  auto &h = f.hub;
+  const uint8_t bytes[]{1, 2, 3, 4, 5, 6};
+  h.set_allow_write(false);
+  CHECK(!h.get_seed(1));
+  CHECK(!h.unlock(bytes, 6));
+  CHECK(!h.write_daq(1, 0, 0x1000));
+  CHECK(!h.set_s_status(1));
+  CHECK(!h.move(1));
+  CHECK(!h.test(0));
+  CHECK(!h.clear_memory());
+  CHECK(!h.program());
+  CHECK(!h.program6(bytes));
+  CHECK(!h.diag_service(bytes, 6));
+  CHECK(!h.action_service(bytes, 6));
+  CHECK_EQ(logged("allow_write is false"), 11u);
+  CHECK_EQ(f.port.inject_calls, 0u);
+  CHECK_EQ(h.counter(), 0);
+  CHECK(h.get_s_status());
+  CHECK(!h.set_mta(0, 0, 0x1000));
+  CHECK(!h.upload(5));
+  CHECK(!h.short_up(5, 0, 0x1000));
+  CHECK(!h.get_active_cal_page());
+  CHECK(!h.get_daq_size(1, 0x702));
+  CHECK(!h.set_daq_ptr(1, 0, 0));
+  CHECK(!h.start_stop(1, 1, 0, 0, 1));
+  CHECK(!h.start_stop_all(1));
+  CHECK(!h.build_checksum(1));
+  CHECK_EQ(f.port.inject_calls, 1u);
+  CHECK_EQ(h.counter(), 1);
+  f.crm();
+  CHECK(!h.in_flight());
+  CHECK(h.build_checksum(1));
+  CHECK_EQ(f.port.sent.back().data[0], ccp::BUILD_CHKSUM);
+}
+
+TEST(ccp_negative_codes_reach_error_callback_unchanged) {
+  Fixture f;
+  std::vector<uint8_t> errors;
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+    CHECK_EQ(cmd, ccp::GET_S_STATUS);
+    errors.push_back(rc);
+  });
+  const std::vector<uint8_t> codes{1, 0x10, 0x11, 0x12, 0x30, 0x31, 0x32, 0x34, 0x35, 0x77};
+  for (auto code : codes) {
+    CHECK(f.hub.get_s_status());
+    f.crm(code);
+    CHECK(f.hub.warning);
+    CHECK(!f.hub.in_flight());
+  }
+  CHECK(errors == codes);
+  CHECK(f.hub.get_s_status());
+  f.crm();
+  CHECK(!f.hub.warning);
+}

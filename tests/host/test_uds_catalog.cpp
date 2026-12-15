@@ -527,3 +527,19 @@ TEST(uds_catalog_find_on_empty_index) {
   uint32_t idx;
   CHECK(!cat.find("anything", NameKind::NAME_KIND_FIELD, &idx));
 }
+
+TEST(uds_catalog_empty_request_and_closed_view_refused) {
+  const auto blob = make_mini_blob();
+  Catalog cat;
+  CHECK(cat.open(blob.data(), blob.size()));
+  GroupView g{};
+  CHECK(cat.group(0, &g));
+  CHECK(cat.request_bytes(g) != nullptr);
+  auto empty = g;
+  empty.req_len = 0;
+  CHECK(cat.request_bytes(empty) == nullptr);
+  cat.close();
+  CHECK(!cat.is_open());
+  CHECK(cat.request_bytes(g) == nullptr);
+  CHECK(!cat.group(0, &g));
+}

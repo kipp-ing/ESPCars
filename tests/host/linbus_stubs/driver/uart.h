@@ -13,6 +13,7 @@ struct uart_event_t {
 };
 namespace linbus_test {
 inline bool installed = false, fail_write = false, fail_wait = false, busy_tx = false;
+inline bool fail_baud = false;
 inline unsigned fail_init_at = 0;
 inline int param_calls = 0, pin_calls = 0, deletes = 0;
 inline int rx_buffer = 0, tx_buffer = -1, queue_size = 0, threshold = 0, rx_timeout = 0, baud = 0;
@@ -79,6 +80,8 @@ inline int uart_set_rx_timeout(uart_port_t, int value) {
   return ESP_OK;
 }
 inline int uart_set_baudrate(uart_port_t, int value) {
+  if (linbus_test::fail_baud)
+    return ESP_FAIL;
   linbus_test::baud = value;
   return ESP_OK;
 }
