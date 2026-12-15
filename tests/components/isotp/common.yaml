@@ -42,6 +42,12 @@ isotp:
       - logger.log:
           format: "engine transport error %d"
           args: ["(int) x"]
+      # The documented filter for handlers that transmit (index.mdx migration note).
+      - if:
+          condition:
+            lambda: "return x != isotp::IsoTpError::RX_SUPERSEDED;"
+          then:
+            - logger.log: "engine transfer failed"
 
   # Body ECU: the response id is unrelated to the request id, no +8 rule.
   - id: ecu_body

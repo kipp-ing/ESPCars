@@ -638,12 +638,13 @@ TEST(linbus_scheduler_preserves_due_slots_on_busy_and_locked_wakes) {
 TEST(linbus_header_vectors_and_failed_attempts_consume_due_without_echo) {
   reset();
   Bus bus;
-  bus.add_schedule_item(0x00, 100);
+  // ID 0 sits in slot 1, so the first failed pass (slot 0, ID 0x3C) tells a failure's 0 from an ID.
   bus.add_schedule_item(0x3C, 100);
+  bus.add_schedule_item(0x00, 100);
   bus.add_schedule_item(0x3D, 100);
   bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
-  for (auto pid : {0x80, 0x3C, 0x7D}) {
+  for (auto pid : {0x3C, 0x80, 0x7D}) {
     unsigned n = linbus_test::write_count;
     h.commander_send();
     CHECK_EQ(linbus_test::write_count, n + 3);

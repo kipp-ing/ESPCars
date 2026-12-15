@@ -212,7 +212,8 @@ void IsoTpProtocol::deliver_message_() {
 
 void IsoTpProtocol::report_error_(IsoTpError error) {
   this->transfers_failed_++;
-  if (error == IsoTpError::PORT_DOWN) {
+  // Both can repeat for benign reasons (an outage, a peer repeating its FF or two responders), so DEBUG.
+  if (error == IsoTpError::PORT_DOWN || error == IsoTpError::RX_SUPERSEDED) {
     ESP_LOGD(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
   } else {
     ESP_LOGW(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));

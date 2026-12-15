@@ -37,10 +37,11 @@ existing retry behavior but expire after `n_cr_timeout`, without another error e
 
 A Single Frame or a new First Frame that arrives during a reassembly ends it: the
 Single Frame is delivered, a valid First Frame restarts reassembly, and the
-interrupted reception now fires `on_error(RX_SUPERSEDED)` and adds one to
+interrupted reception fires `on_error(RX_SUPERSEDED)` (logged at DEBUG) and adds one to
 `transfers_failed`. An oversized replacement First Frame also reports `OVERFLOW_LOCAL`,
 so the two failed receptions count separately. UDS keeps waiting for a matching response
-on `RX_SUPERSEDED`.
+on `RX_SUPERSEDED`. An `on_error` handler that transmits, such as a retry via `isotp.send`,
+should skip `RX_SUPERSEDED`: it names a lost reception, not a failed send.
 
 On a transmit-capable port with the can_gateway transmit switch on, every First
 Frame on `rx_id` is answered with flow control, and so is every `block_size`-th
