@@ -1076,7 +1076,11 @@ TEST(ccp_port_down_refused_followups_are_silent) {
         port.health_value = PortHealth::BUS_OFF;  // After completion, before the next submission.
     });
     if (kind == 0) {
-      CHECK(hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t>) { ++done; }));
+      CHECK(hub.read_memory(0, 0x1000, 1, [&](bool ok, std::vector<uint8_t> data) {
+        CHECK(!ok);
+        CHECK(data.empty());
+        ++done;
+      }));
     } else if (kind == 1) {
       CHECK(hub.write_memory(0, 0x1000, {1}, [&](bool ok) {
         CHECK(!ok);
@@ -1091,7 +1095,7 @@ TEST(ccp_port_down_refused_followups_are_silent) {
     reply(hub, port);
     for (unsigned i = 0; i < 20; ++i)
       hub.loop();
-    CHECK_EQ(done, kind == 1 ? 1u : 0u);  // Failed memory reads discard the success callback.
+    CHECK_EQ(done, kind == 2 ? 0u : 1u);
     CHECK_EQ(errors, 0u);
     CHECK_EQ(port.inject_calls, 1u);
     port.health_value = PortHealth::UP;

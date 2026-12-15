@@ -3,6 +3,29 @@
 #define USE_CCP_WRITE
 #include "transport_runtime.h"
 
+#include <cstdlib>
+#include <new>
+
+namespace {
+bool count_allocations = false;
+size_t allocation_count = 0;
+size_t allocated_bytes = 0;
+}  // namespace
+void *operator new(size_t size) {
+  if (count_allocations) {
+    ++allocation_count;
+    allocated_bytes += size;
+  }
+  if (void *ptr = std::malloc(size ? size : 1))
+    return ptr;
+  throw std::bad_alloc();
+}
+void *operator new[](size_t size) { return ::operator new(size); }
+void operator delete(void *ptr) noexcept { std::free(ptr); }
+void operator delete[](void *ptr) noexcept { std::free(ptr); }
+void operator delete(void *ptr, size_t) noexcept { std::free(ptr); }
+void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
+
 namespace esphome::can_gateway {
 #include "transport_observe_drain.inc"
 }
@@ -11,8 +34,10 @@ using namespace esphome;
 namespace {
 struct ProbeHub : ccp::CcpHub {
   using CcpHub::CcpHub;
+  size_t read_capacity() const { return this->read_data_.capacity(); }
   uint8_t counter() const { return this->ctr_; }
   bool in_flight() const { return this->in_flight_; }
+  const auto &values() const { return this->daq_read_result_.values; }
   bool collecting() const { return this->daq_collecting_; }
 };
 struct Fixture {
@@ -232,14 +257,18 @@ TEST(ccp_s3_invalid_runtime_arguments_send_nothing) {
     CHECK(!f.hub.upload(size));
     CHECK(!f.hub.short_up(size, 0, 0x1000));
   }
-  CHECK(!f.hub.read_memory(0, 0x1000, 0, [&](std::vector<uint8_t>) { ++callbacks; }));
+  CHECK(!f.hub.read_memory(0, 0x1000, 0, [&](bool ok, std::vector<uint8_t> data) {
+    CHECK(!ok);
+    CHECK(data.empty());
+    ++callbacks;
+  }));
   CHECK(!f.hub.write_memory(0, 0x1000, {}, [&](bool) { ++callbacks; }));
   const uint8_t data[7]{1, 2, 3, 4, 5, 6, 7};
   CHECK(!f.hub.unlock(data, 7));
   CHECK(!f.hub.diag_service(data, 7));
   CHECK(!f.hub.action_service(data, 7));
   CHECK_EQ(f.port.inject_calls, 0u);
-  CHECK_EQ(callbacks, 0u);
+  CHECK_EQ(callbacks, 1u);
 }
 
 // D8 (fixed in #182): each early argument refusal logs its reason and sets the warning, fires
@@ -321,7 +350,8 @@ TEST(ccp_s3_argument_refusals_warn_with_reason) {
 TEST(ccp_s3_read_twelve_bytes_wire_and_callback) {
   Fixture f;
   unsigned calls = 0;
-  CHECK(f.hub.read_memory(2, 0x10203040, 12, [&](std::vector<uint8_t> data) {
+  CHECK(f.hub.read_memory(2, 0x10203040, 12, [&](bool ok, std::vector<uint8_t> data) {
+    CHECK(ok);
     ++calls;
     CHECK(data == std::vector<uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
   }));
@@ -355,24 +385,44 @@ TEST(ccp_s3_read_negative_and_short_crm_release_request) {
       CHECK_EQ(rc, 0x32);
       ++errors;
     });
-    CHECK(f.hub.read_memory(0, 0x1000, 12, [&](std::vector<uint8_t>) { ++calls; }));
+    CHECK(f.hub.read_memory(0, 0x1000, 12, [&](bool ok, std::vector<uint8_t> data) {
+      CHECK(!ok);
+      CHECK(data.empty());
+      CHECK_EQ(f.hub.read_capacity(), 0u);
+      ++calls;
+    }));
     for (unsigned i = 0; i < fail_at; ++i)
       f.crm();
     const size_t sent = f.port.sent.size();
     f.crm(0x32);
     f.hub.loop();
     CHECK_EQ(f.port.sent.size(), sent);
-    CHECK_EQ(calls, 0u);
+    CHECK_EQ(calls, 1u);
     CHECK_EQ(errors, 1u);
     CHECK(f.hub.read_memory(0, 0x2000, 1, {}));
   }
   Fixture f;
   unsigned calls = 0;
-  CHECK(f.hub.read_memory(0, 0x1000, 5, [&](std::vector<uint8_t>) { ++calls; }));
+  unsigned errors = 0;
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t rc) {
+    CHECK_EQ(cmd, ccp::UPLOAD);
+    CHECK_EQ(rc, ccp::CCP_SHORT_UPLOAD);
+    CHECK(f.hub.warning);
+    ++errors;
+  });
+  CHECK(f.hub.read_memory(0, 0x1000, 5, [&](bool ok, std::vector<uint8_t> data) {
+    CHECK(!ok);
+    CHECK(data.empty());
+    CHECK_EQ(f.hub.read_capacity(), 0u);
+    ++calls;
+  }));
   f.crm();
   f.crm(0, {1, 2, 3, 4});
+  CHECK_EQ(errors, 1u);
+  CHECK(f.hub.warning);
+  reason("Short UPLOAD");
   CHECK_EQ(f.port.sent.size(), 2u);
-  CHECK_EQ(calls, 0u);
+  CHECK_EQ(calls, 1u);
   CHECK(f.hub.read_memory(0, 0x2000, 1, {}));
 }
 
@@ -1165,10 +1215,14 @@ TEST(ccp_s3_busy_read_memory_refusal_warns_with_reason) {
     f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
     const auto refuse = [&]() {
       const auto injects = f.port.inject_calls;
-      CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++done; }));
+      CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](bool ok, std::vector<uint8_t> data) {
+        CHECK(!ok);
+        CHECK(data.empty());
+        ++done;
+      }));
       ++refused;
       CHECK_EQ(errors, 0u);
-      CHECK_EQ(done, 0u);
+      CHECK_EQ(done, 1u);
       CHECK(f.hub.warning);
       CHECK_EQ(transport_logs.size(), 1u);
       reason("read_memory refused: a command or memory read is still in progress");
@@ -1181,12 +1235,16 @@ TEST(ccp_s3_busy_read_memory_refusal_warns_with_reason) {
           refuse();
         }
       });
-      CHECK(f.hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t>) { ++first; }));
+      CHECK(f.hub.read_memory(0, 0x1000, 1, [&](bool ok, std::vector<uint8_t> data) {
+        CHECK(ok);
+        CHECK_EQ(data.size(), 1u);
+        ++first;
+      }));
       f.crm();
       CHECK_EQ(f.port.inject_calls, 2u);  // Only the original read's continuation was sent.
       f.crm();
       CHECK_EQ(first, 1u);
-      CHECK_EQ(done, 0u);
+      CHECK_EQ(done, 1u);
     } else {
       CHECK(f.hub.connect());
       refuse();
@@ -1261,7 +1319,11 @@ TEST(ccp_s3_read_during_write_is_refused) {
   Fixture f;
   unsigned reads = 0, writes = 0, errors = 0;
   f.hub.add_on_response_callback([&](uint8_t, uint8_t, std::vector<uint8_t>) {
-    CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++reads; }));
+    CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](bool ok, std::vector<uint8_t> data) {
+      CHECK(!ok);
+      CHECK(data.empty());
+      ++reads;
+    }));
   });
   f.hub.add_on_error_callback([&](uint8_t, uint8_t) { ++errors; });
   CHECK(f.hub.write_memory(0, 0x1000, {1, 2, 3, 4, 5, 6}, [&](bool ok) {
@@ -1273,7 +1335,7 @@ TEST(ccp_s3_read_during_write_is_refused) {
   CHECK_EQ(f.port.sent.back().data[0], ccp::DNLOAD_6);
   CHECK_EQ(writes, 0u);
   f.crm();
-  CHECK_EQ(reads, 0u);
+  CHECK_EQ(reads, 2u);
   CHECK_EQ(writes, 1u);
   CHECK_EQ(errors, 0u);
   CHECK_EQ(f.port.sent.size(), 2u);
@@ -1528,9 +1590,14 @@ TEST(ccp_memory_sequences_refuse_overlap_during_read_response) {
       if (write)
         CHECK(!f.hub.write_memory(0, 0x2000, {7}, [&](bool) { ++rejected_callbacks; }));
       else
-        CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](std::vector<uint8_t>) { ++rejected_callbacks; }));
+        CHECK(!f.hub.read_memory(0, 0x2000, 1, [&](bool ok, std::vector<uint8_t> data) {
+          CHECK(!ok);
+          CHECK(data.empty());
+          ++rejected_callbacks;
+        }));
     });
-    CHECK(f.hub.read_memory(0, 0x1000, 1, [&](std::vector<uint8_t> data) {
+    CHECK(f.hub.read_memory(0, 0x1000, 1, [&](bool ok, std::vector<uint8_t> data) {
+      CHECK(ok);
       CHECK_EQ(data[0], 42);
       ++reads;
     }));
@@ -1539,7 +1606,157 @@ TEST(ccp_memory_sequences_refuse_overlap_during_read_response) {
     CHECK_EQ(f.port.sent.back().data[2], 1);
     f.crm(0, {42});
     CHECK_EQ(reads, 1u);
-    CHECK_EQ(rejected_callbacks, 0u);
+    CHECK_EQ(rejected_callbacks, write ? 0u : 2u);
     CHECK_EQ(f.port.sent.size(), 2u);
   }
+}
+
+TEST(ccp_read_heap_refusal_and_exact_fit) {
+  Fixture f;
+  unsigned errors = 0, calls = 0;
+  f.hub.add_on_error_callback([&](uint8_t cmd, uint8_t code) {
+    CHECK_EQ(cmd, ccp::SET_MTA);
+    CHECK_EQ(code, ccp::CCP_SEND_REFUSED);
+    ++errors;
+  });
+  transport_largest_block = 4;
+  CHECK(!f.hub.read_memory(0, 0, 65535, [&](bool ok, std::vector<uint8_t> data) {
+    CHECK(!ok);
+    CHECK(data.empty());
+    ++calls;
+  }));
+  CHECK_EQ(calls, 1u);
+  CHECK_EQ(errors, 1u);
+  CHECK(f.hub.warning);
+  CHECK_EQ(f.port.inject_calls, 0u);
+  CHECK(f.hub.read_memory(0, 0, 4, {}));
+  transport_largest_block = SIZE_MAX;
+  f.crm();
+  f.crm();
+  CHECK(!f.hub.warning);
+}
+
+TEST(ccp_daq_reuses_complete_sample_without_listeners) {
+  Fixture f;
+  auto req = f.request();
+  req.fields.push_back({2, 0, 0});
+  req.samples = 3;
+  f.setup_daq(req, {});
+  const auto &values = f.hub.values();
+  const auto *fields = values.data();
+  f.sample({0, 1, 2, 3});
+  const auto *bytes = values[1].data();
+  f.sample({0, 4, 5, 6});
+  CHECK(fields == values.data());
+  CHECK(bytes == values[1].data());
+  f.sample({0, 7, 8});
+  CHECK(values[0] == std::vector<uint8_t>({4}));
+  CHECK(values[1] == std::vector<uint8_t>({5, 6}));
+  f.teardown();
+}
+
+TEST(ccp_static_actions_and_unobserved_frames_avoid_payload_allocations) {
+  Fixture f;
+  f.port.sent.reserve(8);
+  f.port.offered.reserve(8);
+  ccp::CcpRawAction<> raw;
+  raw.set_parent(&f.hub);
+  raw.set_data_static({0x1B, 42});
+  ccp::CcpDownloadAction<> download;
+  download.set_parent(&f.hub);
+  download.set_data_static({1, 2});
+  ccp::CcpWriteMemoryAction<> write;
+  write.set_parent(&f.hub);
+  write.set_ext(0);
+  write.set_address(0);
+  write.set_data_static({3, 4});
+  const uint8_t response[]{0xff, 0, 0, 1, 2};
+  const uint8_t sample[]{0, 1, 2};
+  allocation_count = 0;
+  count_allocations = true;
+  raw.play();
+  f.hub.on_frame({0x701, response, sizeof(response), false, false});
+  f.hub.on_frame({0x702, sample, sizeof(sample), false, false});
+  download.play();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 0u);
+  CHECK_EQ(f.port.sent.size(), 2u);
+  f.crm();
+  count_allocations = true;
+  write.play();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 1u);  // Only the asynchronous write's owned payload.
+  f.crm();
+  CHECK_EQ(f.port.sent.back().data[3], 3);
+  f.crm();
+}
+
+TEST(ccp_daq_action_allocates_only_result_storage) {
+  Fixture f;
+  f.port.sent.reserve(1);
+  f.port.offered.reserve(1);
+  ccp::CcpDaqReadAction<> action;
+  action.set_parent(&f.hub);
+  action.set_list(0);
+  action.set_event(0);
+  action.set_prescaler(1);
+  action.set_samples(2);
+  action.set_dto_id(0x702);
+  action.set_collect_timeout(20);
+  action.set_require_anchor(false);
+  action.add_field(1, 0, 0);
+  allocation_count = 0;
+  count_allocations = true;
+  action.play();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 2u);
+  CHECK_EQ(f.port.sent.size(), 1u);
+  for (unsigned i = 0; i < 5; ++i)
+    f.crm();
+  const uint8_t sample[]{0, 42};
+  allocation_count = 0;
+  count_allocations = true;
+  f.hub.on_frame({0x702, sample, sizeof(sample), false, false});
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 0u);
+  CHECK_EQ(f.hub.values()[0][0], 42);
+}
+
+TEST(ccp_read_success_callback_starts_next_read) {
+  Fixture f;
+  unsigned first = 0, second = 0;
+  CHECK(f.hub.read_memory(0, 0x1000, 1, [&](bool ok, std::vector<uint8_t> data) {
+    CHECK(ok);
+    CHECK(data == std::vector<uint8_t>({42}));
+    ++first;
+    CHECK(f.hub.read_memory(0, 0x2000, 2, [&](bool next_ok, std::vector<uint8_t> next) {
+      CHECK(next_ok);
+      CHECK(next == std::vector<uint8_t>({43, 44}));
+      ++second;
+    }));
+  }));
+  f.crm();
+  f.crm(0, {42});
+  CHECK_EQ(first, 1u);
+  CHECK_EQ(second, 0u);
+  CHECK_EQ(f.port.sent.back().data[0], ccp::SET_MTA);
+  f.crm();
+  f.crm(0, {43, 44});
+  CHECK_EQ(first, 1u);
+  CHECK_EQ(second, 1u);
+  CHECK_EQ(f.port.sent.size(), 4u);
+}
+
+TEST(ccp_read_refusal_releases_idle_storage) {
+  Fixture f;
+  CHECK(f.hub.read_memory(0, 0, 4, {}));
+  f.crm();
+  f.crm();
+  transport_largest_block = 4;
+  CHECK(!f.hub.read_memory(0, 0, 5, {}));
+  transport_largest_block = SIZE_MAX;
+  CHECK_EQ(f.hub.read_capacity(), 0u);
+  f.port.accept = false;
+  CHECK(!f.hub.read_memory(0, 0, 65535, {}));
+  CHECK_EQ(f.hub.read_capacity(), 0u);
 }

@@ -42,7 +42,7 @@
 | teardown | the two CROs that end a DAQ read: `START_STOP_ALL(0)`, then `SET_S_STATUS(0)` |
 | user-visible | a `send_` call with `user_visible = true`: direct commands and the first CRO of a sequence |
 | write command | a command code for which `is_write_command()` is true (CCP-TX-4) |
-| local codes | return codes the hub generates itself: `0xFC` port down or switch off, `0xFD` send refused, `0xFE` response timeout (`ccp/ccp_proto.h:12-14`) |
+| local codes | return codes the hub generates itself: `0xFB` short memory UPLOAD, `0xFC` port down or switch off, `0xFD` send refused, `0xFE` response timeout (`ccp/ccp_proto.h:15-18`) |
 | port UP | `GatewayPort::tx_state() == PortHealth::UP`: controller health plus the gateway switch; a `listen_only` port ignores the switch |
 
 Contexts and priorities are defined in [ARCHITECTURE.md §Execution contexts](ARCHITECTURE.md#execution-contexts).
@@ -169,13 +169,16 @@ and samples 0 are refused before TX; their upper supported bounds remain accepte
 
 **CCP-TX-10** `read_memory(ext, address, len, cb)` shall send `SET_MTA(MTA 0, ext, address)` and
 then `UPLOAD` in chunks of at most 5 bytes, each after the previous CRM; it shall call `cb` once
-with all `len` bytes after the last chunk and never on failure. A failed step, a CRM with fewer data
-bytes than the chunk, or a refused follow-up releases the request. A new read or write while either
-memory sequence is active shall be refused with a reason, warning and no callback, including during
-`on_response`/`on_connected` before the internal step callback.
+with `(true, data)` after all `len` bytes arrive or `(false, {})` on any failure, including
+an immediate refusal. An overlapping memory request is refused with a warning and leaves the
+original callback intact, including during `on_response`/`on_connected`. A short positive UPLOAD
+fires `on_response`, then logs a WARNING, sets the warning and fires `on_error(UPLOAD, 0xFB)`.
+If growth exceeds the largest block available to `malloc`, the read shall warn and fire
+`on_error(SET_MTA, 0xFD)` before any transmission.
+Refusals call the failure callback synchronously. Defer retries to a later loop pass to avoid recursion.
 *Acceptance:* a 12-byte read sends `SET_MTA`, `UPLOAD 5`, `UPLOAD 5`, `UPLOAD 2` and delivers the 12
-reply bytes once; a negative reply at any step sends nothing more and never calls `cb`.
-*Source (HEAD):* `ccp/ccp.cpp:319-343`; `ccp/ccp.cpp:344-367`.
+reply bytes once. A negative or short reply stops the sequence and delivers one failure.
+*Source (HEAD):* `ccp/ccp.cpp:321-395`; `ccp/ccp.cpp:740-758`.
 
 **CCP-TX-11** `write_memory(ext, address, data, cb)` shall refuse empty data, a CRO in flight,
 an active memory read or write, then the write gate, in that order, before sending, each with a
@@ -318,10 +321,10 @@ frame arrived; else a teardown step name. `ok` is true only when it stays null.
 timeout with no frames yields `collect_timeout`.
 *Source:* `ccp/ccp.cpp:534-548`, `:577-584`.
 
-**CCP-RX-8** The local codes `0xFC`, `0xFD`, `0xFE` shall be distinct from each other and from the
+**CCP-RX-8** The local codes `0xFB`, `0xFC`, `0xFD`, `0xFE` shall be distinct from each other and from the
 CRM marker; ECU return codes shall reach `on_error` unchanged.
 *Acceptance:* static assertion on the constants; a CRM with rc `0x32` reaches `on_error` as `0x32`.
-*Source:* `ccp/ccp_proto.h:11-14`; `ccp/ccp.cpp:168`, `:145`.
+*Source:* `ccp/ccp_proto.h:11-18`; `ccp/ccp.cpp:168`, `:145`.
 
 **CCP-RX-9** The codec shall stay within the 8-byte frame: `dnload` copies data only for size ≤ 5,
 the DAQ layout is at most 7 bytes after the PID, and `daq_anchor_matches` returns false when the
@@ -382,8 +385,8 @@ only stop/status in order, using the next unused counters, and fires the DAQ res
 
 **CCP-HLT-6** A memory-sequence send refused inside `send_sequence_` for a reason other than port
 down (disabled, write gate, busy, inject refusal) shall set the warning, release the sequence
-(`write_memory` callback `false`, read callback dropped) and fire `on_error(cmd, 0xFD)` synchronously.
-Refusals before the first step (CCP-TX-9, CCP-TX-11) fire no `on_error` and set the warning, except
+(`write_memory` callback `false`, read callback `(false, {})`) and fire `on_error(cmd, 0xFD)` synchronously.
+Argument, busy and write-gate refusals (CCP-TX-9, CCP-TX-11) fire no `on_error` and set the warning, except
 a refused `dnload` or `raw`, which only logs (CCP-STAT-3). `daq_read` refusals (CCP-TX-12, which
 uses `send_` directly) set the warning and fire no synchronous `on_error`; a port-down refusal
 there still queues its deferred `on_error(GET_DAQ_SIZE, 0xFC)` for the next loop pass (CCP-HLT-2).
@@ -484,7 +487,7 @@ same sequence a refused, silent send.
 *Source (HEAD):* `ccp/ccp.cpp:140-168`; `ccp/ccp.cpp:319-343`; `ccp/ccp.cpp:368-385`.
 
 **CCP-STAT-3** The component warning shall be set on an Event Message, a negative CRM, a timeout, a port-down edge,
-a refused memory-sequence send that reaches `send_sequence_`, an early refusal of `upload`,
+a short memory UPLOAD, insufficient read buffer space, a refused memory-sequence send that reaches `send_sequence_`, an early refusal of `upload`,
 `short_up`, `read_memory`, `unlock`, `diag_service`, `action_service`, `dnload6` or `program6`
 (CCP-TX-9) or of `write_memory` (CCP-TX-11), every `daq_read` refusal (CCP-TX-12), a
 `GET_DAQ_SIZE` reply without a first PID or with one above `0xFD`, and a failed DAQ teardown (again when the read
@@ -529,7 +532,7 @@ bench; wire-level re-checks are [#142](https://github.com/kipp-ing/ESPCars/issue
 | CCP-TX-7 | `tests/host/test_ccp_proto.cpp: ccp_proto_connect_and_set_mta_are_little_endian`, `ccp_proto_transfer_encoders`, `ccp_proto_start_stop_prescaler_uses_requested_byte_order`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_payload_boundaries_preserve_write_gate_and_wire_bytes` (DNLOAD bytes); `tests/host/test_ccp_proto.cpp: ccp_s3_encoder_layouts_both_byte_orders`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_version_wire_layout` | covered |
 | CCP-TX-8 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure` (teardown timeouts finish once, nothing on a later pass); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_plain_timeout_warns_once_without_retry`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_failures_keep_first_step` | covered |
 | CCP-TX-9 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_payload_actions_reject_before_narrowing`; `tests/host/test_glue_transport_runtime.cpp: ccp_b2_payload_boundaries_preserve_write_gate_and_wire_bytes`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_invalid_runtime_arguments_send_nothing`, `ccp_s3_argument_refusals_warn_with_reason`; `tests/ccp/test_codegen.py::test_templated_size_and_length_generate_wide_lambdas`, `test_daq_read_generates_wide_lambdas`; `tests/host/test_glue_ccp_spec.cpp: ccp_daq_action_rejects_wide_arguments` | covered |
-| CCP-TX-10 | `tests/host/test_ccp_proto.cpp: ccp_proto_read_memory_chunks_twelve_bytes_as_five_five_two`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_continuation_refusal_completes_once_and_reenters`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refused_followups_are_silent` (read callback not called on failure); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_twelve_bytes_wire_and_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_negative_and_short_crm_release_request`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_during_write_is_refused`; `tests/host/test_glue_ccp_spec.cpp: ccp_memory_sequences_refuse_overlap_during_read_response` | covered; D3 regression inverted |
+| CCP-TX-10 | `tests/host/test_ccp_proto.cpp: ccp_proto_read_memory_chunks_twelve_bytes_as_five_five_two`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_read_continuation_refusal_completes_once_and_reenters`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refused_followups_are_silent` (failed read completes once); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_twelve_bytes_wire_and_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_negative_and_short_crm_release_request`; `tests/host/test_glue_ccp_spec.cpp: ccp_read_heap_refusal_and_exact_fit`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_read_during_write_is_refused`; `tests/host/test_glue_ccp_spec.cpp: ccp_memory_sequences_refuse_overlap_during_read_response` | covered; D3 regression inverted |
 | CCP-TX-11 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_write_refusal_completes_once_and_recovers`; `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_refusal_code_survives_completion_callback`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_write_seven_bytes_wire_and_callback`, `ccp_s3_write_memory_early_refusals_warn_with_reason`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_reentrant_write_is_refused_first_callback_kept`; `tests/host/test_glue_ccp_spec.cpp: ccp_memory_sequences_refuse_overlap_during_read_response` | covered; D3 regression inverted |
 | CCP-TX-12 | `tests/host/test_glue_transport_runtime.cpp: ccp_b2_collect_timeout_rejected_before_tx`; `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_undeclared_daq_id_refuses_before_tx_and_write_gate_stays_closed`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_refusal_reasons_and_warning`, `ccp_s3_daq_collect_timeout_precedes_undeclared_id_warning`, `ccp_s3_daq_undeclared_id_precedes_no_fields_warning`, `ccp_s3_daq_remaining_refusal_order_pairs`, `ccp_s3_daq_write_gate_precedes_busy_reason` (all 26 pairs that can fail together; no fields excludes a zero-size field or an overfull layout with a valid anchor), `ccp_s3_daq_refusals_warn_without_sequence_errors` (every refusal, the `send_` ones included); `tests/host/test_glue_ccp_spec.cpp: ccp_daq_action_rejects_wide_arguments` | covered |
 | CCP-TX-13 | `tests/host/test_glue_transport_runtime.cpp: ccp_runtime_daq_routes_response_and_sample_ids_separately` (five setup replies, then collection); `tests/host/test_glue_transport_runtime.cpp: ccp_port_down_daq_step_in_flight_reports_only_that_step` (five steps); `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_wire_parameters`; `tests/host/test_glue_ccp_spec.cpp: ccp_s3_daq_setup_failures_keep_first_step`, `ccp_s3_short_daq_size_reply_fails_step`, `ccp_s3_nonzero_first_pid_counts_samples`; `tests/host/test_glue_ccp_spec.cpp: ccp_daq_read_refuses_non_daq_first_pid` | covered |

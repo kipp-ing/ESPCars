@@ -37,10 +37,19 @@ warning before any command is sent. Duplicate receive IDs register only once.
 A refused memory-sequence send releases the sequence immediately and reports
 `on_error` with local code `0xFD` (`CCP_SEND_REFUSED`); write-memory callbacks
 also receive `false`. A refusal before the first step (busy, empty data, a length
-outside 1–65535, or the `allow_write` gate) fires no `on_error` and calls no
-callback; it logs the reason and sets the component warning. Every `ccp.daq_read`
+outside 1–65535, or the `allow_write` gate) fires no `on_error` and skips the
+write callback; it logs the reason and sets the component warning. Every `ccp.daq_read`
 refusal also logs its reason and sets the warning; only a port-down refusal reports
-`on_error` (`0xFC`, from the next loop pass). Read callbacks remain success-only.
+`on_error` (`0xFC`, from the next loop pass).
+
+The C++ read callback now takes `(bool ok, std::vector<uint8_t> data)`. It runs
+once, even on immediate refusal, with empty data on failure. A short positive
+UPLOAD still reaches `on_response`, then sets the warning and fires
+`on_error(UPLOAD, 0xFB)`. If the read buffer needs to grow and the largest
+block available to `malloc` is too small, the hub warns and reports
+`on_error(SET_MTA, 0xFD)` without sending anything.
+Refusals call the failure callback synchronously. Defer retries to a later loop pass to avoid recursion.
+
 DAQ cleanup sends `START_STOP_ALL(0)` then `SET_S_STATUS(0)`. A submission refused
 because the command slot is busy, the hub is disabled, or the port or transmit switch
 is down is retained, logged once as deferred, and retried from `loop()` once they
@@ -57,7 +66,7 @@ are not replayed.
 A new `read_memory` or `write_memory` is refused while either memory sequence is
 active, including from `on_response` or `on_connected`. The refusal logs its reason,
 sets the warning and preserves the original sequence and callback; the rejected
-request fires no callback or `on_error`.
+request fires no `on_error`. A rejected read still calls its own callback with `false`.
 
 `ccp.download` accepts 1–5 bytes, `ccp.raw` 1–8 bytes and `ccp.write_memory` at
 least one byte. Static payloads are validated during configuration; runtime payloads

@@ -84,7 +84,8 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   bool diag_service(const uint8_t *data, size_t len);
   bool action_service(const uint8_t *data, size_t len);
   bool raw(const uint8_t *cro, size_t len);
-  bool read_memory(uint8_t ext, uint32_t address, uint32_t len, std::function<void(std::vector<uint8_t>)> callback);
+  bool read_memory(uint8_t ext, uint32_t address, uint32_t len,
+                   std::function<void(bool, std::vector<uint8_t>)> callback);
   bool write_memory(uint8_t ext, uint32_t address, const std::vector<uint8_t> &data,
                     std::function<void(bool)> callback = {});
   bool daq_read(const DaqReadRequest &req, std::function<void(const DaqReadResult &)> callback);
@@ -148,7 +149,7 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   uint8_t in_flight_command_{0};
   uint32_t deadline_{0};
   CommandCallback command_callback_{};
-  std::function<void(std::vector<uint8_t>)> read_callback_{};
+  std::function<void(bool, std::vector<uint8_t>)> read_callback_{};
   std::vector<uint8_t> read_data_{};
   uint16_t read_remaining_{0};
   std::vector<uint8_t> write_data_{};
@@ -167,9 +168,14 @@ class CcpHub : public Component, public can_gateway::CanGatewayFrameConsumer {
   uint16_t daq_target_samples_{0};
   uint32_t daq_collect_deadline_{0};
   DaqReadResult daq_read_result_{};
-  DaqReadRequest daq_read_req_{};
-  std::vector<DaqField> daq_layout_{};
-  std::vector<uint8_t> daq_values_valid_{};
+  uint32_t daq_dto_id_{0};
+  uint32_t daq_collect_timeout_{0};
+  uint16_t daq_prescaler_{0};
+  uint8_t daq_list_{0};
+  uint8_t daq_event_{0};
+  std::array<DaqField, CCP_ODT_PAYLOAD> daq_layout_{};
+  size_t daq_layout_size_{0};
+  bool daq_values_valid_{false};
   std::function<void(const DaqReadResult &)> daq_read_done_{};
   LazyCallbackManager<void()> connected_callback_;
   LazyCallbackManager<void(uint8_t, uint8_t, std::vector<uint8_t>)> response_callback_;
@@ -222,7 +228,8 @@ template<typename... Ts> class CcpDownloadAction : public Action<Ts...>, public 
     this->templated_ = true;
   }
   void play(const Ts &...x) override {
-    const auto data = this->templated_ ? this->func_(x...) : this->data_;
+    const auto generated = this->templated_ ? this->func_(x...) : std::vector<uint8_t>{};
+    const auto &data = this->templated_ ? generated : this->data_;
     this->parent_->dnload(data.data(), data.size());
   }
 
@@ -251,8 +258,9 @@ template<typename... Ts> class CcpWriteMemoryAction : public Action<Ts...>, publ
     this->templated_ = true;
   }
   void play(const Ts &...x) override {
+    const auto generated = this->templated_ ? this->func_(x...) : std::vector<uint8_t>{};
     this->parent_->write_memory(this->ext_.value(x...), this->address_.value(x...),
-                                this->templated_ ? this->func_(x...) : this->data_);
+                                this->templated_ ? generated : this->data_);
   }
 
  protected:
@@ -275,7 +283,9 @@ template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public P
   TEMPLATABLE_VALUE(uint32_t, samples)
   TEMPLATABLE_VALUE(uint32_t, collect_timeout)
   TEMPLATABLE_VALUE(bool, require_anchor)
-  void add_field(uint8_t size, uint8_t ext, uint32_t address) { this->fields_.push_back(DaqField{size, ext, address}); }
+  void add_field(uint8_t size, uint8_t ext, uint32_t address) {
+    this->request_.fields.push_back(DaqField{size, ext, address});
+  }
   void play(const Ts &...x) override {
     const uint32_t list = this->list_.value(x...);
     const uint32_t event = this->event_.value(x...);
@@ -297,8 +307,7 @@ template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public P
       this->parent_->refuse_range_("DAQ read", "samples", samples, 1, 0xFFFF);
       return;
     }
-    DaqReadRequest req{};
-    req.fields = this->fields_;
+    auto &req = this->request_;
     req.list = static_cast<uint8_t>(list);
     req.dto_id = this->dto_id_.value(x...);
     req.event = static_cast<uint8_t>(event);
@@ -310,7 +319,7 @@ template<typename... Ts> class CcpDaqReadAction : public Action<Ts...>, public P
   }
 
  protected:
-  std::vector<DaqField> fields_{};
+  DaqReadRequest request_{};
 };
 template<typename... Ts> class CcpRawAction : public Action<Ts...>, public Parented<CcpHub> {
  public:
@@ -320,7 +329,8 @@ template<typename... Ts> class CcpRawAction : public Action<Ts...>, public Paren
     this->templated_ = true;
   }
   void play(const Ts &...x) override {
-    const auto data = this->templated_ ? this->func_(x...) : this->data_;
+    const auto generated = this->templated_ ? this->func_(x...) : std::vector<uint8_t>{};
+    const auto &data = this->templated_ ? generated : this->data_;
     this->parent_->raw(data.data(), data.size());
   }
 
