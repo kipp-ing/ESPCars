@@ -175,3 +175,22 @@ TEST(sd_diagnostics_concurrent_wrap_reads_are_coherent) {
   CHECK(checked > 0);
   CHECK_EQ(torn, 0u);
 }
+
+TEST(sd_query_rejections) {
+  RawSectorRequest raw{};
+  raw.lba = 77;
+  for (const char *q : {"lba", "lba=1x", "lba=1&count=2&count=3", "lba=1&"}) {
+    CHECK(!parse_raw_sector_query(q, &raw));
+    CHECK_EQ(raw.lba, 77u);
+  }
+  CHECK(!parse_raw_sector_query(nullptr, &raw));
+  ChainPageRequest page{};
+  page.from = 77;
+  for (const char *q : {"name=x", "name=L0000001.LOG&name=L0000002.LOG", "name=L0000001.LOG&from",
+                        "name=L0000001.LOG&from=", "name=L0000001.LOG&from=-1", "name=L0000001.LOG&from=4294967296",
+                        "name=L0000001.LOG&count=1&count=2", "name=L0000001.LOG&"}) {
+    CHECK(!parse_chain_page_query(q, &page));
+    CHECK_EQ(page.from, 77u);
+  }
+  CHECK(!parse_chain_page_query(nullptr, &page));
+}

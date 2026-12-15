@@ -224,3 +224,8 @@ TEST(ident_i2_elf_is_sixteen_digits_of_the_binary_digest) {
   CHECK_EQ(std::string(ident.elf), std::string(""));
   CHECK_EQ(ident_line(ident, ClockPoint{}), std::string("#ident,id=n,mac=-,date=-,clock=none,build=-,elf=-,cfg=-\n"));
 }
+
+TEST(sd_ident_limits) {
+  CHECK(ident_line(FileIdent{}, ClockPoint{}, 1).empty());
+  CHECK_EQ(iso(253402300800ull), std::string("10000-01-01T00:00:00Z"));
+}

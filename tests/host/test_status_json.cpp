@@ -481,3 +481,11 @@ TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
   // while running out of room.
   CHECK(std::strstr(body, "\"writer_stack_free\":4294967295") != nullptr);
 }
+
+TEST(sd_status_error_sticky) {
+  char out[] = "old";
+  int total = -1;
+  esphome::sd_logger::append_status_json(out, sizeof(out), total, "%s", "new");
+  CHECK_EQ(total, -1);
+  CHECK_EQ(std::string(out), "old");
+}
