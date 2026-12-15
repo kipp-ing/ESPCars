@@ -333,6 +333,21 @@ TEST(uds_sched_arm_deadline_rebases_from_end_of_transmission) {
   CHECK_EQ(s.poll(2000).slot, SCHED_NONE);
 }
 
+TEST(uds_sched_slide_only_extends_across_wrap) {
+  PollEntry table[1];
+  GroupScheduler s;
+  s.init(table, 1, 3);
+  const uint32_t start = 0xFFFFFF00u;
+  CHECK(s.add(10, 1000, start));
+  CHECK_EQ(s.next(start, 150), 0);
+  s.slide_deadline(start + 120, 150);  // Moves past wrap.
+  CHECK_EQ(s.deadline_ms(), 14u);
+  s.extend_deadline(start + 130, 2000);
+  s.slide_deadline(start + 140, 50);  // Earlier candidate, still before wrap.
+  CHECK_EQ(s.poll(1873).slot, SCHED_NONE);
+  CHECK_EQ(s.poll(1874).slot, 0);
+}
+
 TEST(uds_sched_deadline_survives_the_counter_wrap) {
   PollEntry table[1];
   GroupScheduler s;
