@@ -688,7 +688,7 @@ A **diagnostic sensor** names counters/gauges instead — exactly one of
 | scope | keys |
 |---|---|
 | route (`route_id`) | `forwarded`, `filtered`, `tx_full`, `bus_off`, `disabled` — all counters |
-| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, received plus own transmitted traffic; offered on a route source or a port without routes, rejected on a port that is only a route destination (V24), although such a port does receive); `observed`, `observe_overflow` (counters); `inject_refused` (inject calls refused, except while the transmit switch is off); `tx_switch_drops` (held frames dropped at switch-off, already counted `forwarded`/`injected`; requires `tx_order: priority`) |
+| port (`port_id`) | `injected`, `tx_fail`, `bus_err`, `recoveries` (counters); `tec`, `rec` (gauges); `bus_load` (%, received plus own transmitted traffic; offered on a route source or a port without routes, rejected on a port that is only a route destination (V24), although such a port does receive); `observed`, `observe_overflow` (counters); `inject_refused` (inject calls refused, except while the transmit switch is off; not a loss count, retries count again); `tx_switch_drops` (held frames dropped at switch-off, already counted `forwarded`/`injected`; requires `tx_order: priority`) |
 
 Owner is a shared polling hub, `update_interval` default `60s`.
 

@@ -66,7 +66,7 @@ Two shapes are accepted: a signal with `can_id`, or diagnostics with exactly one
 - **observed** (*Optional*, sensor): Port observation count.
 - **observe_overflow** (*Optional*, sensor): Port records lost when the observation ring is full.
 - **inject_refused** (*Optional*, sensor): Port inject calls refused (send, cyclic sends, isotp, uds, ccp, lambda),
-  except while the transmit switch is off. A caller that retries counts each attempt.
+  except while the transmit switch is off. Not a loss count: a caller that retries (isotp backpressure) counts again.
 - **tx_switch_drops** (*Optional*, sensor): Port held frames dropped when the transmit switch went off; they were
   already counted as `forwarded` or `injected`. Requires `tx_order: priority`.
 - All other options from [Sensor](/components/sensor/) apply to decoded signals and each nested diagnostic sensor.

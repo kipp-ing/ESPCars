@@ -148,8 +148,9 @@ CONFLICTS_WITH = ["esp32_can"]
 # CanGatewaySensorHub : PollingComponent
 #   void set_route(GatewayRoute *) / void set_port(GatewayPort *)
 #   void set_counter_sensor(uint8_t kind, sensor::Sensor *)
-#   // kind = COUNTER_* index below, same order as ROUTE_COUNTERS+PORT_COUNTERS
-#   //        +PORT_GAUGES+PORT_STATS (bus_load == index 11 == KIND_BUS_LOAD)
+#   // kind = KindIndex in can_gateway.h, same order as sensor.py ALL_KINDS:
+#   //        ROUTE_COUNTERS+PORT_COUNTERS+PORT_GAUGES+PORT_STATS+PORT_OBSERVE
+#   //        +PORT_TX_REFUSALS (bus_load == index 11 == KIND_BUS_LOAD)
 # ---------------------------------------------------------------------------
 
 can_gateway_ns = cg.esphome_ns.namespace("can_gateway")
