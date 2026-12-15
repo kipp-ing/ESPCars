@@ -53,6 +53,8 @@ def test_sensor_kind_order_locked() -> None:
         "bus_load",
         "observed",
         "observe_overflow",
+        "inject_refused",
+        "tx_switch_drops",
     )
 
 
@@ -132,6 +134,16 @@ def test_v08_route_counters_accepted(set_core_config) -> None:
             "disabled": {"name": "off"},
         }
     )
+
+
+@pytest.mark.parametrize("kind", ["inject_refused", "tx_switch_drops"])
+def test_tx_loss_sensor_is_port_only(set_core_config, kind) -> None:
+    from esphome.components.can_gateway.sensor import CONFIG_SCHEMA
+
+    _validated_gateway(set_core_config)
+    CONFIG_SCHEMA({"port_id": "port_a", kind: {"name": "loss"}})
+    with pytest.raises(cv.Invalid, match="is a port sensor"):
+        CONFIG_SCHEMA({"route_id": "route_ab", kind: {"name": "route loss"}})
 
 
 def test_v08_port_counters_and_gauges_accepted(set_core_config) -> None:

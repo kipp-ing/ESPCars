@@ -268,7 +268,7 @@ with timeout 0 and track it, or add it to the priority queue (CG-TX-15).
 A refusal there shall release the slot and report
 `transmit switched off`, `bus off`, `tx queue full` (the occupancy check refused; no driver
 call) or `driver refused: queue full or not ready` (the driver refused); an acceptance counts
-`injected`, and a refusal counts nothing.
+`injected`, and a refusal counts `inject_refused` (CG-STAT-2).
 *Acceptance:* a switch-off that lands between the early gate and the critical section is
 honored with no driver call; a full queue returns `false` without a driver call and logs
 `tx queue full`; a driver refusal returns `false` and logs `driver refused: queue full or not ready`.
@@ -1006,6 +1006,11 @@ by the driver. `tx_fail`: unsuccessful TX completions and frames orphaned by bus
 movement of TEC and REC, polled from the loop every 500 ms after seeding on the first successful
 read. `err_events`: ISR callbacks that report a bit, form, stuff or ACK error.
 `inject_isr_refusals`: inject calls rejected from ISR context (CG-GATE-6).
+`inject_refused`: task-context inject calls refused for any reason except `transmit switched off`,
+counted on every call regardless of the once-per-second log throttle; a caller that retries
+(ISO-TP backpressure) counts each attempt. `tx_switch_drops` (priority ports only): held frames
+dropped because the switch was off (CG-TX-15); they were already counted `forwarded` or `injected`.
+Both have optional port sensors; `tx_switch_drops` requires `tx_order: priority`.
 *Acceptance:* TEC 0→16 and REC 0→3 across two polls → `bus_err` += 19. TEC falling → no change.
 *Source:* `components/can_gateway/can_gateway.cpp:417`, `:931-933`, `:984-989`, `:457`, `:522-548`;
 `components/can_gateway/can_gateway.h:557`; `components/can_gateway/can_gateway.cpp:328-331`, `:997-1012`
@@ -1231,7 +1236,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-TRG-3 | `tests/can_gateway/test_on_frame.py::test_on_frame_on_a_listen_only_port_accepted`, `::test_on_frame_on_a_single_port_monitor_accepted`, `::test_on_frame_on_both_ports_accepted`, `::test_on_frame_at_the_component_level_rejected`, `::test_unknown_key_in_on_frame_block_rejected`, `::test_on_frame_scalar_rejected` | covered |
 | CG-TRG-4 | `tests/components/can_gateway/common.yaml` (`on_bus_off`, compiled via `tests/components/can_gateway/test.esp32-c6-idf.yaml`); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_bus_off_callbacks_once_per_edge` | covered |
 | CG-STAT-1 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_rx_counts_each_outcome_once` | covered |
-| CG-STAT-2 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_error_deltas_ignore_falls_and_count_failures` | covered |
+| CG-STAT-2 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_error_deltas_ignore_falls_and_count_failures`, `gateway_fifo_loss_sensors_without_statistics`; `tests/host/test_glue_gateway_port.cpp: gateway_inject_driver_refusal_logs_driver_not_queue`, `gateway_inject_switch_off_debug_does_not_mask_warn`; `tests/host/test_glue_gateway_statistics.cpp: gateway_switch_drop_sensor_publishes_held_losses`; `tests/can_gateway/test_single_bus.py::test_tx_switch_drops_on_fifo_port_rejected` | covered |
 | CG-STAT-3 | `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_failed_error_read_publishes_neither_gauge` | covered |
 | CG-STAT-4 | `tests/host/test_decode.cpp: decode_frame_bit_estimate`; `tests/can_gateway/test_statistics.py::test_bus_load_sensor_accepted`; `tests/host/test_glue_gateway_statistics.cpp: gateway_statistics_bus_load_seeds_then_combines_rx_tx` | covered |
 | CG-STAT-5 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`, `observe_ring_preserves_arrival_order`; `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observation_counts_overflow_and_keeps_order` | covered |

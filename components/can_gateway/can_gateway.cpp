@@ -417,10 +417,12 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
       }
     }
   }
-  // A refused hand-off logs at most once per second and counts nothing. The
+  // Count task refusals independently of the per-second log throttle. The
   // switch-off DEBUG line has its own stamp, so cyclic refusals while the
   // switch is off cannot mask a WARN-class refusal on the same port.
   const bool tx_off = refusal == InjectRefusal::TX_OFF;
+  if (!tx_off)
+    count(this->counters_.inject_refused);
   std::atomic<uint32_t> &stamp = tx_off ? this->last_inject_off_ms_ : this->last_inject_warn_ms_;
   uint32_t now = millis();
   uint32_t last = stamp.load(std::memory_order_relaxed);
@@ -649,7 +651,7 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
   const uint32_t inject_refusals = this->counters_.inject_isr_refusals.load(std::memory_order_relaxed);
 
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
-  const uint32_t switch_drops = this->tx_switch_drops_.load(std::memory_order_relaxed);
+  const uint32_t switch_drops = this->tx_switch_drops();
 #define TX_SWITCH_DROP_FORMAT ", tx_switch_drops %" PRIu32
 #define TX_SWITCH_DROP_ARG , switch_drops
 #else
@@ -1306,6 +1308,10 @@ void CanGatewaySensorHub::update() {
       this->sensors_[KIND_OBSERVED]->publish_state(counters.observed.load(std::memory_order_relaxed));
     if (this->sensors_[KIND_OBSERVE_OVERFLOW] != nullptr)
       this->sensors_[KIND_OBSERVE_OVERFLOW]->publish_state(counters.observe_overflow.load(std::memory_order_relaxed));
+    if (this->sensors_[KIND_INJECT_REFUSED] != nullptr)
+      this->sensors_[KIND_INJECT_REFUSED]->publish_state(counters.inject_refused.load(std::memory_order_relaxed));
+    if (this->sensors_[KIND_TX_SWITCH_DROPS] != nullptr)
+      this->sensors_[KIND_TX_SWITCH_DROPS]->publish_state(this->port_->tx_switch_drops());
   }
 }
 

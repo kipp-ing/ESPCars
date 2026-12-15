@@ -55,9 +55,19 @@ PORT_GAUGES = ("tec", "rec")
 # Statistics gauges compile in the ISR bit accounting; zero cost when
 # no such sensor is configured.
 PORT_STATS = ("bus_load",)
-# Observation counters (v0.6): appended last to keep the enum order stable.
+# Observation counters (v0.6): appended to keep the enum order stable.
 PORT_OBSERVE = ("observed", "observe_overflow")
-ALL_KINDS = ROUTE_COUNTERS + PORT_COUNTERS + PORT_GAUGES + PORT_STATS + PORT_OBSERVE
+# TX refusals: inject calls refused (retries count again, so not a loss
+# count) and held frames dropped at switch-off. Appended to keep the order stable.
+PORT_TX_REFUSALS = ("inject_refused", "tx_switch_drops")
+ALL_KINDS = (
+    ROUTE_COUNTERS
+    + PORT_COUNTERS
+    + PORT_GAUGES
+    + PORT_STATS
+    + PORT_OBSERVE
+    + PORT_TX_REFUSALS
+)
 
 
 def _counter_schema() -> cv.Schema:
@@ -115,7 +125,10 @@ DIAGNOSTIC_SCHEMA = cv.All(
             cv.Optional(CONF_ROUTE_ID): cv.use_id(GatewayRoute),
             cv.Optional(CONF_PORT_ID): cv.use_id(GatewayPort),
             **{cv.Optional(kind): _counter_schema() for kind in ROUTE_COUNTERS},
-            **{cv.Optional(kind): _counter_schema() for kind in PORT_COUNTERS},
+            **{
+                cv.Optional(kind): _counter_schema()
+                for kind in PORT_COUNTERS + PORT_TX_REFUSALS
+            },
             **{cv.Optional(kind): _gauge_schema() for kind in PORT_GAUGES},
             **{cv.Optional(kind): _percent_schema() for kind in PORT_STATS},
             **{cv.Optional(kind): _counter_schema() for kind in PORT_OBSERVE},

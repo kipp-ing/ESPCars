@@ -262,7 +262,8 @@ class GatewayPort {
   /// masking interrupts there serializes hand-off/tracker publication without
   /// adding locks to the ISRs. `data` need only live until this call returns.
   /// Returns false (with a throttled warning) for a wrong task, unavailable
-  /// port (listen-only, bus-off), exhausted slots, or a full TX queue.
+  /// port (listen-only, bus-off), exhausted slots, or a full TX queue; each such
+  /// refusal counts inject_refused (a switched-off transmit counts nothing).
   /// ISR callers return false and increment inject_isr_refusals without logging.
   // Definition is IRAM_ATTR (in can_gateway.cpp, like the ISR entry points below;
   // IRAM_ATTR's per-use section name forbids repeating it here). Only the ISR
@@ -325,6 +326,13 @@ class GatewayPort {
   bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
   uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
+  uint32_t tx_switch_drops() const {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+    return this->tx_switch_drops_.load(std::memory_order_relaxed);
+#else
+    return 0;  // FIFO has no held backlog.
+#endif
+  }
   uint32_t bit_rate() const { return this->bit_rate_; }
   /// TEC/REC gauges for the sensor hub, via twai_node_get_info().
   bool read_error_counters(uint16_t &tec, uint16_t &rec) const;
@@ -929,6 +937,8 @@ class CanGatewaySensorHub : public PollingComponent {
     KIND_BUS_LOAD,
     KIND_OBSERVED,
     KIND_OBSERVE_OVERFLOW,
+    KIND_INJECT_REFUSED,
+    KIND_TX_SWITCH_DROPS,
     KIND_COUNT,
   };
 

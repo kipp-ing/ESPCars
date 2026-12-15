@@ -179,6 +179,10 @@ sensor:
     port_id: port_a
     injected:
       name: "A injected"
+    inject_refused:
+      name: "A inject refused"
+    tx_switch_drops:
+      name: "A TX switch drops"
     tx_fail:
       name: "A TX failures"
     bus_err:
