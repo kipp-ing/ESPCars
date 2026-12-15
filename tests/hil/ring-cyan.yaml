@@ -142,6 +142,10 @@ interval:
           condition:
             lambda: return id(rail_ok);
           then:
+            # Send-phase dither inside the 50 ms period (#282): 0-19 ms uniform, 20 ms = LCM of
+            # the 4/10 ms load, so the token samples every load phase. lap_n is read after it,
+            # and the RTT clock starts at the actual submit.
+            - delay: !lambda return random_uint32() % 20;
             - lambda: hil::ring_rtt.on_send(id(lap_n), micros());
             - can_gateway.send:
                 port: can1

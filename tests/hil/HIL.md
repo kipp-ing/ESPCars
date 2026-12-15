@@ -230,7 +230,9 @@ are refused TX. These generic catcher fixtures are not the ring/selftest images.
 
 `ring-cyan.yaml`, `ring-yellow.yaml`, `ring-purple.yaml` implement:
 
-1. Cyan retransmits lap N on bus0 / `0x3B0` every 50ms.
+1. Cyan retransmits lap N on bus0 / `0x3B0` every 50ms, each send dithered by a
+   uniform 0–19 ms inside the period so the token samples every phase of the 4/10 ms
+   load (#282).
 2. Yellow's `can_gateway` forwards can1→can2, exercising the C5 v2 HAL.
 3. Purple receives through native TWAI, echoes a new N at once on stock MCP2515,
    and restages N every 50ms there and in its LIN0 `0x30` response.
@@ -307,7 +309,11 @@ window (first to last logged lap, by host receive time), for orientation only.
 
 The figure is Cyan's CAN round-trip time per token, in µs
 (`tests/hil/ring_rtt.h`): first submit of token N on bus0 → first return
-carrying N on bus1, through Yellow's gateway and Purple's immediate echo. Only a
+carrying N on bus1, through Yellow's gateway and Purple's immediate echo. The
+clock starts after the send-phase dither, so the dither is not counted; without
+the dither p50 locked to the token/load timer phase: eight 90 s runs gave
+p50 2320–3720 µs (drifting within a run too) and p99 3420–6360 µs, while min
+stayed at 2057–2103 µs. Only a
 return matching the token in flight makes a sample; the first one after boot
 only arms the histogram. Every 10 s Cyan logs one cumulative line:
 
