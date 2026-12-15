@@ -750,4 +750,26 @@ TEST(actions_ps_m2_13_a_change_in_links_advances_the_fingerprint) {
   CHECK(fingerprint(s) != f1);
 }
 
+TEST(actions_json_surrogate_pairs_decode_and_lone_halves_refuse) {
+  // #265 P2: a supplementary-plane escape decoded to "??" and a lone surrogate to "?", which could
+  // alias a select option made of question marks. A pair decodes to 4-byte UTF-8; a lone half is 400.
+  auto d = def("m", Control::CONTROL_SELECT);
+  const char *options[] = {"?", "??", "\xf0\x9f\x98\x80"};
+  d.options = options;
+  const auto o = json(d, plain(), R"({"value":"\uD83D\uDE00"})");
+  CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
+  CHECK(std::string(o.value.text) == options[2]);
+  for (const char *b : {R"({"value":"\uD800"})", R"({"value":"\uDC00"})", R"({"value":"\uD800\uD800"})",
+                        R"({"value":"\uD800x"})", R"({"value":"?","x":"\uDC00"})"})
+    CHECK_EQ(json(d, plain(), b).http, 400);
+}
+
+TEST(actions_json_skipped_literals_are_case_sensitive) {
+  // #265 P3: a skipped field accepted TRUE/False/nuLL. JSON literals are lowercase only.
+  auto d = def("a", Control::CONTROL_SWITCH);
+  CHECK_EQ(json(d, plain(), R"({"x":[true,false,null],"value":true})").http, 202);
+  for (const char *b : {R"({"x":TRUE,"value":true})", R"({"x":[False],"value":true})", R"({"x":nuLL,"value":true})"})
+    CHECK_EQ(json(d, plain(), b).http, 400);
+}
+
 }  // namespace

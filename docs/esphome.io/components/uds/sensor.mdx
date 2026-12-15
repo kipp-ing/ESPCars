@@ -43,6 +43,8 @@ Select a numeric `field` binding or a diagnostics block containing at least one 
 - **groups_suspended** (*Optional*, sensor): Suspended polling groups.
 - **partial_responses** (*Optional*, sensor): Successful responses shorter than the catalog's expected minimum.
 - **fields_uncovered** (*Optional*, sensor): Fields not covered by partial responses.
+- **foreign_responses** (*Optional*, sensor): Responses dropped because they did not answer the request in flight.
+- **short_responses** (*Optional*, sensor): Responses dropped because they were too short to validate.
 - **last_nrc** (*Optional*, sensor): Most recent negative-response code.
 - All other options from [Sensor](/components/sensor/) apply to value entities and nested diagnostics.
 

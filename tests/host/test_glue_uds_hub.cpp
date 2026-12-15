@@ -340,9 +340,9 @@ TEST(uds_hub_failed_ondemand_and_raw_are_not_resent) {
     r.tick(0);
     CHECK_EQ(r.tp.sent.size(), 1u);
     const std::vector<uint8_t> first = r.tp.sent.empty() ? std::vector<uint8_t>{} : r.tp.sent[0];
-    r.tp.complete_send();
     uds_test_now = 100;
-    r.hub.on_error(isotp::IsoTpError::TIMEOUT);
+    r.hub.on_error(isotp::IsoTpError::TIMEOUT_FC);  // a send-side error while our request is sent
+    r.tp.complete_send();                           // frees the stub's TX; the hub ignores on_sent
     check_error(r.errors, "transport error");
     CHECK_EQ(r.hub.timeouts(), 0u);
     r.tick(100);
@@ -356,12 +356,12 @@ TEST(uds_hub_communication_failure_sets_warning) {
     Rig r;
     r.hub.setup();
     r.tick(0);
+    if (kind == 1)
+      r.hub.on_error(isotp::IsoTpError::TIMEOUT_FC);  // send-side, before on_sent: ours
     r.tp.complete_send();
     if (kind == 0) {
       r.tick(150);
-    } else if (kind == 1) {
-      r.hub.on_error(isotp::IsoTpError::TIMEOUT);
-    } else {
+    } else if (kind != 1) {
       const uint8_t negative[] = {0x7F, 0x22, static_cast<uint8_t>(kind == 2 ? 0x21 : 0x31)};
       r.hub.on_message({negative, sizeof(negative)});
     }
@@ -533,9 +533,9 @@ TEST(uds_hub_busy_ondemand_retries_byte_identical) {
   CHECK(!r.hub.warning);
 }
 
-TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
-  // UDS-HLT-6: a raw request over isotp's capacity sets the warning at the action; the
-  // WARN-only refusals at the action leave it clear.
+TEST(uds_hub_warning_set_by_send_refusals_not_by_action_refusals) {
+  // UDS-HLT-6: a raw request over isotp's capacity sets the warning at the action; the other
+  // action-time refusals leave it clear (some raise a deferred on_error, counted after a tick).
   {
     Rig r;
     r.tp.capacity = 8;
@@ -558,6 +558,8 @@ TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
     CHECK(!r.hub.request_read("other"));  // queue full
     CHECK(!r.hub.warning);
     CHECK(r.errors.empty());
+    r.hub.loop();
+    CHECK_EQ(r.errors.size(), 2u);  // unknown group, queue full; the SAFE_READ and flag refusals stay WARN-only
   }
   {
     Rig r;
@@ -571,6 +573,9 @@ TEST(uds_hub_warning_set_by_send_refusals_not_by_action_warn_refusals) {
     CHECK(!r.hub.send_raw(raw, sizeof(raw)));  // raw slot busy
     CHECK(!r.hub.warning);
     CHECK(r.errors.empty());
+    r.hub.loop();
+    CHECK(!r.hub.warning);
+    CHECK_EQ(r.errors.size(), 4u);  // unknown group, size 0, size 33, slot busy
   }
 }
 
@@ -579,7 +584,7 @@ TEST(uds_hub_transport_failure_while_sending_does_not_wait_for_p2) {
   r.hub.setup();
   r.tick(0);
   uds_test_now = 500;
-  r.hub.on_error(isotp::IsoTpError::TIMEOUT);
+  r.hub.on_error(isotp::IsoTpError::TIMEOUT_FC);
   CHECK(r.hub.warning);
   CHECK_EQ(r.errors.size(), 1u);
   CHECK_EQ(r.hub.timeouts(), 0u);
@@ -1168,7 +1173,7 @@ TEST(uds_hub_queue_limits_and_priority) {
     CHECK(bytes != std::vector<uint8_t>({0x22, 3, 0x18}));
     CHECK(bytes != std::vector<uint8_t>(rejected, rejected + sizeof(rejected)));
   }
-  CHECK(r.errors.empty());
+  CHECK_EQ(r.errors.size(), 2u);
   CHECK_EQ(uds_level_logs('W', "queue full"), 1u);
   CHECK_EQ(uds_level_logs('W', "already queued"), 1u);
 }
@@ -1430,7 +1435,7 @@ TEST(uds_hub_transport_errors_idle_and_direct_port_down) {
   MiniRig r(1000);
   r.hub.setup();
   const auto before = counters(r.hub);
-  r.hub.on_error(isotp::IsoTpError::TIMEOUT);
+  r.hub.on_error(isotp::IsoTpError::TIMEOUT_FC);
   r.hub.on_error(isotp::IsoTpError::PORT_DOWN);
   CHECK(counters(r.hub) == before);
   CHECK(r.errors.empty());
@@ -2038,4 +2043,103 @@ TEST(uds_no_bindings_raw_pending_then_success) {
   CHECK_EQ(hub.timeouts(), 0u);
   CHECK_EQ(tp.sent.size(), 1u);
   CHECK(hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+}
+
+TEST(uds_hub_rx_errors_do_not_fail_the_request_in_flight) {
+  // #265 item 6: isotp has one rx_id, so an RX error may end another tester's reassembly. It must not
+  // fail our request, before or after our request was sent; our real answer is still accepted.
+  for (bool sent : {false, true}) {
+    MiniRig r(1000);
+    r.hub.setup();
+    r.tick(0);
+    if (sent)
+      r.tp.complete_send();
+    for (auto error :
+         {isotp::IsoTpError::TIMEOUT_CF, isotp::IsoTpError::WRONG_SEQUENCE, isotp::IsoTpError::OVERFLOW_LOCAL})
+      r.hub.on_error(error);
+    CHECK(r.errors.empty());
+    CHECK(!r.hub.warning);
+    if (!sent)
+      r.tp.complete_send();
+    r.answer();
+    CHECK_EQ(r.hub.responses_accepted(), 1u);
+    CHECK_EQ(r.hub.foreign_responses(), 0u);
+  }
+}
+
+TEST(uds_hub_timeout_after_rx_error_names_the_error_once) {
+  // An RX error does not fail the request (item 6), but an ECU whose answer always breaks must not
+  // look silent: the timeout that follows names it. The latch is per request.
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.hub.on_error(isotp::IsoTpError::WRONG_SEQUENCE);
+  CHECK(r.errors.empty());
+  r.tick(150);
+  check_error(r.errors, "response timeout after transport error (wrong sequence)");
+  CHECK_EQ(r.hub.timeouts(), 1u);
+  r.errors.clear();
+  CHECK(r.hub.request_read("other"));
+  r.tick(151);
+  r.tp.complete_send();
+  r.tick(301);
+  check_error(r.errors, "response timeout (on demand)");  // the next request starts clean
+}
+
+TEST(uds_hub_send_side_error_after_on_sent_is_not_ours) {
+  // #265 item 6: once our request is sent, a send-side error belongs to another sender on the same
+  // isotp (an isotp.send); our request waits for its answer.
+  MiniRig r(1000);
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.hub.on_error(isotp::IsoTpError::TIMEOUT_FC);
+  CHECK(r.errors.empty());
+  r.answer();
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+}
+
+TEST(uds_hub_dropped_responses_are_surfaced_in_diagnostics) {
+  // #265 item 3: a foreign and a runt answer were counted but reachable only through getters, so the
+  // request's later timeout read as a silent ECU. Both now reach dump_config and optional sensors.
+  UdsDiagnostics diagnostics;
+  MiniRig r(1000);
+  r.hub.setup();
+  diagnostics.set_parent(&r.hub);
+  sensor::Sensor foreign;
+  sensor::Sensor runt;
+  diagnostics.set_foreign_responses_sensor(&foreign);
+  diagnostics.set_short_responses_sensor(&runt);
+  r.hub.dump_config();
+  CHECK_EQ(uds_level_logs('C', "Dropped responses"), 0u);  // quiet while nothing was dropped
+  r.read();
+  r.answer({0x62, 0xff, 0xff, 1});
+  r.answer({0x62, 1});
+  CHECK_EQ(r.hub.foreign_responses(), 1u);
+  CHECK_EQ(r.hub.short_responses(), 1u);
+  r.hub.dump_config();
+  CHECK_EQ(uds_level_logs('C', "foreign=1, short=1"), 1u);
+  diagnostics.update();
+  CHECK_EQ(foreign.state, 1);
+  CHECK_EQ(runt.state, 1);
+}
+
+TEST(uds_hub_action_refusals_raise_deferred_on_error) {
+  // #265 item 2: an unknown group and an oversized raw request logged a WARN only, so an automation
+  // waiting on on_value/on_error waited forever. Each now raises one on_error on the next pass.
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(!r.hub.request_read("missing"));
+  CHECK(!r.hub.request_execute("missing"));
+  uint8_t bytes[UDS_MAX_REQUEST + 1]{};
+  CHECK(!r.hub.send_raw(bytes, sizeof(bytes)));
+  CHECK(r.errors.empty());  // deferred: never from inside the action
+  r.tick(0);
+  CHECK_EQ(r.errors.size(), 3u);
+  for (const auto &e : r.errors)
+    CHECK(std::string(e.what).find("no transmission") != std::string::npos);
+  r.tick(1);
+  CHECK_EQ(r.errors.size(), 3u);  // reported once
 }

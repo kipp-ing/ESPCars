@@ -49,6 +49,8 @@ CONF_DECODE_UNMATCHED = "decode_unmatched"
 CONF_GROUPS_SUSPENDED = "groups_suspended"
 CONF_PARTIAL_RESPONSES = "partial_responses"
 CONF_FIELDS_UNCOVERED = "fields_uncovered"
+CONF_FOREIGN_RESPONSES = "foreign_responses"
+CONF_SHORT_RESPONSES = "short_responses"
 CONF_LAST_NRC = "last_nrc"
 
 COUNTERS = (
@@ -63,6 +65,10 @@ COUNTERS = (
     # these two are the pair to read when an entity is unexpectedly unavailable.
     CONF_PARTIAL_RESPONSES,
     CONF_FIELDS_UNCOVERED,
+    # Responses dropped before decode: a stale or foreign answer, and a runt. The request then
+    # ends as a timeout, so without these a wrong-request answer reads as a silent ECU.
+    CONF_FOREIGN_RESPONSES,
+    CONF_SHORT_RESPONSES,
 )
 
 
