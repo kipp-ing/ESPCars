@@ -621,7 +621,7 @@ class SdLogger final : public Component {
   // same read the F2c seal of every torn `.LOG` among the three newest files.
   bool read_card_tails_(ClockPoint *end, uint32_t *seq_out);
   // F2c for one `.LOG` the boot read classified: seal it if torn, count and say so if that failed.
-  void seal_torn_file_(uint32_t seq, const std::string &path, const TornTailScanner &tail);
+  void seal_torn_file_(uint32_t seq, const char *path, const TornTailScanner &tail);
   // `#drop` markers, emitted only when a counter actually moves (spec D4/F1d).
   void write_drop_markers_(uint64_t now64);
 
@@ -686,6 +686,7 @@ class SdLogger final : public Component {
   int fd_{-1};
   BlockBuffer block_;
   UnflushedRecordTracker unflushed_records_;
+  PendingDrops pending_drops_;
   char *block_storage_{nullptr};
   std::atomic<uint32_t> seq_{0};
   uint32_t max_file_size_{16u * 1024 * 1024};
@@ -1001,7 +1002,15 @@ template<typename... Ts> class LogAction final : public Action<Ts...> {
   void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) { this->data_func_ = func; }
 
   void play(const Ts &...x) override {
-    std::vector<uint8_t> data = this->data_func_.has_value() ? (*this->data_func_)(x...) : this->data_static_;
+    if (this->data_func_.has_value()) {
+      this->emit_((*this->data_func_)(x...), x...);
+    } else {
+      this->emit_(this->data_static_, x...);
+    }
+  }
+
+ protected:
+  void emit_(const std::vector<uint8_t> &data, const Ts &...x) {
     uint8_t flags = 0;
     uint8_t len = data.size() > 8 ? 8 : static_cast<uint8_t>(data.size());
     if (data.size() > 8)
@@ -1009,7 +1018,6 @@ template<typename... Ts> class LogAction final : public Action<Ts...> {
     this->parent_->log_frame(this->source_, this->can_id_.value(x...), flags, data.data(), len);
   }
 
- protected:
   SdLogger *parent_;
   uint8_t source_{0};
   std::vector<uint8_t> data_static_;

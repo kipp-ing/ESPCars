@@ -1548,6 +1548,40 @@ TEST(uds_hub_poll_table_deduplicates_minimum_and_skips_never) {
   CHECK_EQ(r.tp.attempts, 2u);
 }
 
+TEST(uds_hub_ondemand_recovery_rearms_polled_unavailability) {
+  Rig r;
+  r.hub.setup();
+  auto timeout = [&] {
+    const uint32_t due = r.hub.poll_entry().next_due_ms;
+    r.tick(due);
+    r.tp.complete_send();
+    r.tick(due + 150);
+    r.tick(due + 151);
+  };
+  r.sensor.state = 7;
+  timeout();
+  timeout();
+  CHECK_EQ(r.sensor.state, 7);
+  timeout();
+  CHECK(std::isnan(r.sensor.state));
+
+  const auto before = r.hub.poll_entry();
+  CHECK(r.hub.request_read("mini"));
+  r.tick(uds_test_now + 100);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  r.tick(uds_test_now + 1);
+  CHECK_EQ(r.sensor.state, 42);
+  CHECK_EQ(r.hub.poll_entry().next_due_ms, before.next_due_ms);
+  CHECK_EQ(r.hub.poll_entry().backoff_ms, before.backoff_ms);
+  timeout();
+  timeout();
+  CHECK_EQ(r.sensor.state, 42);
+  timeout();
+  CHECK(std::isnan(r.sensor.state));
+}
+
 TEST(uds_hub_large_interval_retries_at_sixty_seconds_as_is) {
   // S4 D5 (#192): kept and documented; the `_as_is` name predates that decision
   for (uint32_t interval : {30001u, 90000u}) {

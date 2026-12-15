@@ -213,6 +213,18 @@ class GroupScheduler {
     return recovered;
   }
 
+  /// An accepted on-demand read restores values without changing poll timing or backoff.
+  void on_ondemand_success(uint16_t group_index) {
+    for (uint8_t i = 0; i < this->count_; i++) {
+      PollEntry &e = this->entries_[i];
+      if (e.group_index == group_index) {
+        e.consecutive_failures = 0;
+        e.flags &= static_cast<uint8_t>(~POLL_FLAG_UNAVAILABLE);
+        return;
+      }
+    }
+  }
+
   /// Report a failure (timeout, transport error, busy NRC). The retry delay doubles from the
   /// group interval and is capped at 60 s: 2x, 4x, 8x ... interval, then the cap; on_success
   /// resets it. Returns true exactly when this failure crosses max_consecutive_failures — the

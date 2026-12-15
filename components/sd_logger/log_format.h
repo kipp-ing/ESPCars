@@ -837,6 +837,7 @@ inline size_t format_close(char *out, size_t room, uint64_t t_full, const char *
 
 /// Bytes a log file name occupies, NUL included: "L1234567.LOG".
 static constexpr size_t SD_LOG_NAME_LEN = 13;
+static constexpr size_t SD_LOG_PATH_SIZE = 32;
 
 /// `L<7-digit seq>.LOG` — an 8.3 name, because ESPHome builds FatFs with long names disabled
 /// (`CONFIG_FATFS_LFN_NONE`). `out` needs SD_LOG_NAME_LEN bytes.
@@ -1019,6 +1020,50 @@ class BlockBuffer {
   char *buf_{nullptr};
   size_t cap_{0};
   size_t pos_{0};
+};
+
+/// Writer-only undo log. Multiple lines can advance the same counter before a sector fills.
+/// Baselines are stable logger/tap members. Retire only complete lines, even on a short write.
+class PendingDrops {
+ public:
+  bool full() const { return count_ >= CAPACITY; }
+  [[nodiscard]] bool mark(uint32_t &baseline, uint32_t total, size_t end) {
+    if (full())
+      return false;
+    entries_[count_++] = {&baseline, baseline, end};
+    baseline = total;
+    return true;
+  }
+  void consume(size_t bytes) {
+    size_t kept = 0;
+    for (size_t i = 0; i < count_; ++i) {
+      auto entry = entries_[i];
+      if (entry.end > bytes) {
+        entry.end -= bytes;
+        entries_[kept++] = entry;
+      }
+    }
+    count_ = kept;
+  }
+  void rollback() {
+    while (count_ != 0) {
+      const auto &entry = entries_[--count_];
+      *entry.baseline = entry.previous;
+    }
+  }
+
+ private:
+  // The first pending line may have just one byte left after a short write.
+  static constexpr size_t MIN_LINE = sizeof("#drop,@0,card,1,1\n") - 1;
+  static constexpr size_t CAPACITY = 33;
+  static_assert((CAPACITY - 1) * MIN_LINE >= SD_LOG_SECTOR, "A full undo log must allow a whole-sector flush");
+  struct Entry {
+    uint32_t *baseline;
+    uint32_t previous;
+    size_t end;
+  };
+  Entry entries_[CAPACITY];
+  size_t count_{0};
 };
 
 /// Frame-line ends currently resident in BlockBuffer. `write()` may consume only part of a line

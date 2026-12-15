@@ -685,6 +685,32 @@ TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
   }
 }
 
+TEST(portal_action_rejects_oversized_headers) {
+  Rig r;
+  select::Select select;
+  select.traits.options = {"run"};
+  r.portal.add_action_select("mode", "Mode", &select);
+  r.portal.setup();
+  r.portal.sample_();
+  const char *uri = "/api/v1/actions/dev/mode";
+  const std::string oversized(4096, 'x');
+  const auto response = post(r.portal, uri, "{}", true, &oversized);
+  CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
+  CHECK_EQ(response.authentication_calls, 0u);
+  CHECK(last_debug_has("Authorization header too large or unreadable"));
+
+  AsyncWebServerRequest request;
+  request.req.method = HTTP_POST;
+  request.req.uri = uri;
+  request.form = true;
+  request.form_value = "run";
+  request.content_type = "application/x-www-form-urlencoded; charset=" + oversized;
+  r.portal.login(request);
+  r.portal.handleRequest(&request);
+  CHECK_EQ(request.req.status, std::string("400 Bad Request"));
+  CHECK(!r.portal.pending());
+}
+
 // #187 review B2: each refusal of a request carrying Authorization names its reason at DEBUG;
 // malformed and uri-mismatched headers never reach the hash check and are never stale.
 TEST(portal_digest_refusals_log_their_reason) {

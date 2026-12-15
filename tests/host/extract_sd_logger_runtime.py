@@ -105,10 +105,10 @@ begin = SOURCE.index(
 end = SOURCE.index("\n  // S4 last:", begin)
 parts.append("void SdLogger::start_monitor() {\n" + SOURCE[begin:end] + "\n}\n")
 # Driver declarations execute on the host without reproducing their values in fakes.
-begin = SOURCE.index("  this->fd_ = open(path.c_str(),")
+begin = SOURCE.index("  this->fd_ = open(path,")
 end = SOURCE.index("\n", begin)
 parts.append(
-    "void SdLogger::open_log(const std::string &path) {\n" + SOURCE[begin:end] + "\n}\n"
+    "void SdLogger::open_log(const char *path) {\n" + SOURCE[begin:end] + "\n}\n"
 )
 begin = SOURCE.index("  mount_cfg.allocation_unit_size =")
 end = SOURCE.index("\n", begin)
@@ -185,6 +185,9 @@ for source, names in (
         line = next(line for line in source.splitlines() if f" {name} =" in line)
         constants.append(line)
 parts.insert(0, MappedText("\n").join(constants))
+begin = HEADER.index("template<typename... Ts> class LogAction final")
+end = HEADER.index("\n};", begin) + 3
+write_mapped(BUILD / "sd_logger_action.inc", HEADER[begin:end])
 begin = HEADER.index("static constexpr size_t SD_LOGGER_TEXT_SLOT")
 end = HEADER.index("\n};", begin) + 3
 write_mapped(BUILD / "sd_logger_text.inc", HEADER[begin:end])

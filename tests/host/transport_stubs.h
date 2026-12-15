@@ -20,6 +20,12 @@
 #define ESP_LOGCONFIG(...) esphome::transport_log_level('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(value) value
 
+constexpr unsigned MALLOC_CAP_DEFAULT = 1;
+inline size_t transport_largest_block = SIZE_MAX;
+inline size_t heap_caps_get_largest_free_block(unsigned caps) {
+  return caps == MALLOC_CAP_DEFAULT ? transport_largest_block : SIZE_MAX;
+}
+
 namespace esphome {
 // Loop wake from the observe drain's re-arm (core wake.h on device).
 inline uint32_t transport_loop_wakes = 0;
@@ -112,6 +118,7 @@ template<typename Signature> class LazyCallbackManager;
 template<typename... Args> class LazyCallbackManager<void(Args...)> {
  public:
   template<typename F> void add(F &&callback) { this->callbacks_.emplace_back(std::forward<F>(callback)); }
+  bool empty() const { return this->callbacks_.empty(); }
   void call(Args... args) {
     for (const auto &callback : this->callbacks_)
       callback(args...);
