@@ -115,6 +115,35 @@ void failed_step(const ccp::DaqReadResult &r, const char *expected) {
 }
 }  // namespace
 
+TEST(gateway_transport_rearm_only_for_backlog) {
+  can_gateway::GatewayPort port;
+  const auto wakes = transport_loop_wakes;
+  port.observe_ring_ = nullptr;
+  port.drain_observations_();
+  CHECK_EQ(transport_loop_wakes, wakes);
+  port.observe_ring_ = &port.observation_ring;
+  port.max_frames_per_loop_ = 1;
+  std::vector<uint32_t> ids;
+  port.subscribers_.push_back({0, false, true,
+                               [](void *ctx, const can_gateway::FrameView &view) {
+                                 static_cast<std::vector<uint32_t> *>(ctx)->push_back(view.can_id);
+                               },
+                               &ids});
+  for (uint32_t id : {1, 2}) {
+    can_gateway::FrameRecord record{};
+    record.can_id = id;
+    CHECK(port.observation_ring.push(record));
+  }
+  port.drain_observations_();
+  CHECK(ids == std::vector<uint32_t>{1});
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(port.observe_wake_pending_.load(), 1);
+  port.drain_observations_();
+  CHECK(ids == (std::vector<uint32_t>{1, 2}));
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(port.observe_wake_pending_.load(), 0);
+}
+
 // Mutation: make setup/loop submit CONNECT without a request.
 TEST(ccp_s3_idle_setup_and_recovery_send_nothing) {
   Fixture f;

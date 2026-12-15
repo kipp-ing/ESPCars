@@ -115,8 +115,10 @@ using portMUX_TYPE = std::mutex;
 #else
 using portMUX_TYPE = int;
 #endif
-static TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
-static bool xPortInIsrContext() { return false; }
+static TaskHandle_t current_task = nullptr;
+static bool in_isr = false;
+static TaskHandle_t xTaskGetCurrentTaskHandle() { return current_task; }
+static bool xPortInIsrContext() { return in_isr; }
 static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
 static constexpr int GPIO_NUM_NC = -1, GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
@@ -196,7 +198,10 @@ static uint32_t wire_id = 0x100;
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
 static std::function<void()> before_receive;
 #endif
+static int receive_result = ESP_OK;
 static int twai_node_receive_from_isr(void *, twai_frame_t *out) {
+  if (receive_result != ESP_OK)
+    return receive_result;
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
   if (before_receive)
     before_receive();
