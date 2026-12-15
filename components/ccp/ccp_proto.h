@@ -11,6 +11,8 @@ constexpr uint8_t CCP_FRAME_LEN = 8;
 constexpr uint8_t CCP_RESPONSE_MARKER = 0xFF;
 constexpr uint8_t CCP_EVENT_MARKER = 0xFE;
 constexpr uint8_t CCP_MAX_DAQ_PID = 0xFD;
+
+constexpr uint8_t CCP_SHORT_UPLOAD = 0xFB;
 constexpr uint8_t CCP_PORT_DOWN = 0xFC;
 constexpr uint8_t CCP_TIMEOUT = 0xFE;
 constexpr uint8_t CCP_SEND_REFUSED = 0xFD;

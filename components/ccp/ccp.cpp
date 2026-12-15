@@ -1,5 +1,6 @@
 // CCP 2.1 master implementation: one outstanding CRO, DTO response/DAQ routing, and memory helpers.
 #include "ccp.h"
+#include "esp_heap_caps.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -144,8 +145,8 @@ void CcpHub::finish_(bool success, uint8_t code, const uint8_t *data, uint8_t le
   this->in_flight_ = false;
   if (success) {
     this->status_clear_warning();
-    std::vector<uint8_t> payload(data, data + len);
-    this->response_callback_.call(command, code, payload);
+    if (!this->response_callback_.empty())
+      this->response_callback_.call(command, code, std::vector<uint8_t>(data, data + len));
     if (command == CONNECT) {
       this->connected_ = true;
       this->connected_callback_.call();
@@ -182,8 +183,9 @@ void CcpHub::on_frame(const can_gateway::FrameView &frame) {
     return;
   }
   if (dto.kind == DtoKind::DTO_KIND_DAQ) {
-    this->daq_callback_.call(dto.pid, std::vector<uint8_t>(dto.data, dto.data + dto.data_len));
-    if (frame.can_id == this->daq_read_req_.dto_id)
+    if (!this->daq_callback_.empty())
+      this->daq_callback_.call(dto.pid, std::vector<uint8_t>(dto.data, dto.data + dto.data_len));
+    if (frame.can_id == this->daq_dto_id_)
       this->handle_daq_frame_(frame.data, frame.dlc);
     return;
   }
@@ -317,13 +319,32 @@ bool CcpHub::connect_and(std::function<void(bool)> callback) {
 }
 
 bool CcpHub::read_memory(uint8_t ext, uint32_t address, uint32_t len,
-                         std::function<void(std::vector<uint8_t>)> callback) {
-  if (len == 0 || len > 0xFFFF)
-    return this->refuse_range_("read_memory", "length", len, 1, 0xFFFF);
-  if (this->in_flight_ || this->read_remaining_ != 0)
-    return this->refuse_("read_memory", "a command or memory read is still in progress");
-  if (!this->write_data_.empty())
-    return this->refuse_("read_memory", "a memory sequence is still in progress");
+                         std::function<void(bool, std::vector<uint8_t>)> callback) {
+  const auto reject = [this, &callback]() {
+    // An overlapping request must leave the active read's storage intact.
+    if (this->read_remaining_ == 0)
+      std::vector<uint8_t>().swap(this->read_data_);
+    if (callback)
+      callback(false, {});
+    return false;
+  };
+  if (len == 0 || len > 0xFFFF) {
+    this->refuse_range_("read_memory", "length", len, 1, 0xFFFF);
+    return reject();
+  }
+  if (this->in_flight_ || this->read_remaining_ != 0) {
+    this->refuse_("read_memory", "a command or memory read is still in progress");
+    return reject();
+  }
+  if (!this->write_data_.empty()) {
+    this->refuse_("read_memory", "a memory sequence is still in progress");
+    return reject();
+  }
+  if (len > this->read_data_.capacity() && len > heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT)) {
+    this->refuse_("read_memory", "insufficient contiguous heap");
+    this->error_callback_.call(SET_MTA, CCP_SEND_REFUSED);
+    return reject();
+  }
   this->read_callback_ = std::move(callback);
   this->read_data_.clear();
   this->read_data_.reserve(len);
@@ -342,7 +363,13 @@ bool CcpHub::read_memory(uint8_t ext, uint32_t address, uint32_t len,
   });
 }
 void CcpHub::continue_read_(bool success, const uint8_t *data, uint8_t len) {
-  if (!success || len < read_chunk(this->read_remaining_)) {
+  if (success && len < read_chunk(this->read_remaining_)) {
+    ESP_LOGW(TAG, "Short UPLOAD reply: got %u bytes, expected %u", len, read_chunk(this->read_remaining_));
+    this->status_set_warning();
+    this->error_callback_.call(UPLOAD, CCP_SHORT_UPLOAD);
+    success = false;
+  }
+  if (!success) {
     this->fail_sequence_();
     return;
   }
@@ -352,9 +379,11 @@ void CcpHub::continue_read_(bool success, const uint8_t *data, uint8_t len) {
   if (this->read_remaining_ == 0) {
     auto callback = std::move(this->read_callback_);
     this->read_callback_ = {};
-    if (callback)
-      callback(this->read_data_);
-    this->read_data_.clear();
+    if (callback) {
+      callback(true, std::move(this->read_data_));
+    } else {
+      std::vector<uint8_t>().swap(this->read_data_);
+    }
     return;
   }
   const uint8_t next = read_chunk(this->read_remaining_);
@@ -460,16 +489,12 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
     return false;
   }
 
-  std::vector<DaqField> layout;
-  uint8_t requested_offset = 0;
-  if (req.require_anchor && this->has_daq_anchor_()) {
-    layout.push_back(this->daq_anchor_);
-    requested_offset = 1;
-  }
-  layout.insert(layout.end(), req.fields.begin(), req.fields.end());
-  const uint16_t total = daq_total_size(layout.data(), layout.size());
-  if (total > CCP_ODT_PAYLOAD) {
-    ESP_LOGW(TAG, "CCP DAQ read refused: layout uses %u bytes but one ODT carries %u", total, CCP_ODT_PAYLOAD);
+  const bool anchored = req.require_anchor && this->has_daq_anchor_();
+  size_t total = anchored ? this->daq_anchor_.size : 0;
+  for (const auto &field : req.fields)
+    total += field.size;
+  if (total > CCP_ODT_PAYLOAD || req.fields.size() + anchored > this->daq_layout_.size()) {
+    ESP_LOGW(TAG, "CCP DAQ read refused: layout uses %zu bytes but one ODT carries %u", total, CCP_ODT_PAYLOAD);
     this->status_set_warning();
     return false;
   }
@@ -477,15 +502,25 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
   this->daq_read_active_ = true;
   this->daq_cleanup_failed_ = false;
   this->daq_collecting_ = false;
-  this->daq_anchor_required_ = req.require_anchor && this->has_daq_anchor_();
-  this->daq_requested_offset_ = requested_offset;
+  this->daq_anchor_required_ = anchored;
+  this->daq_requested_offset_ = anchored ? 1 : 0;
   this->daq_first_pid_ = 0;
   this->daq_target_samples_ = req.samples;
-  this->daq_read_req_ = req;
-  this->daq_layout_ = std::move(layout);
-  this->daq_values_valid_.assign(req.fields.size(), 0);
+  this->daq_dto_id_ = req.dto_id;
+  this->daq_collect_timeout_ = req.collect_timeout;
+  this->daq_prescaler_ = req.prescaler;
+  this->daq_list_ = req.list;
+  this->daq_event_ = req.event;
+  if (anchored)
+    this->daq_layout_[0] = this->daq_anchor_;
+  std::copy(req.fields.begin(), req.fields.end(), this->daq_layout_.begin() + this->daq_requested_offset_);
+  this->daq_layout_size_ = req.fields.size() + this->daq_requested_offset_;
+  this->daq_values_valid_ = false;
   this->daq_read_result_ = DaqReadResult{};
-  this->daq_read_result_.values.resize(req.fields.size());
+  auto &values = this->daq_read_result_.values;
+  values.resize(req.fields.size());
+  for (size_t i = 0; i < values.size(); ++i)
+    values[i].reserve(req.fields[i].size);
   this->daq_read_done_ = std::move(callback);
 
   if (!this->send_(ccp::get_daq_size(0, req.list, req.dto_id, this->byte_order_),
@@ -508,7 +543,7 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
                      }
                      // CRM byte 4: the list's first PID, which ODT 0's DTOs carry (ASAM CCP 2.1 GET_DAQ_SIZE).
                      this->daq_first_pid_ = data[1];
-                     this->send_daq_step_(ccp::set_daq_ptr(0, this->daq_read_req_.list, 0, 0), "SET_DAQ_PTR",
+                     this->send_daq_step_(ccp::set_daq_ptr(0, this->daq_list_, 0, 0), "SET_DAQ_PTR",
                                           [this](bool ptr_ok, uint8_t, const uint8_t *, uint8_t) {
                                             if (!ptr_ok) {
                                               this->complete_daq_read_("SET_DAQ_PTR");
@@ -520,9 +555,6 @@ bool CcpHub::daq_read(const DaqReadRequest &req, std::function<void(const DaqRea
     this->status_set_warning();  // Disabled, inject failure or port down (queued 0xFC): send_ logged why.
     this->daq_read_active_ = false;
     this->daq_read_done_ = {};
-    this->daq_read_req_ = DaqReadRequest{};
-    this->daq_layout_.clear();
-    this->daq_values_valid_.clear();
     return false;
   }
   return true;
@@ -536,22 +568,22 @@ bool CcpHub::send_daq_step_(Cro cro, const char *step, CommandCallback callback)
 }
 
 void CcpHub::continue_daq_write_(size_t index) {
-  if (index >= this->daq_layout_.size()) {
+  if (index >= this->daq_layout_size_) {
     this->send_daq_step_(
         ccp::set_s_status(0, 0x82), "SET_S_STATUS", [this](bool ok, uint8_t, const uint8_t *, uint8_t) {
           if (!ok) {
             this->complete_daq_read_("SET_S_STATUS");
             return;
           }
-          this->send_daq_step_(ccp::start_stop(0, 1, this->daq_read_req_.list, 0, this->daq_read_req_.event,
-                                               this->daq_read_req_.prescaler, this->byte_order_),
-                               "START_STOP", [this](bool start_ok, uint8_t, const uint8_t *, uint8_t) {
-                                 if (!start_ok) {
-                                   this->complete_daq_read_("START_STOP");
-                                   return;
-                                 }
-                                 this->begin_daq_collect_();
-                               });
+          this->send_daq_step_(
+              ccp::start_stop(0, 1, this->daq_list_, 0, this->daq_event_, this->daq_prescaler_, this->byte_order_),
+              "START_STOP", [this](bool start_ok, uint8_t, const uint8_t *, uint8_t) {
+                if (!start_ok) {
+                  this->complete_daq_read_("START_STOP");
+                  return;
+                }
+                this->begin_daq_collect_();
+              });
         });
     return;
   }
@@ -568,7 +600,7 @@ void CcpHub::continue_daq_write_(size_t index) {
 
 void CcpHub::begin_daq_collect_() {
   this->daq_collecting_ = true;
-  this->daq_collect_deadline_ = millis() + this->daq_read_req_.collect_timeout;
+  this->daq_collect_deadline_ = millis() + this->daq_collect_timeout_;
 }
 
 void CcpHub::handle_daq_frame_(const uint8_t *frame, uint8_t len) {
@@ -577,27 +609,21 @@ void CcpHub::handle_daq_frame_(const uint8_t *frame, uint8_t len) {
   this->daq_read_result_.frames_seen++;
   bool valid = true;
   if (this->daq_anchor_required_) {
-    valid = daq_anchor_matches(frame, len, daq_field_offset(this->daq_layout_.data(), this->daq_layout_.size(), 0),
+    valid = daq_anchor_matches(frame, len, daq_field_offset(this->daq_layout_.data(), this->daq_layout_size_, 0),
                                this->daq_anchor_expect_.data(), this->daq_anchor_expect_.size());
     if (valid)
       this->daq_read_result_.anchor_ok++;
   }
-  if (valid) {
-    std::vector<std::vector<uint8_t>> values(this->daq_read_req_.fields.size());
-    for (size_t i = 0; i < this->daq_read_req_.fields.size(); i++) {
-      const size_t layout_index = this->daq_requested_offset_ + i;
-      const DaqField &field = this->daq_layout_[layout_index];
-      const uint8_t offset = daq_field_offset(this->daq_layout_.data(), this->daq_layout_.size(), layout_index);
-      if (offset + field.size > len) {
-        valid = false;
-        break;
-      }
-      values[i].assign(frame + offset, frame + offset + field.size);
+  // Check the entire sample before overwriting any part of the last good one.
+  if (valid && len > daq_total_size(this->daq_layout_.data(), this->daq_layout_size_)) {
+    auto &values = this->daq_read_result_.values;
+    size_t offset = 1 + (this->daq_anchor_required_ ? this->daq_layout_[0].size : 0);
+    for (size_t i = 0; i < values.size(); ++i) {
+      const auto size = this->daq_layout_[this->daq_requested_offset_ + i].size;
+      values[i].assign(frame + offset, frame + offset + size);
+      offset += size;
     }
-    if (valid) {
-      this->daq_read_result_.values = std::move(values);
-      std::fill(this->daq_values_valid_.begin(), this->daq_values_valid_.end(), 1);
-    }
+    this->daq_values_valid_ = true;
   }
   if (this->daq_read_result_.frames_seen >= this->daq_target_samples_)
     this->complete_daq_read_(nullptr);
@@ -607,11 +633,9 @@ void CcpHub::complete_daq_read_(const char *failed_step) {
   if (!this->daq_read_active_)
     return;
   this->daq_collecting_ = false;
-  const bool values_ok = std::all_of(this->daq_values_valid_.begin(), this->daq_values_valid_.end(),
-                                     [](uint8_t valid) { return valid != 0; });
   if (failed_step == nullptr && this->daq_anchor_required_ && this->daq_read_result_.anchor_ok == 0)
     failed_step = "anchor";
-  if (failed_step == nullptr && !values_ok)
+  if (failed_step == nullptr && !this->daq_values_valid_)
     failed_step = "sample";
   if (this->daq_read_result_.failed_step == nullptr)
     this->daq_read_result_.failed_step = failed_step;
@@ -708,19 +732,21 @@ void CcpHub::fire_daq_read_() {
   this->daq_read_done_ = {};
   this->daq_read_active_ = false;
   this->daq_collecting_ = false;
-  this->daq_read_req_ = DaqReadRequest{};
-  this->daq_layout_.clear();
-  this->daq_values_valid_.clear();
   if (callback)
     callback(result);
-  this->daq_read_callback_.call(result.ok, result.anchor_ok, result.frames_seen, result.values);
+  if (!this->daq_read_callback_.empty())
+    this->daq_read_callback_.call(result.ok, result.anchor_ok, result.frames_seen, result.values);
 }
 
 void CcpHub::fail_sequence_() {
   if (this->read_remaining_ != 0) {
     this->read_remaining_ = 0;
-    this->read_data_.clear();
+    std::vector<uint8_t>().swap(this->read_data_);
+    auto callback = std::move(this->read_callback_);
     this->read_callback_ = {};
+    if (callback)
+      callback(false, {});
+    return;
   }
   if (!this->write_data_.empty()) {
     this->write_data_.clear();
