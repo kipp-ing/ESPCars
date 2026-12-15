@@ -384,7 +384,7 @@ def test_every_extract_line_has_an_origin_or_explicit_synthetic_allowance(tmp_pa
                 "void SdLogger::restart_writer() {": 1,
                 "void SdLogger::setup_mount() {": 1,
                 "void SdLogger::start_monitor() {": 1,
-                "void SdLogger::open_log(const std::string &path) {": 1,
+                "void SdLogger::open_log(const char *path) {": 1,
                 "void SdLogger::header_baselines() {": 1,
                 "void SdLogger::loop() {": 1,
                 "}": 7,

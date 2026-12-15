@@ -1710,6 +1710,8 @@ changes.
 
 **SDL-W-15** — A new file's header shall reset no loss baseline (ring, write, tap, text, card), so
 the first marker pass in a recovered file states every loss accrued while no file was writable.
+A `#drop` baseline is provisional until `write()` accepts the complete line. Discarding a RAM
+block restores only unwritten deltas, including a marker split by a short write.
 *Acceptance:* losses counted during an outage appear as `#drop` deltas in the first recovered file;
 an ordinary rotation emits no marker.
 *Source:* `:1687`, `:1781-1798`.

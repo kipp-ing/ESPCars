@@ -17,12 +17,35 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <new>
+#include <optional>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 #include <cinttypes>
 #include <cerrno>
+
+namespace {
+thread_local bool count_allocations = false;
+thread_local size_t allocation_count = 0;
+}  // namespace
+void *operator new(size_t size) {
+  if (count_allocations)
+    ++allocation_count;
+  if (void *ptr = std::malloc(size ? size : 1))
+    return ptr;
+  throw std::bad_alloc();
+}
+void *operator new[](size_t size) { return ::operator new(size); }
+void operator delete(void *ptr) noexcept { std::free(ptr); }
+void operator delete[](void *ptr) noexcept { std::free(ptr); }
+// GCC (-fsized-deallocation, the default in C++14 and later) calls the sized
+// forms; without them they reach the sanitizer's own delete for memory our
+// operator new took from malloc, and ASan aborts with alloc-dealloc-mismatch.
+void operator delete(void *ptr, size_t) noexcept { std::free(ptr); }
+void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
 
 using namespace esphome::sd_logger;
 #define USE_SD_LOGGER_COLLECTION
@@ -306,7 +329,7 @@ class SdLogger {
  public:
   SdLogger() { block_.attach(block_storage, sizeof(block_storage)); }
 #include "sd_logger_getters.inc"
-  void open_log(const std::string &);
+  void open_log(const char *);
   bool flush_block_(bool);
   bool ensure_room_(size_t);
   void commit_line_(size_t);
@@ -504,6 +527,7 @@ class SdLogger {
   std::atomic<bool> recovery_enabled_pub_{false};
   std::atomic<const char *> recovery_state_pub_{"off"};
   UnflushedRecordTracker unflushed_records_;
+  PendingDrops pending_drops_;
   std::atomic<uint32_t> write_lost_{0};
   std::atomic<uint32_t> dropped_records_{0}, card_dropped_{0}, text_dropped_{0};
   uint32_t marked_text_dropped_ = 0;
@@ -1948,4 +1972,130 @@ TEST(sdl_w16_monitor_read_failures_neither_reset_the_trip_nor_raise_a_flag_as_is
     CHECK(!log.warning);
   }
   reset_fakes();
+}
+
+TEST(sdl_w15_drop_recovery_replays_only_unwritten_lines) {
+  for (bool unmount : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    log.card_dropped_ = 3;
+    log.write_drop_markers_(0);
+    CHECK(log.flush_block_(true));
+    CHECK(written_bytes.find(",card,3,3\n") != std::string::npos);
+    log.card_dropped_ = 7;
+    log.write_drop_markers_(1);
+    log.card_dropped_ = 8;
+    log.write_drop_markers_(2);
+    CHECK(log.block_.pending() < SD_LOG_SECTOR);
+    CHECK(log.flush_block_(false));
+    if (unmount)
+      log.unmount_card_();
+    else
+      log.enter_failed_("injected");
+    log.card_dropped_ = 10;
+    CHECK(log.try_recover_());
+    log.write_drop_markers_(3);
+    const std::string next(log.block_.data(), log.block_.pending());
+    CHECK(next.find(",card,7,10\n") != std::string::npos);
+  }
+}
+
+TEST(sdl_w15_sector_split_replays_only_the_torn_marker) {
+  reset_fakes();
+  SdLogger log;
+  log.card_dropped_ = 2;
+  log.write_drop_markers_(0);
+  const size_t padding = SD_LOG_SECTOR - log.block_.pending() - 3;
+  std::memset(log.block_.cursor(), ' ', padding);
+  log.commit_line_(padding);
+  log.card_dropped_ = 5;
+  log.write_drop_markers_(1);
+  CHECK(log.flush_block_(false));
+  log.enter_failed_("injected");
+  CHECK(log.try_recover_());
+  log.write_drop_markers_(2);
+  CHECK(std::string(log.block_.data(), log.block_.pending()).find(",card,3,5\n") != std::string::npos);
+}
+
+TEST(sdl_confirm_longest_chunk_path) {
+  reset_fakes();
+  SdLogger log;
+  log.mount_point_ = std::string(SD_LOG_PATH_SIZE - SD_LOG_NAME_LEN - 1, 'm');
+  log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED);
+  CHECK(log.collection_confirm(7) == SdLogger::ConfirmResult::CONFIRM_RESULT_CONFIRMED);
+  log.drain_confirms_();
+  CHECK_EQ(rename_from, log.mount_point_ + "/L0000007.LOG");
+  CHECK_EQ(rename_to, log.mount_point_ + "/L0000007.UPL");
+}
+
+TEST(sdl_w15_pending_drop_capacity_flushes_whole_sectors) {
+  reset_fakes();
+  SdLogger log;
+  for (uint32_t total = 1; total <= 100; ++total) {
+    log.card_dropped_ = total;
+    log.write_drop_markers_(total);
+  }
+  CHECK(!written_bytes.empty());
+  CHECK_EQ(written_bytes.size() % SD_LOG_SECTOR, 0u);
+  const auto complete = std::count(written_bytes.begin(), written_bytes.end(), '\n');
+  log.enter_failed_("injected");
+  CHECK_EQ(log.marked_card_dropped_, static_cast<uint32_t>(complete));
+}
+
+TEST(sdl_pending_drops_refuses_overflow_without_spending_baseline) {
+  PendingDrops pending;
+  uint32_t baseline = 0;
+  while (!pending.full() && baseline < SD_LOG_SECTOR) {
+    const auto next = baseline + 1;
+    CHECK(pending.mark(baseline, next, next * 18));
+  }
+  CHECK(pending.full());
+  const auto last = baseline;
+  CHECK(!pending.mark(baseline, last + 1, (last + 1) * 18));
+  CHECK_EQ(baseline, last);
+  pending.rollback();
+  CHECK_EQ(baseline, 0u);
+}
+
+namespace action_test {
+using std::optional;
+template<typename... Ts> struct Action {
+  virtual void play(const Ts &...) = 0;
+};
+struct SdLogger {
+  uint8_t bytes[8]{};
+  uint8_t len{0};
+  uint8_t flags{0};
+  void log_frame(uint8_t, uint32_t, uint8_t f, const uint8_t *data, uint8_t size) {
+    flags = f;
+    len = size;
+    std::memcpy(bytes, data, size);
+  }
+};
+struct CanId {
+  uint32_t value() const { return 1; }
+};
+#define TEMPLATABLE_VALUE(type, name) CanId name##_;
+#include "sd_logger_action.inc"
+#undef TEMPLATABLE_VALUE
+}  // namespace action_test
+
+TEST(sdl_log_action_static_play_does_not_allocate) {
+  action_test::SdLogger sink;
+  action_test::LogAction<> action(&sink);
+  action.set_data_static({1, 2, 3, 4, 5, 6, 7, 8});
+  allocation_count = 0;
+  count_allocations = true;
+  action.play();
+  action.play();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 0u);
+  CHECK_EQ(sink.len, 8);
+  CHECK_EQ(sink.bytes[7], 8);
+  CHECK_EQ(sink.flags, 0);
+  action.set_data_template([] { return std::vector<uint8_t>(9, 42); });
+  action.play();
+  CHECK_EQ(sink.len, 8);
+  CHECK_EQ(sink.bytes[7], 42);
+  CHECK_EQ(sink.flags, REC_FLAG_TRUNCATED);
 }

@@ -36,6 +36,7 @@ extern "C" {
 #include "esp_heap_caps.h"  // heap_caps_get_free_size / heap_caps_get_largest_free_block, for MountFailureFacts
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
+#include "esp_vfs.h"
 #include "esp_vfs_fat.h"
 #include "diskio_sdmmc.h"
 #include "diskio_impl.h"  // ff_diskio_get_drive / ff_diskio_unregister: IDF exposes these from the fatfs "diskio" include dir
@@ -982,6 +983,8 @@ void SdLogger::unmount_card_() {
 }
 
 bool SdLogger::mount_card_(bool allow_format) {
+  // IDF rejects longer VFS prefixes at registration. Allow a slash and an 8.3 name including NUL.
+  static_assert(ESP_VFS_PATH_MAX + 1 + SD_LOG_NAME_LEN <= SD_LOG_PATH_SIZE);
   spi_host_device_t host_slot = static_cast<spi_host_device_t>(SDSPI_DEFAULT_HOST);  // SPI2_HOST
   sdmmc_host_t host = SDSPI_HOST_DEFAULT();
   host.max_freq_khz = static_cast<int>(this->clock_hz_ / 1000);
@@ -1545,13 +1548,14 @@ uint32_t SdLogger::scan_next_seq_() {
   // open at a time (~14/s) and every record produced meanwhile is dropped —
   // 201 693 of them across a 397-file walk on the bench, growing every boot.
   // Hence the warning below: this must never fail silently again.
-  const std::string root = this->mount_point_ + "/";
-  DIR *dir = opendir(root.c_str());
+  char root[SD_LOG_PATH_SIZE];
+  snprintf(root, sizeof(root), "%s/", this->mount_point_.c_str());
+  DIR *dir = opendir(root);
   if (dir == nullptr) {
     ESP_LOGW(TAG,
              "scan: opendir(%s) failed (errno %d) - starting at seq 0; expect a slow "
              "rotate-walk and heavy record loss if the card already holds logs",
-             root.c_str(), errno);
+             root, errno);
     return 0;
   }
   struct dirent *ent;
@@ -1592,8 +1596,9 @@ uint32_t SdLogger::scan_next_seq_() {
     // One stat() per tracked chunk, bounded by the index capacity, and read-only: the size is what
     // lets a later `#gap` say how much the discard cost rather than reporting zero bytes.
     struct stat st;
-    const std::string path = root + ent->d_name;
-    const uint64_t bytes = (::stat(path.c_str(), &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
+    char path[SD_LOG_PATH_SIZE];
+    snprintf(path, sizeof(path), "%s/%.12s", this->mount_point_.c_str(), ent->d_name);
+    const uint64_t bytes = (::stat(path, &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
     {
       IndexLock lock(this->index_mux_);
       this->collection_.add(chunk_seq, bytes, state);
@@ -1627,12 +1632,13 @@ bool SdLogger::open_next_file_() {
 #endif
   char name[SD_LOG_NAME_LEN];
   format_log_name(name, this->seq_.load(std::memory_order_relaxed));
-  const std::string path = this->mount_point_ + "/" + name;
+  char path[SD_LOG_PATH_SIZE];
+  snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
   // O_APPEND, not truncate: the scan says this sequence is free, but if it is
   // ever wrong the right failure is a file that grows, not one that is erased.
-  this->fd_ = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  this->fd_ = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
   if (this->fd_ < 0) {
-    ESP_LOGE(TAG, "open %s failed (errno %d)", path.c_str(), errno);
+    ESP_LOGE(TAG, "open %s failed (errno %d)", path, errno);
     return false;
   }
   // Seed the rotation counter from the real size, once: the file is opened for
@@ -1644,7 +1650,7 @@ bool SdLogger::open_next_file_() {
   // file and the question "did that `#gap` line reach the card" has no answer any more.
   this->block_.reset();
   this->write_file_header_();
-  ESP_LOGI(TAG, "logging to %s", path.c_str());
+  ESP_LOGI(TAG, "logging to %s", path);
   // Not a bare `true`: writing the header goes through the same flush path as everything else, so
   // a card that refuses its very first write has already taken the fd away underneath us. The
   // honest answer to "did a file open" is whether one is there now.
@@ -2052,8 +2058,9 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
         break;
       char name[SD_LOG_NAME_LEN];
       format_chunk_name(name, seq, state);
-      const std::string path = this->mount_point_ + "/" + name;
-      const int fd = open(path.c_str(), O_RDONLY);
+      char path[SD_LOG_PATH_SIZE];
+      snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
+      const int fd = open(path, O_RDONLY);
       if (fd < 0)
         continue;
       const off_t size = lseek(fd, 0, SEEK_END);
@@ -2104,7 +2111,7 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
   return found;
 }
 
-void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const TornTailScanner &tail) {
+void SdLogger::seal_torn_file_(uint32_t seq, const char *path, const TornTailScanner &tail) {
   // F2c: a `.LOG` without `#close` is the power-cut signature, and the collector rightly refuses one
   // as SEALED. Sealed here, before the first file of this boot opens. At setup that is also before
   // the collection server starts (loop() starts it), so no client is offered the torn file; after a
@@ -2122,7 +2129,7 @@ void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const Torn
   SealResult result;
   int err;
   {
-    FdSealIo io(path.c_str());
+    FdSealIo io(path);
     result = seal_torn_tail(io, tail);
     err = io.err();
   }  // closed before the stat below reads the directory entry
@@ -2144,7 +2151,7 @@ void SdLogger::seal_torn_file_(uint32_t seq, const std::string &path, const Torn
   // The scan indexed this file at its old size. Sealed — or cut back by a step that then failed — it
   // has a new one, and `/sdlog/index` advertises the entry's size as the chunk's `bytes`.
   struct stat st;
-  if (::stat(path.c_str(), &st) == 0 && st.st_size >= 0) {
+  if (::stat(path, &st) == 0 && st.st_size >= 0) {
     IndexLock lock(this->index_mux_);
     this->collection_.restate_sealed_bytes(seq, static_cast<uint64_t>(st.st_size));
   }
@@ -2781,6 +2788,7 @@ bool SdLogger::flush_block_(bool all) {
       return false;
     }
     this->block_.consume(static_cast<size_t>(written));
+    this->pending_drops_.consume(static_cast<size_t>(written));
     this->unflushed_records_.consume(static_cast<size_t>(written));
     this->bytes_written_.fetch_add(static_cast<uint32_t>(written), std::memory_order_relaxed);
     len -= static_cast<size_t>(written);
@@ -2870,20 +2878,25 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
   // counts was lost while there was no file at all, so this marker is the *only* record that the
   // outage happened. write_file_header_() resets no baseline, and for this one that is the
   // whole point — see the note there.
-  const uint32_t card_dropped = this->card_dropped_.load(std::memory_order_relaxed);
-  if (card_dropped != this->marked_card_dropped_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "card", nullptr,
-                                   card_dropped - this->marked_card_dropped_, card_dropped));
-    this->marked_card_dropped_ = card_dropped;
-  }
-
-  const uint32_t write_lost = this->write_lost_.load(std::memory_order_relaxed);
-  uint32_t write_delta = 0;
-  if (drop_marker_due(write_lost, this->marked_write_lost_, &write_delta) && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(
-        format_drop(this->block_.cursor(), this->block_.room(), now64, "write", nullptr, write_delta, write_lost));
-    this->marked_write_lost_ = write_lost;
-  }
+  auto mark = [&](const char *kind, const char *label, uint32_t total, uint32_t &baseline) {
+    uint32_t delta;
+    if (!drop_marker_due(total, baseline, &delta))
+      return;
+    if (this->pending_drops_.full() && !this->flush_block_(false))
+      return;
+    if (!this->ensure_room_(SD_LOG_MAX_LINE))
+      return;
+    const size_t len = format_drop(this->block_.cursor(), this->block_.room(), now64, kind, label, delta, total);
+    if (len == 0)
+      return;
+    if (!this->pending_drops_.mark(baseline, total, this->block_.pending() + len)) {
+      ESP_LOGE(TAG, "Pending #drop table still full after flush; deferring %s", kind);
+      return;
+    }
+    this->commit_line_(len);
+  };
+  mark("card", nullptr, this->card_dropped_.load(std::memory_order_relaxed), this->marked_card_dropped_);
+  mark("write", nullptr, this->write_lost_.load(std::memory_order_relaxed), this->marked_write_lost_);
 
   // `#gap` sits next to `card` because it answers the same question — what happened to the data
   // that is not here — and it is emitted on the same terms as every `#drop`: only when the counters
@@ -2925,51 +2938,15 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
     }
   }
 
-  const uint32_t dropped = this->dropped_records_.load(std::memory_order_relaxed);
-  if (dropped != this->marked_dropped_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "ring", nullptr,
-                                   dropped - this->marked_dropped_, dropped));
-    this->marked_dropped_ = dropped;
-  }
-
-  const uint32_t text_dropped = this->text_dropped_.load(std::memory_order_relaxed);
-  if (text_dropped != this->marked_text_dropped_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "text", nullptr,
-                                   text_dropped - this->marked_text_dropped_, text_dropped));
-    this->marked_text_dropped_ = text_dropped;
-  }
-
-  // What a close discarded still queued (emergency_close_()); writer-only counters, so they only
-  // ever move right before the `#close` they explain.
-  if (this->ring_shutdown_lost_ != this->marked_ring_shutdown_lost_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "ring_shutdown", nullptr,
-                                   this->ring_shutdown_lost_ - this->marked_ring_shutdown_lost_,
-                                   this->ring_shutdown_lost_));
-    this->marked_ring_shutdown_lost_ = this->ring_shutdown_lost_;
-  }
-  if (this->text_shutdown_lost_ != this->marked_text_shutdown_lost_ && this->ensure_room_(SD_LOG_MAX_LINE)) {
-    this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "text_shutdown", nullptr,
-                                   this->text_shutdown_lost_ - this->marked_text_shutdown_lost_,
-                                   this->text_shutdown_lost_));
-    this->marked_text_shutdown_lost_ = this->text_shutdown_lost_;
-  }
-
+  mark("ring", nullptr, this->dropped_records_.load(std::memory_order_relaxed), this->marked_dropped_);
+  mark("text", nullptr, this->text_dropped_.load(std::memory_order_relaxed), this->marked_text_dropped_);
+  mark("ring_shutdown", nullptr, this->ring_shutdown_lost_, this->marked_ring_shutdown_lost_);
+  mark("text_shutdown", nullptr, this->text_shutdown_lost_, this->marked_text_shutdown_lost_);
 #ifdef USE_SD_LOGGER_CAN_TAP
   for (uint8_t i = 0; i < this->can_tap_count_; i++) {
-    const uint32_t tap_dropped = this->can_taps_[i].port->log_tap_dropped();
-    if (tap_dropped != this->can_taps_[i].marked_dropped && this->ensure_room_(SD_LOG_MAX_LINE)) {
-      this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "tap", this->can_taps_[i].label,
-                                     tap_dropped - this->can_taps_[i].marked_dropped, tap_dropped));
-      this->can_taps_[i].marked_dropped = tap_dropped;
-    }
-
-    const uint32_t shutdown_lost = this->can_taps_[i].shutdown_lost.load(std::memory_order_relaxed);
-    if (shutdown_lost != this->can_taps_[i].marked_shutdown_lost && this->ensure_room_(SD_LOG_MAX_LINE)) {
-      this->commit_line_(format_drop(this->block_.cursor(), this->block_.room(), now64, "tap_shutdown",
-                                     this->can_taps_[i].label, shutdown_lost - this->can_taps_[i].marked_shutdown_lost,
-                                     shutdown_lost));
-      this->can_taps_[i].marked_shutdown_lost = shutdown_lost;
-    }
+    auto &tap = this->can_taps_[i];
+    mark("tap", tap.label, tap.port->log_tap_dropped(), tap.marked_dropped);
+    mark("tap_shutdown", tap.label, tap.shutdown_lost.load(std::memory_order_relaxed), tap.marked_shutdown_lost);
   }
 #endif
 }
@@ -3012,6 +2989,7 @@ void SdLogger::retire_gap_if_durable_() {
 }
 
 void SdLogger::drop_unflushed_gap_() {
+  this->pending_drops_.rollback();
   // The block buffer is about to lose whatever is committed in it — a dead card, a remount, a fresh
   // file. A `#gap` line in there never reached the card, so the window it states goes back to being
   // owed and is stated by the first marker pass of the next file that opens. That is exactly the
@@ -3206,11 +3184,12 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
   char name[SD_LOG_NAME_LEN];
   format_chunk_name(name, seq, state);
   const bool never_collected = state == ChunkState::CHUNK_STATE_SEALED;
-  const std::string path = this->mount_point_ + "/" + name;
+  char path[SD_LOG_PATH_SIZE];
+  snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
   // The result is captured rather than re-read off `errno`, which a *successful* unlink leaves
   // untouched at whatever the last failing call set it to.
   errno = 0;
-  const bool unlinked = unlink(path.c_str()) == 0;
+  const bool unlinked = unlink(path) == 0;
   const int unlink_errno = errno;
   if (!unlinked && unlink_errno != ENOENT) {
     // Left tracked on purpose. The file is still there, and an index that forgets a file that
@@ -3221,7 +3200,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     // directions by a failure that only means "not this pass".
     IndexLock lock(this->index_mux_);
     this->collection_.clear_serving(seq);
-    ESP_LOGW(TAG, "%s: unlink %s failed (errno %d)", reason, path.c_str(), unlink_errno);
+    ESP_LOGW(TAG, "%s: unlink %s failed (errno %d)", reason, path, unlink_errno);
     return false;
   }
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
@@ -3232,8 +3211,9 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     // here: the collector already has these bytes, which is what CONFIRMED means.
     char sealed_name[SD_LOG_NAME_LEN];
     format_chunk_name(sealed_name, seq, ChunkState::CHUNK_STATE_SEALED);
-    const std::string sealed_path = this->mount_point_ + "/" + sealed_name;
-    if (unlink(sealed_path.c_str()) == 0) {
+    char sealed_path[SD_LOG_PATH_SIZE];
+    snprintf(sealed_path, sizeof(sealed_path), "%s/%s", this->mount_point_.c_str(), sealed_name);
+    if (unlink(sealed_path) == 0) {
       ESP_LOGW(TAG, "%s: %s was never renamed; reclaimed it as %s", reason, name, sealed_name);
     }
   }
@@ -3465,12 +3445,14 @@ void SdLogger::drain_confirms_() {
     char to[SD_LOG_NAME_LEN];
     format_chunk_name(from, seq, ChunkState::CHUNK_STATE_SEALED);
     format_chunk_name(to, seq, ChunkState::CHUNK_STATE_CONFIRMED);
-    const std::string src = this->mount_point_ + "/" + from;
-    const std::string dst = this->mount_point_ + "/" + to;
+    char src[SD_LOG_PATH_SIZE];
+    snprintf(src, sizeof(src), "%s/%s", this->mount_point_.c_str(), from);
+    char dst[SD_LOG_PATH_SIZE];
+    snprintf(dst, sizeof(dst), "%s/%s", this->mount_point_.c_str(), to);
     // Captured rather than re-read off `errno`, which a *successful* rename leaves at whatever the
     // last failing call set it to.
     errno = 0;
-    const bool renamed = ::rename(src.c_str(), dst.c_str()) == 0;
+    const bool renamed = ::rename(src, dst) == 0;
     const int rename_errno = errno;
     {
       IndexLock lock(this->index_mux_);
