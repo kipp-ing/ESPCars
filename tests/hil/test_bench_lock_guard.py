@@ -128,7 +128,7 @@ def entry_call(entry, monkeypatch, tmp_path):
         "selftest.board_port": (lambda: selftest.board_port("cyan"), []),
         "selftest.capture": (lambda: selftest.capture("fake-cyan", 0, []), []),
         "selftest._pulse_en": (lambda: pulse("fake-purple", False), []),
-        "verify.main": (verify.main, ["verify.py", "--seconds", "0"]),
+        "verify.main": (verify.main, ["verify.py", "--seconds", "0.01"]),
         "verify.capture": (lambda: verify.capture("fake-cyan", 0, {}, "mr-cyan"), []),
         "topology.main": (topology.main, ["topology.py", "--seconds", "0"]),
         "topology.capture": (lambda: topology.capture("fake-cyan", 0, {}, "cyan"), []),

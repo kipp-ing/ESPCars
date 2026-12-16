@@ -244,6 +244,12 @@ GOOD_LIN = {
 }
 
 
+GOOD_RTT = (
+    "RING rtt n=90 p50=2400us p99=5200us min=2000us max=9000us"
+    " mean=2700us lost=0 over=0\n"
+)
+
+
 @pytest.mark.parametrize("name", list(verify.CRITERIA))
 def test_verify_accepts_only_complete_new_cast_evidence(name):
     log = (
@@ -252,6 +258,8 @@ def test_verify_accepts_only_complete_new_cast_evidence(name):
         + GOOD_LIN[name]
         + "[E][ring:071]: LIN error: checksum\n"
     )
+    if name == "mr-cyan":
+        log += GOOD_RTT
     assert verify.assess(name, log, 75)[0] == (name != "mr-yellow")
     log = log.replace("[E][ring:071]: LIN error: checksum\n", "")
     assert verify.assess(name, log, 75)[0]
@@ -274,6 +282,7 @@ def cyan_log(first, last):
         "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
         + lin_stats(**first)
         + lin_stats(**last)
+        + GOOD_RTT
     )
 
 
@@ -359,6 +368,7 @@ def test_verify_rejects_reset_or_insufficient_laps():
     for laps in ("25\n", "100\n25\n", "25\n50\n"):
         log = (
             GOOD_LIN["mr-cyan"]
+            + GOOD_RTT
             + "RING LIN echo 25\n"
             + "\n".join(f"RING lap {n} closed" for n in laps.splitlines())
         )
@@ -499,6 +509,7 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
 def test_verify_lifetime_scars_are_not_current_faults():
     log = (
         GOOD_LIN["mr-cyan"]
+        + GOOD_RTT
         + "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
     )
     assert verify.assess(
@@ -625,13 +636,90 @@ def test_verify_rtt_summary_takes_last_cumulative_line():
     assert verify.rtt_summary(text + RTT_LINE.format(n=270)[:40])["n"] == 180
 
 
-def test_verify_rtt_is_informational_not_a_gate():
+@pytest.mark.parametrize(
+    "rtt, expected, reasons",
+    [
+        (
+            GOOD_RTT.replace("mean=2700", "mean=3300").replace("p99=5200", "p99=7000"),
+            True,
+            (),
+        ),
+        (
+            GOOD_RTT.replace("mean=2700", "mean=3301"),
+            False,
+            ("<< mean 3301us > 3300us",),
+        ),
+        (GOOD_RTT.replace("p99=5200", "p99=7001"), False, ("<< p99 7001us > 7000us",)),
+        (GOOD_RTT.replace("lost=0", "lost=1"), False, ("<< lost 1 > 0",)),
+        ("", False, ("no 'RING rtt' line",)),
+        (RTT_LINE.format(n=0), False, ("no samples yet",)),
+        (
+            GOOD_RTT
+            + GOOD_RTT.replace("mean=2700", "mean=3400").replace("lost=0", "lost=2"),
+            False,
+            ("<< mean 3400us > 3300us", "<< lost 2 > 0"),
+        ),
+    ],
+    ids=["at-limits", "mean", "p99", "lost", "missing", "empty", "latest-multiple"],
+)
+def test_verify_rtt_gates_cyan(rtt, expected, reasons):
     log = (
         GOOD_LIN["mr-cyan"]
         + "RING LIN echo 25\nRING lap 25 closed\nRING lap 100 closed\n"
+        + rtt
     )
-    assert verify.assess("mr-cyan", log, 75)[0]
-    assert verify.assess("mr-cyan", log + RTT_LINE.format(n=9), 75)[0]
+    assert verify.assess("mr-cyan", log, 75)[0] is expected
+    ok, note = verify.rtt_gate(log)
+    assert ok is expected
+    assert all(reason in note for reason in reasons)
+
+
+@pytest.mark.parametrize(
+    "variant, status, prefix, suffix",
+    [
+        ("ring", 1, "FAIL", "<< lost 1 > 0"),
+        ("ring-perf", 0, "info", "(ring-perf: not gated, #282)"),
+    ],
+)
+def test_verify_rtt_policy_uses_flashed_images(
+    monkeypatch, capsys, variant, status, prefix, suffix
+):
+    names = [name.removeprefix("mr-") for name in verify.CRITERIA]
+    records = {
+        verify.bench_lock.board_id(name): {
+            "image": f"tests/hil/{variant}-{name}.yaml",
+            "commit": "fictional",
+            "sha256": "fictional",
+        }
+        for name in names
+    }
+
+    def capture(_port, _seconds, logs, name, _stamps, _reopens):
+        logs[name] = "\n".join(verify.CRITERIA[name]["need"]) + "\n" + GOOD_LIN[name]
+        if name == "mr-cyan":
+            logs[name] += "RING lap 25 closed\nRING lap 100 closed\n"
+            logs[name] += GOOD_RTT.replace("lost=0", "lost=1")
+
+    monkeypatch.setattr(verify.bench_lock, "require_held", lambda *_: records)
+    monkeypatch.setattr(verify, "enumerate_boards", lambda: [board(n) for n in names])
+    monkeypatch.setattr(verify, "capture", capture)
+    monkeypatch.setattr(sys, "argv", ["verify.py"])
+
+    assert verify.main() == status
+    output = capsys.readouterr().out
+    rtt_line = next(line for line in output.splitlines() if f"{prefix} rtt:" in line)
+    assert "n=90" in rtt_line and rtt_line.endswith(suffix)
+
+
+@pytest.mark.parametrize("seconds", ["0", "-1", "nan", "inf"])
+def test_verify_rejects_nonpositive_or_nonfinite_seconds(monkeypatch, capsys, seconds):
+    monkeypatch.setattr(sys, "argv", ["verify.py", "--seconds", seconds])
+    with pytest.raises(SystemExit) as exc:
+        verify.main()
+    assert exc.value.code == 2
+    assert "argument --seconds: must be a finite number greater than zero" in (
+        capsys.readouterr().err
+    )
 
 
 def test_verify_steady_lap_rate_spans_first_to_last_logged_lap():

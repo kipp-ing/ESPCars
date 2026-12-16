@@ -155,7 +155,11 @@ def parse_log(text: str, seconds: float, board: str, *, ring: bool = False) -> d
         need = [pattern for pattern in criteria["need"] if pattern not in text]
         forbidden = [pattern for pattern in criteria["forbid"] if pattern in text]
         errors = sorted(set(errors + forbidden))
-        gate_ok, _needs, _forbidden, _progress = assess(f"mr-{board}", text, 75)
+        # P9 runs profiling images; the RTT limits were measured on plain ring-*
+        # images only (#282), so P9 reports but does not gate on the RTT.
+        gate_ok, _needs, _forbidden, _progress = assess(
+            f"mr-{board}", text, 75, gate_rtt=False
+        )
         verification = {
             "missing": need,
             "forbidden": forbidden,
