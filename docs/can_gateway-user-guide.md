@@ -378,14 +378,23 @@ can_gateway:
 - can_gateway.stop_cyclic: keepalive
 ```
 
-**Cyclic intervals are floored by the ~16 ms ESPHome main-loop period** —
-config validation accepts any positive interval, but two configured 4 ms and
-10 ms streams both measured at ~62 f/s (≈16 ms effective) on the bench; the
-main loop, not the configured `interval:`, is the real pacing source. This
-is a known open item ([#78](https://github.com/kipp-ing/ESPCars/issues/78)) — plan aggregate
-cyclic load in frames/second against the loop period, not against the sum of
-configured intervals, and reach for many cyclic IDs (proven to ~2000 f/s
-aggregate with ~100 IDs) rather than one very fast one.
+An enabled sender schedules its first frame one interval after the gateway
+ports start. Starting a stopped sender with `can_gateway.start_cyclic` also
+waits one interval. The scheduler runs on the main-loop task and honours
+intervals down to about 1 ms.
+
+**Upgrading from loop-paced cyclic sends:** intervals below about 16 ms produce
+more frames per second. A 4 ms interval schedules 250 frames/s and a 10 ms
+interval schedules 100 frames/s when TX capacity allows. Configuration
+validation warns when the combined cyclic traffic for a port could exceed
+50% of its bit rate, using the configured payload lengths and worst-case CAN
+bit stuffing.
+
+If the TX queue or inject slot pool is full, the sender retries 1 ms later
+within the same period. At the next deadline it drops any outstanding retry
+and attempts the new period. Each capacity refusal counts in `inject_refused`;
+a tick that succeeds on retry still delivers its frame. Other refusals wait
+until the next period. A stalled main loop skips missed periods.
 
 ### 3.5 Bus-off recovery
 
@@ -632,7 +641,7 @@ source.
 | `id` | required |
 | `port` | required, cannot be `listen_only` |
 | `can_id` | required, `0`–`0x1FFFFFFF` |
-| `interval` | required, `>0` — floored by the ~16 ms main loop, §3.4 |
+| `interval` | required, positive whole milliseconds, §3.4 |
 | `use_extended_id` / `remote_transmission_request` | default `false` |
 | `data` | default `[]`, 0–8 hex bytes |
 | `enabled` | default `true` — starts transmitting from boot unless set `false` |
@@ -821,7 +830,7 @@ and the log.
 | `Port N: bus-off, starting recovery` repeating roughly every 3.2 s | the backoff has escalated to its cap — the bus has not stayed healthy for the 10 s needed to reset it; fix the underlying fault rather than the retry cadence |
 | a route's `disabled`/`bus_off`/`tx_full` counter climbs while the *source* port's `observed`/`bus_load` keep moving | expected since the 2026-07-25 Issue #1 fix — only the forward stops (shed, or refused late), observation/diagnostics on the source stay live; look at the destination port |
 | `Port N ID table full: M frames untracked` | more distinct IDs crossed the port than `id_timings_max` tracks — raise it, no frames were dropped from the bus itself |
-| cyclic sends measure slower than their configured `interval:` | the ~16 ms main-loop floor (Issue #2, open) — plan aggregate cyclic throughput against the loop period, use more IDs rather than one very fast one |
+| cyclic sends measure slower than their configured `interval:` | check for main-loop stalls, bus load, and increases in the port’s `inject_refused` counter |
 | `dump_config` shows `Hardware filter offload: NO` even though I only route on a couple of IDs | expected whenever the port also has a decode/diagnostic/observe consumer — those need every frame in software, so the hardware filter stays open |
 
 ## 8. Going deeper
@@ -856,6 +865,5 @@ and the log.
   with the `sna:` control-sensor pattern and the "why this can't transmit"
   rationale spelled out in its header.
 - `docs/CONVENTIONS.md` §"Known sharp edges" and the GitHub issues labelled
-  `can_gateway` — the open findings (cyclic-send floor [#78](https://github.com/kipp-ing/ESPCars/issues/78), bus-off
-  entry paths [#77](https://github.com/kipp-ing/ESPCars/issues/77), the C5 HAL contract [#70](https://github.com/kipp-ing/ESPCars/issues/70), and more). The closed 2026-07 findings
+  `can_gateway` — the open findings (bus-off entry paths [#77](https://github.com/kipp-ing/ESPCars/issues/77), the C5 HAL contract [#70](https://github.com/kipp-ing/ESPCars/issues/70), and more). The closed 2026-07 findings
   ledger is in git history (`docs/HANDOVER.md` §3 at `0ace418`).

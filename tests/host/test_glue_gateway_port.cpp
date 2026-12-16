@@ -168,7 +168,7 @@ struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<uint8_t> *, uint8_t);
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
-  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t);
+  bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t, bool * = nullptr);
   void loop_(uint32_t);
   void handle_state_change_isr(const twai_state_change_event_data_t *);
   SnapshotRing<4> *snapshot_ring_ = nullptr;
@@ -242,7 +242,10 @@ TEST(gateway_inject_pool_exhaustion_preserves_submissions) {
   warning_text.clear();
   for (unsigned i = 0; i < 4; ++i)
     CHECK(port.inject(0x123, false, false, nullptr, 0));
-  CHECK(!port.inject(0x124, false, false, nullptr, 0));
+  bool backpressure = false;
+  CHECK(!port.inject_task_(0x124, false, false, nullptr, 0, &backpressure));
+  CHECK(backpressure);
+  CHECK_EQ(port.counters_.inject_refused.load(), 1u);
   CHECK_EQ(submissions, 4u);
   CHECK_EQ(port.outstanding_.size(), 4);
   CHECK_EQ(port.counters_.injected.load(), 4u);
@@ -382,7 +385,10 @@ TEST(gateway_admission_counts_mounted_and_queued_together) {
   CHECK(port.outstanding_.push(&forwarded));  // already mounted by the driver
   CHECK(port.inject(0x100, false, false, nullptr, 0));
   CHECK(port.inject(0x101, false, false, nullptr, 0));
-  CHECK(!port.inject(0x102, false, false, nullptr, 0));
+  bool backpressure = false;
+  CHECK(!port.inject_task_(0x102, false, false, nullptr, 0, &backpressure));
+  CHECK(backpressure);
+  CHECK_EQ(port.counters_.inject_refused.load(), 1u);
   CHECK_EQ(port.outstanding_.size(), 3);
   CHECK_EQ(port.inject_pool_.in_use(), 2);
   CHECK_EQ(submissions, 2);
@@ -404,8 +410,11 @@ TEST(gateway_inject_driver_refusal_logs_driver_not_queue) {
   gateway.ports_ = {&port};
   gateway.setup();
   transmit_result = -1;
-  for (int i = 0; i < 3; i++)
-    CHECK(!port.inject(0x100, false, false, nullptr, 0));
+  for (int i = 0; i < 3; i++) {
+    bool backpressure = true;
+    CHECK(!port.inject_task_(0x100, false, false, nullptr, 0, &backpressure));
+    CHECK(!backpressure);
+  }
   transmit_result = ESP_OK;
   CHECK_EQ(submissions, 3u);
   CHECK_EQ(port.counters_.inject_refused.load(), 3u);

@@ -270,7 +270,7 @@ and per-caller heap, belongs to the esp_timing session.
 - Split `sd_logger.cpp` (4414 lines) along its five contexts. L, B: [#151](https://github.com/kipp-ing/ESPCars/issues/151).
 - Add a frame-port interface, so isotp, uds and ccp also run on stock `canbus:` (MCP2515).
   Do this after C1–C3. M–L, B: [#152](https://github.com/kipp-ing/ESPCars/issues/152).
-- Move `cyclic_sends` off the main loop. M, B; needs a TX-safety review: [#78](https://github.com/kipp-ing/ESPCars/issues/78).
+- Done in [#247](https://github.com/kipp-ing/ESPCars/issues/247), bench pending. Schedule `cyclic_sends` between component loop passes on the main-loop task.
 - C2 and C3 (the C5 bus-off gate, then removing the C5 rejection): [#70](https://github.com/kipp-ing/ESPCars/issues/70).
 
 ## Suggested days (ESPCars session)

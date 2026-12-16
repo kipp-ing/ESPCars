@@ -388,6 +388,7 @@ class GatewayPort {
  protected:
   friend class CanGateway;
   friend class GatewayRoute;
+  friend class CyclicSend;
 
   /// Node bring-up: create, filter-offload, register callbacks, enable.
   /// `route_out` is the port's future outbound route, passed in because
@@ -395,9 +396,9 @@ class GatewayPort {
   /// observing port can mark it observed (B25) before the filter-offload check.
   bool start_(GatewayRoute *route_out, const std::atomic<uint8_t> *gateway_enabled, uint8_t interrupt_priority);
   /// inject() past its IRAM ISR guard: task context only, flash-resident.
-  /// noinline keeps the body out of the IRAM caller.
+  /// noinline keeps the body out of the IRAM caller. The optional output flags proven queue or slot exhaustion.
   __attribute__((noinline)) bool inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data,
-                                              uint8_t len);
+                                              uint8_t len, bool *backpressure = nullptr);
   /// Program the hardware mask filter when the outbound rule set collapses
   /// onto it and no diagnostics consumer needs to see rejected frames.
   void try_hw_filter_offload_(const GatewayRoute *route);
@@ -793,29 +794,19 @@ class CyclicSend {
       this->data_[i] = data[i];
     this->len_ = len;
   }
-  void start() { this->enabled_ = true; }
-  void stop() { this->enabled_ = false; }
+  void setup(CanGateway *gateway);
+  void start();
+  void stop();
   bool is_running() const { return this->enabled_; }
-
-  /// Called from CanGateway::loop(); transmits when due.
-  void loop(uint32_t now_ms) {
-    if (!this->enabled_ || now_ms - this->last_ms_ < this->interval_ms_)
-      return;
-    // Advance the schedule by exactly one interval so the average period tracks
-    // the configured value despite the ~loop-period granularity of when we run.
-    // If the loop stalled for more than one interval, resync to now instead of
-    // firing on the next few loops to catch up (no catch-up burst).
-    this->last_ms_ += this->interval_ms_;
-    if (now_ms - this->last_ms_ >= this->interval_ms_)
-      this->last_ms_ = now_ms;
-    this->port_->inject(this->can_id_, this->extended_, this->rtr_, this->data_, this->rtr_ ? 0 : this->len_);
-  }
 
   uint32_t can_id() const { return this->can_id_; }
   uint32_t interval_ms() const { return this->interval_ms_; }
   const GatewayPort *port() const { return this->port_; }
 
  protected:
+  void arm_timer_(uint32_t now);
+  void on_timer_();
+
   GatewayPort *port_;
   uint32_t can_id_;
   uint32_t interval_ms_;
@@ -825,6 +816,9 @@ class CyclicSend {
   bool extended_;
   bool rtr_;
   bool enabled_;
+  bool retry_pending_{false};
+  bool attempt_in_progress_{false};
+  CanGateway *gateway_{nullptr};
 };
 
 /// The gateway component: owns both ports, wires the routes, runs the control

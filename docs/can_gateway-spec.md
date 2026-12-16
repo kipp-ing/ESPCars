@@ -316,12 +316,22 @@ frame leaves the tracker.
 completions leave other driver-owned slots in use.
 *Source:* `can_gateway/can_gateway.cpp:464-490`, `:968-983`, `:985-990`; `can_gateway/gateway_core.h:437-509`.
 
-**CG-TX-12** A cyclic send shall run in loop context only and call `inject` once per due tick;
-the schedule shall advance by one interval per tick and resync to `now` after a stall (no
-catch-up burst); a refused tick shall not be retried; `start`/`stop` toggle its own flag only.
-*Acceptance:* with the switch off for N intervals and then on, no burst follows; the next frame
-leaves at the next due tick.
-*Source:* `can_gateway/can_gateway.h:730-760`; `can_gateway/can_gateway.cpp:1085-1088`.
+**CG-TX-12** Each enabled cyclic sender shall arm one scheduler timeout after the gateway ports
+are running. Its first tick is due one interval after startup or restart. The callback shall run
+on the ESPHome main-loop task, with approximately 1 ms scheduler resolution on ESP32. Advance
+the phase by one interval per tick. When at least one full interval late, resync to the current
+time without a catch-up burst. After a confirmed queue or inject slot exhaustion refusal, retry
+at most once per millisecond until the next due tick. Other refusals consume the period. Count
+each capacity refusal in `inject_refused`; admit at most one frame per period. Stopping cancels
+the timeout. A failed gateway suppresses dispatch and re-arming.
+*Acceptance:* at 4 ms and 10 ms, wake jitter below one interval preserves future deadlines.
+After a stall, the next deadline is one interval after resync. A full queue can clear in time
+for one successful retry in the same period. If it persists to the next tick, drop the previous
+period. With the transmit switch off or the port down, make one attempt per due tick.
+*Source:* `can_gateway/can_gateway.cpp:336-446`, `:1075-1137`, `:1193-1203`;
+ESPHome 2026.11.0 `esphome/core/application.h:735` (scheduler runs on every wake),
+`:839-852` (sleep bound); `esphome/core/scheduler.cpp:279-292` (self-keyed timers);
+`esphome/components/esp32/hal.cpp:21-34` (millisecond clock).
 
 **CG-TX-13** `can_gateway.send` (and its alias `can_gateway.inject`) shall call `inject` once per
 action run and discard its result; a task-context refusal is visible only in the log
@@ -1146,7 +1156,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-TX-9 | `tests/host/gateway_hal_test.inc: hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release`, `hal_completion_refuses_foreign_route_destination` [glue_gateway_hal_v1/v2]; `tests/host/test_slots.cpp: slot_pool_double_release_frees_a_slot_only_once` | covered |
 | CG-TX-10 | `tests/host/gateway_hal_test.inc: v2_recovery_replay_keeps_payload_and_drains_pool` [glue_gateway_hal_v2], `v1_bus_off_reclaims_one_and_lazy_completion_self_heals` [glue_gateway_hal_v1]; `tests/host/test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` | covered |
 | CG-TX-11 | `tests/host/gateway_hal_test.inc: v1_bus_off_reclaims_one_and_lazy_completion_self_heals`, `v1_eager_reclaim_checks_pool_owner_before_pop` [glue_gateway_hal_v1], `v2_bus_off_mounted_batch_and_queued`, `v2_completion_before_loop_reclaim_thread`, `v2_completion_after_loop_reclaim_thread`, `v2_out_of_order_batch_preserves_other_driver_owners` [glue_gateway_hal_v2]; `tests/host/test_slots.cpp: tracker_reclaims_each_orphan_exactly_once`, `tracker_reclaim_head_then_complete_never_double_releases`; `tests/host/test_slots_v2.cpp: v2_tracker_all_batch_orders_keep_other_owners` | covered |
-| CG-TX-12 | `tests/host/test_glue_gateway_senders.cpp: gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry` | covered |
+| CG-TX-12 | `tests/host/test_glue_gateway_senders.cpp: gateway_cyclic_cadence_tracks_phase_with_jitter`, `gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry`, `gateway_cyclic_disabled_setup_and_stop_leave_no_timer`, `gateway_cyclic_retries_backpressure_once_then_keeps_phase`, `gateway_cyclic_retries_at_most_once_per_ms_until_next_period`, `gateway_cyclic_stop_inside_inject_cancels_the_executing_timeout`, `gateway_cyclic_restart_inside_inject_leaves_only_the_restart_timer`, `gateway_cyclic_failed_gateway_does_not_send_or_rearm` | covered |
 | CG-TX-13 | `tests/host/test_glue_gateway_senders.cpp: gateway_send_action_calls_inject_once_with_id_and_data` (continuation is structural: void `play`; synchronous automation adapter) | covered |
 | CG-TX-14 | `tests/host/test_glue_gateway_port.cpp: gateway_tx_state_listen_only_ignores_switch` (inject refused both ways); `tests/host/test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` | covered |
 | CG-TX-15 | `tests/host/gateway_priority_test.inc` (both HAL builds); `tests/can_gateway/test_runtime_contracts.py`; `tests/hil/test_rig_v2.py::test_ring_uses_priority_on_every_transmitting_port` | host covered, bench pending |

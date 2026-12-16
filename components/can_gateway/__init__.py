@@ -1171,6 +1171,32 @@ def _declared_signals(config: ConfigType) -> dict[str, set[tuple[int, int, str]]
     return signals
 
 
+def _warn_cyclic_bus_load(config: ConfigType) -> None:
+    bits_per_second: dict[str, float] = {}
+    for cyclic in config.get(CONF_CYCLIC_SENDS, []):
+        port_id = str(cyclic[CONF_PORT])
+        # Include intermission and worst-case stuffing. Each payload byte adds
+        # eight data bits and up to two stuff bits to the empty-frame estimate.
+        frame_bits = (80 if cyclic[CONF_USE_EXTENDED_ID] else 55) + 10 * len(
+            cyclic[CONF_DATA]
+        )
+        bits_per_second[port_id] = (
+            bits_per_second.get(port_id, 0)
+            + 1000 * frame_bits / cyclic[CONF_INTERVAL].total_milliseconds
+        )
+
+    for port in config[CONF_PORTS]:
+        port_id = str(port[CONF_ID])
+        load_pct = 100 * bits_per_second.get(port_id, 0) / port[CONF_BIT_RATE]
+        if load_pct > 50:
+            _LOGGER.warning(
+                "CAN port '%s': configured cyclic sends could use %.1f%% of its bit rate "
+                "with worst-case bit stuffing",
+                port_id,
+                load_pct,
+            )
+
+
 def _final_validate(config: ConfigType) -> ConfigType:
     full_config = fv.full_config.get()
     routes = config.get(CONF_ROUTES, [])
@@ -1292,6 +1318,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 f"source or on a port without routes"
             )
     _check_decode_id_capacity(config, full_config)
+    _warn_cyclic_bus_load(config)
     return config
 
 
@@ -1400,10 +1427,9 @@ def inject_slot_count(config: ConfigType) -> int:
     pointers: every mounted frame was already counted at acceptance.
 
     Sizing it to the TX queue is therefore both necessary and sufficient. It
-    matters for burst producers: a single main-loop pass that injects a whole
-    queue's worth of frames — how a 500 kbit/s bus is driven to 90 % load, since
-    `cyclic_sends` are floored by the ~16 ms loop period (issue #2) — was
-    silently capped at four frames before, whatever `tx_queue_depth` said.
+    matters for burst producers: a single pass can inject a whole queue's
+    worth of frames. A fixed four-slot pool capped bursts even when
+    `tx_queue_depth` was higher.
     """
     max_tx_queue_depth = max(port[CONF_TX_QUEUE_DEPTH] for port in config[CONF_PORTS])
     # Cyclic sends hold a slot each on their own port, so the busiest port's
