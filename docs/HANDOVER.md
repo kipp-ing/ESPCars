@@ -109,10 +109,14 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   (#282), so the lap rate is not a regression signal. Still open: #264 B2/I1-I3, #265 P2/P3, #266 findings 4 on.
 - **2026-12-15 (#282, branch `hil/ring-rtt`):** Purple echoes a new CAN token at once; Cyan logs the cumulative CAN
   round-trip time every 10 s. With the standard `ring-*` images, `verify.py` gates Cyan on the last `RING rtt` line with at least one sample,
-  mean ≤ 3300 µs, p99 ≤ 7000 µs, and zero lost tokens. Laps/s is for orientation.
+  mean ≤ 3900 µs, p99 ≤ 8500 µs, and zero lost tokens after the #247 re-baseline. Laps/s is for orientation.
+- **2026-12-16 (#247, `can_gateway/cyclic-scheduler`):** Yellow's `id_timings` measured Cyan's cyclic periods at
+  4.00 and 10.00 ms. Cyan's task CPU (`cpu_stats`) rose from 5.3% to 9.4% with 2.8× as many frames and scheduler
+  wakes. Seven 90 s runs gave mean RTT 3046–3549 µs (average 3320 µs), p99 5700–7460 µs, min 2043–2072 µs
+  (unchanged), and zero lost tokens. Run-to-run spread grew from about ±2% to ±5%, and the reliably detectable
+  slowdown grew from about 10% to about 20%.
 
-Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
-1. #247 (`cyclic_send` fires at most once per loop pass).
+Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
 **Before any code change:**
 

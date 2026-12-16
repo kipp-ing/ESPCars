@@ -640,24 +640,39 @@ def test_verify_rtt_summary_takes_last_cumulative_line():
     "rtt, expected, reasons",
     [
         (
-            GOOD_RTT.replace("mean=2700", "mean=3300").replace("p99=5200", "p99=7000"),
+            GOOD_RTT.replace("mean=2700", f"mean={verify.RTT_MAX_MEAN_US}")
+            .replace("p99=5200", f"p99={verify.RTT_MAX_P99_US}")
+            .replace("lost=0", f"lost={verify.RTT_MAX_LOST}"),
             True,
             (),
         ),
         (
-            GOOD_RTT.replace("mean=2700", "mean=3301"),
+            GOOD_RTT.replace("mean=2700", f"mean={verify.RTT_MAX_MEAN_US + 1}"),
             False,
-            ("<< mean 3301us > 3300us",),
+            (f"<< mean {verify.RTT_MAX_MEAN_US + 1}us > {verify.RTT_MAX_MEAN_US}us",),
         ),
-        (GOOD_RTT.replace("p99=5200", "p99=7001"), False, ("<< p99 7001us > 7000us",)),
-        (GOOD_RTT.replace("lost=0", "lost=1"), False, ("<< lost 1 > 0",)),
+        (
+            GOOD_RTT.replace("p99=5200", f"p99={verify.RTT_MAX_P99_US + 1}"),
+            False,
+            (f"<< p99 {verify.RTT_MAX_P99_US + 1}us > {verify.RTT_MAX_P99_US}us",),
+        ),
+        (
+            GOOD_RTT.replace("lost=0", f"lost={verify.RTT_MAX_LOST + 1}"),
+            False,
+            (f"<< lost {verify.RTT_MAX_LOST + 1} > {verify.RTT_MAX_LOST}",),
+        ),
         ("", False, ("no 'RING rtt' line",)),
         (RTT_LINE.format(n=0), False, ("no samples yet",)),
         (
             GOOD_RTT
-            + GOOD_RTT.replace("mean=2700", "mean=3400").replace("lost=0", "lost=2"),
+            + GOOD_RTT.replace(
+                "mean=2700", f"mean={verify.RTT_MAX_MEAN_US + 100}"
+            ).replace("lost=0", f"lost={verify.RTT_MAX_LOST + 2}"),
             False,
-            ("<< mean 3400us > 3300us", "<< lost 2 > 0"),
+            (
+                f"<< mean {verify.RTT_MAX_MEAN_US + 100}us > {verify.RTT_MAX_MEAN_US}us",
+                f"<< lost {verify.RTT_MAX_LOST + 2} > {verify.RTT_MAX_LOST}",
+            ),
         ),
     ],
     ids=["at-limits", "mean", "p99", "lost", "missing", "empty", "latest-multiple"],
