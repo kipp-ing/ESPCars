@@ -148,6 +148,24 @@ loop-side mutations of TX state shared with them (tracker, orphan reclaim) shall
 ports' interrupts are allocated from `setup()` with one priority.
 *Source:* `can_gateway/can_gateway.cpp:177-184`, `:229-235`, `:476-489`, `:398-408`; `can_gateway/gateway_core.h:365-368`, `:432-433`.
 
+**CG-ISR-12** On TWAI-capable ESP32 targets with ESP-IDF 5.5.x, can_gateway shall suppress the
+driver's deferred BIT0 set for its own node's TX-idle event group (TX drain or empty bus-off
+recovery). Capture shall be scoped to the node creation task. After successful node creation,
+publish ownership only if exactly one non-null group was captured. Otherwise, log one warning
+with the capture count and IDF version and continue starting the port with stock IDF notifications.
+The IRAM wrapper shall return `pdPASS` for an exact match, preserve the caller's yield flag,
+and pass all other pends through to FreeRTOS. The configuration dump shall show per-port
+suppression status with the skipped count when on or the capture count when off. Periodic
+statistics shall show the skipped count as `idle_skip`. Other IDF versions shall omit the
+wrapper and its linker flags. Gateway nodes shall have no TX-idle waiter. Any future teardown
+shall clear the group from the ownership table before deletion.
+*Acceptance:* host tests cover exact matches, capture by task identity, and pass-through
+after ambiguous capture. A port with an ambiguous capture continues startup, logs the count
+and IDF version once, and shows `TX-idle suppression: off (captured N groups)` in its
+configuration dump. Codegen tests cover version and variant gates. The bench ELF check
+covers the wrapper's IRAM call graph.
+*Source:* `components/can_gateway/idle_notify.cpp`, `idle_notify_state.h`, `can_gateway.cpp`, `__init__.py`.
+
 ### 3.2 Receive and observation (CG-RX)
 
 **CG-RX-1** `subscribe`, `subscribe_all` and `subscribe_consumer` shall be accepted only before
@@ -1136,6 +1154,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-ISR-9 | `tests/host/test_observe.cpp: observe_ring_overflow_sheds_the_newest_and_keeps_content`, `observe_ring_preserves_arrival_order`; `tests/host/test_tap.cpp: tap_ring_sheds_newest_when_full`, `tap_ring_spsc_survives_a_real_thread`; `tests/host/test_ring_wrap.cpp: observe_ring_depth48_threaded_rollover`; `tests/host/test_snapshot.cpp: snapshot_ring_overwrites_the_oldest_and_counts_the_misses`; `tests/host/test_glue_gateway_forward.cpp: gateway_observe_membership_padding_and_overflow_are_applied_in_isr` | covered |
 | CG-ISR-10 | `tests/can_gateway/test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`, `::test_hook_arms_a_route_less_port`; `tests/host/test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `tests/host/test_glue_gateway_rx.cpp: gateway_route_less_hook_only_receives`; `tests/host/test_glue_gateway_forward.cpp: gateway_hook_inject_is_refused_with_loop_task_handle` | covered |
 | CG-ISR-11 | `tests/host/gateway_hal_test.inc: v2_loop_and_batch_callbacks_overlap_on_real_threads` [glue_gateway_hal_v2] (exclusion modeled by a mutex) | partial. **GAP (bench)**: both ports' interrupts on the loop task's core at one priority. |
+| CG-ISR-12 | `tests/host/test_idle_notify.cpp`, `tests/can_gateway/test_idle_notify.py`, bench ELF ISR call graph | host and codegen covered, bench pending |
 | CG-RX-1 | `tests/host/test_glue_gateway_rx.cpp: gateway_subscribe_after_start_is_refused` | covered |
 | CG-RX-2 | `tests/host/test_glue_gateway_rx.cpp: gateway_subscribe_after_start_is_refused`, `gateway_observed_forwarding_start_marks_route_and_disables_offload` | covered |
 | CG-RX-3 | `tests/host/test_observe.cpp: subscribed_set_keys_separate_standard_and_extended`, `subscribed_set_deduplicates_and_stays_searchable`, `subscribed_set_reports_full_only_for_new_keys`, `subscribed_set_handles_the_extreme_ids`, `subscribed_set_empty_contains_nothing`, `subscriber_matches_respects_frame_type`; `tests/host/test_glue_gateway_forward.cpp: gateway_observe_membership_padding_and_overflow_are_applied_in_isr`, `gateway_observe_setup_warns_for_surplus_and_never_dispatches_it` | covered |

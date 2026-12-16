@@ -229,3 +229,14 @@ def test_callback_root_in_flash_is_reported(monkeypatch, capsys):
     )
     assert isr_flash_calls.main() == 1
     assert "ISR root in flash at 0x400d0000" in capsys.readouterr().out
+
+
+def test_idle_pend_wrapper_is_an_isr_root():
+    name = "__wrap_xTimerPendFunctionCallFromISR"
+    disassembly = XTENSA_ROOT_IN_FLASH.replace(
+        "esphome::can_gateway::on_tx_done_cb(void*)", name
+    )
+    findings, _, _, _ = check_calls(XTENSA_LITERAL_HEADERS, disassembly)
+    (finding,) = findings
+    assert finding.address == 0x400D0000
+    assert finding.chain == (name,)

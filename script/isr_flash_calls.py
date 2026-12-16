@@ -186,10 +186,13 @@ def check_calls(
     roots = [
         address
         for address, symbol in symbols.items()
-        if symbol.startswith(GATEWAY)
-        and (
-            CALLBACK.match(symbol.removeprefix(GATEWAY))
-            or any(address in section for section in iram)
+        if symbol == "__wrap_xTimerPendFunctionCallFromISR"
+        or (
+            symbol.startswith(GATEWAY)
+            and (
+                CALLBACK.match(symbol.removeprefix(GATEWAY))
+                or any(address in section for section in iram)
+            )
         )
     ]
     if not roots:

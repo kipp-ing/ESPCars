@@ -51,6 +51,8 @@ from esphome.const import (
     CONF_TRIGGER_ID,
     CONF_TX_PIN,
     CONF_VALUE,
+    KEY_CORE,
+    KEY_FRAMEWORK_VERSION,
 )
 from esphome.core import CORE, ID, Lambda
 from esphome.types import ConfigType, TemplateArgsType
@@ -1513,7 +1515,29 @@ def _declared_mask(modify: ConfigType | None) -> int:
     return declared
 
 
+def idle_notify_build_flags() -> tuple[str, ...]:
+    """Wrap the TWAI idle notification ABI verified on ESP-IDF 5.5."""
+    if (
+        CORE.target_framework != "esp-idf"
+        or get_esp32_variant() not in TWAI_CONTROLLERS
+    ):
+        return ()
+    version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
+    if not cv.Version(5, 5, 0) <= version < cv.Version(5, 6, 0):
+        return ()
+    # Explicit undefined references keep the wrappers when linked from an archive.
+    return (
+        "-DUSE_CAN_GATEWAY_IDLE_NOTIFY",
+        "-Wl,--wrap=xEventGroupCreateWithCaps",
+        "-Wl,--wrap=xTimerPendFunctionCallFromISR",
+        "-Wl,-u,__wrap_xEventGroupCreateWithCaps",
+        "-Wl,-u,__wrap_xTimerPendFunctionCallFromISR",
+    )
+
+
 async def to_code(config: ConfigType) -> None:
+    for flag in idle_notify_build_flags():
+        cg.add_build_flag(flag)
     if config[CONF_ALLOW_UNVERIFIED_HAL]:
         cg.add_define("USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL")
     # The modern node-based TWAI driver lives in its own IDF component.

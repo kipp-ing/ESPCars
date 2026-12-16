@@ -69,6 +69,7 @@ As-is violations, one line each:
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
+| TWAI TX-idle pend wrapper (ESP-IDF 5.5.x) | TWAI ISR | Drops BIT0 set callbacks for gateway-owned groups and increments the port’s counter in internal DRAM. Other pends go to FreeRTOS with the original arguments | `can_gateway/idle_notify.cpp`, `can_gateway/idle_notify_state.h` |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
@@ -148,7 +149,8 @@ rule (target); the line below it is the as-is state.
 
 | Resource | Owner | Claimed at | Conflict check |
 |---|---|---|---|
-| TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:235`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:66`) |
+| TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:245`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:66`) |
+| TWAI TX-idle event groups | IDF node (firmware lifetime). Gateway records its handle in a fixed per-port table in internal DRAM | During `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:245`), capture on the setup task and publish only after successful creation with exactly one non-null group. Otherwise the port starts with stock IDF notifications and logs one warning with the count and IDF version | The ISR reads published handles atomically. The configuration dump shows `TX-idle suppression: on, N skipped` or `off (captured N groups)`. Clear ownership before any future node deletion |
 | TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:945`); used `can_gateway/can_gateway.cpp:229` | range only |
 | UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:455-467`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
