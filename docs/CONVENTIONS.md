@@ -426,9 +426,7 @@ tool pins (`requirements_lint.txt`, `.pre-commit-config.yaml`) to match.
 
 ## Known sharp edges
 
-- `cyclic_sends` intervals are floored by the main-loop period (~16 ms) —
-  high aggregate load needs many cyclic IDs ([#78](https://github.com/kipp-ing/ESPCars/issues/78)). A healthy TWAI port
-  delivering no RX while its sibling cycles bus-off was fixed on 2026-07-25, but
+- A healthy TWAI port delivering no RX while its sibling cycles bus-off was fixed on 2026-07-25, but
   its bus-off entry path has **not yet run on the bench** ([#77](https://github.com/kipp-ing/ESPCars/issues/77)). Open
   work is tracked in GitHub issues, not in docs.
 - The ESP32-C5 stays rejected by default at config time (V27) and by an

@@ -115,11 +115,11 @@ def lin_gate(name, text):
     )
 
 
-# #282: mean measured at 2821–3012 µs across seven dithered runs.
-RTT_MAX_MEAN_US = 3300
-# #282: p99 measured at 5760–6280 µs across seven dithered runs.
-RTT_MAX_P99_US = 7000
-# #282: lost was 0 in all seven dithered runs.
+# #282 RTT gate re-baselined in seven 90 s runs with #247's true 4/10 ms load.
+# Mean 3046–3549 µs (average 3320 µs), p99 5700–7460 µs, min 2043–2072 µs.
+# All seven runs lost zero tokens.
+RTT_MAX_MEAN_US = 3900
+RTT_MAX_P99_US = 8500
 RTT_MAX_LOST = 0
 
 # Cumulative since Cyan's first matched return; the last line covers the capture

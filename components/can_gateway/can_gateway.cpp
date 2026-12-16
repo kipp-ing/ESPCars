@@ -6,6 +6,7 @@
 #include "esphome/components/loop_metrics/loop_metrics.h"
 #endif
 
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/wake.h"
@@ -332,7 +333,9 @@ bool IRAM_ATTR GatewayPort::inject(uint32_t can_id, bool extended, bool rtr, con
   return this->inject_task_(can_id, extended, rtr, data, len);
 }
 
-bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len) {
+bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data, uint8_t len,
+                               bool *backpressure) {
+  bool capacity_refused = false;
   const char *fail_reason = nullptr;
   InjectRefusal refusal = inject_gate(
       xTaskGetCurrentTaskHandle() == this->loop_task_, this->node_ != nullptr && !this->listen_only_,
@@ -344,6 +347,7 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
     uint8_t slot_index = this->inject_pool_.acquire();
     if (slot_index == SLOT_NONE) {
       fail_reason = "no inject slot free";
+      capacity_refused = true;
     } else {
       TxSlot &slot = this->inject_slots_[slot_index];
       if (len > MAX_FRAME_DATA_LEN)
@@ -407,12 +411,15 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
       if (!accepted) {
         this->inject_pool_.release(slot_index);
         refusal = !tx_enabled ? InjectRefusal::TX_OFF : (bus_off ? InjectRefusal::BUS_OFF : InjectRefusal::NONE);
+        capacity_refused = refusal == InjectRefusal::NONE && !has_capacity;
         // Only the occupancy gate proves a full queue; a refusal past it may be a node not ready (#171).
         fail_reason = refusal != InjectRefusal::NONE
                           ? inject_refusal_str(refusal)
                           : (has_capacity ? "driver refused: queue full or not ready" : "tx queue full");
       } else {
         count(this->counters_.injected);
+        if (backpressure != nullptr)
+          *backpressure = false;
         return true;
       }
     }
@@ -433,6 +440,8 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
       ESP_LOGW(TAG, "Port %u: inject failed (%s)", this->index_, fail_reason);
     }
   }
+  if (backpressure != nullptr)
+    *backpressure = capacity_refused;
   return false;
 }
 
@@ -1062,6 +1071,72 @@ void IRAM_ATTR GatewayPort::handle_error_isr(twai_error_flags_t err_flags) {
 // CanGateway
 // ---------------------------------------------------------------------------
 
+#ifdef USE_CAN_GATEWAY_CYCLIC
+void CyclicSend::setup(CanGateway *gateway) {
+  this->gateway_ = gateway;
+  if (this->enabled_) {
+    this->last_ms_ = millis();
+    this->arm_timer_(this->last_ms_);
+  }
+}
+
+void CyclicSend::start() {
+  if (this->enabled_)
+    return;
+  this->enabled_ = true;
+  if (this->gateway_ != nullptr && !this->gateway_->is_failed()) {
+    this->last_ms_ = millis();
+    this->arm_timer_(this->last_ms_);
+  }
+}
+
+void CyclicSend::stop() {
+  this->enabled_ = false;
+  this->retry_pending_ = false;
+  this->attempt_in_progress_ = false;
+  if (this->gateway_ != nullptr)
+    App.scheduler.cancel_timeout(this);
+}
+
+void CyclicSend::arm_timer_(uint32_t now) {
+  const uint32_t elapsed = now - this->last_ms_;
+  uint32_t delay = elapsed < this->interval_ms_ ? this->interval_ms_ - elapsed : 1;
+  // ESPHome reserves UINT32_MAX to cancel a timer. Wake one ms early in that case.
+  if (this->retry_pending_)
+    delay = 1;
+  if (delay == SCHEDULER_DONT_RUN)
+    --delay;
+  App.scheduler.set_timeout(this, delay, [this]() { this->on_timer_(); });
+}
+
+void CyclicSend::on_timer_() {
+  if (!this->enabled_ || this->gateway_->is_failed())
+    return;
+
+  const uint32_t now = millis();
+  const bool due = now - this->last_ms_ >= this->interval_ms_;
+  if (due) {
+    // At the deadline, abandon any retry and attempt the new period.
+    this->last_ms_ += this->interval_ms_;
+    if (now - this->last_ms_ >= this->interval_ms_)
+      this->last_ms_ = now;
+  }
+  if (due || this->retry_pending_) {
+    this->attempt_in_progress_ = true;
+    bool backpressure = false;
+    this->port_->inject_task_(this->can_id_, this->extended_, this->rtr_, this->data_, this->rtr_ ? 0 : this->len_,
+                              &backpressure);
+    // Logging a refusal can synchronously stop or restart this sender.
+    // In either case stop() invalidated this attempt and owns its timer state.
+    if (!this->attempt_in_progress_ || this->gateway_->is_failed())
+      return;
+    this->attempt_in_progress_ = false;
+    this->retry_pending_ = backpressure;
+  }
+  this->arm_timer_(millis());
+}
+#endif
+
 void CanGateway::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("cg_setup_begin");
@@ -1122,16 +1197,16 @@ void CanGateway::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("cg_ports_started");
 #endif
+#ifdef USE_CAN_GATEWAY_CYCLIC
+  for (auto *cyclic : this->cyclic_sends_)
+    cyclic->setup(this);
+#endif
 }
 
 void CanGateway::loop() {
   uint32_t now = millis();
   for (auto *port : this->ports_)
     port->loop_(now);
-#ifdef USE_CAN_GATEWAY_CYCLIC
-  for (auto *cyclic : this->cyclic_sends_)
-    cyclic->loop(now);
-#endif
 #ifdef USE_CAN_GATEWAY_STATS
   if (this->stats_log_interval_ms_ > 0) {
     const size_t port_count = this->ports_.size();

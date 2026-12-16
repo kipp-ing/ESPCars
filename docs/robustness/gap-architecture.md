@@ -74,7 +74,7 @@ on `can_gateway` is handled carefully (soft import + define guard).
 | `sdlog_wr` | 6 | all card/file work, rotation, retention, recovery | `sd_logger.cpp:598` |
 | httpd (collection) | 5 | reads the card for collection | `collection_server.cpp:315` |
 | httpd (web_server_base) | IDF default | portal request validation + enqueue | `portal.h:41-44` |
-| ESPHome main loop | 1 | everything else: CAN bus-off recovery + cyclic sends + observation drain → isotp → uds/ccp, LIN trigger dispatch, all entity publishing, sd_logger log listener | `can_gateway.cpp:921-944`, `linbus.cpp:86-225`, `sd_logger.cpp:2594` |
+| ESPHome main loop | 1 | scheduler timeouts (including CAN cyclic sends), CAN bus-off recovery and observation drain → isotp → uds/ccp, LIN trigger dispatch, entity publishing, sd_logger log listener | ESPHome `core/application.h:735`, `can_gateway.cpp:1206`, `linbus.cpp:86-225`, `sd_logger.cpp:2594` |
 
 Crossing mechanisms in use:
 - `ObserveRing` lock-free SPSC (ISR → loop / ISR → `sdlog_tap`) — `gateway_core.h:759`.
@@ -101,7 +101,7 @@ Crossing mechanisms in use:
 |---|---|---|
 | Forwarding (routes) | gateway `enabled_` atomic (switch); route rules; target `listen_only` validated | `can_gateway.h:707-712`; `__init__.py:493-530` |
 | `can_gateway.send` / `inject()` | main-loop task only; runtime `listen_only`/bus-off/slot checks; config check vs listen-only ports | `can_gateway.cpp:277-290`; `__init__.py:1251-1253` |
-| `cyclic_sends` | config + start/stop actions | `can_gateway.cpp:925-928` |
+| `cyclic_sends` | scheduler timeouts on the main-loop task; config and start/stop actions; same admission checks as inject | `can_gateway.cpp:1075-1137` |
 | isotp (incl. **automatic flow-control on a received First Frame**) and `isotp.send` | isotp busy check only; inject's runtime checks | `isotp.h` `send`, `pending_fc_` retry `isotp.cpp:56-69` |
 | uds | `allow_active_services` (default false) for execute/raw; read = SAFE_READ only; `set_enabled` | `uds.cpp:400-404,752-795`; `uds/__init__.py:24-25` |
 | ccp | `enabled_`, `allow_write` (default false), one CRO in flight | `ccp.cpp:55-68` |
@@ -185,8 +185,8 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
   LIN's own choice (`lin_communication.cpp:96-99`). One component changing its number silently
   breaks another's reasoning.
 - **Data-plane timing split**: LIN commander cadence runs off-loop in its task
-  (`lin_communication.cpp:206-225`), CAN `cyclic_sends` run in the main loop
-  (`can_gateway.cpp:925-928`) — the root of open Issue #2 (floored at the ~16 ms loop period).
+  (`lin_communication.cpp:206-225`). CAN `cyclic_sends` run as scheduler timeouts on the
+  main-loop task and can wake between component loop passes (#247).
 - **Core comments assume single core** ("On the single-core C6 that holds…",
   `gateway_core.h:352-354`) while the glue argues per pinned core (`can_gateway.h:226-232`).
 
@@ -237,8 +237,9 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
    dependent checks `is_failed()`/port health (grep across isotp/uds/ccp/sd_logger/portal/linbus
    is empty). This is exactly the "looks like broken wiring" trap CLAUDE.md warns about, at the
    software layer.
-2. **The main loop is the CAN control plane.** Bus-off recovery backoff, cyclic TX, observation
-   drain, isotp timers (N_Bs/N_Cr/STmin), uds P2, ccp deadlines all run in `loop()`. Any
+2. **The main loop is the CAN control plane.** Cyclic TX uses scheduler timeouts on the
+   main-loop task. Bus-off recovery backoff, observation drain, isotp timers
+   (N_Bs/N_Cr/STmin), uds P2, and ccp deadlines run in component loop passes. Any
    blocking component (sd setup mount, confine_format, a slow automation fired from a drain,
    heavy API/MQTT publishing) stretches recovery and protocol timers for every bus. LIN is
    immune (own task); CAN is not.
@@ -316,7 +317,7 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
 | 6 | Extract `espcars_core` with one SPSC ring + backoff; port sd record/text rings onto it | M | No by intent, but writer/tap timing → bench-gated | Removes 2 untested ring impls; touches the tap-loss-sensitive path (memory: M6) |
 | 7 | Introduce `frame_port.h` interface; `GatewayPort` implements it; isotp/ccp/sd-tap depend on it; optional ESPHome-`canbus` adapter later | M–L | No for TWAI if pure extraction; bench-gated because the gateway header moves | Do **after** C1–C3 land (they edit the same files); unlocks isotp/uds on MCP2515/C5 |
 | 8 | Split `sd_logger.cpp` into card_io / writer / sources / collection / vcc_monitor; move FAT parse into a core; delete `extract_sd_logger_runtime.py` | L | No by intent; bench-gated (SD gates, `verify.py`) | Biggest maintainability win, highest regression surface; do in mechanical slices |
-| 9 | Move CAN `cyclic_sends` off the main loop (esp_timer or a gateway control task) | M | **Yes** — TX timing; safety review | Fixes Issue #2; needs a TX-safety review and bench gate |
+| 9 | Schedule CAN `cyclic_sends` between component loop passes | M | **Yes** — TX timing; bench pending | Implemented by [#247](https://github.com/kipp-ing/ESPCars/issues/247) with scheduler timeouts on the main-loop task |
 | 10 | Move initial mount/scan/seal from `setup()` to the writer task; document terminal latches as a state machine with explicit re-arm | M | Boot timing only | Decouples boot of CAN/LIN from card health; confine_format left as-is per F-069 |
 
 Not recommended: merging LIN into a generic frame-port now (different delivery semantics —

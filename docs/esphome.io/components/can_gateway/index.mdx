@@ -114,8 +114,12 @@ can_gateway:
   - **id** (**Required**, [ID](/guides/configuration-types/#id)): Cyclic sender identifier.
   - **port** (**Required**, [ID](/guides/configuration-types/#id)): Transmit-capable port belonging to this gateway.
   - **can_id** (**Required**, int): Identifier fitting the selected frame type.
-  - **interval** (**Required**, [Time](/guides/configuration-types/#time)): Positive whole-millisecond interval. Actual
-    cadence is limited by the main loop.
+  - **interval** (**Required**, [Time](/guides/configuration-types/#time)): Positive whole-millisecond interval.
+    The first frame is due one interval after gateway startup or after starting a stopped sender.
+    The scheduler honours intervals down to about 1 ms. When upgrading from loop-paced cyclic sends,
+    intervals below about 16 ms produce more frames per second. A full TX queue or inject slot pool
+    triggers a retry after 1 ms within the same period. Configuration validation warns if a port's
+    combined cyclic traffic could exceed 50% of its bit rate.
   - **use_extended_id** (*Optional*, boolean): 29-bit identifier. Defaults to `false`.
   - **remote_transmission_request** (*Optional*, boolean): RTR frame, requiring an empty payload. Defaults to `false`.
   - **data** (*Optional*, byte list): Zero to eight bytes. Defaults to `[]`.
@@ -317,7 +321,7 @@ then:
 ### `can_gateway.start_cyclic` Action
 
 Warning: this operation transmits on the CAN bus or changes subsequently transmitted frames.
-Start a declared cyclic sender.
+Start a declared cyclic sender. The first frame is due one configured interval after the action starts it.
 
 ```yaml
 then:

@@ -61,6 +61,43 @@ def test_cyclic_extended_and_rtr_accepted(set_core_config) -> None:
     )
 
 
+@pytest.mark.parametrize("second_port", ["port_a", "port_b"])
+def test_cyclic_bus_load_warning_is_per_port(
+    set_core_config, set_component_config, caplog, second_port
+) -> None:
+    from esphome.components.can_gateway import FINAL_VALIDATE_SCHEMA
+
+    setup_c6(set_core_config)
+    config = validate(
+        gateway(
+            cyclic_sends=[
+                _cyclic(interval="2ms"),
+                _cyclic(
+                    id="second",
+                    port=second_port,
+                    interval="2ms",
+                    use_extended_id=True,
+                    data=[0] * 8,
+                ),
+            ],
+            ports=[port(PORT_A, bit_rate="200kbps"), dict(PORT_B, bit_rate="200kbps")],
+        )
+    )
+    set_component_config("can_gateway", config)
+    assert FINAL_VALIDATE_SCHEMA(config) is config
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "esphome.components.can_gateway"
+    ]
+    if second_port == "port_a":
+        assert len(warnings) == 1
+        assert "'port_a'" in warnings[0]
+        assert "53.8%" in warnings[0]
+    else:
+        assert not warnings
+
+
 # ---------------------------------------------------------------- reject
 
 

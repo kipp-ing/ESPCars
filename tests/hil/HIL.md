@@ -341,10 +341,21 @@ RING rtt n=<samples> p50=<us>us p99=<us>us min=<us>us max=<us>us mean=<us>us los
   on Cyan and Purple is part of the figure.
 
 `verify.py` gates Cyan on the last cumulative `RING rtt` line. It requires at
-least one sample, mean ≤ 3300 µs, p99 ≤ 7000 µs, and `lost == 0`. Seven
-dithered 90 s runs measured mean 2821–3012 µs (about ±3 % run to run),
-p99 5760–6280 µs, and zero lost tokens. The mean limit gives about 15 %
-headroom over the typical run mean (#282).
+least one sample, mean ≤ 3900 µs, p99 ≤ 8500 µs, and `lost == 0`.
+The limits account for the configured 4/10 ms cyclic load after
+[#247](https://github.com/kipp-ing/ESPCars/issues/247). Yellow's `id_timings`
+measured Cyan's periods at 4.00 and 10.00 ms. Across seven 90 s runs, mean RTT
+ranged from 3046 to 3549 µs (average 3320 µs), p99 ranged from 5700 to
+7460 µs, and min stayed at 2043–2072 µs with zero lost tokens. Cyan's
+task-level CPU usage (`cpu_stats`) rose from 5.3% to 9.4% with 2.8× as many
+frames and additional scheduler wakes. Run-to-run spread grew from about ±2%
+to ±5%, so the gate now reliably detects slowdowns of about 20%, up from
+about 10%.
+
+The previous dithered [#282](https://github.com/kipp-ing/ESPCars/issues/282)
+baseline was mean 2821–3012 µs, p99 5760–6280 µs, and zero lost tokens across
+seven 90 s runs, with limits of 3300 µs mean and 7000 µs p99.
+
 The RTT gate applies to the standard `ring-*` images, while `ring-perf-*` reports RTT as `info` because its tracing overhead is outside the measured baseline.
 
 Rig v2 acceptance (2026-12-06): `verify.py` ALL GREEN, zero errors, LIN 2.5 % /

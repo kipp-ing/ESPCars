@@ -5,11 +5,9 @@ slot is held until the TX-done ISR releases it. `inject()` refuses once
 `outstanding_` reaches `tx_queue_depth` (mounted + queued on either HAL), so
 sizing to the queue is sufficient even with a batch mounted.
 
-Why it is worth a test: the burst producer that drives a 500 kbit/s bus to 90 %
-load injects a whole TX queue in one main-loop pass (`cyclic_sends` cannot get
-there — issue #2 floors each at the ~16 ms loop period). Before this sizing the
-pool was four slots regardless of `tx_queue_depth`, so the burst silently
-delivered four frames and the load looked like a bus problem.
+A burst producer can inject a whole TX queue in one pass. Before this
+sizing, a four-slot pool capped the burst at four frames even when
+`tx_queue_depth` was higher.
 """
 
 from __future__ import annotations

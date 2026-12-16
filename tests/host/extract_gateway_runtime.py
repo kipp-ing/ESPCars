@@ -26,11 +26,15 @@ def extract(text: str, start: str, end: str) -> str:
 for filename, marker in (
     ("gateway_switch.inc", "class CanGatewaySwitch :"),
     ("gateway_frame_data.inc", "struct CanGatewayFrameData {"),
-    ("gateway_cyclic.inc", "class CyclicSend {"),
     ("gateway_inject_action.inc", "template<typename... Ts>\nclass InjectAction :"),
     ("gateway_data_payload.inc", "template<typename... Ts> class DataPayload {"),
 ):
     write_mapped(BUILD / filename, extract(HEADER, marker, r"^};"))
+
+cyclic = extract(HEADER, "class CyclicSend {", r"^};")
+for method in ("setup", "start", "stop", "arm_timer_", "on_timer_"):
+    cyclic += extract(SOURCE, f"void CyclicSend::{method}(", r"^}")
+write_mapped(BUILD / "gateway_cyclic.inc", cyclic)
 
 write_mapped(
     BUILD / "gateway_mark_observed.inc",
