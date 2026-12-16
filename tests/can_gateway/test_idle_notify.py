@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 
 from esphome.components.can_gateway import TWAI_CONTROLLERS, idle_notify_build_flags
-from esphome.components.esp32.const import KEY_VARIANT, VARIANT_ESP32C2, VARIANT_ESP32C6
+from esphome.components.esp32.const import (
+    KEY_VARIANT,
+    VARIANT_ESP32C2,
+    VARIANT_ESP32C3,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+    VARIANT_ESP32H2,
+    VARIANT_ESP32S2,
+)
 from esphome.config_validation import Version
 from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
 
@@ -25,7 +33,13 @@ def test_idle_notify_flags(set_core_config, variant, version):
         platform_data={KEY_VARIANT: variant},
     )
     flags = idle_notify_build_flags()
-    if variant != VARIANT_ESP32C2 and version[:2] == (5, 5):
+    if version[:2] == (5, 5) and variant in {
+        VARIANT_ESP32C3,
+        VARIANT_ESP32C5,
+        VARIANT_ESP32C6,
+        VARIANT_ESP32H2,
+        VARIANT_ESP32S2,
+    }:
         assert flags == (
             "-DUSE_CAN_GATEWAY_IDLE_NOTIFY",
             "-Wl,--wrap=xEventGroupCreateWithCaps",

@@ -148,7 +148,7 @@ loop-side mutations of TX state shared with them (tracker, orphan reclaim) shall
 ports' interrupts are allocated from `setup()` with one priority.
 *Source:* `can_gateway/can_gateway.cpp:177-184`, `:229-235`, `:476-489`, `:398-408`; `can_gateway/gateway_core.h:365-368`, `:432-433`.
 
-**CG-ISR-12** On TWAI-capable ESP32 targets with ESP-IDF 5.5.x, can_gateway shall suppress the
+**CG-ISR-12** On single-core TWAI-capable ESP32 variants with ESP-IDF 5.5.x, can_gateway shall suppress the
 driver's deferred BIT0 set for its own node's TX-idle event group (TX drain or empty bus-off
 recovery). Capture shall be scoped to the node creation task. After successful node creation,
 publish ownership only if exactly one non-null group was captured. Otherwise, log one warning
@@ -156,14 +156,17 @@ with the capture count and IDF version and continue starting the port with stock
 The IRAM wrapper shall return `pdPASS` for an exact match, preserve the caller's yield flag,
 and pass all other pends through to FreeRTOS. The configuration dump shall show per-port
 suppression status with the skipped count when on or the capture count when off. Periodic
-statistics shall show the skipped count as `idle_skip`. Other IDF versions shall omit the
-wrapper and its linker flags. Gateway nodes shall have no TX-idle waiter. Any future teardown
-shall clear the group from the ownership table before deletion.
+statistics shall show the skipped count as `idle_skip`. Other variants and IDF versions shall
+omit the wrapper, its linker flags and its diagnostics. Enabling the wrapper shall require
+single-core FreeRTOS at compile time. On the dual-core ESP32 it added ~180 µs to the
+receive-to-echo path on the bench (mechanism not identified, #243).
+Gateway nodes shall have no TX-idle waiter. Any future teardown shall clear the group from the
+ownership table before deletion.
 *Acceptance:* host tests cover exact matches, capture by task identity, and pass-through
 after ambiguous capture. A port with an ambiguous capture continues startup, logs the count
 and IDF version once, and shows `TX-idle suppression: off (captured N groups)` in its
-configuration dump. Codegen tests cover version and variant gates. The bench ELF check
-covers the wrapper's IRAM call graph.
+configuration dump. Codegen tests cover IDF versions and single-core and dual-core variants.
+The bench ELF check covers the wrapper's IRAM call graph.
 *Source:* `components/can_gateway/idle_notify.cpp`, `idle_notify_state.h`, `can_gateway.cpp`, `__init__.py`.
 
 ### 3.2 Receive and observation (CG-RX)

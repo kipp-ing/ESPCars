@@ -29,6 +29,7 @@ from esphome.components.esp32.const import (
     VARIANT_ESP32C3,
     VARIANT_ESP32C5,
     VARIANT_ESP32C6,
+    VARIANT_ESP32C61,
     VARIANT_ESP32H2,
     VARIANT_ESP32P4,
     VARIANT_ESP32S2,
@@ -411,6 +412,16 @@ TWAI_CONTROLLERS = {
     VARIANT_ESP32C5: 2,
     VARIANT_ESP32C6: 2,
     VARIANT_ESP32P4: 3,
+}
+
+# Keep the optimization on single-core chips supported by the gateway (#243).
+IDLE_NOTIFY_VARIANTS = TWAI_CONTROLLERS.keys() & {
+    VARIANT_ESP32C3,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+    VARIANT_ESP32C61,
+    VARIANT_ESP32H2,
+    VARIANT_ESP32S2,
 }
 
 # C5 remains unverified on silicon under IDF 5.5.6. The temporary, explicit
@@ -1516,10 +1527,10 @@ def _declared_mask(modify: ConfigType | None) -> int:
 
 
 def idle_notify_build_flags() -> tuple[str, ...]:
-    """Wrap the TWAI idle notification ABI verified on ESP-IDF 5.5."""
+    """Wrap the TWAI idle notification ABI on single-core ESP-IDF 5.5 targets."""
     if (
         CORE.target_framework != "esp-idf"
-        or get_esp32_variant() not in TWAI_CONTROLLERS
+        or get_esp32_variant() not in IDLE_NOTIFY_VARIANTS
     ):
         return ()
     version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]

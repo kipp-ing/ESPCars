@@ -10,6 +10,8 @@
 #include "freertos/task.h"
 #include "freertos/timers.h"
 
+static_assert(CONFIG_FREERTOS_NUMBER_OF_CORES == 1, "TWAI TX-idle suppression requires single-core FreeRTOS");
+
 namespace {
 // Shared by the setup task and the IRAM wrapper. The ISR needs mutable state in internal DRAM.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
