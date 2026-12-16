@@ -340,8 +340,12 @@ RING rtt n=<samples> p50=<us>us p99=<us>us min=<us>us max=<us>us mean=<us>us los
   the loop; Purple echoes from its decode `on_value` over SPI), so loop latency
   on Cyan and Purple is part of the figure.
 
-`verify.py` prints the last line for Cyan. It does not gate on it yet: the
-baseline and its tolerance come from the measured run-to-run spread (#282).
+`verify.py` gates Cyan on the last cumulative `RING rtt` line. It requires at
+least one sample, mean ≤ 3300 µs, p99 ≤ 7000 µs, and `lost == 0`. Seven
+dithered 90 s runs measured mean 2821–3012 µs (about ±3 % run to run),
+p99 5760–6280 µs, and zero lost tokens. The mean limit gives about 15 %
+headroom over the typical run mean (#282).
+The RTT gate applies to the standard `ring-*` images, while `ring-perf-*` reports RTT as `info` because its tracing overhead is outside the measured baseline.
 
 Rig v2 acceptance (2026-12-06): `verify.py` ALL GREEN, zero errors, LIN 2.5 % /
 3.2 % lost within the 10 % budget, 0 unaccounted. Never apply the retired

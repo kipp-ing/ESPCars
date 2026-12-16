@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import math
 from pathlib import Path
 import re
 import sys
@@ -114,6 +115,13 @@ def lin_gate(name, text):
     )
 
 
+# #282: mean measured at 2821–3012 µs across seven dithered runs.
+RTT_MAX_MEAN_US = 3300
+# #282: p99 measured at 5760–6280 µs across seven dithered runs.
+RTT_MAX_P99_US = 7000
+# #282: lost was 0 in all seven dithered runs.
+RTT_MAX_LOST = 0
+
 # Cumulative since Cyan's first matched return; the last line covers the capture
 # (opening the console reboots the boards, #164).
 RTT_RE = re.compile(
@@ -124,7 +132,7 @@ LAP_RE = re.compile(r"RING lap (\d+) closed")
 
 
 def rtt_summary(text):
-    """The last cumulative `RING rtt` line as ints, or None. Informational only."""
+    """The last cumulative `RING rtt` line as ints, or None."""
     matches = list(RTT_RE.finditer(text))
     if not matches:
         return None
@@ -141,6 +149,25 @@ def format_rtt(summary):
         f"min={summary['min']}us max={summary['max']}us mean={summary['mean']}us "
         f"lost={summary['lost']} over={summary['over']} (cumulative, #282)"
     )
+
+
+def rtt_gate(text):
+    """(ok, note) for Cyan's last cumulative RTT summary."""
+    summary = rtt_summary(text)
+    note = format_rtt(summary)
+    if summary is None or summary["n"] == 0:
+        return False, note
+
+    exceeded = [
+        f" << {field} {summary[field]}{unit} > {limit}{unit}"
+        for field, limit, unit in (
+            ("mean", RTT_MAX_MEAN_US, "us"),
+            ("p99", RTT_MAX_P99_US, "us"),
+            ("lost", RTT_MAX_LOST, ""),
+        )
+        if summary[field] > limit
+    ]
+    return not exceeded, note + "".join(exceeded)
 
 
 def steady_lap_rate(stamped):
@@ -174,7 +201,7 @@ def strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
-def assess(name, text, min_laps):
+def assess(name, text, min_laps, *, gate_rtt: bool = True):
     """Judge captured evidence without hardware; missing/reset evidence fails."""
     criteria = CRITERIA[name]
     need_hits = {p: p in text for p in criteria["need"]}
@@ -208,6 +235,8 @@ def assess(name, text, min_laps):
     )
     if name == "mr-cyan":
         ok &= monotonic and progress >= min_laps
+        if gate_rtt:
+            ok &= rtt_gate(text)[0]
     ok &= lin_gate(name, text)[0]
     return ok, need_hits, forbid_hits, progress
 
@@ -299,33 +328,41 @@ def capture(
         reopens[key] = events
 
 
+def positive_float(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than zero")
+    return seconds
+
+
 @bench_lock.cli_guard
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--seconds", type=float, default=30)
+    ap.add_argument("--seconds", type=positive_float, default=30)
     ap.add_argument("--min-laps", type=int, default=50)
     ap.add_argument("--outdir", type=Path, default=None)
     args = ap.parse_args()
 
     records = bench_lock.require_held("cyan", "yellow", "purple")
-    variants = [
-        all(
+    variants = {
+        prefix: all(
             records[bench_lock.board_id(name)].get("image")
             == f"tests/hil/{prefix}-{name}.yaml"
             for name in ("cyan", "yellow", "purple")
         )
         for prefix in ("ring", "ring-perf")
-    ]
+    }
     # Print before refusing, so a refusal shows which record is wrong.
     for name in ("cyan", "yellow", "purple"):
         record = records[bench_lock.board_id(name)]
         print(
             f"Image {name}: image={record.get('image')} commit={record.get('commit')} sha256={record.get('sha256')}"
         )
-    if not any(variants):
+    if not any(variants.values()):
         raise bench_lock.LockError(
             "reflash all three matching ring images in this session (no mixed PERF)"
         )
+    gate_rtt = variants["ring"]
 
     bench = yaml.safe_load((REPO / "tests/hil/bench.yaml").read_text())["boards"]
 
@@ -374,7 +411,9 @@ def main() -> int:
     for b in bench:
         name, text = b["name"], logs[b["name"]]
         err = text.startswith("__CAPTURE_ERROR__")
-        ok, need_hits, forbid_hits, progress = assess(name, text, args.min_laps)
+        ok, need_hits, forbid_hits, progress = assess(
+            name, text, args.min_laps, gate_rtt=gate_rtt
+        )
         lap_note = ""
         if name == "mr-cyan":
             lap_note = f"  laps: progress={progress}"
@@ -403,7 +442,13 @@ def main() -> int:
         if lap_note:
             print(lap_note)
         if name == "mr-cyan":
-            print(f"  {format_rtt(rtt_summary(text))}")
+            if gate_rtt:
+                rtt_ok, rtt_note = rtt_gate(text)
+                print(f"  {'ok  ' if rtt_ok else 'FAIL'} {rtt_note}")
+            else:
+                print(
+                    f"  info {format_rtt(rtt_summary(text))} (ring-perf: not gated, #282)"
+                )
         lin_ok, lin_note = lin_gate(name, text)
         if lin_note:
             print(f"  {'ok  ' if lin_ok else 'FAIL'} {lin_note}")

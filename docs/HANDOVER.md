@@ -108,8 +108,8 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   `confine_format` (both now enter recovery). Gate ALL GREEN twice. The same images gave 5.6 and 17.8 laps/s
   (#282), so the lap rate is not a regression signal. Still open: #264 B2/I1-I3, #265 P2/P3, #266 findings 4 on.
 - **2026-12-15 (#282, branch `hil/ring-rtt`):** Purple echoes a new CAN token at once; Cyan logs the cumulative CAN
-  round-trip time every 10 s (`RING rtt n= p50= p99= ... us`), and `verify.py` prints it. That is the ring's
-  performance figure now; laps/s is only orientation. No RTT threshold yet: first measure the run-to-run spread.
+  round-trip time every 10 s. With the standard `ring-*` images, `verify.py` gates Cyan on the last `RING rtt` line with at least one sample,
+  mean ≤ 3300 µs, p99 ≤ 7000 µs, and zero lost tokens. Laps/s is for orientation.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243). Next:
 1. #247 (`cyclic_send` fires at most once per loop pass).
