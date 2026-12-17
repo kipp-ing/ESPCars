@@ -73,11 +73,8 @@ class LinBusComponent : public Component {
   void update_response(uint8_t lin_id, const std::vector<uint8_t> &data);
   void run_self_test(bool enable);
 
-  // Statistics getters. Counter getters return the counts since the last rollover in update_statistics()
-  // (esp_timer clock, >= 10 s apart): a partial window whose length depends on when the caller reads.
-  // Bus load and error rate are the last completed window. The sensor platform publishes the monotonic
-  // lifetime *_total fields for STATE_CLASS_TOTAL_INCREASING sensors. User lambdas rely on this
-  // distinction.
+  // Counter, bus load and error rate getters describe the last completed window (at least 10 s).
+  // The sensor platform publishes lifetime *_total fields for STATE_CLASS_TOTAL_INCREASING sensors.
   uint32_t get_commander_requests_sent() const;
   uint32_t get_id_requests_answered() const;
   uint32_t get_data_bytes_received() const;

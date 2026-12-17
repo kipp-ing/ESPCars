@@ -57,13 +57,12 @@ struct LinRespondData {
 inline constexpr TickType_t LIN_LOOP_LOCK_TICKS = pdMS_TO_TICKS(25) + 2;
 
 // Statistics use non-overlapping windows of at least 10 s. Fields ending in _total are lifetime counts.
-struct LinStatistics {
+struct LinStatisticsWindow {
   // Windowed counters (reset every 10 s; feed the per-second rate fields below)
   uint32_t commander_requests_sent;
   uint32_t id_requests_answered;
   uint32_t data_bytes_received;
   uint32_t frames_received;  // accepted (checksum-valid) frames this window (N6)
-  uint32_t unique_ids_seen;  // lifetime despite this block: only reset_statistics_() clears it, not the rollover
 
   // Windowed error counters — one per distinct fault class (N6 root-cause taxonomy)
   uint32_t commander_send_failures;
@@ -79,6 +78,21 @@ struct LinStatistics {
   uint32_t no_responses;      // commander header whose slot closed with nothing decodable (0-1 bytes)
   uint32_t frames_coalesced;  // on_frame drops when frames arrive faster than the loop drains (H3)
   uint32_t uart_breaks;       // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
+
+  // Bus activity
+  uint32_t total_bus_bytes;
+  int64_t window_duration_us;
+
+  // Per-second rates (calculated values)
+  float commander_reqs_per_sec;
+  float id_answers_per_sec;
+  float data_bytes_per_sec;
+  float estimated_bus_load_percent;
+  float error_rate_percent;
+};
+
+struct LinStatistics : LinStatisticsWindow {
+  uint32_t unique_ids_seen;  // Lifetime distinct IDs.
 
   // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors)
   uint32_t commander_requests_total;
@@ -97,17 +111,6 @@ struct LinStatistics {
   uint32_t checksum_fallback_total;
   uint32_t frames_coalesced_total;
   uint32_t uart_breaks_total;
-
-  // Bus activity
-  uint32_t total_bus_bytes;
-  int64_t stats_start_time;
-
-  // Per-second rates (calculated values)
-  float commander_reqs_per_sec;
-  float id_answers_per_sec;
-  float data_bytes_per_sec;
-  float estimated_bus_load_percent;
-  float error_rate_percent;
 };
 
 enum LinReadState {
@@ -295,8 +298,11 @@ class LinProtocolHandler {
   mutable std::atomic<uint32_t> pending_uart_breaks_{0};
   mutable std::atomic<uint32_t> pending_coalesced_{0};
   mutable std::atomic<uint32_t> pending_header_bytes_{0};
-  void merge_pending_statistics_() const;  // caller holds data_mutex_
+  void merge_pending_statistics_() const;                         // caller holds data_mutex_
+  void copy_statistics_snapshot_(LinStatistics &snapshot) const;  // caller holds data_mutex_
   mutable LinStatistics statistics_{};
+  LinStatisticsWindow completed_window_{};
+  int64_t stats_start_time_ = 0;
   mutable LinStatistics statistics_snapshot_{};
   uint8_t unique_id_tracker_[8];  // Bitmap of IDs seen since reset_statistics_() (lifetime, not per window)
 

@@ -684,7 +684,7 @@ void LinProtocolHandler::reset_statistics_() {
   memset(&this->statistics_, 0, sizeof(this->statistics_));
   memset(&this->statistics_snapshot_, 0, sizeof(this->statistics_snapshot_));
   memset(this->unique_id_tracker_, 0, sizeof(this->unique_id_tracker_));
-  this->statistics_.stats_start_time = esp_timer_get_time();
+  this->stats_start_time_ = esp_timer_get_time();
   this->unlock_data_();
 }
 
@@ -697,7 +697,7 @@ bool LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
   }
   this->merge_pending_statistics_();
   int64_t now = esp_timer_get_time();
-  int64_t window_duration_us = now - this->statistics_.stats_start_time;
+  int64_t window_duration_us = now - this->stats_start_time_;
 
   // Update every 10 seconds (10,000,000 microseconds)
   if (window_duration_us >= 10000000) {
@@ -728,37 +728,27 @@ bool LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
     this->statistics_.error_rate_percent =
         (total_transactions > 0) ? (double) total_errors / total_transactions * 100.0 : 0.0;
 
-    // Reset for next window (windowed counters only; lifetime *_total fields never reset)
-    this->statistics_.stats_start_time = now;
-    this->statistics_.commander_requests_sent = 0;
-    this->statistics_.id_requests_answered = 0;
-    this->statistics_.data_bytes_received = 0;
-    this->statistics_.frames_received = 0;
-    this->statistics_.commander_send_failures = 0;
-    this->statistics_.pid_errors = 0;
-    this->statistics_.checksum_errors = 0;
-    this->statistics_.checksum_fallback = 0;
-    this->statistics_.lock_timeouts = 0;
-    this->statistics_.rx_overflow = 0;
-    this->statistics_.truncated_slots = 0;
-    this->statistics_.rx_lock_drops = 0;
-    this->statistics_.frame_errors = 0;
-    this->statistics_.collisions = 0;
-    this->statistics_.no_responses = 0;
-    this->statistics_.frames_coalesced = 0;
-    this->statistics_.uart_breaks = 0;
-    this->statistics_.total_bus_bytes = 0;
+    this->statistics_.window_duration_us = window_duration_us;
+    auto &active_window = static_cast<LinStatisticsWindow &>(this->statistics_);
+    this->completed_window_ = active_window;
+    active_window = {};
+    this->stats_start_time_ = now;
   }
   if (snapshot != nullptr)
-    *snapshot = this->statistics_;
+    this->copy_statistics_snapshot_(*snapshot);
   this->unlock_data_();
   return true;
+}
+
+void LinProtocolHandler::copy_statistics_snapshot_(LinStatistics &snapshot) const {
+  snapshot = this->statistics_;
+  static_cast<LinStatisticsWindow &>(snapshot) = this->completed_window_;
 }
 
 const LinStatistics &LinProtocolHandler::get_statistics() const {
   if (this->lock_data_(LIN_LOOP_LOCK_TICKS)) {
     this->merge_pending_statistics_();
-    this->statistics_snapshot_ = this->statistics_;
+    this->copy_statistics_snapshot_(this->statistics_snapshot_);
     this->unlock_data_();
   } else {
     this->note_lock_timeout();
@@ -768,14 +758,14 @@ const LinStatistics &LinProtocolHandler::get_statistics() const {
 
 void LinProtocolHandler::log_statistics() const {
   const LinStatistics &stats = this->get_statistics();
-  ESP_LOGV(TAG, "LIN Statistics (10s window):");
+  ESP_LOGV(TAG, "LIN Statistics (last completed window):");
   ESP_LOGV(TAG, "  Commander requests: %.1f/s", stats.commander_reqs_per_sec);
   ESP_LOGV(TAG, "  ID responses: %.1f/s", stats.id_answers_per_sec);
   ESP_LOGV(TAG, "  Data bytes: %.1f/s", stats.data_bytes_per_sec);
   ESP_LOGV(TAG, "  Unique IDs seen: %" PRIu32, stats.unique_ids_seen);
   ESP_LOGV(TAG, "  Bus load: %.1f%%", stats.estimated_bus_load_percent);
   ESP_LOGV(TAG, "  Error rate: %.1f%%", stats.error_rate_percent);
-  ESP_LOGV(TAG, "  Stats window: %" PRId64 " ms", (esp_timer_get_time() - stats.stats_start_time) / 1000);
+  ESP_LOGV(TAG, "  Stats window: %" PRId64 " ms", stats.window_duration_us / 1000);
 }
 
 }  // namespace esphome::linbus

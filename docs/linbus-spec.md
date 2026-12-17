@@ -42,7 +42,7 @@
 | inter-byte wait | UART queue wait of approximately 3 byte times, rounded up to milliseconds and converted to ticks, with a minimum of 2 ticks. Used in DATA or while TX echo is pending, including immediately after a local header. |
 | idle event-task wait | With no open slot or pending echo, responders and listeners wait for UART events indefinitely. A commander waits for the earliest active schedule deadline, capped at 1 s and floored at 1 tick. A skipped table lock retries in 1 tick. |
 | known response budget | From the observed valid PID to the end of the checksum, LIN 2.2A allows 1.4 × 10 × (payload length + 1) bit times, at 1/baud per bit. The task rounds the budget up to microseconds and checks it only on an inter-byte timeout. |
-| window / lifetime | windowed counters are zeroed at each statistics rollover (≥ 10 s); `*_total` counters never reset |
+| window / lifetime | snapshots report the last completed window (≥ 10 s) and current lifetime counters |
 | event task | `lin_uart_evt`, one per instance |
 | table mutex | `LINCommunication::data_mutex_`, over schedule, responses, discovered frames and statistics |
 
@@ -291,9 +291,11 @@ task starts; a later call shall be refused with a warning and change nothing.
 
 **LIN-FLT-1** Every counter shall exist as a windowed and a lifetime value; on each loop pass the
 statistics shall roll over when at least 10 s have passed since the last rollover, computing rates,
-bus load and error rate over the closing window and zeroing the windowed counters only; lifetime
-counters never reset.
-*Acceptance:* after a rollover `no_responses` is 0 and `no_responses_total` unchanged.
+bus load and error rate over the closing window. The handler saves the completed window and clears the
+active window. Each snapshot reports the completed counters and rates alongside the current lifetime
+counts. Before the first rollover, window fields report zero.
+*Acceptance:* immediately after rollover and during the next window, the snapshot retains the completed
+`no_responses` count while `no_responses_total` continues to accumulate.
 *Source:* `linbus/lin_protocol_handler.cpp:645-707`; `linbus/lin_communication.cpp:237`.
 
 **LIN-FLT-2** A fault counted in the event task without the table mutex shall be kept as an atomic
@@ -324,10 +326,10 @@ an echo that never returns counts one collision at the next timeout.
 *Source:* `linbus/lin_protocol_handler.cpp:381-420`, `:432-437`, `:441-444`, `:486-494`, `:98-105`, `:281-286`.
 
 **LIN-FLT-5** Each loop pass in which `send_failures_total` changed shall log `LIN UART transmission
-failed` and set the component warning; the warning stays until `linbus.run_self_test` clears all
-component warnings (only on a commander: LIN-V8 rejects the action elsewhere).
-*Acceptance:* one failed response write yields the warning on the next pass and not again until the
-total changes.
+failed`. The component warning uses send failures and lock timeouts from the last completed window.
+An unavailable snapshot or pending lock timeout can also set a lock warning immediately.
+*Acceptance:* a failed response write is logged on the next pass. After rollover the warning reflects
+the completed window and clears when the next fault-free window completes, subject to other warnings.
 *Source:* `linbus/linbus.cpp:183-188`, `:314`.
 
 **LIN-FLT-6** Bus load shall be `100 × 10 × bus bytes / (baud × window seconds)` with bus bytes = 3
@@ -342,9 +344,9 @@ coalescing do not raise the error rate.
 **LIN-FLT-7** Every 10 s of loop time the loop shall publish lifetime totals to counter sensors
 (`TOTAL_INCREASING`), the last completed window's bus load and error rate (`MEASUREMENT`), and the
 self-test latch. An independent `statistics.log_interval` shall emit one INFO line beginning
-`LIN stats (window|lifetime):`. Paired counters give the count since the last LIN-FLT-1 rollover
-and the lifetime total. `bus_bytes` is window-only, `ids` is lifetime-only, and `load` and `err`
-describe the last completed window. The paired `lock_timeouts`, `rx_overflow`, and `truncated_slots`
+`LIN stats (window|lifetime):`. Paired counters give the count in the last completed LIN-FLT-1
+window and the current lifetime total. `bus_bytes`, `load`, and `err` describe the same completed window.
+`ids` is lifetime-only. The paired `lock_timeouts`, `rx_overflow`, and `truncated_slots`
 fields follow the prefix parsed by `verify.py`. RX drops from a timed-out `on_data` wait contribute
 to the error rate.
 A timed-out statistics update skips publication and logging for that pass.
@@ -354,8 +356,9 @@ default ESPHome logger buffer for framing.
 *Source:* `linbus/linbus.cpp:119-172`, `:215-229`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:62-82`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
-siblings) shall return the counts since the last LIN-FLT-1 rollover, not lifetime totals.
-*Acceptance:* a getter reads 0 right after a rollover while the sensor keeps its total.
+siblings) shall return the counts from the last completed LIN-FLT-1 window.
+*Acceptance:* a getter holds the completed count until the next rollover while the sensor publishes
+the lifetime total.
 *Source:* `linbus/linbus.h:76-87`; `linbus/linbus.cpp:348-388`.
 
 **LIN-FLT-9** When `on_error` is configured, each loop pass shall fire every `on_error` trigger once per

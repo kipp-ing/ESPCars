@@ -209,8 +209,7 @@ void LinBusComponent::publish_statistics_(const LinStatistics &stats) {
 }
 
 void LinBusComponent::log_statistics_(const LinStatistics &stats) {
-  // Window counters are counts since the last rollover. Load and error rate
-  // describe the last completed window. Unique IDs are a lifetime count.
+  // Window counters, load and error rate describe the last completed window. Unique IDs are a lifetime count.
   ESP_LOGI(TAG,
            "LIN stats (window|lifetime): req %" PRIu32 "|%" PRIu32 " ans %" PRIu32 "|%" PRIu32 " rx_bytes %" PRIu32
            "|%" PRIu32 " frames %" PRIu32 "|%" PRIu32 " bus_bytes %" PRIu32 " ids %" PRIu32 " csum %" PRIu32 "|%" PRIu32

@@ -316,6 +316,10 @@ TEST(linbus_failed_response_has_no_answer_or_echo_and_warns_in_loop) {
   CHECK_EQ(h.get_statistics().commander_send_failures_total, 1);
   CHECK_EQ(h.echo_count_, 0);
   bus.loop();
+  CHECK(!bus.warning);
+  CHECK_EQ(log_count("LIN UART transmission failed"), 1u);
+  linbus_test::now_us += 10'000'000;
+  bus.loop();
   CHECK(bus.warning);
 }
 
@@ -358,10 +362,10 @@ TEST(linbus_bus_load_counts_foreign_header_and_own_echo_once) {
       h.commander_send();
     }
     frame(h, 0x12, {1, 2});
-    CHECK_EQ(h.get_statistics().total_bus_bytes, 6);
     CHECK_EQ(h.get_statistics().frames_received_total, 1);
     linbus_test::now_us += 10'000'000;
     h.update_statistics();
+    CHECK_EQ(h.get_statistics().total_bus_bytes, 6);
     CHECK_EQ(h.get_statistics().estimated_bus_load_percent, 0.03125f);
     CHECK_EQ(h.get_statistics().error_rate_percent, 0.0f);
     uint8_t bad[] = {1, 2, 0};
@@ -551,7 +555,7 @@ TEST(linbus_contended_fault_deltas_survive_repeated_statistics_windows) {
   h.update_statistics();
   CHECK_EQ(h.get_statistics().frame_errors_total, 10000);
   CHECK_EQ(h.get_statistics().collisions_total, 10000);
-  CHECK_EQ(h.get_statistics().frame_errors, 0);
+  CHECK_EQ(h.statistics_.frame_errors, 0);
 }
 
 TEST(linbus_self_test_restores_derived_lengths_after_temporary_action) {
@@ -609,7 +613,8 @@ TEST(linbus_commander_counts_every_unanswered_header_once) {
   linbus_test::now_us += 10'000'000;
   h.update_statistics();
   CHECK_EQ(h.get_statistics().error_rate_percent, 75.0f);
-  CHECK_EQ(h.get_statistics().no_responses, 0);  // windowed counter reset with the window
+  CHECK_EQ(h.get_statistics().no_responses, 3);
+  CHECK_EQ(h.statistics_.no_responses, 0);
   CHECK_EQ(h.get_statistics().no_responses_total, 3);
 }
 
@@ -627,12 +632,12 @@ TEST(linbus_listener_and_responder_never_count_no_response) {
     h.receive_decode(0x42, 0);
     h.on_uart_break();
     h.on_inter_byte_timeout();
-    CHECK_EQ(h.get_statistics().truncated_slots, 2u);
+    CHECK_EQ(h.get_statistics().truncated_slots, 0u);
     CHECK_EQ(h.get_statistics().truncated_slots_total, 2u);
     CHECK_EQ(h.get_statistics().no_responses_total, 0);
     linbus_test::now_us += 10'000'000;
     h.update_statistics();
-    CHECK_EQ(h.get_statistics().truncated_slots, 0u);
+    CHECK_EQ(h.get_statistics().truncated_slots, 2u);
     CHECK_EQ(h.get_statistics().truncated_slots_total, 2u);
     CHECK_EQ(h.get_statistics().error_rate_percent, 0.0f);
   }
@@ -1075,7 +1080,7 @@ TEST(linbus_sync_noise_and_invalid_pid_cannot_answer) {
     h.receive_decode(b, 0);
   CHECK_EQ(h.state_, READ_STATE_BREAK);
   CHECK_EQ(h.get_statistics().pid_errors_total, 1);
-  CHECK_EQ(h.get_statistics().total_bus_bytes, 6);
+  CHECK_EQ(h.statistics_.total_bus_bytes, 6);
   CHECK_EQ(linbus_test::write_count, 1);
 }
 
@@ -1259,13 +1264,16 @@ TEST(linbus_failed_header_warning_logs_only_on_total_change) {
   CHECK_EQ(h.echo_count_, 0);
   bus.loop();
   bus.loop();
-  CHECK(bus.warning);
+  CHECK(!bus.warning);
   CHECK_EQ(log_count("LIN UART transmission failed"), 1);
   linbus_test::now_us += 100'000;
   h.commander_send();
   bus.loop();
   CHECK_EQ(log_count("LIN UART transmission failed"), 2);
   bus.run_self_test(false);
+  bus.loop();
+  CHECK(!bus.warning);
+  linbus_test::now_us += 10'000'000;
   bus.loop();
   CHECK(bus.warning);
   linbus_test::now_us += 10'000'000;
@@ -1394,11 +1402,11 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
     bool error = overflow || event == UART_FRAME_ERR || event == UART_PARITY_ERR;
     CHECK_EQ(stats.frames_received_total, overflow ? 0 : 1);
     CHECK_EQ(stats.frame_errors_total, error ? 1 : 0);
-    CHECK_EQ(stats.rx_overflow, unsigned(overflow));
+    CHECK_EQ(stats.rx_overflow, 0u);
     CHECK_EQ(stats.rx_overflow_total, unsigned(overflow));
     linbus_test::now_us += 10'000'000;
     h.update_statistics();
-    CHECK_EQ(h.get_statistics().rx_overflow, 0u);
+    CHECK_EQ(h.get_statistics().rx_overflow, unsigned(overflow));
     CHECK_EQ(h.get_statistics().rx_overflow_total, unsigned(overflow));
     CHECK_EQ(stats.uart_breaks_total, event == UART_BREAK ? 1 : 0);
     CHECK_EQ(linbus_test::flush_count, overflow ? 2 : 1);
@@ -1468,11 +1476,11 @@ TEST(linbus_statistics_publication_and_window_getters) {
   s.rx_overflow_total = 17;
   s.truncated_slots = 3;
   s.truncated_slots_total = 29;
-  CHECK_EQ(bus.get_commander_requests_sent(), 1);
-  CHECK_EQ(bus.get_id_requests_answered(), 2);
-  CHECK_EQ(bus.get_data_bytes_received(), 3);
-  CHECK_EQ(bus.get_checksum_errors(), 6);
-  CHECK_EQ(bus.get_commander_send_failures(), 13);
+  CHECK_EQ(bus.get_commander_requests_sent(), 0);
+  CHECK_EQ(bus.get_id_requests_answered(), 0);
+  CHECK_EQ(bus.get_data_bytes_received(), 0);
+  CHECK_EQ(bus.get_checksum_errors(), 0);
+  CHECK_EQ(bus.get_commander_send_failures(), 0);
   bus.lin_comm_->self_test_passed_ = true;
   linbus_test::now_us += 10'001'000;
   bus.run_scheduler();
@@ -1480,14 +1488,15 @@ TEST(linbus_statistics_publication_and_window_getters) {
   for (unsigned i = 0; i < 13; ++i) {
     CHECK_EQ(sensors[i].state, float(100 + i));
     CHECK_EQ(sensors[i].publications, 1);
-    CHECK_EQ(h.get_statistics().*windows[i], 0);
+    CHECK_EQ(h.get_statistics().*windows[i], i + 1);
+    CHECK_EQ(h.statistics_.*windows[i], 0);
     CHECK_EQ(h.get_statistics().*totals[i], 100 + i);
   }
-  CHECK_EQ(bus.get_commander_requests_sent(), 0);
-  CHECK_EQ(bus.get_id_requests_answered(), 0);
-  CHECK_EQ(bus.get_data_bytes_received(), 0);
-  CHECK_EQ(bus.get_checksum_errors(), 0);
-  CHECK_EQ(bus.get_commander_send_failures(), 0);
+  CHECK_EQ(bus.get_commander_requests_sent(), 1);
+  CHECK_EQ(bus.get_id_requests_answered(), 2);
+  CHECK_EQ(bus.get_data_bytes_received(), 3);
+  CHECK_EQ(bus.get_checksum_errors(), 6);
+  CHECK_EQ(bus.get_commander_send_failures(), 13);
   CHECK(std::abs(sensors[13].state - 9.999f) < 0.001f);
   // faults = 13+8+6+9+10+11 = 57, accepted = 4.
   CHECK(std::abs(sensors[14].state - 100.0f * 57 / 61) < 0.001f);
@@ -1544,6 +1553,30 @@ TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
                  " load 100.0% err 100.00% lock_timeouts 4294967295|4294967295"
                  " rx_overflow 4294967295|4294967295 truncated_slots 4294967295|4294967295");
   CHECK(line.size() <= 480u);  // Leaves 32 bytes for ESPHome logger framing in its default buffer.
+}
+
+TEST(linbus_statistics_log_keeps_completed_window_after_loop_rollover) {
+  reset();
+  Bus bus;
+  bus.add_schedule_item(0x12, 50);
+  bus.set_stats_log_interval(10300);
+  bus.setup();
+  bus.run_scheduler();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  const auto start = linbus_test::now_us.load();
+  for (int request = 0; request < 206; ++request) {
+    linbus_test::now_us = start + 25'000 + request * 50'000;
+    CHECK_EQ(h.commander_send(), 0x12);
+    frame(h, 0x12, {1, 2});
+    bus.loop();
+    if (request == 199) {
+      linbus_test::now_us = start + 10'007'000;
+      bus.loop();
+    }
+  }
+  linbus_test::now_us = start + 10'300'000;
+  bus.run_scheduler();
+  CHECK_EQ(log_count("LIN stats (window|lifetime): req 200|206 "), 1u);
 }
 
 TEST(linbus_statistics_log_interval_is_independent_of_publication) {
@@ -2099,7 +2132,7 @@ TEST(linbus_stop_retries_and_pauses_tx_until_exact_restore) {
   bus.loop();
   CHECK(!c.self_test_stop_pending());
   CHECK(!c.self_test_initialized_);
-  CHECK(bus.warning);  // Lock timeouts still belong to this window.
+  CHECK(!bus.warning);  // The window with the lock timeouts is still open.
   CHECK_EQ(c.get_statistics().lock_timeouts_total, 5u);
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(c.schedule_), reinterpret_cast<const uint8_t *>(schedule),
               sizeof(schedule));
@@ -2109,6 +2142,9 @@ TEST(linbus_stop_retries_and_pauses_tx_until_exact_restore) {
   h.on_id(0);
   CHECK_EQ(linbus_test::write_count, 1u);
   CHECK_EQ(linbus_test::writes[0].bytes[0], 0x42);
+  linbus_test::now_us += 10'000'000;
+  bus.loop();
+  CHECK(bus.warning);
   linbus_test::now_us += 10'000'000;
   bus.loop();
   CHECK(!bus.warning);
@@ -2130,7 +2166,7 @@ TEST(linbus_each_bounded_table_wait_counts_and_rx_drop_affects_error_rate) {
       call();
     }
     const auto stats = c.get_statistics();
-    CHECK_EQ(stats.lock_timeouts, expected);
+    CHECK_EQ(stats.lock_timeouts, 0u);
     CHECK_EQ(stats.lock_timeouts_total, expected);
   };
   expect_timeout([&] { header(h, 0x12); }, 1);
@@ -2139,12 +2175,12 @@ TEST(linbus_each_bounded_table_wait_counts_and_rx_drop_affects_error_rate) {
   h.on_inter_byte_timeout();
   CHECK_EQ(c.get_statistics().no_responses_total, 1u);
   expect_timeout([&] { h.on_data(h.calculate_pid_(1), bytes, sizeof(bytes)); }, 2);
-  CHECK_EQ(c.get_statistics().rx_lock_drops, 1u);
+  CHECK_EQ(h.statistics_.rx_lock_drops, 1u);
   LinStatistics snapshot{};
   snapshot.lock_timeouts = 42;
   expect_timeout([&] { CHECK(!c.update_statistics(&snapshot)); }, 3);
   CHECK_EQ(snapshot.lock_timeouts, 42u);
-  expect_timeout([&] { CHECK_EQ(c.get_statistics().lock_timeouts, 3u); }, 4);
+  expect_timeout([&] { CHECK_EQ(c.get_statistics().lock_timeouts_total, 3u); }, 4);
   expect_timeout([&] { CHECK(c.commander_add_id_schedule(1, 100) == TableResult::LOCK_BUSY); }, 5);
   expect_timeout([&] { CHECK(c.set_response_data(0x12, bytes, 1) == TableResult::LOCK_BUSY); }, 6);
   LinDiscoveredId observed{};
@@ -2165,7 +2201,7 @@ TEST(linbus_each_bounded_table_wait_counts_and_rx_drop_affects_error_rate) {
   h.on_data(h.calculate_pid_(1), bytes, sizeof(bytes));  // One valid frame.
   linbus_test::now_us += 10'000'000;
   CHECK(c.update_statistics(&snapshot));
-  CHECK_EQ(snapshot.lock_timeouts, 0u);
+  CHECK_EQ(snapshot.lock_timeouts, 9u);
   CHECK_EQ(snapshot.lock_timeouts_total, 9u);
   CHECK(snapshot.error_rate_percent > 66.6f && snapshot.error_rate_percent < 66.7f);
 }
@@ -2373,6 +2409,9 @@ TEST(linbus_response_warning_tracks_last_result_and_lock_window) {
   }
   CHECK_EQ(log_count("lock busy"), 1u);
   bus.update_response(0x12, {5});
+  bus.loop();
+  CHECK(!bus.warning);
+  linbus_test::now_us += 10'000'000;
   bus.loop();
   CHECK(bus.warning);
   linbus_test::now_us += 10'000'000;

@@ -216,19 +216,16 @@ The component logs one INFO line every 60 s by default. Set
 [I][linbus:XXX]: LIN stats (window|lifetime): req 41|1230 ans 39|1180 rx_bytes 156|4720 frames 39|1180 bus_bytes 640 ids 5 csum 0|2 send_fail 0|0 no_resp 2|48 framing 0|0 pid 0|0 coll 0|0 load 3.2% err 0.15%
 ```
 
-Paired counters appear as `window|lifetime`. The window value (also used for
-`bus_bytes`) counts from the last rollover. The roughly 10 s rollover runs on
-the `esp_timer` clock, so the log can sample at any point in that window.
-`ids` counts unique identifiers across the lifetime. `load` and `err` describe
-the last completed window.
+Paired counters appear as `window|lifetime`. Window counters, `bus_bytes`,
+`load`, and `err` describe the last completed window of at least 10 s.
+Lifetime values are current when the line is logged. `ids` counts unique
+identifiers across the lifetime.
 
 To count events over a capture, subtract the lifetime values in the first
 line from the values in the last line. The `sensor: platform: linbus` entities
 publish lifetime totals as `TOTAL_INCREASING` every 10 s, independent of the
-logging interval. The lambda getters
-(`get_commander_requests_sent()` and siblings) return the same
-since-the-last-rollover counts as the log; `get_bus_load_percent()` and
-`get_error_rate_percent()` return the last completed window.
+logging interval. The lambda getters return the same completed-window counts,
+bus load, and error rate as the log.
 
 `self_test: true` (commander-mode only) is a real bus-driving loopback test, not
 a software check — it schedules nine fixed ids against itself and needs a
