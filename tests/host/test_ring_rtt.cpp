@@ -31,6 +31,23 @@ TEST(ring_rtt_resend_before_return_is_lost_and_timed_from_first_submit) {
   CHECK(r.n == 1 && r.lost == 1 && r.max_us == 52000);
 }
 
+static uint32_t fake_counter;
+static uint32_t read_fake_counter() { return fake_counter; }
+
+TEST(ring_rtt_probe_sums_the_counter_over_counted_samples_only) {
+  hil::RingRtt r;
+  r.probe[1] = read_fake_counter;
+  fake_counter = 0xFFFFFFF0u;
+  r.on_send(1, 0);
+  fake_counter = 5;
+  CHECK(!r.on_return(1, 100));  // arming return: no sample, no probe sum
+  fake_counter = 0xFFFFFFF0u;
+  r.on_send(2, 1000);
+  fake_counter = 0x10u;  // wrapped: delta 0x20
+  CHECK(r.on_return(2, 4000));
+  CHECK(r.probe_sum[0] == 0 && r.probe_sum[1] == 0x20 && r.probe_mean(1) == 0x20);
+}
+
 TEST(ring_rtt_micros_wrap_is_harmless) {
   hil::RingRtt r;
   r.armed = true;

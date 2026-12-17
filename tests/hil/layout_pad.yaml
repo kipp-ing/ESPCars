@@ -1,0 +1,12 @@
+# Bench measurement package (#295): a layout-only variant. Puts `pad` bytes of
+# never-executed code into a boot lambda in main.cpp, which shifts the address of
+# every function linked after it (main.cpp's later functions and all component
+# code) against the code linked before it (ESPHome core, scheduler, loop task).
+# The lambda jumps over the bytes, so the logic is identical for every pad value;
+# include it with pad 0 in the A image as well. pad: multiple of 4.
+#   pad: !include {file: layout_pad.yaml, vars: {pad: 3088}}
+esphome:
+  on_boot:
+    - priority: 700
+      then:
+        - lambda: 'asm volatile("j 1f\n.skip ${pad}\n1:\n");'

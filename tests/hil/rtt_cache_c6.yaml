@@ -1,0 +1,21 @@
+# Bench measurement package (#295), ESP32-C6 only: L1 cache line fills per RTT sample.
+# Reads the C6 L1 cache access counters (TRM v1.2 §5.3.3.2; IDF 5.5.6
+# soc/esp32c6/register/soc/extmem_reg.h:536-619). NXTLVL counts requests sent to
+# the next level, i.e. line fills from flash. The counters are global, so a sample
+# counts every fill between the send and the return stamp: ISRs, tasks and the loop.
+# Logged cumulative like `RING rtt`:
+#   RING cache n=<samples> ifill=<mean I-bus fills per sample> dfill=<mean D-bus fills>
+esphome:
+  includes:
+    - rtt_cache_c6.h
+  on_boot:
+    - priority: 800
+      then:
+        - lambda: hil::rtt_cache_c6_install();
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &r = hil::ring_rtt;
+          ESP_LOGI("ring", "RING cache n=%u ifill=%u dfill=%u", (unsigned) r.n,
+                   (unsigned) r.probe_mean(0), (unsigned) r.probe_mean(1));
