@@ -206,20 +206,47 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   }
 }
 
-// Runs in the UART event task (A5 off-loop tick) — the same context as the response TX in
-// on_id(), so header and response bytes can never interleave on the wire. lock_data_(0) is
-// non-blocking: if the main loop holds the mutex (schedule/response mutation) this wake is
-// skipped and the next one (≤ ~2 ms later) retries; due-ness is not consumed by a skip.
-uint8_t LinProtocolHandler::commander_send() {
+TickType_t LinProtocolHandler::event_wait_ticks(TickType_t inter_byte_ticks) const {
+  // A successful local header queues echo immediately; its decoded PID opens DATA.
+  if (this->frame_pending())
+    return inter_byte_ticks;
   if (this->mode_ != LIN_MODE_COMMANDER)
+    return portMAX_DELAY;
+  if (this->schedule_lock_skipped_ || !this->lock_data_(0))
+    return 1;
+
+  uint32_t wait_ms = 1000;
+  const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  for (size_t i = 0; i < LIN_MAX_ID_RQ_COUNT; ++i) {
+    const auto &slot = this->schedule_[i];
+    if (slot.update_interval == 0)
+      continue;
+    const uint32_t elapsed_ms = now_ms - slot.last_send_time_ms;
+    if (!slot.sent_once || elapsed_ms >= slot.update_interval) {
+      wait_ms = 0;
+      break;
+    }
+    wait_ms = std::min(wait_ms, slot.update_interval - elapsed_ms);
+  }
+  this->unlock_data_();
+  return std::max<TickType_t>(1, pdMS_TO_TICKS(wait_ms));
+}
+
+// Header and response TX run on the same UART event task. A contended table
+// mutex leaves every slot due and makes the next idle wait one tick.
+uint8_t LinProtocolHandler::commander_send() {
+  this->schedule_lock_skipped_ = false;
+  if (this->mode_ != LIN_MODE_COMMANDER || this->frame_pending())
     return 0;
-  if (!this->lock_data_(0))
+  if (!this->lock_data_(0)) {
+    this->schedule_lock_skipped_ = true;
     return 0;
+  }
   // Unsigned millis with wrap-safe subtraction: no int32 overflow at ~24.8 days.
   uint32_t current_time_ms = (uint32_t) (esp_timer_get_time() / 1000);
   for (size_t k = 0; k < LIN_MAX_ID_RQ_COUNT; k++) {
     // Rotating scan start: resume after the last-sent slot so an always-due short interval
-    // in a low slot cannot starve later slots at the ~2 ms tick rate.
+    // in a low slot cannot starve later slots.
     size_t i = (this->schedule_scan_next_ + k) % LIN_MAX_ID_RQ_COUNT;
     if (this->schedule_[i].update_interval == 0)
       continue;  // free slot sentinel
@@ -254,8 +281,15 @@ uint8_t LinProtocolHandler::commander_send() {
         this->statistics_.commander_send_failures++;
         this->statistics_.commander_send_failures_total++;
       }
-      this->schedule_[i].last_send_time_ms = current_time_ms;
-      this->schedule_[i].sent_once = true;
+      auto &slot = this->schedule_[i];
+      // Preserve phase only while the attempt is less than half an interval late.
+      // Reanchor later attempts so the next deadline leaves room for another frame.
+      if (!slot.sent_once || elapsed_ms - slot.update_interval >= slot.update_interval / 2) {
+        slot.last_send_time_ms = current_time_ms;
+      } else {
+        slot.last_send_time_ms += slot.update_interval;
+      }
+      slot.sent_once = true;
       this->schedule_scan_next_ = (i + 1) % LIN_MAX_ID_RQ_COUNT;
       this->unlock_data_();
       // Register the header's echo expectation (A6) — outside the lock, see on_id(). Only on a
@@ -402,15 +436,22 @@ void LinProtocolHandler::echo_compare_(uint8_t readbyte) {
     this->echo_count_collision_();
 }
 
+void LinProtocolHandler::finalize_slot_() {
+  if (this->current_data_count_ >= 2) {
+    this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
+  } else {
+    this->note_empty_slot_();
+  }
+  this->reset_decode_state_();
+}
+
 void LinProtocolHandler::on_inter_byte_timeout() {
-  if (this->state_ == READ_STATE_DATA) {
-    // If we already have at least 2 bytes (payload+checksum min) finalize
-    if (this->current_data_count_ >= 2) {
-      this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
-    } else {
-      this->note_empty_slot_();
-    }
-    this->reset_decode_state_();
+  // Close unanswered slots after the first gap so the next header can resync.
+  // Check a started, known-length response's budget only after queue silence:
+  // task read times can lag wire arrivals when response bytes are already buffered.
+  if (this->state_ == READ_STATE_DATA && (this->current_frame_bytes_ < 0 || this->current_data_count_ == 0 ||
+                                          esp_timer_get_time() >= this->response_deadline_us_)) {
+    this->finalize_slot_();
   }
   // A6 desync recovery: expectations still queued after an idle gap mean our echo never
   // arrived (bus held dominant / overdriven end-to-end) -> one collision, start clean.
@@ -428,13 +469,8 @@ void LinProtocolHandler::on_uart_break() {
   // A hardware BREAK deterministically ends the previous frame slot and starts a new
   // header. Finalize any complete pending frame, then wait for the sync byte. This is the
   // authoritative resync and removes the "ghost header" collision risk.
-  if (this->state_ == READ_STATE_DATA) {
-    if (this->current_data_count_ >= 2) {
-      this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
-    } else {
-      this->note_empty_slot_();
-    }
-  }
+  if (this->state_ == READ_STATE_DATA)
+    this->finalize_slot_();
   this->current_data_count_ = 0;
   this->state_ = READ_STATE_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated in SYNC
   this->last_bus_activity_us_ = esp_timer_get_time();
@@ -507,6 +543,13 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
 
         // Immediately transmit response (first data byte timing critical)
         this->on_id(id);
+        if (this->current_frame_bytes_ > 0) {
+          // LIN 2.2A response maximum: 1.4 × 10 bits per response byte, including checksum.
+          const auto baud = static_cast<uint32_t>(this->baud_rate_);
+          const uint32_t budget_numerator = 14'000'000U * static_cast<uint32_t>(this->current_frame_bytes_);
+          const uint32_t budget_us = (budget_numerator + baud - 1) / baud;
+          this->response_deadline_us_ = this->last_bus_activity_us_ + budget_us;
+        }
 
         // Enter data phase to capture response (including our own echo HW loops back)
         this->current_data_count_ = 0;
@@ -526,11 +569,8 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
       if (command == 0) {  // only real bytes
         if (this->current_data_count_ < (LIN_MAX_DATA_SIZE + 1)) {
           this->current_data_[this->current_data_count_++] = readbyte;
-          // Length-aware finalize (A3/H1): when the ID's frame length is known, end the frame
-          // deterministically after exactly length+1 bytes (payload + checksum) instead of
-          // waiting for the inter-byte silence. This makes back-to-back frames and
-          // within-budget mid-response pauses safe, and is the primary end-of-frame boundary
-          // on silicon that never signals a hardware BREAK (HW-0b). Silence stays the fallback.
+          // A known-length response closes here on its checksum. Only the
+          // timeout path checks the PID-relative budget.
           int expect = this->current_frame_bytes_;
           if (expect > 0 && (int) this->current_data_count_ >= expect) {
             this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);

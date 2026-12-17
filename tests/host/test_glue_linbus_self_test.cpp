@@ -265,6 +265,7 @@ TEST(linbus_pass_latches_and_keeps_transmitting_until_stopped) {
   // Observe both header TX and response TX, including the diagnostic test IDs.
   for (unsigned second = 0; second < 40; ++second) {
     linbus_test::now_us += 1'000'000;
+    comm.lin_protocol_handler_->on_inter_byte_timeout();  // recorder does not deliver echoes
     const auto breaks = tx.breaks;
     comm.lin_protocol_handler_->commander_send();
     CHECK_EQ(tx.breaks, breaks + 1);

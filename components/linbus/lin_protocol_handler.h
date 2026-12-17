@@ -127,10 +127,12 @@ class LinProtocolHandler {
   void on_data(uint8_t pid, const uint8_t *data, size_t len);
 
   // Send the next due scheduled header (break + sync + PID). Called from the UART event
-  // task on every wake (A5 off-loop tick), so the cadence is main-loop-independent (N8).
+  // task on UART events and timeouts, so the cadence is main-loop-independent.
   // At most one header per call; returns the ID sent, or 0 if none was due, the bus was busy or TX failed.
   // A sent ID 0 is indistinguishable from that 0; the only caller ignores the value (the failure is counted).
   uint8_t commander_send();
+  bool frame_pending() const { return this->state_ == READ_STATE_DATA || this->echo_count_ > 0; }
+  TickType_t event_wait_ticks(TickType_t inter_byte_ticks) const;
 
   // Get data for a specific PID, returns length or 0 if not found
   size_t get_data_for_id(uint8_t id, uint8_t *data_buf);
@@ -192,6 +194,8 @@ class LinProtocolHandler {
   uint8_t current_data_[LIN_MAX_DATA_SIZE + 2];
   uint8_t current_data_count_;
   int current_frame_bytes_ = -1;
+  int64_t response_deadline_us_ = 0;
+  void finalize_slot_();
 
   // Explicit hints are immutable after task start. Only response-derived lengths
   // change at runtime, published atomically and latched once per header.
@@ -207,11 +211,10 @@ class LinProtocolHandler {
   // Pointer to schedule array and count (owned by LINCommunication)
   LinScheduleItem *schedule_;
 
-  // Rotating scan start for commander_send() fairness: the off-loop tick calls it every ~2 ms,
-  // so a pathologically short interval in a low slot would otherwise win the from-zero scan
-  // every time and starve later slots. Consecutive calls resume after the last-sent slot.
+  // Resume after the last attempted slot so an always-due slot cannot starve the others.
   // Touched only under lock_data_().
   size_t schedule_scan_next_ = 0;
+  bool schedule_lock_skipped_ = false;  // event task only
 
   // --- TX-readback collision detection (A6/N5/B9) ---
   // Every byte this node drives onto the one-wire bus echoes back into its own decoder. The

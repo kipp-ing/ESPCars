@@ -103,6 +103,7 @@ class LINCommunication {
   void update_statistics(LinStatistics *snapshot);
 
  private:
+  void wake_schedule_();
   uart_port_t uart_num_;
   int tx_pin_;
   int rx_pin_;

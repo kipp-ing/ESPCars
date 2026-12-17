@@ -2,6 +2,7 @@
 #include "espcars_task_priorities.h"
 #include "esphome/core/log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include <cstring>
 #include <cstdio>
@@ -160,8 +161,20 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   xQueueReset(q);
 
   for (;;) {
-    // Wait for UART event OR timeout (idle gap)
-    if (xQueueReceive(q, &evt, wait_ticks) == pdTRUE) {
+    const bool frame_pending = self->lin_protocol_handler_->frame_pending();
+    const TickType_t wait = self->lin_protocol_handler_->event_wait_ticks(wait_ticks);
+    const TickType_t wait_start = frame_pending ? xTaskGetTickCount() : 0;
+    TickType_t remaining_wait = wait;
+    bool received;
+    for (;;) {
+      received = xQueueReceive(q, &evt, remaining_wait) == pdTRUE;
+      if (!received || evt.type != UART_EVENT_MAX || !frame_pending)
+        break;
+      // A schedule marker is not bus activity. Preserve the active frame's original gap timer.
+      const TickType_t elapsed = xTaskGetTickCount() - wait_start;
+      remaining_wait = elapsed < wait ? wait - elapsed : 0;
+    }
+    if (received) {
       switch (evt.type) {
         case UART_DATA: {
           size_t remaining = evt.size;
@@ -175,7 +188,6 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
               self->lin_protocol_handler_->receive_decode(buf[i], 0);
             }
           }
-          // (No manual finalize here; rely on timeout path)
           break;
         }
         case UART_BREAK:
@@ -197,21 +209,18 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
           uart_flush_input(self->uart_num_);
           self->lin_protocol_handler_->on_frame_error();
           break;
+        case UART_EVENT_MAX:
+          // Schedule mutation: recalculate the wait without granting an extra TX opportunity.
+          continue;
         default:
           break;
       }
     } else {
-      // Queue wait timed out: inter-byte gap -> finalize frame if in DATA
+      // Service the active response deadline, inter-byte gap and echo recovery.
       self->lin_protocol_handler_->on_inter_byte_timeout();
     }
 
-    // Off-loop schedule tick (A5/N8): the commander header cadence lives HERE, not in the main
-    // loop, so the bus keeps being polled through OTA writes and heavy-lambda stalls (N2 for
-    // the commander side). This task wakes on every UART event and at least every wait_ticks
-    // (~2 ms), which bounds schedule jitter to ~2 ms + any in-flight frame time. Header TX
-    // and response TX (on_id) share this one task context, so they can never interleave
-    // on the wire; data_mutex_ + the is_bus_idle() gate inside commander_send() still guard
-    // against main-loop table mutation and mid-frame transmission.
+    // One commander attempt per UART event or timeout. All TX remains on this task.
     if (self->mode_ == LIN_MODE_COMMANDER) {
       self->lin_protocol_handler_->commander_send();
     }
@@ -244,6 +253,16 @@ bool LINCommunication::lin_process(LinStatistics *snapshot) {
   return true;
 }
 
+// A task notification cannot interrupt xQueueReceive. Post a marker on the queue
+// being waited on; if it is full, queued UART work already guarantees a wake.
+void LINCommunication::wake_schedule_() {
+  if (this->uart_event_task_handle_ != nullptr && this->mode_ == LIN_MODE_COMMANDER) {
+    uart_event_t event{};
+    event.type = UART_EVENT_MAX;
+    xQueueSend(this->lin_serial_->get_event_queue(), &event, 0);
+  }
+}
+
 // commander scheduler functions
 
 bool LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_ms) {
@@ -260,6 +279,7 @@ bool LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_m
       ESP_LOGV(TAG, "Updated schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
       if (this->data_mutex_ != nullptr)
         xSemaphoreGive(this->data_mutex_);
+      this->wake_schedule_();
       return true;
     }
   }
@@ -273,6 +293,7 @@ bool LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_m
       ESP_LOGV(TAG, "Added schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
       if (this->data_mutex_ != nullptr)
         xSemaphoreGive(this->data_mutex_);
+      this->wake_schedule_();
       return true;
     }
   }
@@ -467,6 +488,7 @@ bool LINCommunication::self_test_restore_() {
   this->self_test_enabled_ = false;
   this->self_test_count_ = 0;
   xSemaphoreGive(this->data_mutex_);
+  this->wake_schedule_();
   return true;
 }
 
@@ -616,6 +638,7 @@ void LINCommunication::self_test_init_if_needed_() {
   this->self_test_last_eval_us_ = 0;
   this->self_test_initialized_ = true;
   xSemaphoreGive(this->data_mutex_);
+  this->wake_schedule_();
   ESP_LOGV(TAG, "LIN self-test initialized with %zu IDs", case_count);
 }
 

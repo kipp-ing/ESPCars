@@ -9,6 +9,7 @@
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/wake.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #define private public
@@ -59,6 +60,7 @@ void reset() {
   linbus_test::read = {};
   linbus_test::flush = {};
   linbus_test::queue_receive = {};
+  linbus_test::queue_send = {};
   linbus_test::taking = {};
   linbus_test::mutex_deletions = 0;
   linbus_test::capture_logs = true;
@@ -711,6 +713,7 @@ TEST(linbus_scheduler_preserves_due_slots_on_busy_and_locked_wakes) {
     if (reason == 3) {
       release.set_value();
       holder.join();
+      CHECK_EQ(h.event_wait_ticks(2), 1u);
     }
     linbus_test::busy_tx = false;
     h.on_inter_byte_timeout();
@@ -718,11 +721,15 @@ TEST(linbus_scheduler_preserves_due_slots_on_busy_and_locked_wakes) {
   }
   CHECK_EQ(h.commander_send(), 0x12);
   CHECK_EQ(linbus_test::write_count, 3);
-  linbus_test::now_us += 1000;  // slot 0 is due again, but slot 1 must win
-  CHECK_EQ(h.commander_send(), 0x13);
+  linbus_test::now_us += 1000;  // slot 0 is due again, but its echo is still pending
+  CHECK_EQ(h.commander_send(), 0);
+  h.on_inter_byte_timeout();
+  CHECK_EQ(h.commander_send(), 0x13);  // the other due slot wins after echo recovery
   CHECK_EQ(linbus_test::write_count, 6);
+  h.on_inter_byte_timeout();
   CHECK_EQ(h.commander_send(), 0x12);
   CHECK_EQ(linbus_test::write_count, 9);
+  h.on_inter_byte_timeout();
   h.commander_send();
   CHECK_EQ(linbus_test::write_count, 9);
   linbus_test::now_us += 100'000;
@@ -1011,6 +1018,7 @@ TEST(linbus_sync_noise_and_invalid_pid_cannot_answer) {
     h.receive_decode(b, 0);
   CHECK_EQ(h.state_, READ_STATE_DATA);
   CHECK_EQ(linbus_test::write_count, 1);
+  linbus_test::now_us += 2'000;
   h.on_inter_byte_timeout();
   for (uint8_t b : {0, 0x99, 0x55, 0x92})
     h.receive_decode(b, 0);
@@ -1293,7 +1301,7 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
     };
     unsigned wake = 0;
     linbus_test::queue_receive = [&](void *ptr, TickType_t wait) {
-      CHECK_EQ(wait, 2);
+      CHECK_EQ(wait, h.state_ == READ_STATE_DATA ? 2u : portMAX_DELAY);
       auto &evt = *static_cast<uart_event_t *>(ptr);
       if (wake++ == 0) {
         CHECK_EQ(linbus_test::flush_count, 1);
@@ -1934,7 +1942,7 @@ TEST(linbus_short_uart_read_does_not_spin_or_block_commander) {
   struct End {};
   unsigned wakes = 0, reads = 0;
   linbus_test::queue_receive = [&](void *ptr, TickType_t wait) {
-    CHECK_EQ(wait, 2u);
+    CHECK_EQ(wait, wakes == 0 ? 1u : 2u);
     if (++wakes > 2)
       throw End{};
     *static_cast<uart_event_t *>(ptr) = {wakes == 1 ? UART_DATA : 99, 3};
@@ -2078,4 +2086,241 @@ TEST(linbus_idle_guard_and_echo_fifo_recover) {
   CHECK_EQ(h.get_statistics().collisions_total, 1u);
   frame(h, 1, {7});
   CHECK_EQ(h.get_statistics().frames_received_total, 1u);
+}
+
+TEST(linbus_event_wait_follows_role_frame_and_earliest_slot) {
+  for (auto mode : {LIN_MODE_COMMANDER, LIN_MODE_RESPONDER, LIN_MODE_LISTENER}) {
+    reset();
+    Bus bus;
+    bus.set_mode(mode);
+    if (mode == LIN_MODE_COMMANDER) {
+      bus.add_schedule_item(1, 2000);
+      bus.add_schedule_item(2, 50);
+    }
+    bus.setup();
+    auto &c = *bus.lin_comm_;
+    auto &h = *c.lin_protocol_handler_;
+    const TickType_t idle_wait = mode == LIN_MODE_COMMANDER ? 47 : portMAX_DELAY;
+    if (mode == LIN_MODE_COMMANDER) {
+      CHECK_EQ(h.event_wait_ticks(2), 1u);  // never attempted
+      CHECK_EQ(h.commander_send(), 1);
+      CHECK_EQ(h.event_wait_ticks(2), 2u);  // header echo pending
+      h.on_inter_byte_timeout();
+      c.schedule_[1].sent_once = true;
+      c.schedule_[1].last_send_time_ms = 997;
+    }
+    CHECK_EQ(h.event_wait_ticks(2), idle_wait);
+    h.receive_decode(0, 0);
+    CHECK_EQ(h.event_wait_ticks(2), idle_wait);  // waiting for sync, no slot
+    h.receive_decode(0x55, 0);
+    CHECK_EQ(h.event_wait_ticks(2), idle_wait);  // waiting for PID, no slot
+    h.receive_decode(h.calculate_pid_(3), 0);
+    CHECK_EQ(h.event_wait_ticks(2), 2u);
+    h.on_inter_byte_timeout();
+    CHECK_EQ(h.event_wait_ticks(2), idle_wait);
+    if (mode == LIN_MODE_COMMANDER) {
+      CHECK(c.commander_remove_id_schedule(2));
+      CHECK_EQ(h.event_wait_ticks(2), 1000u);
+    }
+  }
+}
+
+TEST(linbus_schedule_preserves_phase_through_late_wakes_and_wrap) {
+  reset();
+  Bus bus;
+  bus.add_schedule_item(1, 50);
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  auto &h = *c.lin_protocol_handler_;
+  const int64_t start_ms = UINT32_MAX - 100;
+  for (int cycle = 0; cycle < 30; ++cycle) {
+    const int64_t due_ms = start_ms + 50 * cycle;
+    if (cycle > 0) {
+      linbus_test::now_us = (due_ms - 1) * 1000;
+      CHECK_EQ(h.commander_send(), 0);
+    }
+    linbus_test::now_us = (due_ms + cycle % 3) * 1000;
+    CHECK_EQ(h.commander_send(), 1);
+    CHECK_EQ(c.schedule_[0].last_send_time_ms, static_cast<uint32_t>(due_ms));
+    h.on_inter_byte_timeout();
+  }
+
+  int64_t previous_deadline_ms = start_ms + 29 * 50;
+  for (const int64_t lateness_ms : {24, 25, 26, 49, 1000}) {
+    const int64_t due_ms = previous_deadline_ms + 50;
+    const int64_t attempt_ms = due_ms + lateness_ms;
+    linbus_test::now_us = attempt_ms * 1000;
+    const auto writes_before = linbus_test::write_count;
+    CHECK_EQ(h.commander_send(), 1);
+    CHECK_EQ(linbus_test::write_count, writes_before + 3);
+    const int64_t anchor_ms = lateness_ms < 25 ? due_ms : attempt_ms;
+    CHECK_EQ(c.schedule_[0].last_send_time_ms, static_cast<uint32_t>(anchor_ms));
+    h.on_inter_byte_timeout();
+
+    const auto next_wait = h.event_wait_ticks(2);
+    CHECK(next_wait >= 25);
+    CHECK_EQ(next_wait, anchor_ms + 50 - attempt_ms);
+    linbus_test::now_us = (anchor_ms + 49) * 1000;
+    CHECK_EQ(h.commander_send(), 0);
+    CHECK_EQ(linbus_test::write_count, writes_before + 3);
+    linbus_test::now_us += 1000;
+    CHECK_EQ(h.commander_send(), 1);
+    CHECK_EQ(linbus_test::write_count, writes_before + 6);
+    h.on_inter_byte_timeout();
+    previous_deadline_ms = anchor_ms + 50;
+  }
+}
+
+TEST(linbus_loop_schedule_change_wakes_blocked_commander) {
+  reset();
+  Bus bus;
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  struct EndScript {};
+  std::promise<void> blocked;
+  std::promise<uart_event_t> queued;
+  auto event = queued.get_future();
+  linbus_test::queue_send = [&](const void *ptr) {
+    queued.set_value(*static_cast<const uart_event_t *>(ptr));
+    return pdTRUE;
+  };
+  unsigned waits = 0;
+  linbus_test::queue_receive = [&](void *ptr, TickType_t wait) {
+    if (waits++ == 0) {
+      CHECK_EQ(wait, 1000u);
+      blocked.set_value();
+      if (event.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
+        throw EndScript{};
+      *static_cast<uart_event_t *>(ptr) = event.get();
+      return pdTRUE;
+    }
+    if (waits == 2) {
+      CHECK_EQ(wait, 1u);
+      CHECK_EQ(linbus_test::write_count, 0u);  // marker itself did not send
+      linbus_test::now_us += 1000;
+      return 0;
+    }
+    if (waits == 3) {
+      CHECK_EQ(wait, 2u);
+      linbus_test::now_us += 1000;
+      *static_cast<uart_event_t *>(ptr) = {UART_EVENT_MAX, 0};
+      return pdTRUE;
+    }
+    CHECK_EQ(wait, 1u);  // active marker preserves the elapsed gap
+    throw EndScript{};
+  };
+  std::thread worker([&] {
+    try {
+      linbus_test::task_entry(&c);
+    } catch (const EndScript &) {
+    }
+  });
+  blocked.get_future().wait();
+  CHECK(c.commander_add_id_schedule(1, 50));
+  worker.join();
+  CHECK_EQ(waits, 4u);
+  CHECK_EQ(linbus_test::write_count, 3u);
+  linbus_test::queue_receive = {};
+  linbus_test::queue_send = {};
+}
+
+TEST(linbus_known_response_budget_expires_on_timeout) {
+  for (bool known : {true, false}) {
+    reset();
+    Bus bus;
+    bus.set_mode(LIN_MODE_LISTENER);
+    if (known)
+      bus.add_rx_hint(0x12, 8, 1);
+    bus.setup();
+    auto &h = *bus.lin_comm_->lin_protocol_handler_;
+    const uint8_t payload[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    for (const bool late : {false, true}) {
+      header(h, 0x12);
+      linbus_test::now_us += 600;
+      h.receive_decode(payload[0], 0);
+      linbus_test::now_us += 500;
+      h.receive_decode(payload[1], 0);
+      linbus_test::now_us += 2000;
+      h.on_inter_byte_timeout();
+      CHECK_EQ(h.state_, known ? READ_STATE_DATA : READ_STATE_BREAK);
+      if (late)
+        linbus_test::now_us += 3500;  // 6.6 ms from the PID, past 6.563 ms at 19200 baud
+      else
+        linbus_test::now_us += 3400;  // 6.5 ms from the PID, still inside the budget
+      if (late)
+        h.on_inter_byte_timeout();
+      for (size_t i = 2; i < sizeof(payload); ++i)
+        h.receive_decode(payload[i], 0);
+      h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
+      CHECK_EQ(h.state_, READ_STATE_BREAK);
+      const auto stats = h.get_statistics();
+      CHECK_EQ(stats.frames_received_total, known ? 1u : 0u);
+      CHECK_EQ(stats.checksum_errors_total, known ? unsigned(late) : 1u + unsigned(late));
+    }
+  }
+}
+
+TEST(linbus_late_task_reads_keep_response_bytes_in_the_open_slot) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_RESPONDER);
+  bus.add_rx_hint(0x12, 3, 1);
+  bus.add_response(0x13, {0xA1}, true);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+
+  header(h, 0x12);
+  linbus_test::now_us += 10'000;  // the task resumes with buffered bytes and no timeout
+  const uint8_t payload[] = {0, 0x55, h.calculate_pid_(0x13)};
+  for (auto byte : payload)
+    h.receive_decode(byte, 0);
+  h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
+
+  uint8_t received[LIN_MAX_DATA_SIZE]{};
+  CHECK_EQ(h.get_data_for_id(0x12, received), sizeof(payload));
+  CHECK_BYTES(received, payload, sizeof(payload));
+  CHECK_EQ(h.get_statistics().frames_received_total, 1u);
+  CHECK_EQ(linbus_test::write_count, 0u);  // the payload did not open a second header
+}
+
+TEST(linbus_responder_decodes_next_header_after_hinted_silent_slot) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_RESPONDER);
+  bus.add_rx_hint(0x12, 8, 1);
+  bus.add_response(0x13, {0xA1}, true);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+
+  header(h, 0x12);
+  CHECK_EQ(linbus_test::write_count, 0u);
+  linbus_test::now_us += 2000;  // one gap, still within the 8-byte response budget
+  h.on_inter_byte_timeout();
+  CHECK_EQ(h.state_, READ_STATE_BREAK);
+
+  header(h, 0x13);
+  CHECK_EQ(h.get_statistics().id_requests_answered_total, 1u);
+  CHECK_EQ(linbus_test::write_count, 1u);
+  CHECK_EQ(linbus_test::writes[0].bytes[0], 0xA1);
+}
+
+TEST(linbus_silent_commander_slot_counts_after_one_gap_with_or_without_hint) {
+  for (bool known : {true, false}) {
+    reset();
+    Bus bus;
+    bus.add_schedule_item(0x12, 50);
+    if (known)
+      bus.add_rx_hint(0x12, 8, 1);
+    bus.setup();
+    auto &h = *bus.lin_comm_->lin_protocol_handler_;
+    CHECK_EQ(h.commander_send(), 0x12);
+    header(h, 0x12);
+    CHECK_EQ(h.event_wait_ticks(2), 2u);
+    CHECK_EQ(h.get_statistics().no_responses_total, 0u);
+    linbus_test::now_us += 2000;
+    h.on_inter_byte_timeout();
+    CHECK_EQ(h.get_statistics().no_responses_total, 1u);
+    h.on_inter_byte_timeout();
+    CHECK_EQ(h.get_statistics().no_responses_total, 1u);
+  }
 }

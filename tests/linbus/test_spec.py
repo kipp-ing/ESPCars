@@ -254,7 +254,7 @@ def test_rx_checksum_only_codegen(set_core_config):
 
 
 def test_unbounded_wait_inventory():
-    """LIN-RES-4 pins the as-is wait list, including default-argument callers."""
+    """LIN-RES-4 pins the table waits and the idle UART event wait."""
     comm = (ROOT / "components/linbus/lin_communication.cpp").read_text()
     protocol = (ROOT / "components/linbus/lin_protocol_handler.cpp").read_text()
     header = (ROOT / "components/linbus/lin_protocol_handler.h").read_text()
@@ -294,7 +294,11 @@ def test_unbounded_wait_inventory():
         "update_statistics",
         "get_statistics",
     ]
-    assert callers(protocol, "!this->lock_data_(0)") == ["commander_send"]
+    assert callers(protocol, "portMAX_DELAY") == ["event_wait_ticks"]
+    assert callers(protocol, "!this->lock_data_(0)") == [
+        "event_wait_ticks",
+        "commander_send",
+    ]
 
 
 def test_production_statistics_log_matches_verify_parser(monkeypatch):

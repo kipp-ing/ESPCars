@@ -6,7 +6,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 enum uart_port_t { UART_NUM_0, UART_NUM_1, UART_NUM_2 };
-enum { UART_DATA, UART_BREAK, UART_FRAME_ERR, UART_PARITY_ERR, UART_FIFO_OVF, UART_BUFFER_FULL };
+enum { UART_DATA, UART_BREAK, UART_FRAME_ERR, UART_PARITY_ERR, UART_FIFO_OVF, UART_BUFFER_FULL, UART_EVENT_MAX };
 struct uart_event_t {
   int type;
   size_t size;

@@ -1,5 +1,6 @@
 #pragma once
 #include "FreeRTOS.h"
+#include "esp_timer.h"
 #include <functional>
 namespace linbus_test {
 inline unsigned task_deletions = 0;
@@ -29,3 +30,5 @@ inline void vTaskDelete(TaskHandle_t handle) {
   if (handle != nullptr)
     ++linbus_test::task_deletions;
 }
+
+inline TickType_t xTaskGetTickCount() { return static_cast<TickType_t>(esp_timer_get_time() / 1000); }

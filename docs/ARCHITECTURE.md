@@ -69,7 +69,7 @@ As-is violations, one line each:
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
-| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses | `linbus/lin_communication.cpp:100-103` |
+| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
 | `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:600`, again `:1481` |
@@ -196,7 +196,7 @@ Three facts follow from the table:
 
 | Row | Path | Trigger | Gates | Default |
 |---|---|---|---|---|
-| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:215-216` → `linbus/lin_protocol_handler.cpp:230-287`) | `mode: commander` (`linbus/__init__.py:326`); `schedule:` only in commander (`:217`); bus idle (`linbus/lin_protocol_handler.cpp:246`). No enable. | **on**: commander is the default |
+| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:224-227` → `linbus/lin_protocol_handler.cpp:237-310`) | `mode: commander` (`linbus/__init__.py:326`); `schedule:` only in commander (`:217`); bus idle and no pending echo (`linbus/lin_protocol_handler.cpp:239`, `:256`). No enable. | **on**: commander is the default |
 | (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:70-88`) | listener refused at runtime (`:72`); `responses:` rejected in listener (`linbus/__init__.py:219`) | on when `responses:` is set |
 | (c) | `linbus.update_response` | action | updates/re-enables only IDs declared under the target's `responses:`. A constant absent ID is a config error; a templated/C++ absent ID logs `ESP_LOGE`, takes no slot and changes no publication (`linbus/__init__.py:510-523`, `linbus/linbus.cpp:323-327`). Listener mode still refuses at (b). | configured IDs only (#155) |
 | (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only: the `self_test:` key in config validation (`linbus/__init__.py:222`), the action in final validation (`linbus/__init__.py:497-507`), and at runtime (`linbus/lin_communication.cpp:482-483`). Installs its own schedule, responses and temporary framing lengths (`:528-614`); stop restores tables and derived lengths and removes the framing overrides (`:445-463`). Configured response authorization stays unchanged. | off |
