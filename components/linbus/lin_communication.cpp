@@ -16,6 +16,13 @@ namespace esphome::linbus {
 
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
 
+// ESP-IDF 5.5.6 untraced call chains account for up to 720 B (ESP32) and 528 B (C6)
+// in resolved non-panic code, before task context overhead. Bench peaks were 804 B
+// (ESP32 responder) and 500 B (C6 commander). IDF UART error paths reachable from this
+// task log through the replaceable log hook (vsnprintf on this stack), so the worst case
+// has no static bound.
+static constexpr uint32_t UART_EVENT_TASK_STACK_BYTES = 4096;
+
 // Keep timing-path diagnostics at VERBOSE so DEBUG adds no logging work.
 
 LINCommunication::LINCommunication(uart_port_t uart_num, int tx_pin, int rx_pin)
@@ -99,8 +106,8 @@ esp_err_t LINCommunication::start() {
   // priority instead.
   UBaseType_t task_prio = (configMAX_PRIORITIES > LIN_UART_EVT_PRIORITY + 1) ? LIN_UART_EVT_PRIORITY
                                                                              : (UBaseType_t) (configMAX_PRIORITIES - 2);
-  BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", 4096, this, task_prio,
-                                          &this->uart_event_task_handle_, tskNO_AFFINITY);
+  BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", UART_EVENT_TASK_STACK_BYTES, this,
+                                          task_prio, &this->uart_event_task_handle_, tskNO_AFFINITY);
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "Failed to create UART event task");
     delete this->lin_protocol_handler_;
