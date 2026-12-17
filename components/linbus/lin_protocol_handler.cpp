@@ -6,6 +6,10 @@
 #include "esp_timer.h"         // Explicit include for esp_timer_get_time()
 #include <cstring>             // For memset
 
+#ifdef ESPT_LATENCY
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include "driver/uart.h"
 
 #include <cinttypes>
@@ -13,6 +17,20 @@
 namespace esphome::linbus {
 
 ESPHOME_LOG_TAG(TAG, "LinProt");
+
+#ifdef ESPT_LATENCY
+namespace {
+// The UART event task is the only writer. Mirror on_data's first-free,
+// existing-ID and eviction cases to predict the count before publication.
+uint32_t next_update_count(const LinDiscoveredId *entries, uint8_t id) {
+  for (size_t i = 0; i < LIN_MAX_DISCOVERED_PIDS && entries[i].data_length > 0; ++i) {
+    if (entries[i].id == id)
+      return entries[i].update_count + 1;
+  }
+  return 1;
+}
+}  // namespace
+#endif
 
 // Keep timing-path diagnostics at VERBOSE so DEBUG adds no logging work.
 
@@ -150,6 +168,12 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   // Frame accepted (checksum valid under the preferred or fallback mode).
   this->statistics_.frames_received++;
   this->statistics_.frames_received_total++;
+
+#ifdef ESPT_LATENCY
+  const uint32_t key = frame_latency_key(id, next_update_count(this->discovered_ids_, id));
+  loop_metrics::latency_end(RESPONSE_LATENCY_ENDPOINT, key);
+  loop_metrics::latency_start(OBSERVE_LATENCY_ENDPOINT, key);
+#endif
 
   // id already declared above - reuse it
   int oldest_idx = -1;
@@ -492,6 +516,11 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
       if (this->calculate_pid_(id) == pid) {
         this->current_pid_with_parity_ = pid;
         this->current_id_ = id;
+
+#ifdef ESPT_LATENCY
+        const uint32_t key = frame_latency_key(id, next_update_count(this->discovered_ids_, id));
+        loop_metrics::latency_start(RESPONSE_LATENCY_ENDPOINT, key);
+#endif
 
         // Immediately transmit response (first data byte timing critical)
         this->on_id(id);

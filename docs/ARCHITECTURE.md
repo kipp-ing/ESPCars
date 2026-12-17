@@ -25,7 +25,7 @@ Each edge is a hard dependency unless it says otherwise.
 | sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:75-87`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:27-30`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:68`). |
 | sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:674`) |
 | portal | ESPHome entities only | `portal/__init__.py:54-56` (`network`, `web_server_base`, entity platforms) |
-| linbus | — | standalone: `DEPENDENCIES = ["esp32"]` (`linbus/__init__.py:32-33`) |
+| linbus | — | standalone: `DEPENDENCIES = ["esp32"]` (`linbus/__init__.py:41`) |
 
 There are no cycles. Every edge points down: protocol → transport → bus adapter.
 
@@ -54,7 +54,7 @@ Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`)
 | uds | `uds_catalog.h` (467), `uds_decode.h` (240), `uds_proto.h` (182), `uds_sched.h` (263) | `uds.h` (482), `uds.cpp` (913) — L3 |
 | ccp | `ccp_proto.h` (273) | `ccp.h` (302), `ccp.cpp` (560) — L3 |
 | sd_logger | `log_format.h` (1069), `clock_basis.h` (488), `recovery_policy.h` (159), `collection_policy.h` (683), `card_reset.h` (443), `torn_seal.h` (235), `file_ident.h`, `sd_confine_policy.h`, `sd_diagnostics.h`, `status_json.h`, `utc_anchor.h`, `log_record.h`, `tap_translate.h` | `sd_logger.cpp` (4414), `sd_logger.h` (1012), `collection_server.cpp` (966) |
-| linbus | **none** | `lin_protocol_handler.cpp` (697) calls UART, timer and mutex directly; `lin_communication.cpp` (669), `linbus.cpp` (349) |
+| linbus | **none** | `lin_protocol_handler.cpp` (730) calls UART, timer and mutex directly; `lin_communication.cpp` (670), `linbus.cpp` (390) |
 | portal | `portal_core.h` (2363) | `portal.h` (259), `portal.cpp` (826) |
 
 As-is violations, one line each:
@@ -105,7 +105,7 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 | `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:808` |
 | `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:343`, `sd_logger/sd_logger.cpp:3094` |
 | `SdLogger::on_log_message` | loop-only | by design: esphome calls log listeners on the main task only and replays other tasks' messages there from its task log buffer (esphome `components/logger/logger.cpp:101-110`) | `sd_logger/sd_logger.cpp:2598-2602` |
-| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | by the mutex | `linbus/linbus.cpp:275`, `linbus/lin_communication.cpp:308` |
+| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | by the mutex | `linbus/linbus.cpp:317`, `linbus/lin_communication.cpp:308` |
 
 Rule breaks, one line each:
 
@@ -121,7 +121,7 @@ Rule breaks, one line each:
 | `SnapshotRing` seqlock (ISR → readers) | `can_gateway/gateway_core.h:580` |
 | `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:398-408`, `:476-489` |
 | sd_logger's own record and text rings (hand-rolled) | `sd_logger/sd_logger.cpp` → #125 |
-| linbus `data_mutex_` over the TX tables and RX data; the loop reads under it | `linbus/lin_protocol_handler.cpp:42-48`, loop `linbus/linbus.cpp:86` |
+| linbus `data_mutex_` over the TX tables and RX data; the loop reads under it | `linbus/lin_protocol_handler.cpp:60-66`, loop `linbus/linbus.cpp:242`, read lock `linbus/lin_communication.cpp:396-410` |
 | portal `mutex_` and one pending slot per action (httpd → loop) | `portal/portal.h:41-43`, `:156`, `:247` |
 
 ## Dependency rules
@@ -150,7 +150,7 @@ rule (target); the line below it is the as-is state.
 |---|---|---|---|
 | TWAI0/1 | `CanGateway`, at most 2 ports | `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:235`) | `CONFLICTS_WITH = ["esp32_can"]` (`can_gateway/__init__.py:66`) |
 | TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:945`); used `can_gateway/can_gateway.cpp:229` | range only |
-| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:439-452`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
+| UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:455-467`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
@@ -196,10 +196,10 @@ Three facts follow from the table:
 
 | Row | Path | Trigger | Gates | Default |
 |---|---|---|---|---|
-| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:215-216` → `linbus/lin_protocol_handler.cpp:206-238`) | `mode: commander` (`linbus/__init__.py:311`); `schedule:` only in commander (`:215`); bus idle (`linbus/lin_protocol_handler.cpp:222`). No enable. | **on**: commander is the default |
-| (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:52-70`) | listener refused at runtime (`:54`); `responses:` rejected in listener (`linbus/__init__.py:217`) | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | updates/re-enables only IDs declared under the target's `responses:`. A constant absent ID is a config error; a templated/C++ absent ID logs `ESP_LOGE`, takes no slot and changes no publication (`linbus/__init__.py:494-507`, `linbus/linbus.cpp:297-301`). Listener mode still refuses at (b). | configured IDs only (#155) |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only: the `self_test:` key in config validation (`linbus/__init__.py:220`), the action in final validation (`linbus/__init__.py:481-491`), and at runtime (`linbus/lin_communication.cpp:482-483`). Installs its own schedule, responses and temporary framing lengths (`:528-614`); stop restores tables and derived lengths and removes the framing overrides (`:445-463`). Configured response authorization stays unchanged. | off |
+| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:215-216` → `linbus/lin_protocol_handler.cpp:230-287`) | `mode: commander` (`linbus/__init__.py:326`); `schedule:` only in commander (`:217`); bus idle (`linbus/lin_protocol_handler.cpp:246`). No enable. | **on**: commander is the default |
+| (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:70-88`) | listener refused at runtime (`:72`); `responses:` rejected in listener (`linbus/__init__.py:219`) | on when `responses:` is set |
+| (c) | `linbus.update_response` | action | updates/re-enables only IDs declared under the target's `responses:`. A constant absent ID is a config error; a templated/C++ absent ID logs `ESP_LOGE`, takes no slot and changes no publication (`linbus/__init__.py:510-523`, `linbus/linbus.cpp:323-327`). Listener mode still refuses at (b). | configured IDs only (#155) |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only: the `self_test:` key in config validation (`linbus/__init__.py:222`), the action in final validation (`linbus/__init__.py:497-507`), and at runtime (`linbus/lin_communication.cpp:482-483`). Installs its own schedule, responses and temporary framing lengths (`:528-614`); stop restores tables and derived lengths and removes the framing overrides (`:445-463`). Configured response authorization stays unchanged. | off |
 
 `mode: listener` transmits nothing.
 

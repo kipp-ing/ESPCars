@@ -1,4 +1,9 @@
 #include "linbus.h"
+
+#if defined(ESPT_LATENCY) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include "esphome/core/log.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/application.h"
@@ -17,6 +22,9 @@ static int get_pin_no(GPIOPin *pin) {
 }
 
 void LinBusComponent::setup() {
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("lin_setup_begin");
+#endif
   ESP_LOGCONFIG(TAG, "Setting up LIN Bus...");
 
   // Keep the transceiver disabled while GPIO setup and UART ownership can fail. Write the disabled level
@@ -55,6 +63,9 @@ void LinBusComponent::setup() {
     return;
   }
 
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("lin_uart_ready");
+#endif
   // Apply schedule configuration
   for (const auto &item : this->pending_schedule_) {
     this->lin_comm_->commander_add_id_schedule(item.id, item.interval_ms);
@@ -84,6 +95,9 @@ void LinBusComponent::setup() {
     this->lin_comm_->enable_self_test(true);
   }
 
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("lin_tables_ready");
+#endif
   // The UART owns TX now. Enable the transceiver before the worker starts, so its first header never goes
   // into a disabled transceiver; if the worker cannot start, disable it again.
   if (this->cs_pin_ != nullptr)
@@ -96,6 +110,9 @@ void LinBusComponent::setup() {
     this->mark_failed(LOG_STR("LIN UART task creation failed"));
     return;
   }
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("lin_worker_started");
+#endif
   ESP_LOGCONFIG(TAG, "LIN Bus setup complete");
 }
 
@@ -240,6 +257,9 @@ void LinBusComponent::loop() {
 
         // New frame received! Fire the trigger
         std::vector<uint8_t> data_vec(frame_data.data, frame_data.data + frame_data.data_length);
+#ifdef ESPT_LATENCY
+        loop_metrics::latency_end(OBSERVE_LATENCY_ENDPOINT, frame_latency_key(lin_id, frame_data.update_count));
+#endif
         for (auto *matching : this->frame_triggers_) {
           if (matching->get_lin_id() == lin_id)
             matching->trigger_frame(data_vec, frame_data.data_length);
