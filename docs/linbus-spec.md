@@ -196,15 +196,16 @@ Cross-check with [ARCHITECTURE.md §TX gate matrix, LIN](ARCHITECTURE.md#lin):
 
 ## 4. Receive and frame handling (LIN-RX)
 
-**LIN-RX-1** The event task shall feed every received byte to the decoder in order: on `UART_DATA` the
-event's bytes; on `UART_BREAK`, `UART_FRAME_ERR` and `UART_PARITY_ERR` first every byte still
-buffered, then the resync; on `UART_FIFO_OVF` and `UART_BUFFER_FULL` it shall flush input and count
-one framing error; on an inter-byte timeout it shall apply the slot and echo handling in LIN-RX-3
-and LIN-FLT-4. At task start it shall
-discard buffered input and pending events.
-*Acceptance:* a break event behind unread bytes decodes those bytes before resyncing; an overflow
-discards the ring and counts one framing error.
-*Source:* `linbus/lin_communication.cpp:122-206`.
+**LIN-RX-1** On `UART_DATA`, the event task shall decode the RX ring's buffered snapshot in order,
+including bytes whose data notification was dropped. On `UART_BREAK`, `UART_FRAME_ERR` and
+`UART_PARITY_ERR` it shall drain the ring before resyncing. On `UART_FIFO_OVF` and
+`UART_BUFFER_FULL` it shall flush input and record one overflow event in both `rx_overflow` and
+the aggregate framing counter. On an inter-byte timeout it shall apply LIN-RX-3 and LIN-FLT-4.
+At task start it shall discard buffered input and pending events.
+*Acceptance:* a surviving data notification drains bytes from a dropped notification. A break event
+behind unread bytes decodes those bytes before resyncing. A FIFO or ring overflow discards the ring
+and increments both counters once.
+*Source:* `linbus/lin_communication.cpp` (`uart_event_task_trampoline`).
 
 **LIN-RX-2** The decoder shall enter a header on a `0x00` byte or a `UART_BREAK` event, accept `0x55`
 as sync (a further `0x00` keeps it waiting, any other byte returns to break search), and on the PID
@@ -219,14 +220,15 @@ when the length is known (latched at the PID from the self-test override, explic
 derived response length, in that order), or on an inter-byte timeout if no response byte has
 arrived, the length is unknown, or the PID-relative response deadline has been reached. A slot
 with zero response bytes closes at the first inter-byte timeout in every mode. A hardware break
-ends an open slot. A 10th byte in an unknown-length slot finalizes the first 9 and is discarded.
+ends an open slot. A 10th byte in an unknown-length slot finalizes the first 9, then enters break
+search with that byte. A `0x00` there starts the next header.
 A slot closed with fewer than 2 bytes is empty (LIN-FLT-3).
 *Acceptance:* a known-length response that has started survives a gap inside the budget; a
 timeout at or beyond the deadline finalizes the collected bytes through the usual checksum or
 empty-slot path. Delayed task reads alone leave the slot open. After an unanswered header and
 one inter-byte timeout, the next header decodes normally. A length update after the PID
 leaves the open slot's length and deadline intact.
-*Source:* `linbus/lin_protocol_handler.cpp:372-381`, `:439-478`, `:500-580`, `:80`.
+*Source:* `linbus/lin_protocol_handler.cpp` (`receive_decode`, `finalize_slot_`, `on_inter_byte_timeout`, `on_uart_break`).
 
 **LIN-RX-4** A UART framing or parity error shall drop the open slot without finalizing it (decoder to
 break search), except while waiting for sync, where it shall keep waiting; it shall clear the echo
@@ -283,6 +285,8 @@ task starts; a later call shall be refused with a warning and change nothing.
 | `uart_breaks` | `UART_BREAK` events delivered by the driver; a break received as an in-band `0x00` byte is not counted | event task, atomic delta | `:462` |
 | `frames_coalesced` | LIN-RX-7 | loop, atomic delta | `:365-369` |
 | `lock_timeouts` (log only) | bounded table waits that fail and response admissions whose lock delay exhausts the response timing budget | atomic pending deltas from loop and event task | `linbus/lin_protocol_handler.cpp` (`merge_pending_statistics_`) |
+| `rx_overflow` (log only) | delivered UART FIFO overflow and ring-buffer-full events, also included once in `framing_errors` | event task, atomic delta | `linbus/lin_protocol_handler.cpp` (`on_rx_overflow`) |
+| `truncated_slots` (log only) | listener or responder slots finalized with 0–1 response bytes (LIN-FLT-3) | event task, atomic delta | `linbus/lin_protocol_handler.cpp` (`note_empty_slot_`) |
 | unique IDs (log only) | distinct IDs of finalized slots since boot, failed frames included | event task, under mutex | `:126-130` |
 
 **LIN-FLT-1** Every counter shall exist as a windowed and a lifetime value; on each loop pass the
@@ -303,11 +307,12 @@ statistics reader that holds the mutex; table-lock contention shall lose no coun
 `UART_BREAK` event shall count one `no_responses`, unless this node's own
 response write for that header failed (then only `send_failures`); a listener or responder shall never
 count it. The commander counts every such slot it observes, including one opened by another
-commander's header.
+commander's header. In listener and responder modes, each such slot increments `truncated_slots`.
+These modes can observe legitimately unanswered headers, so this counter is excluded from the error rate.
 *Acceptance:* silent, one-byte and break-closed slots count one each, an idle timeout with no slot
 open counts nothing, and a commander's requests equal frames + checksum errors + no responses for
 host-driven headers.
-*Source:* `linbus/lin_protocol_handler.cpp:376-379`, `:422-431`, `:446-454`, `:71`, `:84`.
+*Source:* `linbus/lin_protocol_handler.cpp` (`on_id`, `note_empty_slot_`, `finalize_slot_`, `on_inter_byte_timeout`, `on_uart_break`).
 
 **LIN-FLT-4** After each successful TX the expected echo (break marker, bytes) shall be queued in a
 16-entry FIFO; each received byte shall be compared with the front and a mismatch counted as one
@@ -339,11 +344,13 @@ coalescing do not raise the error rate.
 self-test latch. An independent `statistics.log_interval` shall emit one INFO line beginning
 `LIN stats (window|lifetime):`. Paired counters give the count since the last LIN-FLT-1 rollover
 and the lifetime total. `bus_bytes` is window-only, `ids` is lifetime-only, and `load` and `err`
-describe the last completed window. The final field, `lock_timeouts <window>|<lifetime>`, follows
-the prefix parsed by `verify.py`. RX drops from a timed-out `on_data` wait contribute to the error rate.
+describe the last completed window. The paired `lock_timeouts`, `rx_overflow`, and `truncated_slots`
+fields follow the prefix parsed by `verify.py`. RX drops from a timed-out `on_data` wait contribute
+to the error rate.
 A timed-out statistics update skips publication and logging for that pass.
 *Acceptance:* sensor totals use lifetime counts at every log interval setting. The line matches
-`verify.py`'s parser and fits within 440 message bytes with maximum counters and 100% rates.
+`verify.py`'s parser and fits within 480 message bytes with maximum counters and 100% rates, leaving 32 bytes in the
+default ESPHome logger buffer for framing.
 *Source:* `linbus/linbus.cpp:119-172`, `:215-229`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:62-82`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
@@ -399,9 +406,10 @@ parameter or pin call and the existing driver stays.
 `max(1, pdMS_TO_TICKS(5))` ticks in `on_data`. The 512-byte RX ring buffers arrivals during the
 latter wait. A response lock timeout suppresses that response and uses gap-based RX framing for the
 slot. It leaves empty-slot accounting active. Even if the lock is acquired, a response is suppressed
-if the time since the worker dequeued the PID's UART_DATA event exceeds the available response slack
-(four bit times per response byte, including checksum), or if bytes follow the PID in the batch or RX
-ring. The event timestamp measures decode backlog from dequeue onward. The UART event does not
+if the time since the worker dequeued the UART_DATA event that triggered the drain exceeds the
+available response slack (four bit times per response byte, including checksum), or if bytes follow
+the PID anywhere in the drained snapshot or RX ring. The same timestamp covers the entire snapshot.
+The UART event does not
 carry a hardware arrival timestamp. An RX lock timeout drops one finalized frame
 and contributes to the error rate.
 
@@ -603,9 +611,9 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-TX-8 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_self_test_stops_headers_and_responses`, `linbus_stop_self_test_restores_exact_user_tables`, `linbus_stop_waits_for_inflight_send_then_prevents_more_tx`, `linbus_passed_self_test_restores_tables_on_stop_and_can_rearm`; `tests/host/test_glue_linbus_runtime.cpp: linbus_self_test_restores_derived_lengths_after_temporary_action` | covered. Bench re-check #141. |
 | LIN-TX-9 | `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_inversion_survives_setup`, `linbus_cs_first_driven_level_is_disabled`; `tests/host/test_glue_linbus_runtime.cpp: linbus_cs_is_unchanged_across_loops_and_actions` | covered |
 | LIN-TX-10 | `tests/host/test_glue_linbus_runtime.cpp: linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_hints_present_at_worker_start`, `linbus_uart_owner_refused_before_reconfiguration`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_task_failure_unwinds_resources_and_retains_reason` | covered by `linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure` for ordering (CS enabled at task creation) and failure levels. **GAP (bench)**: physical boot/failure waveforms, scope box remains unticked (#173). |
-| LIN-RX-1 | `tests/host/test_glue_linbus_runtime.cpp: linbus_event_task_drains_before_resync_and_flushes_overflow` | covered |
+| LIN-RX-1 | `tests/host/test_glue_linbus_runtime.cpp: linbus_event_task_drains_before_resync_and_flushes_overflow`, `linbus_l5_data_event_drains_bytes_from_dropped_event` | covered |
 | LIN-RX-2 | the `header()` helper in `tests/host/test_glue_linbus_runtime.cpp` (valid header opens a slot, used throughout); `linbus_contended_worker_faults_are_retained_exactly_once` (bad parity counts one PID error); `tests/host/test_glue_linbus_runtime.cpp: linbus_sync_noise_and_invalid_pid_cannot_answer` | covered |
-| LIN-RX-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_response_length_change_keeps_inflight_frame_boundary`, `linbus_response_update_and_header_snapshot_share_tx_lock`, `linbus_hints_present_at_worker_start`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint`; `tests/host/test_glue_linbus_runtime.cpp: linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot`; `linbus_known_response_budget_expires_on_timeout`, `linbus_late_task_reads_keep_response_bytes_in_the_open_slot`, `linbus_responder_decodes_next_header_after_hinted_silent_slot` | covered |
+| LIN-RX-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo`, `linbus_response_length_change_keeps_inflight_frame_boundary`, `linbus_response_update_and_header_snapshot_share_tx_lock`, `linbus_hints_present_at_worker_start`, `linbus_response_clear_removes_derived_length_but_keeps_explicit_hint`; `tests/host/test_glue_linbus_runtime.cpp: linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot`; `linbus_known_response_budget_expires_on_timeout`, `linbus_late_task_reads_keep_response_bytes_in_the_open_slot`, `linbus_responder_decodes_next_header_after_hinted_silent_slot`, `linbus_l13_full_unknown_slot_preserves_next_in_band_break` | covered |
 | LIN-RX-4 | `tests/host/test_glue_linbus_runtime.cpp: linbus_fault_event_rate_includes_all_wire_faults_but_not_fallback_or_coalescing` (partial frame discarded); `tests/host/test_glue_linbus_runtime.cpp: linbus_framing_error_keeps_sync_but_drops_partial_and_echo` | covered |
 | LIN-RX-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_self_test_preserves_initial_classic_rx_preference` (fallback counted), `linbus_listener_error_rate_uses_observed_frames` (both modes fail), `linbus_hints_present_at_worker_start` (declared mode); `tests/host/test_glue_linbus_runtime.cpp: linbus_checksum_vectors_fallback_and_rejected_frame_storage` | covered |
 | LIN-RX-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_updated_response_length_decodes_complete_echo` (stored length), `linbus_bus_load_counts_foreign_header_and_own_echo_once` (own echo decoded); `tests/host/test_glue_linbus_runtime.cpp: linbus_lru_refresh_eviction_and_rediscovery_dispatch` | covered |

@@ -393,8 +393,11 @@ void LinProtocolHandler::note_coalesced(uint32_t n) {
 void LinProtocolHandler::echo_count_collision_() { this->pending_collisions_.fetch_add(1, std::memory_order_relaxed); }
 
 void LinProtocolHandler::note_empty_slot_() {
-  if (this->mode_ == LIN_MODE_COMMANDER && !this->response_send_failed_)
+  if (this->mode_ != LIN_MODE_COMMANDER) {
+    this->pending_truncated_slots_.fetch_add(1, std::memory_order_relaxed);
+  } else if (!this->response_send_failed_) {
     this->pending_no_responses_.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 void LinProtocolHandler::echo_begin_tx_() {
@@ -484,11 +487,15 @@ void LinProtocolHandler::on_uart_break() {
 }
 
 void LinProtocolHandler::on_frame_error() {
+  this->pending_frame_errors_.fetch_add(1, std::memory_order_relaxed);
+  this->recover_frame_error_();
+}
+
+void LinProtocolHandler::recover_frame_error_() {
   // A6: corrupted wire state — drop any echo expectations silently; frame_errors (below)
   // already counts this fault, and double-counting it as a collision would blur the N6
   // taxonomy.
   this->echo_clear_();
-  this->pending_frame_errors_.fetch_add(1, std::memory_order_relaxed);
   // Event-order robustness (N3/B3): a UART_FRAME_ERR can *trail* the very break that
   // on_uart_break() just resynced on (a real 13-bit break violates framing). If we are already
   // waiting for the sync byte, keep waiting — do not bounce back to BREAK and swallow the
@@ -497,6 +504,11 @@ void LinProtocolHandler::on_frame_error() {
   if (this->state_ != READ_STATE_SYNC) {
     this->reset_decode_state_();  // -> BREAK; partial data is discarded on the next break byte
   }
+}
+
+void LinProtocolHandler::on_rx_overflow() {
+  this->pending_rx_overflow_.fetch_add(1, std::memory_order_relaxed);
+  this->recover_frame_error_();
 }
 
 LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us,
@@ -516,6 +528,23 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
   }
 
   switch (this->state_) {
+    case READ_STATE_DATA: {
+      if (command != 0)
+        break;
+      if (this->current_data_count_ >= LIN_MAX_DATA_SIZE + 1) {
+        // The extra byte can be the next header's in-band break.
+        this->finalize_slot_();
+      } else {
+        this->current_data_[this->current_data_count_++] = readbyte;
+        // A known-length response closes here on its checksum. Only the
+        // timeout path checks the PID-relative budget.
+        const int expect = this->current_frame_bytes_;
+        if (expect > 0 && static_cast<int>(this->current_data_count_) >= expect)
+          this->finalize_slot_();
+        break;
+      }
+    }
+      [[fallthrough]];
     case READ_STATE_BREAK:
       this->current_data_count_ = 0;  // init for later data receive
       if (readbyte == 0x00) {         // LIN_BREAK
@@ -567,27 +596,6 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
       this->pending_header_bytes_.fetch_add(3, std::memory_order_relaxed);
       break;
     }
-
-    case READ_STATE_DATA:
-      if (command == 0) {  // only real bytes
-        if (this->current_data_count_ < (LIN_MAX_DATA_SIZE + 1)) {
-          this->current_data_[this->current_data_count_++] = readbyte;
-          // A known-length response closes here on its checksum. Only the
-          // timeout path checks the PID-relative budget.
-          int expect = this->current_frame_bytes_;
-          if (expect > 0 && (int) this->current_data_count_ >= expect) {
-            this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
-            this->reset_decode_state_();
-          }
-        } else {
-          // Overflow guard (unknown length): finalize what we have and resync.
-          if (this->current_data_count_ >= 2) {
-            this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
-          }
-          this->reset_decode_state_();
-        }
-      }
-      break;
 
     default:
       this->reset_decode_state_();
@@ -646,6 +654,8 @@ void LinProtocolHandler::merge_pending_statistics_() const {
   const auto no_responses = this->pending_no_responses_.exchange(0, std::memory_order_relaxed);
   const auto pid = this->pending_pid_errors_.exchange(0, std::memory_order_relaxed);
   const auto framing = this->pending_frame_errors_.exchange(0, std::memory_order_relaxed);
+  const auto rx_overflow = this->pending_rx_overflow_.exchange(0, std::memory_order_relaxed);
+  const auto truncated_slots = this->pending_truncated_slots_.exchange(0, std::memory_order_relaxed);
   const auto breaks = this->pending_uart_breaks_.exchange(0, std::memory_order_relaxed);
   const auto coalesced = this->pending_coalesced_.exchange(0, std::memory_order_relaxed);
   this->statistics_.frames_coalesced += coalesced;
@@ -656,8 +666,12 @@ void LinProtocolHandler::merge_pending_statistics_() const {
   this->statistics_.no_responses_total += no_responses;
   this->statistics_.pid_errors += pid;
   this->statistics_.pid_errors_total += pid;
-  this->statistics_.frame_errors += framing;
-  this->statistics_.frame_errors_total += framing;
+  this->statistics_.frame_errors += framing + rx_overflow;
+  this->statistics_.frame_errors_total += framing + rx_overflow;
+  this->statistics_.rx_overflow += rx_overflow;
+  this->statistics_.rx_overflow_total += rx_overflow;
+  this->statistics_.truncated_slots += truncated_slots;
+  this->statistics_.truncated_slots_total += truncated_slots;
   this->statistics_.uart_breaks += breaks;
   this->statistics_.uart_breaks_total += breaks;
   this->statistics_.total_bus_bytes += this->pending_header_bytes_.exchange(0, std::memory_order_relaxed);
@@ -725,6 +739,8 @@ bool LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
     this->statistics_.checksum_errors = 0;
     this->statistics_.checksum_fallback = 0;
     this->statistics_.lock_timeouts = 0;
+    this->statistics_.rx_overflow = 0;
+    this->statistics_.truncated_slots = 0;
     this->statistics_.rx_lock_drops = 0;
     this->statistics_.frame_errors = 0;
     this->statistics_.collisions = 0;

@@ -136,21 +136,23 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   if (wait_ticks < 2)
     wait_ticks = 2;
 
-  // Feed every byte already sitting in the RX ring buffer through the decoder. The UART
-  // driver posts BREAK / error events when the condition is detected on the WIRE, while the
-  // bytes that precede it may still sit unread in the ring (evt.size batching, boot
-  // backlog). Resyncing the decoder on such an event before draining those bytes latches a
-  // permanent skew between the event stream and the byte stream (HW-6b).
-  // Draining first keeps the decoder aligned; the in-band 0x00
-  // break byte then does the actual framing (A2).
-  auto drain_rx = [self, &buf](int64_t event_time_us) {
-    for (;;) {
-      int r = uart_read_bytes(self->uart_num_, buf, sizeof(buf), 0);
+  // DATA events can be dropped while their bytes remain in the ring. Drain the
+  // buffered snapshot using one dequeue timestamp, even across scratch-buffer reads.
+  // BREAK and UART faults drain before resync (HW-6b); their bytes are past the TX slot.
+  auto drain_rx = [self, &buf](int64_t event_time_us, bool past_slot) {
+    size_t remaining = 0;
+    if (!past_slot && uart_get_buffered_data_len(self->uart_num_, &remaining) != ESP_OK)
+      return;
+    while (past_slot || remaining > 0) {
+      const size_t to_read = past_slot || remaining > sizeof(buf) ? sizeof(buf) : remaining;
+      const int r = uart_read_bytes(self->uart_num_, buf, to_read, 0);
       if (r <= 0)
         break;
-      // A later BREAK or UART fault proves these older bytes are past their TX slot.
-      for (int i = 0; i < r; ++i)
-        self->lin_protocol_handler_->receive_decode(buf[i], 0, event_time_us, true);
+      if (!past_slot)
+        remaining -= static_cast<size_t>(r);
+      for (int i = 0; i < r; ++i) {
+        self->lin_protocol_handler_->receive_decode(buf[i], 0, event_time_us, past_slot || i + 1 < r || remaining != 0);
+      }
     }
   };
 
@@ -177,24 +179,13 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
     if (received) {
       const int64_t event_time_us = esp_timer_get_time();
       switch (evt.type) {
-        case UART_DATA: {
-          size_t remaining = evt.size;
-          while (remaining > 0) {
-            size_t to_read = remaining > sizeof(buf) ? sizeof(buf) : remaining;
-            int r = uart_read_bytes(self->uart_num_, buf, to_read, 0);
-            if (r <= 0)
-              break;
-            remaining -= (size_t) r;
-            for (int i = 0; i < r; ++i) {
-              self->lin_protocol_handler_->receive_decode(buf[i], 0, event_time_us, i + 1 < r || remaining != 0);
-            }
-          }
+        case UART_DATA:
+          drain_rx(event_time_us, false);
           break;
-        }
         case UART_BREAK:
           // Resync on a hardware BREAK — but only after draining the bytes that preceded it
           // (HW-6b): the event refers to the wire NOW, the decoder to the ring buffer THEN.
-          drain_rx(event_time_us);
+          drain_rx(event_time_us, true);
           self->lin_protocol_handler_->on_uart_break();
           break;
         case UART_FRAME_ERR:
@@ -202,13 +193,13 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
           // Corrupt byte on the wire: drop the in-flight frame and count it, rather than
           // parsing garbage into header states (ghost-header risk).
           // Drain first for the same stream-alignment reason as UART_BREAK (HW-6b).
-          drain_rx(event_time_us);
+          drain_rx(event_time_us, true);
           self->lin_protocol_handler_->on_frame_error();
           break;
         case UART_FIFO_OVF:
         case UART_BUFFER_FULL:
           uart_flush_input(self->uart_num_);
-          self->lin_protocol_handler_->on_frame_error();
+          self->lin_protocol_handler_->on_rx_overflow();
           break;
         case UART_EVENT_MAX:
           // Schedule mutation: recalculate the wait without granting an extra TX opportunity.

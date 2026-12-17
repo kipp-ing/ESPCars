@@ -216,14 +216,15 @@ void LinBusComponent::log_statistics_(const LinStatistics &stats) {
            "|%" PRIu32 " frames %" PRIu32 "|%" PRIu32 " bus_bytes %" PRIu32 " ids %" PRIu32 " csum %" PRIu32 "|%" PRIu32
            " send_fail %" PRIu32 "|%" PRIu32 " no_resp %" PRIu32 "|%" PRIu32 " framing %" PRIu32 "|%" PRIu32
            " pid %" PRIu32 "|%" PRIu32 " coll %" PRIu32 "|%" PRIu32 " load %.1f%% err %.2f%% lock_timeouts %" PRIu32
-           "|%" PRIu32,
+           "|%" PRIu32 " rx_overflow %" PRIu32 "|%" PRIu32 " truncated_slots %" PRIu32 "|%" PRIu32,
            stats.commander_requests_sent, stats.commander_requests_total, stats.id_requests_answered,
            stats.id_requests_answered_total, stats.data_bytes_received, stats.data_bytes_received_total,
            stats.frames_received, stats.frames_received_total, stats.total_bus_bytes, stats.unique_ids_seen,
            stats.checksum_errors, stats.checksum_errors_total, stats.commander_send_failures,
            stats.commander_send_failures_total, stats.no_responses, stats.no_responses_total, stats.frame_errors,
            stats.frame_errors_total, stats.pid_errors, stats.pid_errors_total, stats.collisions, stats.collisions_total,
-           stats.estimated_bus_load_percent, stats.error_rate_percent, stats.lock_timeouts, stats.lock_timeouts_total);
+           stats.estimated_bus_load_percent, stats.error_rate_percent, stats.lock_timeouts, stats.lock_timeouts_total,
+           stats.rx_overflow, stats.rx_overflow_total, stats.truncated_slots, stats.truncated_slots_total);
 }
 
 void LinBusComponent::loop() {

@@ -623,7 +623,18 @@ TEST(linbus_listener_and_responder_never_count_no_response) {
     auto &h = *comm.lin_protocol_handler_;
     header(h, 0x12);
     h.on_inter_byte_timeout();
+    header(h, 0x12);
+    h.receive_decode(0x42, 0);
+    h.on_uart_break();
+    h.on_inter_byte_timeout();
+    CHECK_EQ(h.get_statistics().truncated_slots, 2u);
+    CHECK_EQ(h.get_statistics().truncated_slots_total, 2u);
     CHECK_EQ(h.get_statistics().no_responses_total, 0);
+    linbus_test::now_us += 10'000'000;
+    h.update_statistics();
+    CHECK_EQ(h.get_statistics().truncated_slots, 0u);
+    CHECK_EQ(h.get_statistics().truncated_slots_total, 2u);
+    CHECK_EQ(h.get_statistics().error_rate_percent, 0.0f);
   }
 }
 
@@ -1332,11 +1343,13 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
     linbus_test::flush = [&] {
       unread.clear();
       cursor = 0;
+      linbus_test::buffered_data_len = 0;
     };
     linbus_test::read = [&](void *buf, size_t count) {
       size_t n = std::min(count, unread.size() - cursor);
       memcpy(buf, unread.data() + cursor, n);
       cursor += n;
+      linbus_test::buffered_data_len -= n;
       return int(n);
     };
     unsigned wake = 0;
@@ -1347,9 +1360,11 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
         CHECK_EQ(linbus_test::flush_count, 1);
         CHECK_EQ(linbus_test::queue_resets, 1);
         CHECK(unread.empty());
-        unread = {0, 0x55, 0x92, 1, 2, 0x6A};
-        cursor = 0;
-        evt = {UART_DATA, event == -1 ? size_t(6) : size_t(3)};  // leave response unread before resync
+        unread = {0, 0x55, 0x92};
+        if (event == -1)
+          unread.insert(unread.end(), {1, 2, 0x6A});
+        linbus_test::buffered_data_len = unread.size();
+        evt = {UART_DATA, unread.size()};
         return pdTRUE;
       }
       if (wake == 2) {
@@ -1357,6 +1372,8 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
           // Timeout closes the slot whose bytes the preceding DATA event fed.
           return 0;
         }
+        unread.insert(unread.end(), {1, 2, 0x6A});
+        linbus_test::buffered_data_len = 3;
         evt = {event, 3};
         return pdTRUE;
       }
@@ -1377,6 +1394,12 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
     bool error = overflow || event == UART_FRAME_ERR || event == UART_PARITY_ERR;
     CHECK_EQ(stats.frames_received_total, overflow ? 0 : 1);
     CHECK_EQ(stats.frame_errors_total, error ? 1 : 0);
+    CHECK_EQ(stats.rx_overflow, unsigned(overflow));
+    CHECK_EQ(stats.rx_overflow_total, unsigned(overflow));
+    linbus_test::now_us += 10'000'000;
+    h.update_statistics();
+    CHECK_EQ(h.get_statistics().rx_overflow, 0u);
+    CHECK_EQ(h.get_statistics().rx_overflow_total, unsigned(overflow));
     CHECK_EQ(stats.uart_breaks_total, event == UART_BREAK ? 1 : 0);
     CHECK_EQ(linbus_test::flush_count, overflow ? 2 : 1);
     CHECK_EQ(stats.checksum_errors_total, 0);
@@ -1441,6 +1464,10 @@ TEST(linbus_statistics_publication_and_window_getters) {
     s.*totals[i] = 100 + i;
   }
   s.total_bus_bytes = 1920;
+  s.rx_overflow = 2;
+  s.rx_overflow_total = 17;
+  s.truncated_slots = 3;
+  s.truncated_slots_total = 29;
   CHECK_EQ(bus.get_commander_requests_sent(), 1);
   CHECK_EQ(bus.get_id_requests_answered(), 2);
   CHECK_EQ(bus.get_data_bytes_received(), 3);
@@ -1502,6 +1529,8 @@ TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
   stats.pid_errors = stats.pid_errors_total = UINT32_MAX;
   stats.collisions = stats.collisions_total = UINT32_MAX;
   stats.lock_timeouts = stats.lock_timeouts_total = UINT32_MAX;
+  stats.rx_overflow = stats.rx_overflow_total = UINT32_MAX;
+  stats.truncated_slots = stats.truncated_slots_total = UINT32_MAX;
   stats.estimated_bus_load_percent = stats.error_rate_percent = 100.0f;
   bus.log_statistics_(stats);
   CHECK_EQ(linbus_test::logs.size(), 1u);
@@ -1512,8 +1541,9 @@ TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
                  " rx_bytes 4294967295|4294967295 frames 4294967295|4294967295 bus_bytes 4294967295 ids 4294967295"
                  " csum 4294967295|4294967295 send_fail 4294967295|4294967295 no_resp 4294967295|4294967295"
                  " framing 4294967295|4294967295 pid 4294967295|4294967295 coll 4294967295|4294967295"
-                 " load 100.0% err 100.00% lock_timeouts 4294967295|4294967295");
-  CHECK(line.size() <= 440u);
+                 " load 100.0% err 100.00% lock_timeouts 4294967295|4294967295"
+                 " rx_overflow 4294967295|4294967295 truncated_slots 4294967295|4294967295");
+  CHECK(line.size() <= 480u);  // Leaves 32 bytes for ESPHome logger framing in its default buffer.
 }
 
 TEST(linbus_statistics_log_interval_is_independent_of_publication) {
@@ -1974,6 +2004,7 @@ TEST(linbus_short_uart_read_does_not_spin_or_block_commander) {
   bus.add_schedule_item(1, 100);
   bus.setup();
   struct End {};
+  linbus_test::buffered_data_len = 3;
   unsigned wakes = 0, reads = 0;
   linbus_test::queue_receive = [&](void *ptr, TickType_t wait) {
     CHECK_EQ(wait, wakes == 0 ? 1u : 2u);
@@ -2186,29 +2217,36 @@ TEST(linbus_lock_acquired_after_response_slack_still_writes_nothing) {
 }
 
 TEST(linbus_uart_data_uses_event_time_and_refuses_a_pid_with_trailing_bytes) {
-  enum Scenario { FRESH, AGED, TRAILING_BATCH, TRAILING_RING };
+  enum Scenario { FRESH, AGED, TRAILING_BATCH, TRAILING_CHUNK, TRAILING_RING };
   struct EndScript {};
-  for (auto scenario : {FRESH, AGED, TRAILING_BATCH, TRAILING_RING}) {
+  for (auto scenario : {FRESH, AGED, TRAILING_BATCH, TRAILING_CHUNK, TRAILING_RING}) {
     reset();
     Bus bus;
     bus.set_mode(LIN_MODE_RESPONDER);
     bus.add_response(0x12, {1, 2}, true);
     bus.setup();
     auto &h = *bus.lin_comm_->lin_protocol_handler_;
-    const uint8_t input[] = {0, 0x55, h.calculate_pid_(0x12), 0};
-    const size_t count = scenario == TRAILING_BATCH ? sizeof(input) : sizeof(input) - 1;
-    linbus_test::buffered_data_len = scenario == TRAILING_RING ? 1 : 0;
+    std::vector<uint8_t> input(scenario == TRAILING_CHUNK ? 29 : 0, 0xFF);
+    input.insert(input.end(), {0, 0x55, h.calculate_pid_(0x12)});
+    const size_t notified = input.size();
+    if (scenario == TRAILING_BATCH || scenario == TRAILING_CHUNK)
+      input.push_back(0);
+    linbus_test::buffered_data_len = input.size();
+    size_t cursor = 0;
     bool delivered = false;
     linbus_test::queue_receive = [&](void *out, TickType_t) {
       if (delivered)
         throw EndScript{};
       delivered = true;
-      *static_cast<uart_event_t *>(out) = {UART_DATA, count};
+      *static_cast<uart_event_t *>(out) = {UART_DATA, notified};
       return pdTRUE;
     };
     linbus_test::read = [&](void *out, size_t size) {
-      CHECK_EQ(size, count);
-      memcpy(out, input, count);
+      const size_t count = std::min(size, input.size() - cursor);
+      memcpy(out, input.data() + cursor, count);
+      cursor += count;
+      // In TRAILING_RING a byte arrived after the drain took its snapshot.
+      linbus_test::buffered_data_len = input.size() - cursor + (scenario == TRAILING_RING ? 1 : 0);
       if (scenario == AGED)
         linbus_test::now_us += 5'000;  // After event dequeue, before PID decode.
       return static_cast<int>(count);
@@ -2220,6 +2258,7 @@ TEST(linbus_uart_data_uses_event_time_and_refuses_a_pid_with_trailing_bytes) {
     }
     linbus_test::queue_receive = {};
     linbus_test::read = {};
+    CHECK_EQ(cursor, input.size());
     CHECK_EQ(linbus_test::write_count, scenario == FRESH ? 1u : 0u);
     CHECK_EQ(h.get_statistics().lock_timeouts_total, scenario == FRESH ? 0u : 1u);
     CHECK(!h.response_send_failed_);
@@ -2647,4 +2686,58 @@ TEST(linbus_silent_commander_slot_counts_after_one_gap_with_or_without_hint) {
     h.on_inter_byte_timeout();
     CHECK_EQ(h.get_statistics().no_responses_total, 1u);
   }
+}
+
+TEST(linbus_l5_data_event_drains_bytes_from_dropped_event) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_LISTENER);
+  bus.add_rx_hint(0x12, 2, 1);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  const uint8_t input[] = {0, 0x55, h.calculate_pid_(0x12), 1, 2, 0x6A};
+  struct EndScript {};
+  bool delivered = false;
+  size_t cursor = 0;
+  linbus_test::queue_receive = [&](void *out, TickType_t) {
+    if (delivered)
+      throw EndScript{};
+    delivered = true;
+    linbus_test::buffered_data_len = sizeof(input);
+    // Only the header's notification survived. Both parts reached the ring.
+    *static_cast<uart_event_t *>(out) = {UART_DATA, 3};
+    return pdTRUE;
+  };
+  linbus_test::read = [&](void *out, size_t count) {
+    const auto n = std::min(count, linbus_test::buffered_data_len);
+    memcpy(out, input + cursor, n);
+    cursor += n;
+    linbus_test::buffered_data_len -= n;
+    return static_cast<int>(n);
+  };
+  try {
+    linbus_test::task_entry(bus.lin_comm_);
+  } catch (const EndScript &) {
+  }
+  linbus_test::queue_receive = {};
+  linbus_test::read = {};
+  CHECK_EQ(linbus_test::buffered_data_len, 0u);
+  CHECK_EQ(h.get_statistics().frames_received_total, 1u);
+}
+
+TEST(linbus_l13_full_unknown_slot_preserves_next_in_band_break) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_LISTENER);
+  bus.add_rx_hint(0x13, 1, 1);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  const uint8_t payload[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  header(h, 0x12);
+  for (auto byte : payload)
+    h.receive_decode(byte, 0);
+  h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
+  CHECK_EQ(h.current_data_count_, sizeof(payload) + 1);
+  frame(h, 0x13, {0x42});
+  CHECK_EQ(h.get_statistics().frames_received_total, 2u);
 }

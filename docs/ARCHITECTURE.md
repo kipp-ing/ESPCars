@@ -69,7 +69,7 @@ As-is violations, one line each:
 | Context | Priority (FreeRTOS; TWAI row: interrupt level) | Who runs there | Evidence |
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
-| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
+| `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
 | `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:600`, again `:1481` |
@@ -121,7 +121,7 @@ Rule breaks, one line each:
 | `SnapshotRing` seqlock (ISR → readers) | `can_gateway/gateway_core.h:580` |
 | `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:398-408`, `:476-489` |
 | sd_logger's own record and text rings (hand-rolled) | `sd_logger/sd_logger.cpp` → #125 |
-| linbus `data_mutex_` protects TX tables, RX data and statistics. The UART task waits one tick for response TX and about 5 ms for RX storage. Setup and loop waits allow at least 25 ms. Atomic deltas record timeouts for the statistics window and lifetime. | `linbus/lin_protocol_handler.h` (`LIN_LOOP_LOCK_TICKS`), `linbus/lin_protocol_handler.cpp` (`on_id`, `on_data`), `linbus/lin_communication.cpp` (`lock_loop_data_`) |
+| linbus `data_mutex_` protects TX tables, RX data and statistics. The UART task waits one tick for response TX and about 5 ms for RX storage. Setup and loop waits allow at least 25 ms. Atomic deltas record lock timeouts, RX overflows and listener/responder slots finalized with 0–1 response bytes for the statistics window and lifetime. | `linbus/lin_protocol_handler.h` (`LIN_LOOP_LOCK_TICKS`), `linbus/lin_protocol_handler.cpp` (`on_id`, `on_data`), `linbus/lin_communication.cpp` (`lock_loop_data_`) |
 | portal `mutex_` and one pending slot per action (httpd → loop) | `portal/portal.h:41-43`, `:156`, `:247` |
 
 ## Dependency rules

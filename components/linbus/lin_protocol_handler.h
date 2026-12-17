@@ -71,6 +71,8 @@ struct LinStatistics {
   uint32_t checksum_errors;
   uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode
   uint32_t lock_timeouts;
+  uint32_t rx_overflow;       // Subset of frame_errors: UART FIFO or ring overflow events.
+  uint32_t truncated_slots;   // Listener/responder slots finalized with 0-1 response bytes.
   uint32_t rx_lock_drops;     // Subset of lock_timeouts included in the error rate.
   uint32_t frame_errors;      // UART framing/parity/OVF resyncs (spec "framing_errors")
   uint32_t collisions;        // TX readback mismatch — competing publisher on a shared ID (N5)
@@ -87,6 +89,8 @@ struct LinStatistics {
   uint32_t commander_send_failures_total;
   uint32_t pid_errors_total;
   uint32_t lock_timeouts_total;
+  uint32_t rx_overflow_total;
+  uint32_t truncated_slots_total;
   uint32_t frame_errors_total;
   uint32_t collisions_total;
   uint32_t no_responses_total;
@@ -191,6 +195,7 @@ class LinProtocolHandler {
   // UART-event hooks (called from the UART event task)
   void on_uart_break();   // hardware BREAK: finalize any pending frame, resync to the sync byte
   void on_frame_error();  // UART framing/parity error: reset the decoder and count it
+  void on_rx_overflow();  // UART FIFO/ring overflow: classify it and apply frame-error recovery
 
  private:
   LinSerial *serial_;
@@ -209,6 +214,7 @@ class LinProtocolHandler {
   int current_frame_bytes_ = -1;
   int64_t response_deadline_us_ = 0;
   void finalize_slot_();
+  void recover_frame_error_();
 
   // Explicit hints are immutable after task start. Only response-derived lengths
   // change at runtime, published atomically and latched once per header.
@@ -284,6 +290,8 @@ class LinProtocolHandler {
   mutable std::atomic<uint32_t> pending_response_lock_skips_{0};
   mutable std::atomic<uint32_t> pending_rx_lock_drops_{0};
   mutable std::atomic<uint32_t> pending_frame_errors_{0};
+  mutable std::atomic<uint32_t> pending_rx_overflow_{0};
+  mutable std::atomic<uint32_t> pending_truncated_slots_{0};
   mutable std::atomic<uint32_t> pending_uart_breaks_{0};
   mutable std::atomic<uint32_t> pending_coalesced_{0};
   mutable std::atomic<uint32_t> pending_header_bytes_{0};

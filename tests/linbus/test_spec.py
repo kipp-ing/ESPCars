@@ -342,7 +342,9 @@ def test_production_statistics_log_matches_verify_parser(monkeypatch):
     matches = list(verify.LIN_STAT_RE.finditer(text))
     assert len(matches) == 2
     assert all(
-        text[match.end() :].splitlines()[0] == " lock_timeouts 0|0" for match in matches
+        text[match.end() :].splitlines()[0]
+        == " lock_timeouts 0|0 rx_overflow 0|17 truncated_slots 0|29"
+        for match in matches
     )
     for match in matches:
         assert {key: int(match[key]) for key in expected} == expected
