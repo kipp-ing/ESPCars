@@ -79,8 +79,8 @@ bool LinSerial::send_break() {
   esp_err_t wait_err = uart_wait_tx_done(this->uart_num_, pdMS_TO_TICKS(20));
 
   // Always restore original baud rate, even if the break TX failed.
-  uart_set_baudrate(this->uart_num_, this->baud_rate_);
-  return written == 1 && wait_err == ESP_OK;
+  this->normal_baud_restored_ = uart_set_baudrate(this->uart_num_, this->baud_rate_) == ESP_OK;
+  return written == 1 && wait_err == ESP_OK && this->normal_baud_restored_;
 }
 
 bool LinSerial::available() {
@@ -95,6 +95,8 @@ bool LinSerial::read_byte(uint8_t &byte) {
 }
 
 bool LinSerial::write_bytes(const uint8_t *data, size_t len) {
+  if (!this->normal_baud_restored_)
+    return false;
   int written = uart_write_bytes(this->uart_num_, (const char *) data, len);
   return written == (int) len;
 }

@@ -2,7 +2,8 @@
 
 import pytest
 
-from esphome import automation
+from esphome import automation, final_validate as fv
+from esphome.config import IDPassValidationStep
 import esphome.config_validation as cv
 from esphome.core import Lambda
 
@@ -73,3 +74,49 @@ def test_configured_constant_and_templated_ids_validate_only_for_target(
             [{"id": "lin1", "lin_id": 63, "data": data}],
             build,
         )
+
+
+@pytest.mark.parametrize(
+    ("name", "action", "mode", "error"),
+    [
+        ("linbus.update_response", {"lin_id": 4, "data": [1]}, "commander", None),
+        (
+            "linbus.update_response",
+            {"lin_id": 5, "data": [1]},
+            "commander",
+            "not configured under responses",
+        ),
+        ("linbus.run_self_test", {"enable": True}, "commander", None),
+        (
+            "linbus.run_self_test",
+            {"enable": True},
+            "responder",
+            "requires mode: commander",
+        ),
+    ],
+)
+def test_actions_without_explicit_id(
+    set_core_config, set_component_config, name, action, mode, error
+):
+    from esphome.components.linbus import FINAL_VALIDATE_SCHEMA
+
+    setup_esp32(set_core_config)
+    config = validate(instance(LIN0, mode=mode, responses=[{"lin_id": 4, "data": [1]}]))
+    action_config = automation.ACTION_REGISTRY[name].schema(action)
+    assert action_config["id"].id is None
+    build, action_path = HOSTS["script"]
+    set_component_config("linbus", [config])
+    set_component_config(*build([{name: action_config}]))
+
+    full_config = fv.full_config.get()
+    IDPassValidationStep().run(full_config)
+    assert not full_config.errors
+    assert action_config["id"] == config["id"]
+
+    if error is None:
+        assert FINAL_VALIDATE_SCHEMA(config) is config
+    else:
+        with pytest.raises(cv.Invalid, match=error) as err:
+            FINAL_VALIDATE_SCHEMA(config)
+        suffix = ["lin_id"] if name == "linbus.update_response" else []
+        assert err.value.path == [cv.ROOT_CONFIG_PATH, *action_path, name, *suffix]

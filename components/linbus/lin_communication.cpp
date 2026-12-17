@@ -2,9 +2,9 @@
 #include "espcars_task_priorities.h"
 #include "esphome/core/log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include <cstring>
-#include <cstdio>
 
 // Project Headers
 #include "lin_serial.h"
@@ -15,6 +15,13 @@
 namespace esphome::linbus {
 
 ESPHOME_LOG_TAG(TAG, "LIN_COMM");
+
+// ESP-IDF 5.5.6 untraced call chains account for up to 720 B (ESP32) and 528 B (C6)
+// in resolved non-panic code, before task context overhead. Bench peaks were 804 B
+// (ESP32 responder) and 500 B (C6 commander). IDF UART error paths reachable from this
+// task log through the replaceable log hook (vsnprintf on this stack), so the worst case
+// has no static bound.
+static constexpr uint32_t UART_EVENT_TASK_STACK_BYTES = 4096;
 
 // Keep timing-path diagnostics at VERBOSE so DEBUG adds no logging work.
 
@@ -99,8 +106,8 @@ esp_err_t LINCommunication::start() {
   // priority instead.
   UBaseType_t task_prio = (configMAX_PRIORITIES > LIN_UART_EVT_PRIORITY + 1) ? LIN_UART_EVT_PRIORITY
                                                                              : (UBaseType_t) (configMAX_PRIORITIES - 2);
-  BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", 4096, this, task_prio,
-                                          &this->uart_event_task_handle_, tskNO_AFFINITY);
+  BaseType_t ok = xTaskCreatePinnedToCore(uart_event_task_trampoline, "lin_uart_evt", UART_EVENT_TASK_STACK_BYTES, this,
+                                          task_prio, &this->uart_event_task_handle_, tskNO_AFFINITY);
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "Failed to create UART event task");
     delete this->lin_protocol_handler_;
@@ -136,20 +143,23 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   if (wait_ticks < 2)
     wait_ticks = 2;
 
-  // Feed every byte already sitting in the RX ring buffer through the decoder. The UART
-  // driver posts BREAK / error events when the condition is detected on the WIRE, while the
-  // bytes that precede it may still sit unread in the ring (evt.size batching, boot
-  // backlog). Resyncing the decoder on such an event before draining those bytes latches a
-  // permanent skew between the event stream and the byte stream (HW-6b).
-  // Draining first keeps the decoder aligned; the in-band 0x00
-  // break byte then does the actual framing (A2).
-  auto drain_rx = [self, &buf]() {
-    for (;;) {
-      int r = uart_read_bytes(self->uart_num_, buf, sizeof(buf), 0);
+  // DATA events can be dropped while their bytes remain in the ring. Drain the
+  // buffered snapshot using one dequeue timestamp, even across scratch-buffer reads.
+  // BREAK and UART faults drain before resync (HW-6b); their bytes are past the TX slot.
+  auto drain_rx = [self, &buf](int64_t event_time_us, bool past_slot) {
+    size_t remaining = 0;
+    if (!past_slot && uart_get_buffered_data_len(self->uart_num_, &remaining) != ESP_OK)
+      return;
+    while (past_slot || remaining > 0) {
+      const size_t to_read = past_slot || remaining > sizeof(buf) ? sizeof(buf) : remaining;
+      const int r = uart_read_bytes(self->uart_num_, buf, to_read, 0);
       if (r <= 0)
         break;
-      for (int i = 0; i < r; ++i)
-        self->lin_protocol_handler_->receive_decode(buf[i], 0);
+      if (!past_slot)
+        remaining -= static_cast<size_t>(r);
+      for (int i = 0; i < r; ++i) {
+        self->lin_protocol_handler_->receive_decode(buf[i], 0, event_time_us, past_slot || i + 1 < r || remaining != 0);
+      }
     }
   };
 
@@ -160,28 +170,29 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   xQueueReset(q);
 
   for (;;) {
-    // Wait for UART event OR timeout (idle gap)
-    if (xQueueReceive(q, &evt, wait_ticks) == pdTRUE) {
+    const bool frame_pending = self->lin_protocol_handler_->frame_pending();
+    const TickType_t wait = self->lin_protocol_handler_->event_wait_ticks(wait_ticks);
+    const TickType_t wait_start = frame_pending ? xTaskGetTickCount() : 0;
+    TickType_t remaining_wait = wait;
+    bool received;
+    for (;;) {
+      received = xQueueReceive(q, &evt, remaining_wait) == pdTRUE;
+      if (!received || evt.type != UART_EVENT_MAX || !frame_pending)
+        break;
+      // A schedule marker is not bus activity. Preserve the active frame's original gap timer.
+      const TickType_t elapsed = xTaskGetTickCount() - wait_start;
+      remaining_wait = elapsed < wait ? wait - elapsed : 0;
+    }
+    if (received) {
+      const int64_t event_time_us = esp_timer_get_time();
       switch (evt.type) {
-        case UART_DATA: {
-          size_t remaining = evt.size;
-          while (remaining > 0) {
-            size_t to_read = remaining > sizeof(buf) ? sizeof(buf) : remaining;
-            int r = uart_read_bytes(self->uart_num_, buf, to_read, 0);
-            if (r <= 0)
-              break;
-            remaining -= (size_t) r;
-            for (int i = 0; i < r; ++i) {
-              self->lin_protocol_handler_->receive_decode(buf[i], 0);
-            }
-          }
-          // (No manual finalize here; rely on timeout path)
+        case UART_DATA:
+          drain_rx(event_time_us, false);
           break;
-        }
         case UART_BREAK:
           // Resync on a hardware BREAK — but only after draining the bytes that preceded it
           // (HW-6b): the event refers to the wire NOW, the decoder to the ring buffer THEN.
-          drain_rx();
+          drain_rx(event_time_us, true);
           self->lin_protocol_handler_->on_uart_break();
           break;
         case UART_FRAME_ERR:
@@ -189,36 +200,39 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
           // Corrupt byte on the wire: drop the in-flight frame and count it, rather than
           // parsing garbage into header states (ghost-header risk).
           // Drain first for the same stream-alignment reason as UART_BREAK (HW-6b).
-          drain_rx();
+          drain_rx(event_time_us, true);
           self->lin_protocol_handler_->on_frame_error();
           break;
         case UART_FIFO_OVF:
         case UART_BUFFER_FULL:
           uart_flush_input(self->uart_num_);
-          self->lin_protocol_handler_->on_frame_error();
+          self->lin_protocol_handler_->on_rx_overflow();
           break;
+        case UART_EVENT_MAX:
+          // Schedule mutation: recalculate the wait without granting an extra TX opportunity.
+          continue;
         default:
           break;
       }
     } else {
-      // Queue wait timed out: inter-byte gap -> finalize frame if in DATA
+      // Service the active response deadline, inter-byte gap and echo recovery.
       self->lin_protocol_handler_->on_inter_byte_timeout();
     }
 
-    // Off-loop schedule tick (A5/N8): the commander header cadence lives HERE, not in the main
-    // loop, so the bus keeps being polled through OTA writes and heavy-lambda stalls (N2 for
-    // the commander side). This task wakes on every UART event and at least every wait_ticks
-    // (~2 ms), which bounds schedule jitter to ~2 ms + any in-flight frame time. Header TX
-    // and response TX (on_id) share this one task context, so they can never interleave
-    // on the wire; data_mutex_ + the is_bus_idle() gate inside commander_send() still guard
-    // against main-loop table mutation and mid-frame transmission.
+    // One commander attempt per UART event or timeout. All TX remains on this task.
     if (self->mode_ == LIN_MODE_COMMANDER) {
       self->lin_protocol_handler_->commander_send();
     }
   }
 }
 
-bool LINCommunication::lin_process() {
+void LINCommunication::set_observed_ids(uint64_t ids) { this->lin_protocol_handler_->set_observed_ids(ids); }
+
+bool LINCommunication::take_observe_pending() { return this->lin_protocol_handler_->take_observe_pending(); }
+
+bool LINCommunication::lin_process() { return this->lin_process(nullptr); }
+
+bool LINCommunication::lin_process(LinStatistics *snapshot) {
   if (this->lin_protocol_handler_ == nullptr)
     return false;
 
@@ -230,90 +244,75 @@ bool LINCommunication::lin_process() {
   // off-loop engine automatically (self_test_init_if_needed_() adds them via the mutex-protected
   // schedule API); this tick is observation/evaluation only, so a loop stall can delay the
   // verdict but never the exercised traffic.
-  if (this->self_test_enabled_) {
+  if (this->self_test_stop_pending()) {
+    this->enable_self_test(false);
+  } else if (this->self_test_enabled_) {
     this->self_test_tick_();
   }
 
-  this->update_statistics();
-  return true;
+  return this->update_statistics(snapshot);
 }
 
-// commander scheduler functions
-
-bool LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_ms) {
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
-    return false;
-  // Update existing
-  for (auto &schedule : this->schedule_) {
-    if (schedule.update_interval == 0)
-      continue;  // skip free
-    if (schedule.id == id) {
-      schedule.update_interval = interval_ms;
-      schedule.last_send_time_ms = 0;
-      schedule.sent_once = false;
-      ESP_LOGV(TAG, "Updated schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
-      if (this->data_mutex_ != nullptr)
-        xSemaphoreGive(this->data_mutex_);
-      return true;
-    }
+// A task notification cannot interrupt xQueueReceive. Post a marker on the queue
+// being waited on; if it is full, queued UART work already guarantees a wake.
+void LINCommunication::wake_schedule_() {
+  if (this->uart_event_task_handle_ != nullptr && this->mode_ == LIN_MODE_COMMANDER) {
+    uart_event_t event{};
+    event.type = UART_EVENT_MAX;
+    xQueueSend(this->lin_serial_->get_event_queue(), &event, 0);
   }
-  // Find free slot
+}
+
+bool LINCommunication::lock_loop_data_() {
+  if (this->data_mutex_ != nullptr && xSemaphoreTake(this->data_mutex_, LIN_LOOP_LOCK_TICKS) == pdTRUE)
+    return true;
+  if (this->lin_protocol_handler_ != nullptr)
+    this->lin_protocol_handler_->note_lock_timeout();
+  return false;
+}
+
+LINCommunication::TableResult LINCommunication::commander_add_id_schedule(uint8_t id, uint32_t interval_ms) {
+  if (!this->lock_loop_data_())
+    return TableResult::LOCK_BUSY;
+  LinScheduleItem *slot = nullptr;
   for (auto &schedule : this->schedule_) {
     if (schedule.update_interval == 0) {
-      schedule.id = id;
-      schedule.update_interval = interval_ms;
-      schedule.last_send_time_ms = 0;
-      schedule.sent_once = false;
-      ESP_LOGV(TAG, "Added schedule ID 0x%02X interval %" PRIu32 " ms", id, interval_ms);
-      if (this->data_mutex_ != nullptr)
-        xSemaphoreGive(this->data_mutex_);
-      return true;
+      if (slot == nullptr)
+        slot = &schedule;
+    } else if (schedule.id == id) {
+      slot = &schedule;
+      break;
     }
   }
-  ESP_LOGV(TAG, "Schedule full, cannot add ID 0x%02X", id);
-  if (this->data_mutex_ != nullptr)
+  if (slot == nullptr) {
     xSemaphoreGive(this->data_mutex_);
-  return false;
-}
-
-bool LINCommunication::commander_remove_id_schedule(uint8_t id) {
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
-    return false;
-  for (auto &schedule : this->schedule_) {
-    if (schedule.update_interval == 0)
-      continue;
-    if (schedule.id == id) {
-      schedule.update_interval = 0;  // mark free
-      schedule.last_send_time_ms = 0;
-      schedule.sent_once = false;
-      ESP_LOGV(TAG, "Removed schedule ID 0x%02X", id);
-      if (this->data_mutex_ != nullptr)
-        xSemaphoreGive(this->data_mutex_);
-      return true;
-    }
+    return TableResult::FULL;
   }
-  ESP_LOGV(TAG, "ID 0x%02X not found in schedule", id);
-  if (this->data_mutex_ != nullptr)
-    xSemaphoreGive(this->data_mutex_);
-  return false;
+  slot->id = id;
+  slot->update_interval = interval_ms;
+  slot->last_send_time_ms = 0;
+  slot->sent_once = false;
+  xSemaphoreGive(this->data_mutex_);
+  this->wake_schedule_();
+  return TableResult::OK;
 }
 
 // response handling functions
-bool LINCommunication::set_response_data(uint8_t id, uint8_t *data, uint8_t data_length, bool enhanced,
-                                         bool preserve_existing_checksum) {
+LINCommunication::TableResult LINCommunication::set_response_data(uint8_t id, const uint8_t *data, uint8_t data_length,
+                                                                  bool enhanced, bool preserve_existing_checksum) {
   if (id > 0x3F)
-    return false;
+    return TableResult::INVALID;
   if (data_length > LIN_MAX_DATA_SIZE)
     data_length = LIN_MAX_DATA_SIZE;
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
-    return false;
+  if (!this->lock_loop_data_())
+    return TableResult::LOCK_BUSY;
 
   // Explicit LDF/config lengths stay authoritative. A refusal leaves the old
   // publication intact; clearing an entry is always allowed.
   if (data_length != 0 && this->lin_protocol_handler_->rx_length_conflicts(id, data_length)) {
-    ESP_LOGW(TAG, "Response length for ID 0x%02X conflicts with explicit RX length", id);
     xSemaphoreGive(this->data_mutex_);
-    return false;
+    ESP_LOGW(TAG, "Response length for ID 0x%02X conflicts with explicit RX length", id);
+    return TableResult::CONFLICT;
   }
 
   // If caller wants to clear: data_length == 0
@@ -327,14 +326,12 @@ bool LINCommunication::set_response_data(uint8_t id, uint8_t *data, uint8_t data
         // (optional) zero buffer
         memset(response.response_data, 0, sizeof(response.response_data));
         response.enhanced_checksum = true;
-        if (this->data_mutex_ != nullptr)
-          xSemaphoreGive(this->data_mutex_);
-        return true;
+        xSemaphoreGive(this->data_mutex_);
+        return TableResult::OK;
       }
     }
-    if (this->data_mutex_ != nullptr)
-      xSemaphoreGive(this->data_mutex_);
-    return true;  // nothing to clear
+    xSemaphoreGive(this->data_mutex_);
+    return TableResult::OK;  // nothing to clear
   }
 
   // Update existing
@@ -349,9 +346,8 @@ bool LINCommunication::set_response_data(uint8_t id, uint8_t *data, uint8_t data
       response.enhanced_checksum = checksum_enhanced;
       response.data_length = data_length + 1;
       this->lin_protocol_handler_->set_response_length(id, data_length);
-      if (this->data_mutex_ != nullptr)
-        xSemaphoreGive(this->data_mutex_);
-      return true;
+      xSemaphoreGive(this->data_mutex_);
+      return TableResult::OK;
     }
   }
   // Find free (data_length == 0)
@@ -366,26 +362,26 @@ bool LINCommunication::set_response_data(uint8_t id, uint8_t *data, uint8_t data
     response.data_length = data_length + 1;
     this->lin_protocol_handler_->set_response_length(id, data_length);
     response.last_response_time = 0;
-    if (this->data_mutex_ != nullptr)
-      xSemaphoreGive(this->data_mutex_);
-    return true;
-  }
-  if (this->data_mutex_ != nullptr)
     xSemaphoreGive(this->data_mutex_);
-  return false;  // no free slot
+    return TableResult::OK;
+  }
+  xSemaphoreGive(this->data_mutex_);
+  return TableResult::FULL;
 }
 
-void LINCommunication::configure_rx_hint(uint8_t id, uint8_t length, int8_t checksum_mode) {
+bool LINCommunication::configure_rx_hint(uint8_t id, uint8_t length, int8_t checksum_mode) {
   if (this->task_started_) {
     ESP_LOGW(TAG, "RX hints must be configured before starting the UART task");
-    return;
+    return false;
   }
-  if (this->lin_protocol_handler_ == nullptr)
-    return;
+  if (this->lin_protocol_handler_ == nullptr || id > 0x3F || length > LIN_MAX_DATA_SIZE || checksum_mode < -1 ||
+      checksum_mode > 1)
+    return false;
   if (length > 0)
     this->lin_protocol_handler_->set_rx_expected_length(id, length);
   if (checksum_mode >= 0)
     this->lin_protocol_handler_->set_rx_checksum_mode(id, checksum_mode != 0);
+  return true;
 }
 
 void LINCommunication::note_frames_coalesced(uint32_t n) {
@@ -393,62 +389,43 @@ void LINCommunication::note_frames_coalesced(uint32_t n) {
     this->lin_protocol_handler_->note_coalesced(n);
 }
 
-bool LINCommunication::get_response_4id(uint8_t id, LinDiscoveredId *lindata) {
+LINCommunication::FrameLookup LINCommunication::get_response_4id(uint8_t id, LinDiscoveredId *lindata) {
   if (!lindata) {
-    return false;
+    return FrameLookup::NOT_FOUND;
   }
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
-    return false;
+  if (!this->lock_loop_data_()) {
+    if (this->lin_protocol_handler_ != nullptr)
+      this->lin_protocol_handler_->retry_observation();
+    return FrameLookup::LOCK_BUSY;
+  }
 
   // Search for the ID in discovered_ids_ array
   for (const auto &discovered_id : this->discovered_ids_) {
     if (discovered_id.data_length > 0 && discovered_id.id == id) {
       // Found the ID, copy data
       *lindata = discovered_id;
-      if (this->data_mutex_ != nullptr)
-        xSemaphoreGive(this->data_mutex_);
-      return true;
+      xSemaphoreGive(this->data_mutex_);
+      return FrameLookup::FOUND;
     }
   }
 
-  if (this->data_mutex_ != nullptr)
-    xSemaphoreGive(this->data_mutex_);
-  return false;
+  xSemaphoreGive(this->data_mutex_);
+  return FrameLookup::NOT_FOUND;
 }
 
-void LINCommunication::dump_received_pids_to_log() const {
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
-    return;
-  ESP_LOGV(TAG, "| %-5s | %-4s | %-3s | %-7s | %-8s | %-24s |", "Idx", "ID", "Len", "Count", "Last(ms)", "Data(hex)");
-  ESP_LOGV(TAG, "|-------|------|-----|---------|----------|--------------------------|");
-  for (const auto &discovered_id : this->discovered_ids_) {
-    if (discovered_id.data_length == 0)
-      continue;  // skip free slot (ID may be 0 validly)
-
-    char data_str[3 * LIN_MAX_DATA_SIZE + 1] = {0};
-    char *p = data_str;
-    for (uint8_t j = 0; j < discovered_id.data_length; ++j) {
-      snprintf(p, sizeof(data_str) - (p - data_str), "%02X ", discovered_id.data[j]);
-      p += 3;
-    }
-
-    ESP_LOGV(TAG, "| %-5zu | 0x%02X | %-3u | %-7" PRIu32 " | %-8" PRId64 " | %-24s |",
-             static_cast<size_t>(&discovered_id - this->discovered_ids_), discovered_id.id, discovered_id.data_length,
-             discovered_id.update_count, (esp_timer_get_time() - discovered_id.last_update_time) / 1000, data_str);
-  }
-  if (this->data_mutex_ != nullptr)
-    xSemaphoreGive(this->data_mutex_);
+bool LINCommunication::self_test_stop_pending() const {
+  return this->lin_protocol_handler_ != nullptr && this->lin_protocol_handler_->self_test_stop_pending();
 }
 
-// TEST stuff
+bool LINCommunication::has_pending_lock_timeouts() const {
+  return this->lin_protocol_handler_->has_pending_lock_timeouts();
+}
 
 bool LINCommunication::self_test_restore_() {
   if (!this->self_test_initialized_)
     return true;
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE) {
-    ESP_LOGE(TAG, "Self-test restoration could not acquire the TX table mutex");
+  if (!this->lock_loop_data_())
     return false;
-  }
   // Both commander_send() and on_id() hold this mutex through the physical send.
   // After restoration returns no test-only header or response can start sending.
   memcpy(this->schedule_, this->self_test_schedule_backup_, sizeof(this->schedule_));
@@ -460,21 +437,35 @@ bool LINCommunication::self_test_restore_() {
   this->self_test_initialized_ = false;
   this->self_test_enabled_ = false;
   this->self_test_count_ = 0;
+  this->lin_protocol_handler_->set_self_test_stop_pending(false);
   xSemaphoreGive(this->data_mutex_);
+  this->wake_schedule_();
   return true;
 }
 
 void LINCommunication::enable_self_test(bool enable) {
   if (!enable) {
-    if (!this->self_test_restore_())
+    // Publish the gate before waiting. A send already admitted by the worker may finish.
+    const bool already_pending = this->self_test_stop_pending();
+    if (this->self_test_initialized_)
+      this->lin_protocol_handler_->set_self_test_stop_pending(true);
+    if (!this->self_test_restore_()) {
+      if (!already_pending) {
+        ESP_LOGW(TAG, "LIN self-test stop pending: TX paused until pre-test tables are restored");
+      }
       return;
+    }
     this->self_test_enabled_ = false;
     this->self_test_passed_ = false;
     this->self_test_incomplete_ = false;
     ESP_LOGW(TAG, "LIN self-test stopped; pre-test TX tables restored");
+  } else if (this->self_test_stop_pending()) {
+    ESP_LOGW(TAG, "Cannot start LIN self-test: previous stop is pending");
   } else if (!this->self_test_enabled_) {
+    ESP_LOGI(TAG, "Starting LIN self-test");
     this->self_test_passed_ = false;
     this->self_test_incomplete_ = false;
+    this->self_test_init_attempts_ = 0;
     this->self_test_enabled_ = true;
   }
 }
@@ -488,8 +479,11 @@ void LINCommunication::self_test_tick_() {
     this->self_test_init_if_needed_();
     return;
   }
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE)
+  if (!this->lock_loop_data_()) {
+    for (size_t i = 0; i < this->self_test_count_; ++i)
+      this->self_test_stats_[i].interval_unknown = true;
     return;
+  }
   for (size_t i = 0; i < this->self_test_count_; ++i) {
     auto &st = this->self_test_stats_[i];
     for (const auto &discovered_id : this->discovered_ids_) {
@@ -502,7 +496,7 @@ void LINCommunication::self_test_tick_() {
         if (t != 0 && t != st.last_update_time_us) {
           if (st.first_update_time_us == 0)
             st.first_update_time_us = t;
-          if (st.last_update_time_us != 0) {
+          if (st.last_update_time_us != 0 && !st.interval_unknown) {
             const int64_t interval = t - st.last_update_time_us;
             if (st.min_interval_us == 0 || interval < st.min_interval_us)
               st.min_interval_us = interval;
@@ -513,6 +507,7 @@ void LINCommunication::self_test_tick_() {
               st.missed_windows++;
             }
           }
+          st.interval_unknown = false;
           st.last_update_time_us = t;
           st.seen_updates++;
         }
@@ -535,7 +530,9 @@ void LINCommunication::self_test_init_if_needed_() {
                                   {250, 0x3C, 2}, {280, 0x3D, 2}, {300, 0x3E, 6}, {330, 0x3F, 1}};
   const size_t case_count = sizeof(CASES) / sizeof(CASES[0]);
   static_assert(case_count <= SELF_TEST_MAX_IDS);
-  if (this->data_mutex_ == nullptr || xSemaphoreTake(this->data_mutex_, portMAX_DELAY) != pdTRUE) {
+  if (!this->lock_loop_data_()) {
+    if (++this->self_test_init_attempts_ < 3)
+      return;
     this->self_test_enabled_ = false;
     this->self_test_incomplete_ = true;
     ESP_LOGW(TAG, "LIN self-test INCOMPLETE: no TX table lock; test traffic refused");
@@ -597,6 +594,7 @@ void LINCommunication::self_test_init_if_needed_() {
                                  .last_update_time_us = 0,
                                  .first_update_time_us = 0,
                                  .missed_windows = 0,
+                                 .interval_unknown = false,
                                  .min_interval_us = 0,
                                  .max_interval_us = 0};
   }
@@ -610,6 +608,7 @@ void LINCommunication::self_test_init_if_needed_() {
   this->self_test_last_eval_us_ = 0;
   this->self_test_initialized_ = true;
   xSemaphoreGive(this->data_mutex_);
+  this->wake_schedule_();
   ESP_LOGV(TAG, "LIN self-test initialized with %zu IDs", case_count);
 }
 
@@ -655,16 +654,10 @@ void LINCommunication::log_statistics() const {
   }
 }
 
-void LINCommunication::reset_statistics() {
-  if (this->lin_protocol_handler_) {
-    this->lin_protocol_handler_->reset_statistics();
-  }
-}
+void LINCommunication::update_statistics() { this->update_statistics(nullptr); }
 
-void LINCommunication::update_statistics() {
-  if (this->lin_protocol_handler_) {
-    this->lin_protocol_handler_->update_statistics();
-  }
+bool LINCommunication::update_statistics(LinStatistics *snapshot) {
+  return this->lin_protocol_handler_ != nullptr && this->lin_protocol_handler_->update_statistics(snapshot);
 }
 
 }  // namespace esphome::linbus

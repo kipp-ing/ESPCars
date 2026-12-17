@@ -100,6 +100,19 @@ def test_schedule_interval_floor(set_core_config, interval, reason):
         validate(instance(LIN0, schedule=[{"lin_id": 4, "interval": interval}]))
 
 
+@pytest.mark.parametrize(("interval", "milliseconds"), [("1ms", 1), ("1s", 1000)])
+def test_schedule_interval_keeps_millisecond_type(
+    set_core_config, interval, milliseconds
+):
+    from esphome.core import TimePeriodMilliseconds
+
+    setup_esp32(set_core_config)
+    config = validate(instance(LIN0, schedule=[{"lin_id": 4, "interval": interval}]))
+    period = config["schedule"][0]["interval"]
+    assert isinstance(period, TimePeriodMilliseconds)
+    assert period.total_milliseconds == milliseconds
+
+
 @pytest.mark.parametrize("key", ["schedule", "rx_ids", "on_frame"])
 @pytest.mark.parametrize("length,reason", [(0, "at least 1"), (9, "at most 8")])
 def test_length_bounds(set_core_config, key, length, reason):
@@ -241,19 +254,17 @@ def test_rx_checksum_only_codegen(set_core_config):
 
 
 def test_unbounded_wait_inventory():
-    """LIN-RES-4 pins the as-is wait list, including default-argument callers."""
+    """LIN-RES-4 pins the table waits and the idle UART event wait."""
     comm = (ROOT / "components/linbus/lin_communication.cpp").read_text()
     protocol = (ROOT / "components/linbus/lin_protocol_handler.cpp").read_text()
     header = (ROOT / "components/linbus/lin_protocol_handler.h").read_text()
-    assert re.findall(r"lock_data_\(TickType_t timeout = (\w+)\)", header) == [
-        "portMAX_DELAY"
-    ]
+    assert "bool lock_data_(TickType_t timeout) const;" in header
 
     def callers(text, call):
         function = None
         found = []
         for line in text.splitlines():
-            if match := re.match(r"[\w &*]+?\w+::(\w+)\(", line):
+            if match := re.match(r"[\w :&*]+?\w+::(\w+)\(", line):
                 function = match[1]
             if (
                 call in line
@@ -263,25 +274,24 @@ def test_unbounded_wait_inventory():
                 found.append(function)
         return found
 
-    assert callers(comm, "portMAX_DELAY") == [
+    assert callers(comm, "portMAX_DELAY") == []
+    assert callers(comm, "!this->lock_loop_data_()") == [
         "commander_add_id_schedule",
-        "commander_remove_id_schedule",
         "set_response_data",
         "get_response_4id",
-        "dump_received_pids_to_log",
         "self_test_restore_",
         "self_test_tick_",
         "self_test_init_if_needed_",
     ]
-    assert callers(protocol, "lock_data_()") == [
-        "on_id",
-        "on_data",
-        "get_data_for_id",
-        "reset_statistics",
-        "update_statistics",
-        "get_statistics",
+    assert callers(protocol, "lock_data_()") == []
+    assert callers(protocol, "portMAX_DELAY") == [
+        "event_wait_ticks",
+        "reset_statistics_",
     ]
-    assert callers(protocol, "!this->lock_data_(0)") == ["commander_send"]
+    assert callers(protocol, "!this->lock_data_(0)") == [
+        "event_wait_ticks",
+        "commander_send",
+    ]
 
 
 def test_production_statistics_log_matches_verify_parser(monkeypatch):
@@ -331,6 +341,10 @@ def test_production_statistics_log_matches_verify_parser(monkeypatch):
     }
     matches = list(verify.LIN_STAT_RE.finditer(text))
     assert len(matches) == 2
+    assert [text[match.end() :].splitlines()[0] for match in matches] == [
+        " lock_timeouts 0|0 rx_overflow 2|17 truncated_slots 3|29",
+        " lock_timeouts 0|0 rx_overflow 0|17 truncated_slots 0|29",
+    ]
     for match in matches:
         assert {key: int(match[key]) for key in expected} == expected
     assert verify.lin_window(text) == dict.fromkeys(expected, 0)

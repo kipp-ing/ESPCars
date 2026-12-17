@@ -11,7 +11,6 @@
 #include <functional>
 #include <vector>
 #include <string>
-#include <unordered_map>
 
 namespace esphome::linbus {
 
@@ -21,14 +20,15 @@ class LinBusComponent;
 // Trigger for when a LIN frame is received
 class LinFrameTrigger : public Trigger<std::vector<uint8_t>, uint8_t> {
  public:
-  LinFrameTrigger(LinBusComponent *parent, uint8_t lin_id) : parent_(parent), lin_id_(lin_id) {}
+  LinFrameTrigger(LinBusComponent *, uint8_t lin_id) : lin_id_(lin_id) {}
 
   uint8_t get_lin_id() const { return this->lin_id_; }
   void trigger_frame(const std::vector<uint8_t> &data, uint8_t data_length) { this->trigger(data, data_length); }
 
  protected:
-  LinBusComponent *parent_;
+  friend class LinBusComponent;
   uint8_t lin_id_;
+  uint32_t last_update_count_{0};
 };
 
 // Fired once per fault class per loop pass in which its lifetime count changed (not once per fault), with the
@@ -73,11 +73,8 @@ class LinBusComponent : public Component {
   void update_response(uint8_t lin_id, const std::vector<uint8_t> &data);
   void run_self_test(bool enable);
 
-  // Statistics getters. Counter getters return the counts since the last rollover in update_statistics()
-  // (esp_timer clock, >= 10 s apart): a partial window whose length depends on when the caller reads.
-  // Bus load and error rate are the last completed window. The sensor platform publishes the monotonic
-  // lifetime *_total fields for STATE_CLASS_TOTAL_INCREASING sensors. User lambdas rely on this
-  // distinction.
+  // Counter, bus load and error rate getters describe the last completed window (at least 10 s).
+  // The sensor platform publishes lifetime *_total fields for STATE_CLASS_TOTAL_INCREASING sensors.
   uint32_t get_commander_requests_sent() const;
   uint32_t get_id_requests_answered() const;
   uint32_t get_data_bytes_received() const;
@@ -140,9 +137,6 @@ class LinBusComponent : public Component {
   std::vector<LinFrameTrigger *> frame_triggers_;
   std::vector<LinErrorTrigger *> error_triggers_;
 
-  // Track last seen update count for each LIN ID to detect new frames
-  std::unordered_map<uint8_t, uint32_t> last_update_counts_;
-
   // Last-seen error lifetime totals, so loop() can fire on_error on each new fault.
   uint32_t last_checksum_errors_{0};
   uint32_t last_frame_errors_{0};
@@ -151,10 +145,10 @@ class LinBusComponent : public Component {
   uint32_t last_no_responses_{0};
   uint32_t last_send_failures_{0};
   uint32_t last_warned_send_failures_{0};
+  bool response_update_refused_{false};
 
-  // Per-instance stats-log throttle
-  uint32_t last_stats_publish_ms_{0};
-  uint32_t last_stats_log_ms_{0};
+  void schedule_statistics_();
+  void dispatch_events_(const LinStatistics &stats);
   uint32_t stats_log_interval_ms_{60000};
   void publish_statistics_(const LinStatistics &stats);
   void log_statistics_(const LinStatistics &stats);
