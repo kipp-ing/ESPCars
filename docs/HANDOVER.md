@@ -115,6 +115,14 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   wakes. Seven 90 s runs gave mean RTT 3046–3549 µs (average 3320 µs), p99 5700–7460 µs, min 2043–2072 µs
   (unchanged), and zero lost tokens. Run-to-run spread grew from about ±2% to ±5%, and the reliably detectable
   slowdown grew from about 10% to about 20%.
+- **2026-12-17 (linbus round, branch `linbus/optimize`):** the second driver, after `can_gateway`. The endpoints
+  `lin_rsp` (2) and `lin_obs` (3) are in. On Cyan, `lin_obs` p50 went from 6.7–10.2 ms to 72–88 µs: an accepted
+  observed frame now wakes the loop. `lin_rsp` is unchanged at the wire floor (min about 2.65 ms, 2604 µs is the
+  4-byte response). Every linbus data-lock wait is bounded and counted (`lock_timeouts`). The response budget is
+  anchored at the PID's arrival. RX drains the whole ring buffer on every DATA event. The `lin_uart_evt` stack
+  stays at 4096 B because IDF UART error paths log on that task. The heap is flat over a 1 h Cyan soak. The CAN
+  RTT mean rose by about 12 % with the observe-path change; dropping the wake did not undo it (spread 2971–3819 µs, all gates green); attribution points
+  at code layout, not LIN logic.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
