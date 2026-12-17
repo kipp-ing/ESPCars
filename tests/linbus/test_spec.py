@@ -100,6 +100,19 @@ def test_schedule_interval_floor(set_core_config, interval, reason):
         validate(instance(LIN0, schedule=[{"lin_id": 4, "interval": interval}]))
 
 
+@pytest.mark.parametrize(("interval", "milliseconds"), [("1ms", 1), ("1s", 1000)])
+def test_schedule_interval_keeps_millisecond_type(
+    set_core_config, interval, milliseconds
+):
+    from esphome.core import TimePeriodMilliseconds
+
+    setup_esp32(set_core_config)
+    config = validate(instance(LIN0, schedule=[{"lin_id": 4, "interval": interval}]))
+    period = config["schedule"][0]["interval"]
+    assert isinstance(period, TimePeriodMilliseconds)
+    assert period.total_milliseconds == milliseconds
+
+
 @pytest.mark.parametrize("key", ["schedule", "rx_ids", "on_frame"])
 @pytest.mark.parametrize("length,reason", [(0, "at least 1"), (9, "at most 8")])
 def test_length_bounds(set_core_config, key, length, reason):

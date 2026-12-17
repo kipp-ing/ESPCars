@@ -26,11 +26,6 @@ class LinSerial {
   void flush();
   uart_port_t get_port() const { return this->uart_num_; }
 
-  // Sende LIN Header: Break (HW oder Fallback), Sync (0x55) und PID (ID + Parity)
-  // id: 0..63 (nur 6 Bit), break_bits typisch 13
-  // use_hw_break=true nutzt UART HW-Break (empfohlen)
-  bool send_header(uint8_t id, bool use_hw_break = true, uint8_t break_bits = 13);
-
   // Send LIN break signal. Returns false on TX error/timeout (bounded wait).
   bool send_break();
 

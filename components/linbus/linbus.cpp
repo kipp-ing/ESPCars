@@ -25,7 +25,6 @@ void LinBusComponent::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("lin_setup_begin");
 #endif
-  ESP_LOGCONFIG(TAG, "Setting up LIN Bus...");
 
   // Keep the transceiver disabled while GPIO setup and UART ownership can fail. Write the disabled level
   // before setup() turns the pad into an output, so an inverted CS never drives its enabled level, not even
@@ -70,7 +69,7 @@ void LinBusComponent::setup() {
   for (const auto &item : this->pending_schedule_) {
     this->lin_comm_->commander_add_id_schedule(item.id, item.interval_ms);
   }
-  this->pending_schedule_.clear();
+  std::vector<ScheduleItem>{}.swap(this->pending_schedule_);
 
   // Apply response configuration
   for (const auto &resp : this->pending_responses_) {
@@ -82,13 +81,13 @@ void LinBusComponent::setup() {
     // accounting) as before. Only the length is derived from mutable payloads.
     this->lin_comm_->configure_rx_hint(resp.id, 0, resp.enhanced ? 1 : 0);
   }
-  this->pending_responses_.clear();
+  std::vector<ResponseItem>{}.swap(this->pending_responses_);
 
   // Apply explicit per-received-ID hints (rx_ids, on_frame/schedule length + checksum).
   for (const auto &hint : this->pending_rx_hints_) {
     this->lin_comm_->configure_rx_hint(hint.id, hint.length, hint.checksum_mode);
   }
-  this->pending_rx_hints_.clear();
+  std::vector<RxHintItem>{}.swap(this->pending_rx_hints_);
 
   // Enable the built-in loopback self-test if configured (commander + transceiver + pull-up).
   if (this->self_test_) {
@@ -113,7 +112,6 @@ void LinBusComponent::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("lin_worker_started");
 #endif
-  ESP_LOGCONFIG(TAG, "LIN Bus setup complete");
 }
 
 void LinBusComponent::publish_statistics_(const LinStatistics &stats) {

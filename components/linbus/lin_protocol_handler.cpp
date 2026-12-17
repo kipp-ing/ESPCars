@@ -156,8 +156,6 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
       this->statistics_.checksum_fallback++;
       this->statistics_.checksum_fallback_total++;
     } else {
-      ESP_LOGV(TAG, "Checksum error for PID 0x%02X: got 0x%02X, expected 0x%02X", pid, data[len - 1],
-               expected_checksum);
       this->statistics_.checksum_errors++;
       this->statistics_.checksum_errors_total++;
       this->unlock_data_();
@@ -204,7 +202,6 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
       this->discovered_ids_[i].data_length = copy_len;
       this->discovered_ids_[i].update_count = 1;
       this->discovered_ids_[i].last_update_time = esp_timer_get_time();
-      ESP_LOGV(TAG, "Discovered new ID 0x%02X", id);
       this->unlock_data_();
       return;
     }
@@ -218,7 +215,6 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
     this->discovered_ids_[oldest_idx].data_length = copy_len;
     this->discovered_ids_[oldest_idx].update_count = 1;
     this->discovered_ids_[oldest_idx].last_update_time = esp_timer_get_time();
-    ESP_LOGV(TAG, "Overwrote oldest slot with ID 0x%02X", id);
   }
   this->unlock_data_();
 }

@@ -38,9 +38,9 @@ struct LinDiscoveredId {
 };
 
 struct LinScheduleItem {
-  uint8_t id;                  // ID
   uint32_t update_interval;    // Send interval (ms); 0 marks a free slot
   uint32_t last_send_time_ms;  // esp_timer_get_time() / 1000 at last send (unsigned; wrap-safe subtraction)
+  uint8_t id;                  // ID
   bool sent_once;              // false until first send (replaces the ambiguous 0 sentinel)
 };
 
@@ -263,7 +263,7 @@ class LinProtocolHandler {
   void merge_pending_statistics_() const;  // caller holds data_mutex_
   mutable LinStatistics statistics_{};
   mutable LinStatistics statistics_snapshot_{};
-  uint8_t unique_id_tracker_[256];  // Bitmap of IDs seen since reset_statistics() (lifetime, not per window)
+  uint8_t unique_id_tracker_[8];  // Bitmap of IDs seen since reset_statistics() (lifetime, not per window)
 
   bool lock_data_(TickType_t timeout = portMAX_DELAY) const;
   void unlock_data_() const;

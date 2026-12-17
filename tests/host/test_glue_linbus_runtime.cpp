@@ -107,15 +107,21 @@ TEST(linbus_all_matching_frame_triggers_fire_once_and_coalescing_is_per_id) {
   unsigned ac = 0, bc = 0;
   a.callback = [&](auto data, auto len) {
     CHECK_EQ(len, 2);
+    CHECK_EQ(data[0], 0x12);
     CHECK_EQ(data[1], 0x34);
     ++ac;
   };
-  b.callback = [&](auto, auto) { ++bc; };
+  b.callback = [&](auto data, auto len) {
+    CHECK_EQ(len, 2);
+    CHECK_EQ(data[0], 0x12);
+    CHECK_EQ(data[1], 0x34);
+    ++bc;
+  };
   bus.register_frame_trigger(&a);
   bus.register_frame_trigger(&b);
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   for (unsigned i = 0; i < 3; ++i)
-    frame(h, 0x12, {0x12, 0x34});
+    frame(h, 0x12, {0x12, static_cast<uint8_t>(0x32 + i)});
   bus.loop();
   bus.loop();
   CHECK_EQ(ac, 1);
@@ -125,6 +131,33 @@ TEST(linbus_all_matching_frame_triggers_fire_once_and_coalescing_is_per_id) {
   bus.loop();
   CHECK_EQ(ac, 2);
   CHECK_EQ(bc, 2);
+}
+
+TEST(linbus_unique_ids_cover_all_bitmap_bits_until_statistics_reset) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_LISTENER);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  for (uint8_t id = 0; id < 64; ++id) {
+    frame(h, id, {0x42});
+    CHECK_EQ(h.get_statistics().unique_ids_seen, id + 1u);
+    frame(h, id, {0x42});
+    CHECK_EQ(h.get_statistics().unique_ids_seen, id + 1u);
+  }
+
+  linbus_test::now_us += 10'000'000;
+  h.update_statistics();
+  for (uint8_t id = 0; id < 64; ++id)
+    frame(h, id, {0x42});
+  CHECK_EQ(h.get_statistics().unique_ids_seen, 64u);
+
+  h.reset_statistics();
+  CHECK_EQ(h.get_statistics().unique_ids_seen, 0u);
+  for (uint8_t id = 0; id < 64; ++id) {
+    frame(h, id, {0x42});
+    CHECK_EQ(h.get_statistics().unique_ids_seen, id + 1u);
+  }
 }
 
 TEST(linbus_updated_response_length_decodes_complete_echo) {

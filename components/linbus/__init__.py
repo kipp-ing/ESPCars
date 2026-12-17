@@ -33,6 +33,7 @@ from esphome.const import (
     CONF_TX_PIN,
 )
 from esphome.core import ID, TimePeriodMilliseconds
+from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType, TemplateArgsType
 
 CONF_UART = "uart"
@@ -100,7 +101,10 @@ _MODE_ENUM = cv.enum(
 )
 
 
+@schema_extractor("enum")
 def _validate_mode(value: Any) -> str:
+    if value is SCHEMA_EXTRACT:
+        return _MODE_ENUM(SCHEMA_EXTRACT)
     value = cv.string(value).lower()
     if replacement := _DEPRECATED_MODES.get(value):
         _LOGGER.warning(
@@ -144,10 +148,9 @@ def _validate_uart_port(value: str) -> str:
     return value
 
 
-def _validate_interval(value: Any) -> TimePeriodMilliseconds:
+def _check_interval_floor(period: TimePeriodMilliseconds) -> TimePeriodMilliseconds:
     # 0 ms is the "free slot" sentinel in the C++ scheduler, so an entry with interval: 0ms
     # would silently never be scheduled. Reject it here.
-    period = cv.positive_time_period_milliseconds(value)
     if period.total_milliseconds < 1:
         raise cv.Invalid("interval must be at least 1ms")
     return period
@@ -157,7 +160,9 @@ def _validate_interval(value: Any) -> TimePeriodMilliseconds:
 SCHEDULE_SCHEMA = cv.Schema(
     {
         cv.Required(CONF_LIN_ID): cv.int_range(min=0, max=63),
-        cv.Required(CONF_INTERVAL): _validate_interval,
+        cv.Required(CONF_INTERVAL): cv.All(
+            cv.positive_time_period_milliseconds, _check_interval_floor
+        ),
         cv.Optional(CONF_LENGTH): cv.int_range(min=1, max=8),
     }
 )
@@ -308,6 +313,7 @@ STATISTICS_SCHEMA = cv.Schema(
 # Main configuration schema
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
+    # LIN owns the ESP-IDF UART driver event queue and runs a dedicated FreeRTOS task.
     cv.only_with_framework("esp-idf"),
     cv.Schema(
         {
