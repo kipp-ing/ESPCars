@@ -62,8 +62,11 @@ class LINCommunication {
   esp_err_t start();  // Start only after all static RX hints and tables have been applied.
 
   bool lin_process();  // Loop-context housekeeping: self-test evaluation + statistics windows.
-                       // The data path (RX decode, response TX, commander schedule) runs in the
-                       // UART event task and does not depend on this being called.
+  bool lin_process(LinStatistics *snapshot);
+  void set_observed_ids(uint64_t ids);
+  bool take_observe_pending();
+  // The data path (RX decode, response TX, commander schedule) runs in the
+  // UART event task and does not depend on this being called.
 
   // Commander scheduler
   bool commander_add_id_schedule(uint8_t id, uint32_t interval_ms);
@@ -97,6 +100,7 @@ class LINCommunication {
   void log_statistics() const;
   void reset_statistics();
   void update_statistics();
+  void update_statistics(LinStatistics *snapshot);
 
  private:
   uart_port_t uart_num_;

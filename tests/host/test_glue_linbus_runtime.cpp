@@ -2,12 +2,13 @@
 #include "harness.h"
 #include "esphome/core/log.h"
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <thread>
-#include <unordered_map>
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
+#include "esphome/core/wake.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #define private public
@@ -61,6 +62,7 @@ void reset() {
   linbus_test::taking = {};
   linbus_test::mutex_deletions = 0;
   linbus_test::capture_logs = true;
+  esphome::wake_requests = 0;
 }
 unsigned log_count(const char *text) {
   unsigned n = 0;
@@ -102,7 +104,6 @@ TEST(linbus_uart_owner_refused_before_reconfiguration) {
 TEST(linbus_all_matching_frame_triggers_fire_once_and_coalescing_is_per_id) {
   reset();
   Bus bus;
-  bus.setup();
   LinFrameTrigger a(&bus, 0x12), b(&bus, 0x12);
   unsigned ac = 0, bc = 0;
   a.callback = [&](auto data, auto len) {
@@ -119,18 +120,79 @@ TEST(linbus_all_matching_frame_triggers_fire_once_and_coalescing_is_per_id) {
   };
   bus.register_frame_trigger(&a);
   bus.register_frame_trigger(&b);
+  bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
-  for (unsigned i = 0; i < 3; ++i)
-    frame(h, 0x12, {0x12, static_cast<uint8_t>(0x32 + i)});
+  frame(h, 0x13, {0x12, 0x34});
+  uint8_t bad[] = {0x12, 0x34, 0};
+  h.on_data(h.calculate_pid_(0x12), bad, sizeof(bad));
+  CHECK_EQ(esphome::wake_requests.load(), 0);
+  unsigned idle_locks = 0;
+  linbus_test::taking = [&](TickType_t) { ++idle_locks; };
   bus.loop();
+  linbus_test::taking = {};
+  CHECK_EQ(idle_locks, 1);
+  CHECK_EQ(ac, 0);
+  CHECK_EQ(bc, 0);
+
+  std::thread worker([&] {
+    for (unsigned i = 0; i < 3; ++i)
+      frame(h, 0x12, {0x12, static_cast<uint8_t>(0x32 + i)});
+  });
+  worker.join();
+  CHECK_EQ(esphome::wake_requests.load(), 1);
+  CHECK_EQ(ac, 0);
+  bus.loop();
+  CHECK_EQ(ac, 1);
+  CHECK_EQ(bc, 1);
   bus.loop();
   CHECK_EQ(ac, 1);
   CHECK_EQ(bc, 1);
   CHECK_EQ(h.get_statistics().frames_coalesced_total, 2);
   frame(h, 0x12, {0x12, 0x34});
+  CHECK_EQ(esphome::wake_requests.load(), 2);
   bus.loop();
   CHECK_EQ(ac, 2);
   CHECK_EQ(bc, 2);
+}
+
+TEST(linbus_worker_requests_another_pass_during_dispatch) {
+  reset();
+  Bus bus;
+  LinFrameTrigger trigger(&bus, 0x3F);
+  bus.register_frame_trigger(&trigger);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  std::promise<void> dispatching, published;
+  auto dispatch_started = dispatching.get_future();
+  auto frame_published = published.get_future();
+  unsigned fires = 0;
+  uint8_t last_value = 0;
+  trigger.callback = [&](auto data, auto) {
+    last_value = data[0];
+    ++fires;
+    if (fires == 1) {
+      dispatching.set_value();
+      frame_published.wait();
+    }
+  };
+
+  frame(h, 0x3F, {1});
+  CHECK_EQ(esphome::wake_requests.load(), 1);
+  std::thread worker([&] {
+    if (dispatch_started.wait_for(std::chrono::seconds(2)) == std::future_status::ready)
+      frame(h, 0x3F, {2});
+    published.set_value();
+  });
+  bus.loop();
+  worker.join();
+  CHECK_EQ(fires, 1);
+  CHECK_EQ(last_value, 1);
+  CHECK_EQ(esphome::wake_requests.load(), 2);
+  bus.loop();
+  CHECK_EQ(fires, 2);
+  CHECK_EQ(last_value, 2);
+  bus.loop();
+  CHECK_EQ(fires, 2);
 }
 
 TEST(linbus_unique_ids_cover_all_bitmap_bits_until_statistics_reset) {
@@ -1051,7 +1113,6 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   reset();
   Bus bus;
   bus.set_mode(LIN_MODE_LISTENER);
-  bus.setup();
   LinFrameTrigger a(&bus, 1), b(&bus, 1);
   unsigned calls = 0;
   a.callback = b.callback = [&](auto data, auto len) {
@@ -1061,6 +1122,7 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   };
   bus.register_frame_trigger(&a);
   bus.register_frame_trigger(&b);
+  bus.setup();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   for (unsigned id = 0; id < 32; ++id) {
     ++linbus_test::now_us;
@@ -1296,6 +1358,7 @@ TEST(linbus_statistics_publication_and_window_getters) {
   bus.set_error_rate_sensor(&sensors[14]);
   bus.set_self_test_pass_binary_sensor(&pass);
   bus.setup();
+  bus.run_scheduler();
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   auto &s = h.statistics_;
   // Distinct values expose crossed setters, window publication and lifetime resets.
@@ -1337,6 +1400,7 @@ TEST(linbus_statistics_publication_and_window_getters) {
   CHECK_EQ(bus.get_commander_send_failures(), 13);
   bus.lin_comm_->self_test_passed_ = true;
   linbus_test::now_us += 10'001'000;
+  bus.run_scheduler();
   bus.loop();
   for (unsigned i = 0; i < 13; ++i) {
     CHECK_EQ(sensors[i].state, float(100 + i));
@@ -1361,6 +1425,7 @@ TEST(linbus_statistics_publication_and_window_getters) {
   linbus_test::logs.clear();
   linbus_test::now_us += 10'001'000;
   bus.lin_comm_->self_test_passed_ = false;
+  bus.run_scheduler();
   bus.loop();
   for (unsigned i = 0; i < 13; ++i) {
     CHECK_EQ(sensors[i].state, float(100 + i));
@@ -1411,14 +1476,19 @@ TEST(linbus_statistics_log_interval_is_independent_of_publication) {
     if (interval != 60000u)
       bus.set_stats_log_interval(interval);
     bus.setup();
+    bus.run_scheduler();
+    CHECK_EQ(sensor.publications, 0);
+    CHECK_EQ(log_count("LIN stats"), 0);
+    const auto start = linbus_test::now_us.load();
     for (uint32_t seconds = 10; seconds <= 60; seconds += 10) {
-      linbus_test::now_us = seconds * 1'000'000;
-      bus.loop();
+      linbus_test::now_us = start + seconds * 1'000'000 - 1000;
+      bus.run_scheduler();
       CHECK_EQ(sensor.publications, seconds / 10 - 1);
       const uint32_t log_count_due = interval == 0 ? 0u : (seconds * 1000) / interval;
-      CHECK_EQ(log_count("LIN stats"), log_count_due);
-      linbus_test::now_us += seconds / 10 * 1000;
+      linbus_test::now_us += 1000;
       bus.loop();
+      CHECK_EQ(sensor.publications, seconds / 10 - 1);
+      bus.run_scheduler();
       CHECK_EQ(sensor.publications, seconds / 10);
       CHECK_EQ(log_count("LIN stats"), log_count_due);
     }
@@ -1543,7 +1613,7 @@ TEST(linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates) {
   bus.loop();
   auto first_dispatch = allocation_count;
   count_allocations = false;
-  // A second publication still allocates its vector, without a new map node.
+  // The first and later dispatches only need the existing trigger payload allocations.
   frame(h, 0x12, {1, 2});
   allocation_count = 0;
   count_allocations = true;
@@ -1554,7 +1624,7 @@ TEST(linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates) {
   CHECK_EQ(commander_allocations, 0);
   CHECK_EQ(header_allocations, 0);
   CHECK_EQ(decoder_allocations, 0);
-  CHECK(first_dispatch > second_dispatch);
+  CHECK_EQ(first_dispatch, second_dispatch);
   CHECK(second_dispatch > 0);
   CHECK_EQ(fires, 2);
   CHECK_EQ(h.get_statistics().frames_received_total, 2);

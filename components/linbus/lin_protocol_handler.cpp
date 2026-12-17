@@ -11,7 +11,9 @@
 #endif
 
 #include "driver/uart.h"
+#include "esphome/core/wake.h"
 
+#include <algorithm>
 #include <cinttypes>
 
 namespace esphome::linbus {
@@ -173,50 +175,35 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   loop_metrics::latency_start(OBSERVE_LATENCY_ENDPOINT, key);
 #endif
 
-  // id already declared above - reuse it
-  int oldest_idx = -1;
+  // Prefer the existing entry or first free slot, otherwise overwrite the oldest.
+  size_t slot = 0;
   int64_t oldest_time = INT64_MAX;
-
-  // Scan for existing entry (match by ID) or first free (data_length == 0)
   for (size_t i = 0; i < LIN_MAX_DISCOVERED_PIDS; ++i) {
-    if (this->discovered_ids_[i].data_length > 0) {
-      // Used slot
-      if (this->discovered_ids_[i].id == id) {
-        size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-        memcpy(this->discovered_ids_[i].data, data, copy_len);
-        this->discovered_ids_[i].data_length = copy_len;
-        this->discovered_ids_[i].update_count++;
-        this->discovered_ids_[i].last_update_time = esp_timer_get_time();
-        this->unlock_data_();
-        return;
-      }
-      if (this->discovered_ids_[i].last_update_time < oldest_time) {
-        oldest_time = this->discovered_ids_[i].last_update_time;
-        oldest_idx = (int) i;
-      }
-    } else {
-      // Free slot (data_length == 0). Use it.
-      this->discovered_ids_[i].id = id;
-      size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-      memcpy(this->discovered_ids_[i].data, data, copy_len);
-      this->discovered_ids_[i].data_length = copy_len;
-      this->discovered_ids_[i].update_count = 1;
-      this->discovered_ids_[i].last_update_time = esp_timer_get_time();
-      this->unlock_data_();
-      return;
+    const auto &entry = this->discovered_ids_[i];
+    if (entry.data_length == 0 || entry.id == id) {
+      slot = i;
+      break;
+    }
+    if (entry.last_update_time < oldest_time) {
+      oldest_time = entry.last_update_time;
+      slot = i;
     }
   }
 
-  // All slots used – overwrite oldest
-  if (oldest_idx >= 0) {
-    size_t copy_len = (len - 1 > LIN_MAX_DATA_SIZE) ? LIN_MAX_DATA_SIZE : (len - 1);
-    this->discovered_ids_[oldest_idx].id = id;
-    memcpy(this->discovered_ids_[oldest_idx].data, data, copy_len);
-    this->discovered_ids_[oldest_idx].data_length = copy_len;
-    this->discovered_ids_[oldest_idx].update_count = 1;
-    this->discovered_ids_[oldest_idx].last_update_time = esp_timer_get_time();
-  }
+  auto &entry = this->discovered_ids_[slot];
+  const size_t copy_len = std::min(len - 1, size_t{LIN_MAX_DATA_SIZE});
+  entry.update_count = entry.data_length != 0 && entry.id == id ? entry.update_count + 1 : 1;
+  entry.id = id;
+  memcpy(entry.data, data, copy_len);
+  entry.data_length = copy_len;
+  entry.last_update_time = esp_timer_get_time();
   this->unlock_data_();
+
+  // Publish pending after unlocking. An atomic exchange keeps this edge indivisible from the loop clear.
+  if ((this->observed_ids_ & (uint64_t{1} << id)) != 0 &&
+      this->observe_pending_.exchange(1, std::memory_order_release) == 0) {
+    wake_loop_threadsafe();
+  }
 }
 
 // Runs in the UART event task (A5 off-loop tick) — the same context as the response TX in
@@ -638,7 +625,9 @@ void LinProtocolHandler::reset_statistics() {
   this->unlock_data_();
 }
 
-void LinProtocolHandler::update_statistics() {
+void LinProtocolHandler::update_statistics() { this->update_statistics(nullptr); }
+
+void LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
   if (!this->lock_data_())
     return;
   this->merge_pending_statistics_();
@@ -699,6 +688,8 @@ void LinProtocolHandler::update_statistics() {
     this->statistics_.uart_breaks = 0;
     this->statistics_.total_bus_bytes = 0;
   }
+  if (snapshot != nullptr)
+    *snapshot = this->statistics_;
   this->unlock_data_();
 }
 

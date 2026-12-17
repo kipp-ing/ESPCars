@@ -6,7 +6,6 @@
 
 #include "esphome/core/log.h"
 #include "esphome/core/gpio.h"
-#include "esphome/core/application.h"
 
 #include <cinttypes>
 
@@ -97,6 +96,13 @@ void LinBusComponent::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("lin_tables_ready");
 #endif
+  uint64_t observed_ids = 0;
+  for (const auto *trigger : this->frame_triggers_) {
+    if (trigger->get_lin_id() <= 0x3F)
+      observed_ids |= uint64_t{1} << trigger->get_lin_id();
+  }
+  this->lin_comm_->set_observed_ids(observed_ids);
+
   // The UART owns TX now. Enable the transceiver before the worker starts, so its first header never goes
   // into a disabled transceiver; if the worker cannot start, disable it again.
   if (this->cs_pin_ != nullptr)
@@ -112,6 +118,38 @@ void LinBusComponent::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("lin_worker_started");
 #endif
+  this->schedule_statistics_();
+}
+
+void LinBusComponent::schedule_statistics_() {
+  constexpr uint32_t publish_interval = 10000;
+  const uint32_t log_interval = this->stats_log_interval_ms_;
+  const uint32_t started = millis();
+  // ESPHome's first interval callback can run before a full period has elapsed.
+  this->set_interval(publish_interval, [this, started, first = true]() mutable {
+    if (first) {
+      first = false;
+      if (millis() - started < publish_interval)
+        return;
+    }
+    LinStatistics stats{};
+    this->lin_comm_->update_statistics(&stats);
+    this->publish_statistics_(stats);
+    if (this->stats_log_interval_ms_ == publish_interval)
+      this->log_statistics_(stats);
+  });
+  if (log_interval != 0 && log_interval != publish_interval) {
+    this->set_interval(log_interval, [this, started, log_interval, first = true]() mutable {
+      if (first) {
+        first = false;
+        if (millis() - started < log_interval)
+          return;
+      }
+      LinStatistics stats{};
+      this->lin_comm_->update_statistics(&stats);
+      this->log_statistics_(stats);
+    });
+  }
 }
 
 void LinBusComponent::publish_statistics_(const LinStatistics &stats) {
@@ -174,11 +212,12 @@ void LinBusComponent::loop() {
     return;
 
   // Process loop-context housekeeping (self-test evaluation and statistics).
-  this->lin_comm_->lin_process();
+  LinStatistics stats{};
+  this->lin_comm_->lin_process(&stats);
   if (this->lin_comm_->self_test_incomplete())
     this->status_set_warning(LOG_STR("LIN self-test incomplete; test traffic refused"));
 
-  const auto send_failures = this->lin_comm_->get_statistics().commander_send_failures_total;
+  const auto send_failures = stats.commander_send_failures_total;
   if (send_failures != this->last_warned_send_failures_) {
     this->last_warned_send_failures_ = send_failures;
     ESP_LOGW(TAG, "LIN UART transmission failed");
@@ -188,18 +227,17 @@ void LinBusComponent::loop() {
   // Fire on_error once per fault class whose total changed since the last pass, not once per fault (loop runs
   // ~16 ms, so a deliberately induced error lights up within a frame or two). Skipped without on_error.
   if (!this->error_triggers_.empty()) {
-    const LinStatistics &est = this->lin_comm_->get_statistics();
     const struct {
       uint32_t cur;
       uint32_t *last;
       const char *kind;
     } checks[] = {
-        {est.checksum_errors_total, &this->last_checksum_errors_, "checksum"},
-        {est.frame_errors_total, &this->last_frame_errors_, "framing"},
-        {est.pid_errors_total, &this->last_pid_errors_, "pid"},
-        {est.collisions_total, &this->last_collisions_, "collision"},
-        {est.commander_send_failures_total, &this->last_send_failures_, "send"},
-        {est.no_responses_total, &this->last_no_responses_, "no_response"},
+        {stats.checksum_errors_total, &this->last_checksum_errors_, "checksum"},
+        {stats.frame_errors_total, &this->last_frame_errors_, "framing"},
+        {stats.pid_errors_total, &this->last_pid_errors_, "pid"},
+        {stats.collisions_total, &this->last_collisions_, "collision"},
+        {stats.commander_send_failures_total, &this->last_send_failures_, "send"},
+        {stats.no_responses_total, &this->last_no_responses_, "no_response"},
     };
     for (const auto &c : checks) {
       if (c.cur != *c.last) {
@@ -210,26 +248,14 @@ void LinBusComponent::loop() {
     }
   }
 
-  const uint32_t now = App.get_loop_component_start_time();
-  const bool publish_due = now - this->last_stats_publish_ms_ > 10000;
-  const bool log_due =
-      this->stats_log_interval_ms_ > 0 && now - this->last_stats_log_ms_ >= this->stats_log_interval_ms_;
-  if (publish_due || log_due) {
-    const LinStatistics &stats = this->lin_comm_->get_statistics();
-    if (publish_due) {
-      this->last_stats_publish_ms_ = now;
-      this->publish_statistics_(stats);
-    }
-    if (log_due) {
-      this->last_stats_log_ms_ = now;
-      this->log_statistics_(stats);
-    }
-  }
+  if (!this->lin_comm_->take_observe_pending())
+    return;
 
-  // Check for new frames and trigger automations
   uint64_t dispatched_ids = 0;
   for (auto *trigger : this->frame_triggers_) {
     uint8_t lin_id = trigger->get_lin_id();
+    if (lin_id > 0x3F)
+      continue;
     const uint64_t mask = uint64_t{1} << lin_id;
     if ((dispatched_ids & mask) != 0)
       continue;
@@ -238,9 +264,7 @@ void LinBusComponent::loop() {
 
     // Get current frame data for this LIN ID
     if (this->lin_comm_->get_response_4id(lin_id, &frame_data)) {
-      // Check if this is a new frame (update_count increased)
-      auto it = this->last_update_counts_.find(lin_id);
-      uint32_t last_count = (it != this->last_update_counts_.end()) ? it->second : 0;
+      const uint32_t last_count = trigger->last_update_count_;
 
       // Fire on any change, not just an increase: after LRU eviction + rediscovery the
       // discovered-table update_count restarts at 1, which is < a stale high-water mark and
@@ -259,14 +283,13 @@ void LinBusComponent::loop() {
         loop_metrics::latency_end(OBSERVE_LATENCY_ENDPOINT, frame_latency_key(lin_id, frame_data.update_count));
 #endif
         for (auto *matching : this->frame_triggers_) {
-          if (matching->get_lin_id() == lin_id)
+          if (matching->get_lin_id() == lin_id) {
             matching->trigger_frame(data_vec, frame_data.data_length);
+            matching->last_update_count_ = frame_data.update_count;
+          }
         }
 
-        // Update last seen count
-        this->last_update_counts_[lin_id] = frame_data.update_count;
-
-        ESP_LOGD(TAG, "Fired trigger for LIN ID 0x%02X (count: %" PRIu32 " -> %" PRIu32 ")", lin_id, last_count,
+        ESP_LOGV(TAG, "Fired trigger for LIN ID 0x%02X (count: %" PRIu32 " -> %" PRIu32 ")", lin_id, last_count,
                  frame_data.update_count);
       }
     }

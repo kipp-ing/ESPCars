@@ -118,6 +118,11 @@ class LinProtocolHandler {
   // Called when a PID is received, to check for registered responses
   void on_id(uint8_t id);
 
+  // Setup only, before the UART task starts.
+  void set_observed_ids(uint64_t ids) { this->observed_ids_ = ids; }
+  // Clear before scanning so a concurrent publication can request another pass.
+  bool take_observe_pending() { return this->observe_pending_.exchange(0, std::memory_order_acquire) != 0; }
+
   // Called when a data frame is received
   void on_data(uint8_t pid, const uint8_t *data, size_t len);
 
@@ -132,6 +137,7 @@ class LinProtocolHandler {
 
   // Statistics methods
   void update_statistics();
+  void update_statistics(LinStatistics *snapshot);
   void reset_statistics();
   const LinStatistics &get_statistics() const;
   void log_statistics() const;
@@ -247,6 +253,8 @@ class LinProtocolHandler {
   LinRespondData *responses_;
 
   LinDiscoveredId *discovered_ids_;
+  uint64_t observed_ids_{0};  // Immutable once the UART task starts.
+  std::atomic<uint32_t> observe_pending_{0};
 
   // Statistics tracking
   // Faults cannot wait for the table mutex or disappear when the control loop

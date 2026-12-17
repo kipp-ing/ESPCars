@@ -218,7 +218,13 @@ void LINCommunication::uart_event_task_trampoline(void *arg) {
   }
 }
 
-bool LINCommunication::lin_process() {
+void LINCommunication::set_observed_ids(uint64_t ids) { this->lin_protocol_handler_->set_observed_ids(ids); }
+
+bool LINCommunication::take_observe_pending() { return this->lin_protocol_handler_->take_observe_pending(); }
+
+bool LINCommunication::lin_process() { return this->lin_process(nullptr); }
+
+bool LINCommunication::lin_process(LinStatistics *snapshot) {
   if (this->lin_protocol_handler_ == nullptr)
     return false;
 
@@ -234,7 +240,7 @@ bool LINCommunication::lin_process() {
     this->self_test_tick_();
   }
 
-  this->update_statistics();
+  this->update_statistics(snapshot);
   return true;
 }
 
@@ -661,9 +667,11 @@ void LINCommunication::reset_statistics() {
   }
 }
 
-void LINCommunication::update_statistics() {
+void LINCommunication::update_statistics() { this->update_statistics(nullptr); }
+
+void LINCommunication::update_statistics(LinStatistics *snapshot) {
   if (this->lin_protocol_handler_) {
-    this->lin_protocol_handler_->update_statistics();
+    this->lin_protocol_handler_->update_statistics(snapshot);
   }
 }
 
