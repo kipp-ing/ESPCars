@@ -17,6 +17,7 @@
 #include "lin_serial.h"
 
 using namespace esphome::linbus;
+using TableResult = LINCommunication::TableResult;
 
 namespace {
 struct Recorder {
@@ -81,11 +82,11 @@ void complete_installed_cases(LINCommunication &comm) {
 }
 
 void seed_user_tables(LINCommunication &comm) {
-  CHECK(comm.commander_add_id_schedule(0x00, 777));
-  CHECK(comm.commander_add_id_schedule(0x12, 900));
+  CHECK(comm.commander_add_id_schedule(0x00, 777) == TableResult::OK);
+  CHECK(comm.commander_add_id_schedule(0x12, 900) == TableResult::OK);
   uint8_t payload[] = {0x12, 0x34, 0x56, 0x78};
-  CHECK(comm.set_response_data(0x00, payload, sizeof(payload), false));
-  CHECK(comm.set_response_data(0x12, payload, 2));
+  CHECK(comm.set_response_data(0x00, payload, sizeof(payload), false) == TableResult::OK);
+  CHECK(comm.set_response_data(0x12, payload, 2) == TableResult::OK);
   // Non-default cadence and metadata must survive, not just IDs/payload/interval.
   comm.schedule_[0].sent_once = true;
   comm.schedule_[0].last_send_time_ms = 123;
@@ -185,9 +186,9 @@ TEST(linbus_full_schedule_self_test_never_passes_on_subset) {
   reset_recorder();
   LINCommunication comm(UART_NUM_1, 1, 2);
   CHECK_EQ(comm.init(LIN_MODE_COMMANDER, 19200), ESP_OK);
-  CHECK(comm.commander_add_id_schedule(0x00, 777));
+  CHECK(comm.commander_add_id_schedule(0x00, 777) == TableResult::OK);
   for (uint8_t id = 2; id < 17; id++)
-    CHECK(comm.commander_add_id_schedule(id, 888));
+    CHECK(comm.commander_add_id_schedule(id, 888) == TableResult::OK);
   const Tables before(comm);
   start(comm);
   before.check(comm);  // Installation must be all-or-nothing before the worker can TX.
@@ -205,7 +206,7 @@ TEST(linbus_full_responses_self_test_is_incomplete_and_restores) {
   CHECK_EQ(comm.init(LIN_MODE_COMMANDER, 19200), ESP_OK);
   uint8_t payload[] = {0x42};
   for (uint8_t id = 2; id < 18; id++)
-    CHECK(comm.set_response_data(id, payload, sizeof(payload)));
+    CHECK(comm.set_response_data(id, payload, sizeof(payload)) == TableResult::OK);
   const Tables before(comm);
   start(comm);
   before.check(comm);
@@ -229,20 +230,17 @@ TEST(linbus_stop_waits_for_inflight_send_then_prevents_more_tx) {
     std::unique_lock<std::mutex> lock(tx.mutex);
     tx.cv.wait(lock, [] { return tx.entered_break; });
   }
-  std::promise<void> stopping;
-  auto stop = std::async(std::launch::async, [&] {
-    stopping.set_value();
-    comm.enable_self_test(false);
-  });
-  stopping.get_future().wait();
-  CHECK(stop.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+  comm.enable_self_test(false);
+  CHECK(comm.self_test_stop_pending());
   {
     std::lock_guard<std::mutex> lock(tx.mutex);
     tx.release_break = true;
     tx.cv.notify_all();
   }
   worker.join();
-  stop.get();
+  CHECK(comm.self_test_stop_pending());
+  comm.lin_process();
+  CHECK(!comm.self_test_stop_pending());
   const auto breaks = tx.breaks;
   const auto writes = tx.writes;
   drive_all_tx(comm);
@@ -305,12 +303,12 @@ TEST(linbus_full_tables_with_all_case_ids_can_run_and_restore) {
   CHECK_EQ(comm.init(LIN_MODE_COMMANDER, 19200), ESP_OK);
   uint8_t payload[] = {0x42};
   for (auto id : CASE_IDS) {
-    CHECK(comm.commander_add_id_schedule(id, 777));
-    CHECK(comm.set_response_data(id, payload, sizeof(payload), false));
+    CHECK(comm.commander_add_id_schedule(id, 777) == TableResult::OK);
+    CHECK(comm.set_response_data(id, payload, sizeof(payload), false) == TableResult::OK);
   }
   for (uint8_t id = 2; id < 9; id++) {
-    CHECK(comm.commander_add_id_schedule(id, 888));
-    CHECK(comm.set_response_data(id, payload, sizeof(payload)));
+    CHECK(comm.commander_add_id_schedule(id, 888) == TableResult::OK);
+    CHECK(comm.set_response_data(id, payload, sizeof(payload)) == TableResult::OK);
   }
   const Tables before(comm);
   start(comm);

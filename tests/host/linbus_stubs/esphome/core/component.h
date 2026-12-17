@@ -20,8 +20,14 @@ class Component {
     failure_reason = reason;
   }
   bool is_failed() const { return failed; }
-  void status_set_warning(const char * = "") { warning = true; }
-  void status_clear_warning() { warning = false; }
+  void status_set_warning(const char *reason = "") {
+    warning = true;
+    warning_reason = reason;
+  }
+  void status_clear_warning() {
+    warning = false;
+    warning_reason = "";
+  }
   // The host chooses zero jitter for the first ESPHome interval invocation.
   void set_interval(uint32_t interval, std::function<void()> &&callback) {
     intervals.push_back({interval, millis(), std::move(callback)});
@@ -37,6 +43,7 @@ class Component {
   }
 
   bool failed = false, warning = false;
+  const char *warning_reason = "";
   std::string failure_reason;
 
  private:

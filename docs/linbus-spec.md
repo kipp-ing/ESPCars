@@ -103,7 +103,9 @@ next deadline. At 25 ms late or later, the next deadline is a full 50 ms from th
 **LIN-TX-4** A header shall be a break (LIN-TX terms: one `0x00` at half baud, wait for TX done
 bounded at 20 ms, baud restored even on failure), then `0x55`, then the PID; each byte shall be
 written only if the step before it succeeded, so a failed sync write ends the header without a PID
-byte; a failed break or write shall count one send failure and register no echo expectation.
+byte. A failed break, nominal-baud restore or write shall count one send failure and register no
+echo expectation. If the nominal baud cannot be restored, response writes remain disabled until a
+later break attempt successfully restores the configured baud.
 *Acceptance:* PID of `0x00` is `0x80`, of `0x3C` is `0x3C`, of `0x3D` is `0x7D`; after a failed
 `uart_wait_tx_done` the UART runs at the configured baud; a failed sync write is followed by no PID
 byte, counts one send failure, registers no echo, consumes the slot, and the next due slot sends a
@@ -112,8 +114,10 @@ whole header; on the wire the dominant break lasts 18 nominal bit times.
 
 **LIN-TX-5** In commander and responder mode, on every header with a valid PID the event task shall,
 under the table mutex, latch the slot's frame length and write the response entry for that ID if one
-exists, immediately after the PID byte (as-is, see D7); a successful write counts one answer and queues its echo
-expectation, a failed write counts one send failure, no answer and no echo expectation.
+exists, immediately after the PID byte. The event task waits at most one tick for that mutex.
+If the wait times out or leaves too little time for the response, the task skips TX and counts a
+response lock skip. A successful write counts one answer and queues its echo expectation. A failed
+write counts one send failure without an answer or echo expectation.
 *Acceptance:* each answered ID costs exactly one `write_bytes` of payload plus checksum; an ID
 without an entry writes nothing; a header from another node for an entry's ID is answered too.
 *Source:* `linbus/lin_protocol_handler.cpp:70-110`, `:512-530`.
@@ -149,13 +153,16 @@ explicit lengths, and stopping restores the user framing.
 `linbus/lin_protocol_handler.cpp:354-363`; `linbus/lin_protocol_handler.h:161-162`, `:193-195`.
 *Rationale:* the self-test sends diagnostic IDs `0x3C`/`0x3D` on whatever bus is attached (row (d)).
 
-**LIN-TX-8** Stopping the self-test shall, under the table mutex, restore the schedule, responses and
-derived lengths captured at start byte for byte, remove test framing overrides so explicit user
-lengths apply again, discard action edits made during the run, and clear the PASS latch; once the stop returns, no test header or answer shall start, and a send already
-in progress finishes first.
-*Acceptance:* after `enable: false` no test-only ID is sent, restored user entries transmit as before
-the run, and a stop issued during a header send returns only after that send.
-*Source:* `linbus/lin_communication.cpp:445-480`; `linbus/lin_protocol_handler.cpp:233`, `:76`.
+**LIN-TX-8** A stop request pauses new headers and responses while the event task finishes any send
+it has already admitted. The loop restores the schedule, responses and derived lengths byte for byte
+under the table mutex, removes the test lengths so user framing applies again, discards action edits
+made during the run, and clears PASS. If the lock times out, the component keeps its warning and
+retries restoration every loop pass. User traffic can resume once restoration succeeds.
+*Acceptance:* while a real worker thread holds the lock, stop returns with restoration pending and
+the loop retries. No new transmission starts before restoration, even if the table mutex becomes
+free in the meantime. Restored user entries transmit with their pre-test configuration.
+*Source:* `linbus/lin_communication.cpp` (`lin_process`, `enable_self_test`, `self_test_restore_`);
+`linbus/lin_protocol_handler.cpp` (`on_id`, `commander_send`).
 
 **LIN-TX-9** The component shall send no LIN wake-up pulse and no go-to-sleep frame of its own,
 and shall write `cs_pin` logically low before its pad becomes an output (a held pad keeps its latch
@@ -267,7 +274,7 @@ task starts; a later call shall be refused with a warning and change nothing.
 | `id_requests_answered` | response writes that succeeded | event task, under mutex | `:92-93` |
 | `send_failures` | failed header or response writes | event task, under mutex | `:85-86`, `:269-272` |
 | `frames_received` | accepted frames (preferred or fallback checksum), own echoes included | event task, under mutex | `:169-170` |
-| `data_bytes_received` | bytes of every finalized slot ≥ 2 bytes, checksum byte and failed frames included | event task, under mutex | `:121-123` |
+| `data_bytes_received` | bytes of finalized slots ≥ 2 bytes processed under the table lock, including checksums and checksum failures | event task, under mutex | `:121-123` |
 | `checksum_errors` / `checksum_fallback` | LIN-RX-5 | event task, under mutex | `:154-165` |
 | `pid_errors` | PID parity failures | event task, atomic delta | `:533` |
 | `framing_errors` | UART frame, parity, FIFO overflow, buffer full | event task, atomic delta | `:470`; `linbus/lin_communication.cpp:187-199` |
@@ -275,6 +282,7 @@ task starts; a later call shall be refused with a warning and change nothing.
 | `no_responses` | empty slots seen by a commander (LIN-FLT-3) | event task, atomic delta | `:376-379` |
 | `uart_breaks` | `UART_BREAK` events delivered by the driver; a break received as an in-band `0x00` byte is not counted | event task, atomic delta | `:462` |
 | `frames_coalesced` | LIN-RX-7 | loop, atomic delta | `:365-369` |
+| `lock_timeouts` (log only) | bounded table waits that fail and response admissions whose lock delay exhausts the response timing budget | atomic pending deltas from loop and event task | `linbus/lin_protocol_handler.cpp` (`merge_pending_statistics_`) |
 | unique IDs (log only) | distinct IDs of finalized slots since boot, failed frames included | event task, under mutex | `:126-130` |
 
 **LIN-FLT-1** Every counter shall exist as a windowed and a lifetime value; on each loop pass the
@@ -318,9 +326,10 @@ total changes.
 *Source:* `linbus/linbus.cpp:183-188`, `:314`.
 
 **LIN-FLT-6** Bus load shall be `100 × 10 × bus bytes / (baud × window seconds)` with bus bytes = 3
-per PID byte observed plus the bytes of every finalized slot (own echoes counted once); error rate
-shall be `100 × faults / (frames_received + faults)` with faults = send failures + PID + checksum +
-framing errors + collisions + no responses, and 0 for an empty window, in every mode.
+per PID byte observed plus the bytes of finalized slots processed under the table lock (own echoes
+counted once). Error rate shall be `100 × faults / (frames_received + faults)` with faults = send
+failures + PID + checksum + framing errors + collisions + no responses + RX lock drops. An empty
+window reports 0 in every mode.
 *Acceptance:* a header plus a 2-byte response counts 6 bus bytes in all three modes; fallback and
 coalescing do not raise the error rate.
 *Source:* `linbus/lin_protocol_handler.cpp:669-687`, `:121-123`, `:538`, `:631`.
@@ -330,9 +339,11 @@ coalescing do not raise the error rate.
 self-test latch. An independent `statistics.log_interval` shall emit one INFO line beginning
 `LIN stats (window|lifetime):`. Paired counters give the count since the last LIN-FLT-1 rollover
 and the lifetime total. `bus_bytes` is window-only, `ids` is lifetime-only, and `load` and `err`
-describe the last completed window.
+describe the last completed window. The final field, `lock_timeouts <window>|<lifetime>`, follows
+the prefix parsed by `verify.py`. RX drops from a timed-out `on_data` wait contribute to the error rate.
+A timed-out statistics update skips publication and logging for that pass.
 *Acceptance:* sensor totals use lifetime counts at every log interval setting. The line matches
-`verify.py`'s parser and fits within 400 message bytes with maximum counters and 100% rates.
+`verify.py`'s parser and fits within 440 message bytes with maximum counters and 100% rates.
 *Source:* `linbus/linbus.cpp:119-172`, `:215-229`; `linbus/sensor/__init__.py:35-80`; `script/hil/verify.py:62-82`.
 
 **LIN-FLT-8** The statistics getters callable from lambdas (`get_commander_requests_sent()` and
@@ -383,23 +394,41 @@ the slot to match the one sent; a self-test stop waits for an in-flight send.
 parameter or pin call and the existing driver stays.
 *Source:* `linbus/lin_serial.cpp:17-60`.
 
-**LIN-RES-4** Waits shall be as follows (as-is, see D7; [#122](https://github.com/kipp-ing/ESPCars/issues/122)):
-the event task takes the table mutex without blocking in `commander_send` and with `portMAX_DELAY`
-in `on_id` and `on_data`; the loop takes it with `portMAX_DELAY` in every table and statistics
-access; the only bounded waits are the break's `uart_wait_tx_done` (20 ms), the idle check (0) and
-the active-frame and commander queue waits described in §2. An idle responder or listener can
-block on the UART queue indefinitely. Schedule additions, updates and self-test install or
-restore post a non-blocking marker on the UART queue after releasing the table mutex. The
-marker recalculates the idle wait and preserves any active frame's gap timer. A full queue
-already has work to wake the task. Response-only updates leave the schedule deadlines intact.
-The mutex is held across the physical header and response writes.
-The loop logs a length-conflict warning while holding the table mutex
-(`linbus/lin_communication.cpp:314`); a waiting `on_id` can then send a late response without a bound (D7).
-*Acceptance:* the eight `portMAX_DELAY` sites in `lin_communication.cpp` and the default
-`lock_data_()` callers cover the unbounded table waits; idle responder/listener queue waits are
-event-driven.
-*Source:* `linbus/lin_communication.cpp:244`, `:280`, `:308`, `:400`, `:420`, `:448`, `:491`, `:538`;
-`linbus/lin_protocol_handler.h:268`; `linbus/lin_protocol_handler.cpp:76`, `:117`, `:233`, `:322`, `:635`, `:646`, `:710`; `linbus/lin_serial.cpp:79`.
+**LIN-RES-4** The UART event task takes the table mutex without blocking in
+`commander_send` and during its next-deadline lookup. It waits at most one tick in `on_id` and
+`max(1, pdMS_TO_TICKS(5))` ticks in `on_data`. The 512-byte RX ring buffers arrivals during the
+latter wait. A response lock timeout suppresses that response and uses gap-based RX framing for the
+slot. It leaves empty-slot accounting active. Even if the lock is acquired, a response is suppressed
+if the time since the worker dequeued the PID's UART_DATA event exceeds the available response slack
+(four bit times per response byte, including checksum), or if bytes follow the PID in the batch or RX
+ring. The event timestamp measures decode backlog from dequeue onward. The UART event does not
+carry a hardware arrival timestamp. An RX lock timeout drops one finalized frame
+and contributes to the error rate.
+
+Loop and setup table waits use `pdMS_TO_TICKS(25) + 2` ticks, allowing at least 25 ms after tick
+rounding and covering the break's 20 ms `uart_wait_tx_done` timeout. Setup fails before enabling TX
+if a schedule entry, response or RX hint is refused. A response update that times out keeps the
+previous publication. Length conflicts are logged after releasing the mutex. A frame lookup timeout
+ends the dispatch pass and rearms the pending observation. Statistics update skips the pass on
+timeout, and the getter returns its previous snapshot. Only the constructor's statistics reset uses
+a blocking table wait. The idle responder/listener can still wait indefinitely on its UART event queue.
+
+The mutex is held through header and response writes. Schedule additions, self-test installation and
+restoration post a non-blocking marker on the UART queue after releasing the mutex, so the commander
+recalculates the next idle deadline. A full queue already has work to wake the task. Response-only
+updates leave schedule deadlines intact. Self-test installation tries at most three loop passes
+before reporting incomplete. A self-test observation timeout skips the pass and excludes the
+interval spanned by the gap from missed-window and timing calculations.
+
+The component recomputes its warning each loop pass from the last refused response update
+(cleared by the next successful update), send failures and lock timeouts in the current statistics
+window, an incomplete self-test, and a self-test stop awaiting restoration.
+*Acceptance:* every timed-out table operation is counted, with retained atomic deltas merged exactly
+once by a statistics reader. A PID decoded after its event-relative response budget, or with trailing
+RX bytes, cannot start a response. A contended self-test
+stop remains pending until the full pre-test state can be restored.
+*Source:* `linbus/lin_protocol_handler.h` (`LIN_LOOP_LOCK_TICKS`), `linbus/lin_protocol_handler.cpp`,
+`linbus/lin_communication.cpp`, `linbus/linbus.cpp` (`setup`, `loop`, `update_response`).
 
 **LIN-RES-5** The event task shall not allocate after start; heap shall be used at setup (the
 `LINCommunication`, `LinSerial` and `LinProtocolHandler` objects, mutex, task, UART driver, staging
@@ -595,7 +624,7 @@ host-covered rows; they are marked "bench re-check #141".
 | LIN-RES-1 | `tests/host/test_task_priorities.cpp: linbus_task_priorities_match_pre_a2_literals`; `tests/ci_custom/test_task_priorities.py::test_task_creation_sites_use_named_priorities`, `::test_priority_header_copies_identical`; the `static_assert`s compile in every linbus fixture; `tests/host/test_glue_linbus_runtime.cpp: linbus_task_and_uart_parameters_are_observed_at_setup` | covered |
 | LIN-RES-2 | `tests/host/test_glue_linbus_runtime.cpp: linbus_response_update_and_header_snapshot_share_tx_lock`, `linbus_response_length_change_keeps_inflight_frame_boundary`, `linbus_self_test_length_install_serializes_with_header`; `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` | covered |
 | LIN-RES-3 | `tests/host/test_glue_linbus_runtime.cpp: linbus_uart_owner_refused_before_reconfiguration`; `tests/host/test_glue_linbus_runtime.cpp: linbus_task_and_uart_parameters_are_observed_at_setup` | covered |
-| LIN-RES-4 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` (loop blocks while the event task holds the mutex); `tests/host/test_glue_linbus_runtime.cpp: linbus_runtime_mutex_wait_contract`; `tests/linbus/test_spec.py: test_unbounded_wait_inventory`; `linbus_event_wait_follows_role_frame_and_earliest_slot`, `linbus_loop_schedule_change_wakes_blocked_commander` | covered |
+| LIN-RES-4 | `tests/host/test_glue_linbus_self_test.cpp: linbus_stop_waits_for_inflight_send_then_prevents_more_tx` (stop returns pending while the event task holds the mutex); `tests/host/test_glue_linbus_runtime.cpp: linbus_runtime_mutex_wait_contract`; `tests/linbus/test_spec.py: test_unbounded_wait_inventory`; `linbus_event_wait_follows_role_frame_and_earliest_slot`, `linbus_loop_schedule_change_wakes_blocked_commander` | covered |
 | LIN-RES-5 | `tests/host/test_glue_linbus_runtime.cpp: linbus_worker_paths_allocate_zero_and_frame_dispatch_allocates`, `linbus_update_response_reuses_static_data_and_evaluates_templates_each_play` | covered |
 | LIN-RES-6 | `tests/host/test_glue_linbus_runtime.cpp: linbus_task_failure_unwinds_resources_and_retains_reason`, `linbus_mutex_failure_marks_setup_failed_without_uart`, `linbus_late_hint_is_refused_and_initial_tables_precede_worker`, `linbus_self_test_preserves_initial_classic_rx_preference` (response checksum becomes the RX hint); `tests/host/test_glue_linbus_runtime.cpp: linbus_setup_failures_explain_reason_and_create_no_worker` | covered; `linbus_cs_enables_after_uart_claim_before_worker_and_ends_disabled_on_failure` checks CS on all setup failures. Scope measurement pending (#173) |
 | LIN-RES-7 | `tests/linbus/test_multi_instance.py::test_component_is_multi_conf`, `::test_two_segments_accepted`; compiles `tests/components/linbus/test-dual.esp32-idf.yaml`, config-validates `validate-dual.esp32-idf.yaml` | partial. **GAP (bench)**: two instances on one chip running at once (bench re-check #141, P9-05 dual listener). |
@@ -630,14 +659,11 @@ Related open issues, referenced and not re-filed: [#155](https://github.com/kipp
   taken. Configured IDs remain usable after an empty-data clear. LIN-TX-6 and LIN-V18 describe
   the restriction; the guide, ESPHome page and ARCHITECTURE row (c) agree. Bench: refused updates
   leave the wire unchanged while configured responses continue publishing (H1 #132).
-- **D7 (TX safety, #122).** The header comment says fault paths "never wait for the table mutex"
-  (`linbus/lin_protocol_handler.h:252-255`). Checksum errors are counted in `on_data` under a
-  `portMAX_DELAY` lock (`linbus/lin_protocol_handler.cpp:117`, `:161-162`) and response send failures
-  under `on_id`'s (`:76`, `:85-86`). Nothing is lost, but these fault paths wait, in the
-  priority-18 task, on a loop that may hold the mutex. In particular, the loop logs `ESP_LOGW`
-  inside `set_response_data` before releasing the table mutex (`linbus/lin_communication.cpp:314-315`).
-  `on_id` can wait without a bound and write its response after the slot is no longer current: a late
-  response is TX-relevant. Leave the behavior as is for #122. Affects LIN-RES-4, LIN-FLT-2, LIN-TX-5.
+- **D7 (bounded table waits, #122, bench-pending).** UART response TX skips a slot when the mutex
+  wait times out or consumes the response slack. RX lock drops and loop lock timeouts are visible in
+  the statistics. Length-conflict logging releases the table lock first. Bench check (H1 #132):
+  exercise response updates during traffic, watch response timing and lost slots under contention,
+  and stop an active self-test while TX is in progress. Verify that only pre-test traffic resumes.
 - **D8 (#173, fixed; scope and bench pending).** CS is written disabled before its pad becomes an
   output and again after pin setup, and is enabled only after the UART owns TX, just before the event
   task starts; a failed task start disables it again, so every setup failure leaves CS disabled.

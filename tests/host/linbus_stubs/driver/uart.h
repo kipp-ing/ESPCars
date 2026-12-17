@@ -14,9 +14,11 @@ struct uart_event_t {
 namespace linbus_test {
 inline bool installed = false, fail_write = false, fail_wait = false, busy_tx = false;
 inline bool fail_baud = false;
+inline int refused_baud = 0;
 inline unsigned fail_init_at = 0;
 inline int param_calls = 0, pin_calls = 0, deletes = 0;
 inline int rx_buffer = 0, tx_buffer = -1, queue_size = 0, threshold = 0, rx_timeout = 0, baud = 0;
+inline size_t buffered_data_len = 0;
 inline unsigned write_count = 0, flush_count = 0, fail_write_at = UINT32_MAX;
 struct Write {
   std::array<uint8_t, 16> bytes{};
@@ -80,7 +82,7 @@ inline int uart_set_rx_timeout(uart_port_t, int value) {
   return ESP_OK;
 }
 inline int uart_set_baudrate(uart_port_t, int value) {
-  if (linbus_test::fail_baud)
+  if (linbus_test::fail_baud || value == linbus_test::refused_baud)
     return ESP_FAIL;
   linbus_test::baud = value;
   return ESP_OK;
@@ -93,6 +95,6 @@ inline int uart_write_bytes(uart_port_t, const char *data, size_t len) {
   return (linbus_test::fail_write || linbus_test::write_count - 1 == linbus_test::fail_write_at) ? -1 : int(len);
 }
 inline int uart_get_buffered_data_len(uart_port_t, size_t *len) {
-  *len = 0;
+  *len = linbus_test::buffered_data_len;
   return ESP_OK;
 }

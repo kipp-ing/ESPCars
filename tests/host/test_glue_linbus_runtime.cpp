@@ -42,6 +42,7 @@ void operator delete(void *ptr, size_t) noexcept { std::free(ptr); }
 void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
 
 using namespace esphome::linbus;
+using TableResult = LINCommunication::TableResult;
 
 namespace {
 void reset() {
@@ -55,9 +56,12 @@ void reset() {
   linbus_test::write_count = linbus_test::flush_count = linbus_test::queue_resets = 0;
   linbus_test::task_creations = linbus_test::task_deletions = 0;
   linbus_test::fail_baud = false;
+  linbus_test::refused_baud = 0;
+  linbus_test::fail_timed_take = false;
   linbus_test::fail_write_at = UINT32_MAX;
   linbus_test::fail_wait = linbus_test::busy_tx = false;
   linbus_test::read = {};
+  linbus_test::buffered_data_len = 0;
   linbus_test::flush = {};
   linbus_test::queue_receive = {};
   linbus_test::queue_send = {};
@@ -75,6 +79,29 @@ unsigned log_count(const char *text) {
 struct Bus : LinBusComponent {
   ~Bus() { delete this->lin_comm_; }
 };
+class HeldTableLock {
+ public:
+  explicit HeldTableLock(SemaphoreHandle_t mutex)
+      : worker_([this, mutex] {
+          xSemaphoreTake(mutex, portMAX_DELAY);
+          locked_.set_value();
+          release_.get_future().wait();
+          xSemaphoreGive(mutex);
+        }) {
+    locked_.get_future().wait();
+  }
+
+  ~HeldTableLock() {
+    release_.set_value();
+    worker_.join();
+  }
+
+ private:
+  std::promise<void> locked_;
+  std::promise<void> release_;
+  std::thread worker_;
+};
+
 void header(LinProtocolHandler &h, uint8_t id) {
   h.receive_decode(0, 0);
   h.receive_decode(0x55, 0);
@@ -216,7 +243,7 @@ TEST(linbus_unique_ids_cover_all_bitmap_bits_until_statistics_reset) {
     frame(h, id, {0x42});
   CHECK_EQ(h.get_statistics().unique_ids_seen, 64u);
 
-  h.reset_statistics();
+  h.reset_statistics_();
   CHECK_EQ(h.get_statistics().unique_ids_seen, 0u);
   for (uint8_t id = 0; id < 64; ++id) {
     frame(h, id, {0x42});
@@ -233,7 +260,7 @@ TEST(linbus_updated_response_length_decodes_complete_echo) {
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   frame(h, 0x12, {1, 2, 3, 4});
   LinDiscoveredId got{};
-  CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
+  CHECK(bus.lin_comm_->get_response_4id(0x12, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.data_length, 4);
 }
 
@@ -248,6 +275,7 @@ TEST(linbus_explicit_length_refuses_incompatible_response_update) {
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
               reinterpret_cast<const uint8_t *>(&original), sizeof(original));
   CHECK_EQ(bus.lin_comm_->responses_[0].data_length, 3);
+  bus.loop();
   CHECK(bus.warning);
   CHECK_EQ(log_count("conflicts with explicit RX length"), 1);
 }
@@ -323,10 +351,10 @@ TEST(linbus_bus_load_counts_foreign_header_and_own_echo_once) {
     CHECK_EQ(comm.init(mode, 19200), ESP_OK);
     uint8_t data[] = {1, 2};
     if (mode != LIN_MODE_LISTENER)
-      CHECK(comm.set_response_data(0x12, data, 2));
+      CHECK(comm.set_response_data(0x12, data, 2) == TableResult::OK);
     auto &h = *comm.lin_protocol_handler_;
     if (mode == LIN_MODE_COMMANDER) {
-      CHECK(comm.commander_add_id_schedule(0x12, 100));
+      CHECK(comm.commander_add_id_schedule(0x12, 100) == TableResult::OK);
       h.commander_send();
     }
     frame(h, 0x12, {1, 2});
@@ -810,6 +838,7 @@ TEST(linbus_responder_refuses_unconfigured_action_id_and_ignores_absent_id) {
   CHECK_EQ(linbus_test::write_count, 0);
   CHECK_EQ(h.echo_count_, 0);
   CHECK_EQ(h.get_statistics().id_requests_answered_total, 0);
+  bus.loop();
   CHECK(bus.warning);
   CHECK_EQ(log_count("not configured under responses"), 1);
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(bus.lin_comm_->responses_),
@@ -828,6 +857,7 @@ TEST(linbus_refused_out_of_range_and_unconfigured_ids_preserve_publications) {
   for (uint8_t id : {0x40, 0x20}) {
     bus.warning = false;
     bus.update_response(id, {7, 8});
+    bus.loop();
     CHECK(bus.warning);
     char reason[80];
     snprintf(reason, sizeof(reason), "Cannot update response for ID 0x%02X: not configured under responses", id);
@@ -850,7 +880,7 @@ TEST(linbus_oversized_update_logs_and_sets_component_warning) {
   bus.warning = false;
   bus.update_response(0x12, std::vector<uint8_t>(9, 7));
   CHECK_EQ(log_count("data too long (9 bytes, max 8)"), 1);
-  // Like every other refusal (LIN-TX-6): refused, logged and the component warning set.
+  bus.loop();
   CHECK(bus.warning);
   CHECK_BYTES(reinterpret_cast<const uint8_t *>(&bus.lin_comm_->responses_[0]),
               reinterpret_cast<const uint8_t *>(&before), sizeof(before));
@@ -886,6 +916,12 @@ TEST(linbus_incomplete_self_test_warns_in_component_loop) {
     if (failure == 2)
       comm.data_mutex_ = nullptr;  // Exercise the specified no-table-lock installation refusal.
     bus.loop();
+    if (failure == 2) {
+      CHECK(!comm.self_test_incomplete());
+      bus.loop();
+      CHECK(!comm.self_test_incomplete());
+      bus.loop();
+    }
     comm.data_mutex_ = mutex;
     CHECK(comm.self_test_incomplete());
     CHECK(!comm.self_test_passed());
@@ -935,7 +971,7 @@ TEST(linbus_self_test_overrides_stale_lengths_and_restores_on_stop) {
       bus.loop();
     }
     LinDiscoveredId got{};
-    CHECK(comm.get_response_4id(0, &got));
+    CHECK(comm.get_response_4id(0, &got) == LINCommunication::FrameLookup::FOUND);
     CHECK_EQ(h.get_statistics().checksum_errors_total, 0);
     CHECK_EQ(h.get_statistics().frames_received_total, 18);
     CHECK_EQ(comm.self_test_stats_[0].seen_updates, 2);
@@ -1045,7 +1081,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   CHECK_EQ(h.get_statistics().frames_received_total, 0);
   h.receive_decode(0x55, 0);
   LinDiscoveredId got{};
-  CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
+  CHECK(bus.lin_comm_->get_response_4id(0x12, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.data_length, 8);
   CHECK_EQ(got.data[7], 8);
   CHECK_EQ(h.state_, READ_STATE_BREAK);
@@ -1058,7 +1094,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   h.receive_decode(3, 0);
   h.receive_decode(0x20, 0);
   CHECK_EQ(h.get_statistics().checksum_errors_total, 1);
-  CHECK(!bus.lin_comm_->get_response_4id(0x13, &got));
+  CHECK(bus.lin_comm_->get_response_4id(0x13, &got) != LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(h.get_statistics().frames_received_total, 1);
 }
 
@@ -1112,8 +1148,8 @@ TEST(linbus_checksum_vectors_fallback_and_rejected_frame_storage) {
   CHECK_EQ(h.get_statistics().frames_received_total, 4);
   CHECK_EQ(h.get_statistics().checksum_errors_total, 1);
   LinDiscoveredId got{};
-  CHECK(!bus.lin_comm_->get_response_4id(0x13, &got));
-  CHECK(bus.lin_comm_->get_response_4id(0x12, &got));
+  CHECK(bus.lin_comm_->get_response_4id(0x13, &got) != LINCommunication::FrameLookup::FOUND);
+  CHECK(bus.lin_comm_->get_response_4id(0x12, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.update_count, 2);
 }
 
@@ -1140,7 +1176,7 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   ++linbus_test::now_us;
   frame(h, 0, {0x56, 0x78});
   LinDiscoveredId refreshed{};
-  CHECK(bus.lin_comm_->get_response_4id(0, &refreshed));
+  CHECK(bus.lin_comm_->get_response_4id(0, &refreshed) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(refreshed.data[0], 0x56);
   CHECK_EQ(refreshed.data[1], 0x78);
   CHECK_EQ(refreshed.update_count, 2);
@@ -1158,9 +1194,9 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   ++linbus_test::now_us;
   frame(h, 32, {0x12, 0x34});
   LinDiscoveredId got{};
-  CHECK(!bus.lin_comm_->get_response_4id(1, &got));
-  CHECK(bus.lin_comm_->get_response_4id(0, &got));
-  CHECK(bus.lin_comm_->get_response_4id(32, &got));
+  CHECK(bus.lin_comm_->get_response_4id(1, &got) != LINCommunication::FrameLookup::FOUND);
+  CHECK(bus.lin_comm_->get_response_4id(0, &got) == LINCommunication::FrameLookup::FOUND);
+  CHECK(bus.lin_comm_->get_response_4id(32, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.update_count, 1);
   CHECK_EQ(got.last_update_time, linbus_test::now_us.load());
   const auto coalesced = h.get_statistics().frames_coalesced_total;
@@ -1170,7 +1206,7 @@ TEST(linbus_lru_refresh_eviction_and_rediscovery_dispatch) {
   bus.loop();
   CHECK_EQ(calls, 4);
   CHECK_EQ(h.get_statistics().frames_coalesced_total, coalesced);
-  CHECK(bus.lin_comm_->get_response_4id(1, &got));
+  CHECK(bus.lin_comm_->get_response_4id(1, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.update_count, 1);
 }
 
@@ -1219,6 +1255,10 @@ TEST(linbus_failed_header_warning_logs_only_on_total_change) {
   bus.loop();
   CHECK_EQ(log_count("LIN UART transmission failed"), 2);
   bus.run_self_test(false);
+  bus.loop();
+  CHECK(bus.warning);
+  linbus_test::now_us += 10'000'000;
+  bus.loop();
   CHECK(!bus.warning);
 }
 
@@ -1461,6 +1501,7 @@ TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
   stats.frame_errors = stats.frame_errors_total = UINT32_MAX;
   stats.pid_errors = stats.pid_errors_total = UINT32_MAX;
   stats.collisions = stats.collisions_total = UINT32_MAX;
+  stats.lock_timeouts = stats.lock_timeouts_total = UINT32_MAX;
   stats.estimated_bus_load_percent = stats.error_rate_percent = 100.0f;
   bus.log_statistics_(stats);
   CHECK_EQ(linbus_test::logs.size(), 1u);
@@ -1471,8 +1512,8 @@ TEST(linbus_statistics_log_format_fits_budget_at_max_counters) {
                  " rx_bytes 4294967295|4294967295 frames 4294967295|4294967295 bus_bytes 4294967295 ids 4294967295"
                  " csum 4294967295|4294967295 send_fail 4294967295|4294967295 no_resp 4294967295|4294967295"
                  " framing 4294967295|4294967295 pid 4294967295|4294967295 coll 4294967295|4294967295"
-                 " load 100.0% err 100.00%");
-  CHECK(line.size() <= 400u);
+                 " load 100.0% err 100.00% lock_timeouts 4294967295|4294967295");
+  CHECK(line.size() <= 440u);
 }
 
 TEST(linbus_statistics_log_interval_is_independent_of_publication) {
@@ -1658,24 +1699,20 @@ TEST(linbus_runtime_mutex_wait_contract) {
   h.on_id(0x12);
   uint8_t bytes[] = {1, 2, 0x6A};
   h.on_data(0x12, bytes, 3);
-  uint8_t output[8];
-  h.get_data_for_id(0x12, output);
-  h.reset_statistics();
+  h.reset_statistics_();
   h.update_statistics();
   h.get_statistics();
-  CHECK(waits == std::vector<TickType_t>(6, portMAX_DELAY));
+  CHECK(waits == (std::vector<TickType_t>{1, 5, portMAX_DELAY, LIN_LOOP_LOCK_TICKS, LIN_LOOP_LOCK_TICKS}));
   waits.clear();
   comm.commander_add_id_schedule(0x13, 100);
-  comm.commander_remove_id_schedule(0x13);
   comm.set_response_data(0x13, bytes, 2);
   LinDiscoveredId got{};
   comm.get_response_4id(0x12, &got);
-  comm.dump_received_pids_to_log();
   comm.enable_self_test(true);
   comm.self_test_init_if_needed_();
   comm.self_test_tick_();
   comm.self_test_restore_();
-  CHECK(waits == std::vector<TickType_t>(8, portMAX_DELAY));
+  CHECK(waits == std::vector<TickType_t>(6, LIN_LOOP_LOCK_TICKS));
   linbus_test::taking = {};
 }
 
@@ -1776,6 +1813,7 @@ TEST(linbus_configured_response_can_clear_and_reenable_without_authorizing_test_
     LinRespondData before[LIN_MAX_RESPONSES];
     memcpy(before, bus.lin_comm_->responses_, sizeof(before));
     bus.update_response(0x3C, {9});  // A test response is not a configured response.
+    bus.loop();
     CHECK(bus.warning);
     CHECK_EQ(log_count("not configured under responses"), 1);
     CHECK_BYTES(reinterpret_cast<const uint8_t *>(before), reinterpret_cast<const uint8_t *>(bus.lin_comm_->responses_),
@@ -1783,6 +1821,7 @@ TEST(linbus_configured_response_can_clear_and_reenable_without_authorizing_test_
     bus.run_self_test(false);
     bus.warning = false;
     bus.update_response(0x3C, {9});
+    bus.loop();
     CHECK(bus.warning);
   }
 }
@@ -1857,10 +1896,9 @@ TEST(linbus_failed_setup_actions_remain_inert) {
   LINCommunication c(UART_NUM_1, 4, 5);
   LinDiscoveredId entry{};
   uint8_t byte = 1;
-  CHECK(!c.commander_add_id_schedule(1, 10));
-  CHECK(!c.commander_remove_id_schedule(1));
-  CHECK(!c.set_response_data(1, &byte, 1));
-  CHECK(!c.get_response_4id(1, &entry));
+  CHECK(c.commander_add_id_schedule(1, 10) != TableResult::OK);
+  CHECK(c.set_response_data(1, &byte, 1) != TableResult::OK);
+  CHECK(c.get_response_4id(1, &entry) != LINCommunication::FrameLookup::FOUND);
 }
 
 TEST(linbus_full_tables_reject_without_eviction_and_reuse_holes) {
@@ -1869,28 +1907,24 @@ TEST(linbus_full_tables_reject_without_eviction_and_reuse_holes) {
   bus.setup();
   auto &c = *bus.lin_comm_;
   for (uint8_t i = 0; i < LIN_MAX_ID_RQ_COUNT; ++i)
-    CHECK(c.commander_add_id_schedule(i, 100));
-  CHECK(!c.commander_add_id_schedule(42, 100));
-  CHECK(!c.commander_remove_id_schedule(42));
+    CHECK(c.commander_add_id_schedule(i, 100) == TableResult::OK);
+  CHECK(c.commander_add_id_schedule(42, 100) == TableResult::FULL);
   c.lin_protocol_handler_->commander_send();
   CHECK(c.schedule_[0].sent_once);
-  CHECK(c.commander_add_id_schedule(0, 200));
+  CHECK(c.commander_add_id_schedule(0, 200) == TableResult::OK);
   CHECK(!c.schedule_[0].sent_once);
   CHECK_EQ(c.schedule_[0].update_interval, 200u);
-  CHECK(c.commander_remove_id_schedule(0));
-  CHECK(!c.commander_remove_id_schedule(0));
-  CHECK(c.commander_add_id_schedule(42, 500));
-  CHECK_EQ(c.schedule_[0].id, 42);
+
   uint8_t data[9]{1, 2, 3, 4, 5, 6, 7, 8, 9};
-  CHECK(!c.set_response_data(64, data, 1));
+  CHECK(c.set_response_data(64, data, 1) != TableResult::OK);
   for (uint8_t i = 0; i < LIN_MAX_RESPONSES; ++i)
-    CHECK(c.set_response_data(i, data, 1));
-  CHECK(!c.set_response_data(42, data, 1));
-  CHECK(c.set_response_data(42, nullptr, 0));
+    CHECK(c.set_response_data(i, data, 1) == TableResult::OK);
+  CHECK(c.set_response_data(42, data, 1) != TableResult::OK);
+  CHECK(c.set_response_data(42, nullptr, 0) == TableResult::OK);
   for (uint8_t i = 0; i < LIN_MAX_RESPONSES; ++i)
     CHECK_EQ(c.responses_[i].id, i);
-  CHECK(c.set_response_data(0, nullptr, 0));
-  CHECK(c.set_response_data(42, data, 9));
+  CHECK(c.set_response_data(0, nullptr, 0) == TableResult::OK);
+  CHECK(c.set_response_data(42, data, 9) == TableResult::OK);
   CHECK_EQ(c.responses_[0].data_length, 9);
   CHECK_BYTES(c.responses_[0].response_data, data, 8);
   CHECK_EQ(c.responses_[0].response_data[8], c.lin_protocol_handler_->calculate_checksum(42, data, 8));
@@ -1927,7 +1961,7 @@ TEST(linbus_break_baud_refusal_then_hardware_echo_and_collision) {
   h.receive_decode(0x92, 0);
   h.on_inter_byte_timeout();
   CHECK_EQ(c.get_statistics().collisions_total, 1u);
-  c.reset_statistics();
+  h.reset_statistics_();
   CHECK_EQ(c.get_statistics().collisions_total, 0u);
   CHECK_EQ(c.get_statistics().no_responses_total, 0u);
 }
@@ -1974,9 +2008,9 @@ TEST(linbus_bad_hints_and_invalid_lengths_leave_last_frame_intact) {
   auto &c = *bus.lin_comm_;
   auto &h = *c.lin_protocol_handler_;
   uint8_t bytes[17]{0xAA};
-  CHECK_EQ(h.get_data_for_id(0, bytes), 0u);
-  CHECK_EQ(bytes[0], 0xAA);
-  CHECK(!c.get_response_4id(0, nullptr));
+  LinDiscoveredId received{};
+  CHECK(c.get_response_4id(0, &received) != LINCommunication::FrameLookup::FOUND);
+  CHECK(c.get_response_4id(0, nullptr) != LINCommunication::FrameLookup::FOUND);
   h.set_rx_expected_length(0, 9);
   h.set_rx_checksum_mode(0, true);
   h.set_rx_expected_length(64, 1);
@@ -1988,34 +2022,323 @@ TEST(linbus_bad_hints_and_invalid_lengths_leave_last_frame_intact) {
   h.on_data(0x80, bytes, sizeof(bytes));
   CHECK_EQ(h.get_statistics().frames_received_total, 1u);
   CHECK_EQ(h.get_statistics().checksum_errors_total, 0u);
-  CHECK_EQ(h.get_data_for_id(0, bytes), 8u);
+  CHECK(c.get_response_4id(0, &received) == LINCommunication::FrameLookup::FOUND);
+  CHECK_EQ(received.data_length, 8u);
   for (unsigned i = 0; i < 8; ++i)
-    CHECK_EQ(bytes[i], i + 1);
+    CHECK_EQ(received.data[i], i + 1);
 }
 
-TEST(linbus_missing_mutex_refuses_restore_until_retry) {
+TEST(linbus_stop_retries_and_pauses_tx_until_exact_restore) {
+  reset();
+  Bus bus;
+  bus.add_schedule_item(0, 500);
+  bus.add_response(0, {0x42}, false);
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  auto &h = *c.lin_protocol_handler_;
+  decltype(c.schedule_) schedule;
+  decltype(c.responses_) responses;
+  memcpy(schedule, c.schedule_, sizeof(schedule));
+  memcpy(responses, c.responses_, sizeof(responses));
+  bus.run_self_test(true);
+  bus.loop();
+  CHECK(c.self_test_initialized_);
+  {
+    HeldTableLock lock(c.data_mutex_);
+    bus.run_self_test(false);  // One restore timeout.
+    CHECK(c.self_test_stop_pending());
+    CHECK(c.self_test_initialized_);
+    CHECK_EQ(h.event_wait_ticks(2), portMAX_DELAY);
+    const auto starts = log_count("Starting LIN self-test");
+    bus.run_self_test(true);
+    CHECK_EQ(log_count("Cannot start LIN self-test: previous stop is pending"), 1u);
+    CHECK_EQ(log_count("Starting LIN self-test"), starts);
+    CHECK(c.self_test_stop_pending());
+    bus.loop();  // A restore and a statistics timeout on each pass.
+    bus.loop();
+    CHECK(bus.warning);
+    CHECK_EQ(std::string(bus.warning_reason), "LIN self-test stop pending");
+    CHECK(c.self_test_stop_pending());
+    CHECK_EQ(log_count("stop pending"), 1u);
+  }
+  // Even with the mutex free, no temporary TX can start before loop restores the tables.
+  h.commander_send();
+  h.on_id(0);
+  CHECK_EQ(linbus_test::write_count, 0u);
+  bus.loop();
+  CHECK(!c.self_test_stop_pending());
+  CHECK(!c.self_test_initialized_);
+  CHECK(bus.warning);  // Lock timeouts still belong to this window.
+  CHECK_EQ(c.get_statistics().lock_timeouts_total, 5u);
+  CHECK_BYTES(reinterpret_cast<const uint8_t *>(c.schedule_), reinterpret_cast<const uint8_t *>(schedule),
+              sizeof(schedule));
+  CHECK_BYTES(reinterpret_cast<const uint8_t *>(c.responses_), reinterpret_cast<const uint8_t *>(responses),
+              sizeof(responses));
+  CHECK_EQ(h.expected_frame_bytes_(0), 2);
+  h.on_id(0);
+  CHECK_EQ(linbus_test::write_count, 1u);
+  CHECK_EQ(linbus_test::writes[0].bytes[0], 0x42);
+  linbus_test::now_us += 10'000'000;
+  bus.loop();
+  CHECK(!bus.warning);
+}
+
+TEST(linbus_each_bounded_table_wait_counts_and_rx_drop_affects_error_rate) {
+  reset();
+  Bus bus;
+  bus.add_schedule_item(0x12, 100);
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  auto &h = *c.lin_protocol_handler_;
+  uint8_t bytes[]{0x42, 0};
+  bytes[1] = h.calculate_checksum(1, bytes, 1);
+  const auto expect_timeout = [&](auto call, uint32_t expected) {
+    {
+      HeldTableLock lock(c.data_mutex_);
+      call();
+    }
+    const auto stats = c.get_statistics();
+    CHECK_EQ(stats.lock_timeouts, expected);
+    CHECK_EQ(stats.lock_timeouts_total, expected);
+  };
+  expect_timeout([&] { header(h, 0x12); }, 1);
+  CHECK_EQ(linbus_test::write_count, 0u);
+  CHECK(!h.response_send_failed_);
+  h.on_inter_byte_timeout();
+  CHECK_EQ(c.get_statistics().no_responses_total, 1u);
+  expect_timeout([&] { h.on_data(h.calculate_pid_(1), bytes, sizeof(bytes)); }, 2);
+  CHECK_EQ(c.get_statistics().rx_lock_drops, 1u);
+  LinStatistics snapshot{};
+  snapshot.lock_timeouts = 42;
+  expect_timeout([&] { CHECK(!c.update_statistics(&snapshot)); }, 3);
+  CHECK_EQ(snapshot.lock_timeouts, 42u);
+  expect_timeout([&] { CHECK_EQ(c.get_statistics().lock_timeouts, 3u); }, 4);
+  expect_timeout([&] { CHECK(c.commander_add_id_schedule(1, 100) == TableResult::LOCK_BUSY); }, 5);
+  expect_timeout([&] { CHECK(c.set_response_data(0x12, bytes, 1) == TableResult::LOCK_BUSY); }, 6);
+  LinDiscoveredId observed{};
+  expect_timeout([&] { CHECK(c.get_response_4id(1, &observed) == LINCommunication::FrameLookup::LOCK_BUSY); }, 7);
+  CHECK(c.take_observe_pending());
+  c.enable_self_test(true);
+  expect_timeout([&] { c.self_test_init_if_needed_(); }, 8);
+  CHECK(!c.self_test_incomplete());
+  CHECK(!c.self_test_initialized_);
+  c.lin_process();
+  CHECK(c.self_test_initialized_);
+  expect_timeout([&] { c.self_test_tick_(); }, 9);
+  c.lin_process();
+  CHECK(!c.self_test_passed());
+  for (size_t i = 0; i < c.self_test_count_; ++i)
+    CHECK_EQ(c.self_test_stats_[i].missed_windows, 0u);
+  c.enable_self_test(false);
+  h.on_data(h.calculate_pid_(1), bytes, sizeof(bytes));  // One valid frame.
+  linbus_test::now_us += 10'000'000;
+  CHECK(c.update_statistics(&snapshot));
+  CHECK_EQ(snapshot.lock_timeouts, 0u);
+  CHECK_EQ(snapshot.lock_timeouts_total, 9u);
+  CHECK(snapshot.error_rate_percent > 66.6f && snapshot.error_rate_percent < 66.7f);
+}
+
+TEST(linbus_self_test_observation_gap_does_not_count_as_missed_windows) {
   reset();
   Bus bus;
   bus.set_self_test(true);
-  bus.add_schedule_item(42, 500);
+  bus.setup();
+  bus.loop();
+  auto &c = *bus.lin_comm_;
+  auto &h = *c.lin_protocol_handler_;
+  const auto &response = c.responses_[0];
+  const auto observe = [&] {
+    h.on_data(h.calculate_pid_(response.id), response.response_data, response.data_length);
+    bus.loop();
+  };
+  observe();
+  CHECK_EQ(c.self_test_stats_[0].seen_updates, 1u);
+  {
+    HeldTableLock lock(c.data_mutex_);
+    bus.loop();
+  }
+  CHECK(c.self_test_stats_[0].interval_unknown);
+  bus.loop();  // No new timestamp yet. Keep the gap marked until a new observation arrives.
+  linbus_test::now_us += 1'000'000;
+  observe();
+  CHECK_EQ(c.self_test_stats_[0].seen_updates, 2u);
+  CHECK_EQ(c.self_test_stats_[0].missed_windows, 0u);
+  CHECK(!c.self_test_stats_[0].interval_unknown);
+  linbus_test::now_us += 1'000'000;
+  observe();
+  CHECK_EQ(c.self_test_stats_[0].missed_windows, 1u);
+  CHECK_EQ(c.get_statistics().lock_timeouts_total, 2u);  // Tick and statistics update.
+}
+
+TEST(linbus_lock_acquired_after_response_slack_still_writes_nothing) {
+  reset();
+  Bus bus;
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  auto &h = *bus.lin_comm_->lin_protocol_handler_;
+  linbus_test::before_take = [] { linbus_test::now_us += 800; };
+  header(h, 0x12);
+  linbus_test::before_take = {};
+  CHECK_EQ(linbus_test::write_count, 0u);
+  CHECK(!h.response_send_failed_);
+  CHECK_EQ(h.get_statistics().lock_timeouts_total, 1u);
+}
+
+TEST(linbus_uart_data_uses_event_time_and_refuses_a_pid_with_trailing_bytes) {
+  enum Scenario { FRESH, AGED, TRAILING_BATCH, TRAILING_RING };
+  struct EndScript {};
+  for (auto scenario : {FRESH, AGED, TRAILING_BATCH, TRAILING_RING}) {
+    reset();
+    Bus bus;
+    bus.set_mode(LIN_MODE_RESPONDER);
+    bus.add_response(0x12, {1, 2}, true);
+    bus.setup();
+    auto &h = *bus.lin_comm_->lin_protocol_handler_;
+    const uint8_t input[] = {0, 0x55, h.calculate_pid_(0x12), 0};
+    const size_t count = scenario == TRAILING_BATCH ? sizeof(input) : sizeof(input) - 1;
+    linbus_test::buffered_data_len = scenario == TRAILING_RING ? 1 : 0;
+    bool delivered = false;
+    linbus_test::queue_receive = [&](void *out, TickType_t) {
+      if (delivered)
+        throw EndScript{};
+      delivered = true;
+      *static_cast<uart_event_t *>(out) = {UART_DATA, count};
+      return pdTRUE;
+    };
+    linbus_test::read = [&](void *out, size_t size) {
+      CHECK_EQ(size, count);
+      memcpy(out, input, count);
+      if (scenario == AGED)
+        linbus_test::now_us += 5'000;  // After event dequeue, before PID decode.
+      return static_cast<int>(count);
+    };
+    try {
+      linbus_test::task_entry(bus.lin_comm_);
+      CHECK(false);
+    } catch (const EndScript &) {
+    }
+    linbus_test::queue_receive = {};
+    linbus_test::read = {};
+    CHECK_EQ(linbus_test::write_count, scenario == FRESH ? 1u : 0u);
+    CHECK_EQ(h.get_statistics().lock_timeouts_total, scenario == FRESH ? 0u : 1u);
+    CHECK(!h.response_send_failed_);
+  }
+}
+
+TEST(linbus_contended_pid_without_publication_does_not_count_as_response_skip) {
+  reset();
+  Bus bus;
+  bus.add_response(0x12, {1, 2}, true);
   bus.setup();
   auto &c = *bus.lin_comm_;
-  c.lin_process();
-  CHECK(c.self_test_initialized_);
-  // Simulate an unavailable table lock without taking a real blocking mutex twice.
-  auto mutex = c.data_mutex_;
-  c.data_mutex_ = nullptr;
-  c.lin_process();
-  c.enable_self_test(false);
-  CHECK(c.self_test_initialized_);
-  CHECK(c.self_test_enabled_);
-  CHECK_EQ(log_count("could not acquire the TX table mutex"), 1u);
-  c.data_mutex_ = mutex;
-  c.enable_self_test(false);
-  CHECK(!c.self_test_enabled_);
-  CHECK(!c.self_test_initialized_);
-  CHECK_EQ(c.schedule_[0].id, 42);
-  CHECK_EQ(c.schedule_[0].update_interval, 500u);
+  auto &h = *c.lin_protocol_handler_;
+  {
+    HeldTableLock lock(c.data_mutex_);
+    header(h, 0x13);
+  }
+  CHECK_EQ(linbus_test::write_count, 0u);
+  CHECK_EQ(h.get_statistics().lock_timeouts_total, 0u);
+}
+
+TEST(linbus_observer_retries_timed_out_read_without_fresh_traffic) {
+  reset();
+  Bus bus;
+  bus.set_mode(LIN_MODE_LISTENER);
+  LinFrameTrigger trigger(&bus, 0x12);
+  bus.register_frame_trigger(&trigger);
+  unsigned calls = 0;
+  trigger.callback = [&](auto, auto) { ++calls; };
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  frame(*c.lin_protocol_handler_, 0x12, {0x42});
+  {
+    HeldTableLock lock(c.data_mutex_);
+    bus.dispatch_events_(LinStatistics{});
+    CHECK_EQ(calls, 0u);
+    CHECK_EQ(trigger.last_update_count_, 0u);
+  }
+  bus.loop();
+  bus.loop();
+  CHECK_EQ(calls, 1u);
+  CHECK_EQ(c.get_statistics().lock_timeouts_total, 1u);
+}
+
+TEST(linbus_setup_table_failures_mark_failed_before_uart_task) {
+  for (unsigned failure : {0, 1, 2, 3}) {
+    reset();
+    Bus bus;
+    if (failure == 0) {
+      for (uint8_t id = 0; id <= LIN_MAX_ID_RQ_COUNT; ++id)
+        bus.add_schedule_item(id, 100);
+    } else if (failure == 1) {
+      bus.add_schedule_item(1, 100);
+    } else if (failure == 2) {
+      bus.add_response(1, {0x42}, true);
+    } else {
+      bus.add_rx_hint(64, 1, 0);
+    }
+    linbus_test::fail_timed_take = failure == 1 || failure == 2;
+    bus.setup();
+    CHECK(bus.is_failed());
+    CHECK(bus.lin_comm_ == nullptr);
+    CHECK_EQ(linbus_test::task_creations, 0u);
+    CHECK(!linbus_test::installed);
+    const char *reasons[] = {"LIN schedule full", "LIN schedule lock busy", "LIN response lock busy",
+                             "LIN RX hint refused"};
+    CHECK_EQ(bus.failure_reason, reasons[failure]);
+  }
+}
+
+TEST(linbus_baud_restore_failure_aborts_header_and_blocks_wrong_baud_responses) {
+  reset();
+  Bus bus;
+  bus.add_schedule_item(0x12, 100);
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  auto &c = *bus.lin_comm_;
+  auto &h = *c.lin_protocol_handler_;
+  linbus_test::refused_baud = linbus_test::baud;
+  CHECK(!c.lin_serial_->send_break());
+  CHECK_EQ(linbus_test::write_count, 1u);
+  h.commander_send();
+  CHECK_EQ(linbus_test::write_count, 2u);
+  CHECK_EQ(linbus_test::writes[1].bytes[0], 0);
+  CHECK_EQ(h.echo_count_, 0u);
+  CHECK_EQ(c.get_statistics().commander_send_failures_total, 1u);
+  h.on_id(0x12);
+  CHECK_EQ(linbus_test::write_count, 2u);
+  CHECK_EQ(c.get_statistics().commander_send_failures_total, 2u);
+  linbus_test::refused_baud = 0;
+  linbus_test::now_us += 100'000;
+  h.commander_send();
+  CHECK_EQ(linbus_test::write_count, 5u);
+  CHECK_EQ(linbus_test::writes[3].bytes[0], 0x55);
+  CHECK_EQ(linbus_test::writes[4].bytes[0], h.calculate_pid_(0x12));
+}
+
+TEST(linbus_response_warning_tracks_last_result_and_lock_window) {
+  reset();
+  Bus bus;
+  bus.add_response(0x12, {1, 2}, true);
+  bus.setup();
+  bus.update_response(0x13, {3});
+  bus.loop();
+  CHECK(bus.warning);
+  bus.update_response(0x12, {3});
+  bus.loop();
+  CHECK(!bus.warning);
+  {
+    HeldTableLock lock(bus.lin_comm_->data_mutex_);
+    bus.update_response(0x12, {4});
+  }
+  CHECK_EQ(log_count("lock busy"), 1u);
+  bus.update_response(0x12, {5});
+  bus.loop();
+  CHECK(bus.warning);
+  linbus_test::now_us += 10'000'000;
+  bus.loop();
+  CHECK(!bus.warning);
 }
 
 TEST(linbus_missing_protocol_lock_preserves_pending_faults) {
@@ -2030,17 +2353,17 @@ TEST(linbus_missing_protocol_lock_preserves_pending_faults) {
   uint8_t data[]{0xAA, 0};
   h.on_id(1);
   h.on_data(h.calculate_pid_(1), data, 2);
-  h.reset_statistics();
   h.update_statistics();
-  CHECK_EQ(h.get_data_for_id(1, data), 0u);
   CHECK_EQ(data[0], 0xAA);
   CHECK_EQ(linbus_test::write_count, 0u);
   h.data_mutex_ = mutex;
   CHECK_EQ(h.get_statistics().frames_received_total, 1u);
   CHECK_EQ(h.get_statistics().frame_errors_total, 1u);
   CHECK_EQ(h.get_statistics().checksum_errors_total, 0u);
-  CHECK_EQ(h.get_data_for_id(1, data), 1u);
-  CHECK_EQ(data[0], 7);
+  LinDiscoveredId received{};
+  CHECK(bus.lin_comm_->get_response_4id(1, &received) == LINCommunication::FrameLookup::FOUND);
+  CHECK_EQ(received.data_length, 1u);
+  CHECK_EQ(received.data[0], 7);
 }
 
 TEST(linbus_serial_empty_and_failed_reads_do_not_supply_bytes) {
@@ -2119,7 +2442,7 @@ TEST(linbus_event_wait_follows_role_frame_and_earliest_slot) {
     h.on_inter_byte_timeout();
     CHECK_EQ(h.event_wait_ticks(2), idle_wait);
     if (mode == LIN_MODE_COMMANDER) {
-      CHECK(c.commander_remove_id_schedule(2));
+      c.schedule_[1].update_interval = 0;  // Leave only the 2000 ms slot.
       CHECK_EQ(h.event_wait_ticks(2), 1000u);
     }
   }
@@ -2216,7 +2539,7 @@ TEST(linbus_loop_schedule_change_wakes_blocked_commander) {
     }
   });
   blocked.get_future().wait();
-  CHECK(c.commander_add_id_schedule(1, 50));
+  CHECK(c.commander_add_id_schedule(1, 50) == TableResult::OK);
   worker.join();
   CHECK_EQ(waits, 4u);
   CHECK_EQ(linbus_test::write_count, 3u);
@@ -2276,9 +2599,10 @@ TEST(linbus_late_task_reads_keep_response_bytes_in_the_open_slot) {
     h.receive_decode(byte, 0);
   h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
 
-  uint8_t received[LIN_MAX_DATA_SIZE]{};
-  CHECK_EQ(h.get_data_for_id(0x12, received), sizeof(payload));
-  CHECK_BYTES(received, payload, sizeof(payload));
+  LinDiscoveredId received{};
+  CHECK(bus.lin_comm_->get_response_4id(0x12, &received) == LINCommunication::FrameLookup::FOUND);
+  CHECK_EQ(received.data_length, sizeof(payload));
+  CHECK_BYTES(received.data, payload, sizeof(payload));
   CHECK_EQ(h.get_statistics().frames_received_total, 1u);
   CHECK_EQ(linbus_test::write_count, 0u);  // the payload did not open a second header
 }

@@ -51,13 +51,18 @@ void LinBusComponent::setup() {
 
   this->lin_comm_ = new LINCommunication(this->uart_port_, tx_pin, rx_pin);
 
+  const auto fail_setup = [this](auto reason) {
+    delete this->lin_comm_;
+    this->lin_comm_ = nullptr;
+    this->mark_failed(reason);
+  };
+  using TableResult = LINCommunication::TableResult;
+
   // Initialize LIN communication
   esp_err_t err = this->lin_comm_->init(this->mode_, this->baud_rate_, false);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to initialize LIN communication: %d", err);
-    delete this->lin_comm_;
-    this->lin_comm_ = nullptr;
-    this->mark_failed(LOG_STR("LIN communication initialization failed"));
+    fail_setup(LOG_STR("LIN communication initialization failed"));
     return;
   }
 
@@ -66,25 +71,39 @@ void LinBusComponent::setup() {
 #endif
   // Apply schedule configuration
   for (const auto &item : this->pending_schedule_) {
-    this->lin_comm_->commander_add_id_schedule(item.id, item.interval_ms);
+    const auto result = this->lin_comm_->commander_add_id_schedule(item.id, item.interval_ms);
+    if (result != TableResult::OK) {
+      fail_setup(result == TableResult::LOCK_BUSY ? LOG_STR("LIN schedule lock busy") : LOG_STR("LIN schedule full"));
+      return;
+    }
   }
   std::vector<ScheduleItem>{}.swap(this->pending_schedule_);
 
   // Apply response configuration
   for (const auto &resp : this->pending_responses_) {
-    this->lin_comm_->set_response_data(resp.id, const_cast<uint8_t *>(resp.data.data()), resp.data.size(),
-                                       resp.enhanced);
+    const auto result = this->lin_comm_->set_response_data(resp.id, resp.data.data(), resp.data.size(), resp.enhanced);
+    if (result != TableResult::OK) {
+      fail_setup(result == TableResult::LOCK_BUSY ? LOG_STR("LIN response lock busy")
+                                                  : LOG_STR("LIN response configuration refused"));
+      return;
+    }
     if (resp.id <= 0x3F)
       this->configured_response_ids_ |= uint64_t{1} << resp.id;
     // Keep the initial checksum preference (including self-test fallback
     // accounting) as before. Only the length is derived from mutable payloads.
-    this->lin_comm_->configure_rx_hint(resp.id, 0, resp.enhanced ? 1 : 0);
+    if (!this->lin_comm_->configure_rx_hint(resp.id, 0, resp.enhanced ? 1 : 0)) {
+      fail_setup(LOG_STR("LIN response checksum hint refused"));
+      return;
+    }
   }
   std::vector<ResponseItem>{}.swap(this->pending_responses_);
 
   // Apply explicit per-received-ID hints (rx_ids, on_frame/schedule length + checksum).
   for (const auto &hint : this->pending_rx_hints_) {
-    this->lin_comm_->configure_rx_hint(hint.id, hint.length, hint.checksum_mode);
+    if (!this->lin_comm_->configure_rx_hint(hint.id, hint.length, hint.checksum_mode)) {
+      fail_setup(LOG_STR("LIN RX hint refused"));
+      return;
+    }
   }
   std::vector<RxHintItem>{}.swap(this->pending_rx_hints_);
 
@@ -110,9 +129,7 @@ void LinBusComponent::setup() {
   if (this->lin_comm_->start() != ESP_OK) {
     if (this->cs_pin_ != nullptr)
       this->cs_pin_->digital_write(false);
-    delete this->lin_comm_;
-    this->lin_comm_ = nullptr;
-    this->mark_failed(LOG_STR("LIN UART task creation failed"));
+    fail_setup(LOG_STR("LIN UART task creation failed"));
     return;
   }
 #ifdef ESPT_MEMORY_GAUGE
@@ -133,7 +150,8 @@ void LinBusComponent::schedule_statistics_() {
         return;
     }
     LinStatistics stats{};
-    this->lin_comm_->update_statistics(&stats);
+    if (!this->lin_comm_->update_statistics(&stats))
+      return;
     this->publish_statistics_(stats);
     if (this->stats_log_interval_ms_ == publish_interval)
       this->log_statistics_(stats);
@@ -146,8 +164,8 @@ void LinBusComponent::schedule_statistics_() {
           return;
       }
       LinStatistics stats{};
-      this->lin_comm_->update_statistics(&stats);
-      this->log_statistics_(stats);
+      if (this->lin_comm_->update_statistics(&stats))
+        this->log_statistics_(stats);
     });
   }
 }
@@ -197,14 +215,15 @@ void LinBusComponent::log_statistics_(const LinStatistics &stats) {
            "LIN stats (window|lifetime): req %" PRIu32 "|%" PRIu32 " ans %" PRIu32 "|%" PRIu32 " rx_bytes %" PRIu32
            "|%" PRIu32 " frames %" PRIu32 "|%" PRIu32 " bus_bytes %" PRIu32 " ids %" PRIu32 " csum %" PRIu32 "|%" PRIu32
            " send_fail %" PRIu32 "|%" PRIu32 " no_resp %" PRIu32 "|%" PRIu32 " framing %" PRIu32 "|%" PRIu32
-           " pid %" PRIu32 "|%" PRIu32 " coll %" PRIu32 "|%" PRIu32 " load %.1f%% err %.2f%%",
+           " pid %" PRIu32 "|%" PRIu32 " coll %" PRIu32 "|%" PRIu32 " load %.1f%% err %.2f%% lock_timeouts %" PRIu32
+           "|%" PRIu32,
            stats.commander_requests_sent, stats.commander_requests_total, stats.id_requests_answered,
            stats.id_requests_answered_total, stats.data_bytes_received, stats.data_bytes_received_total,
            stats.frames_received, stats.frames_received_total, stats.total_bus_bytes, stats.unique_ids_seen,
            stats.checksum_errors, stats.checksum_errors_total, stats.commander_send_failures,
            stats.commander_send_failures_total, stats.no_responses, stats.no_responses_total, stats.frame_errors,
            stats.frame_errors_total, stats.pid_errors, stats.pid_errors_total, stats.collisions, stats.collisions_total,
-           stats.estimated_bus_load_percent, stats.error_rate_percent);
+           stats.estimated_bus_load_percent, stats.error_rate_percent, stats.lock_timeouts, stats.lock_timeouts_total);
 }
 
 void LinBusComponent::loop() {
@@ -213,15 +232,30 @@ void LinBusComponent::loop() {
 
   // Process loop-context housekeeping (self-test evaluation and statistics).
   LinStatistics stats{};
-  this->lin_comm_->lin_process(&stats);
-  if (this->lin_comm_->self_test_incomplete())
-    this->status_set_warning(LOG_STR("LIN self-test incomplete; test traffic refused"));
+  const bool have_stats = this->lin_comm_->lin_process(&stats);
+  if (have_stats)
+    this->dispatch_events_(stats);
 
+  if (this->lin_comm_->self_test_incomplete()) {
+    this->status_set_warning(LOG_STR("LIN self-test incomplete"));
+  } else if (this->lin_comm_->self_test_stop_pending()) {
+    this->status_set_warning(LOG_STR("LIN self-test stop pending"));
+  } else if (this->response_update_refused_) {
+    this->status_set_warning(LOG_STR("LIN response update refused"));
+  } else if (stats.commander_send_failures != 0) {
+    this->status_set_warning(LOG_STR("LIN UART transmission failed"));
+  } else if (stats.lock_timeouts != 0 || !have_stats || this->lin_comm_->has_pending_lock_timeouts()) {
+    this->status_set_warning(LOG_STR("LIN table lock timeouts"));
+  } else {
+    this->status_clear_warning();
+  }
+}
+
+void LinBusComponent::dispatch_events_(const LinStatistics &stats) {
   const auto send_failures = stats.commander_send_failures_total;
   if (send_failures != this->last_warned_send_failures_) {
     this->last_warned_send_failures_ = send_failures;
     ESP_LOGW(TAG, "LIN UART transmission failed");
-    this->status_set_warning(LOG_STR("LIN UART transmission failed"));
   }
 
   // Fire on_error once per fault class whose total changed since the last pass, not once per fault (loop runs
@@ -263,7 +297,10 @@ void LinBusComponent::loop() {
     LinDiscoveredId frame_data;
 
     // Get current frame data for this LIN ID
-    if (this->lin_comm_->get_response_4id(lin_id, &frame_data)) {
+    const auto result = this->lin_comm_->get_response_4id(lin_id, &frame_data);
+    if (result == LINCommunication::FrameLookup::LOCK_BUSY)
+      return;  // The pending observation was rearmed for the next pass.
+    if (result == LINCommunication::FrameLookup::FOUND) {
       const uint32_t last_count = trigger->last_update_count_;
 
       // Fire on any change, not just an increase: after LRU eviction + rediscovery the
@@ -330,9 +367,7 @@ void LinBusComponent::run_self_test(bool enable) {
     ESP_LOGW(TAG, "Cannot run self-test: LIN communication not initialized");
     return;
   }
-  ESP_LOGI(TAG, "%s LIN self-test", enable ? LOG_STR_LITERAL("Starting") : LOG_STR_LITERAL("Stopping"));
   this->lin_comm_->enable_self_test(enable);
-  this->status_clear_warning();
 }
 
 void LinBusComponent::update_response(uint8_t lin_id, const std::vector<uint8_t> &data) {
@@ -343,26 +378,27 @@ void LinBusComponent::update_response(uint8_t lin_id, const std::vector<uint8_t>
 
   if (lin_id > 0x3F || (this->configured_response_ids_ & (uint64_t{1} << lin_id)) == 0) {
     ESP_LOGE(TAG, "Cannot update response for ID 0x%02X: not configured under responses", lin_id);
-    this->status_set_warning(LOG_STR("LIN response update refused"));
+    this->response_update_refused_ = true;
     return;
   }
 
   if (data.size() > 8) {
     ESP_LOGW(TAG, "Cannot update response for ID 0x%02X: data too long (%zu bytes, max 8)", lin_id, data.size());
-    this->status_set_warning(LOG_STR("LIN response update refused"));
+    this->response_update_refused_ = true;
     return;
   }
 
-  // Update the response data
-  bool success =
-      this->lin_comm_->set_response_data(lin_id, const_cast<uint8_t *>(data.data()), data.size(), true, true);
-
-  if (success) {
+  using TableResult = LINCommunication::TableResult;
+  const auto result = this->lin_comm_->set_response_data(lin_id, data.data(), data.size(), true, true);
+  this->response_update_refused_ = result != TableResult::OK;
+  if (result == TableResult::OK) {
     ESP_LOGD(TAG, "Updated response for LIN ID 0x%02X with %zu bytes", lin_id, data.size());
-  } else {
-    ESP_LOGW(TAG, "Failed to update response for LIN ID 0x%02X", lin_id);
-    this->status_set_warning(LOG_STR("LIN response update refused"));
+  } else if (result == TableResult::LOCK_BUSY) {
+    ESP_LOGW(TAG, "Failed to update response for LIN ID 0x%02X: lock busy", lin_id);
+  } else if (result == TableResult::FULL) {
+    ESP_LOGW(TAG, "Failed to update response for LIN ID 0x%02X: response table full", lin_id);
   }
+  // set_response_data logs a length conflict after releasing the mutex.
 }
 
 // Statistics getters

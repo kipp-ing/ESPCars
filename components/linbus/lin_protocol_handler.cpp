@@ -54,7 +54,7 @@ LinProtocolHandler::LinProtocolHandler(LinSerial *serial, int baud_rate, LinSche
   memset(this->rx_checksum_mode_, -1, sizeof(this->rx_checksum_mode_));  // 0xFF bytes -> int8_t -1
 
   // Initialize statistics
-  this->reset_statistics();
+  this->reset_statistics_();
 }
 
 LinProtocolHandler::~LinProtocolHandler() { ; }
@@ -69,19 +69,37 @@ void LinProtocolHandler::unlock_data_() const {
   }
 }
 
-void LinProtocolHandler::on_id(uint8_t id) {
+void LinProtocolHandler::on_id(uint8_t id, int64_t event_time_us, bool bytes_follow) {
   this->response_send_failed_ = false;
   if (!this->serial_ || this->mode_ == LIN_MODE_LISTENER) {
     this->current_frame_bytes_ = this->expected_frame_bytes_(id);
     return;
   }
-  if (!this->lock_data_())
+  if (!this->lock_data_(1)) {
+    if (id <= 0x3F && this->get_response_length(id) != 0)
+      this->pending_response_lock_skips_.fetch_add(1, std::memory_order_relaxed);
+    this->current_frame_bytes_ = -1;  // The slot's mutable length was unavailable.
     return;
+  }
   // Snapshot framing and send under the same table lock: a concurrent action
   // must not pair an old length with a newly sized response.
   this->current_frame_bytes_ = this->expected_frame_bytes_(id);
   for (size_t i = 0; i < LIN_MAX_RESPONSES; ++i) {
     if (this->responses_[i].id == id && this->responses_[i].data_length) {
+      // Maximum response duration is 1.4 times the nominal wire time. Keep
+      // enough of it to transmit the entire payload and checksum after the wait.
+      const auto slack_us = (4'000'000U * this->responses_[i].data_length) / this->baud_rate_;
+      size_t buffered = 0;
+      if (bytes_follow || uart_get_buffered_data_len(this->serial_->get_port(), &buffered) != ESP_OK || buffered != 0 ||
+          esp_timer_get_time() - event_time_us > slack_us) {
+        this->pending_response_lock_skips_.fetch_add(1, std::memory_order_relaxed);
+        this->unlock_data_();
+        return;
+      }
+      if (this->self_test_stop_pending()) {
+        this->unlock_data_();
+        return;
+      }
       if (!this->serial_->write_bytes(this->responses_[i].response_data, this->responses_[i].data_length)) {
         this->response_send_failed_ = true;
         this->statistics_.commander_send_failures++;
@@ -116,8 +134,10 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
   if (len == 0 || len > 16)
     return;
 
-  if (!this->lock_data_())
+  if (!this->lock_data_(std::max<TickType_t>(1, pdMS_TO_TICKS(5)))) {
+    this->pending_rx_lock_drops_.fetch_add(1, std::memory_order_relaxed);
     return;
+  }
 
   // Update statistics - data received
   this->statistics_.data_bytes_received += len;
@@ -210,7 +230,7 @@ TickType_t LinProtocolHandler::event_wait_ticks(TickType_t inter_byte_ticks) con
   // A successful local header queues echo immediately; its decoded PID opens DATA.
   if (this->frame_pending())
     return inter_byte_ticks;
-  if (this->mode_ != LIN_MODE_COMMANDER)
+  if (this->mode_ != LIN_MODE_COMMANDER || this->self_test_stop_pending())
     return portMAX_DELAY;
   if (this->schedule_lock_skipped_ || !this->lock_data_(0))
     return 1;
@@ -236,7 +256,7 @@ TickType_t LinProtocolHandler::event_wait_ticks(TickType_t inter_byte_ticks) con
 // mutex leaves every slot due and makes the next idle wait one tick.
 uint8_t LinProtocolHandler::commander_send() {
   this->schedule_lock_skipped_ = false;
-  if (this->mode_ != LIN_MODE_COMMANDER || this->frame_pending())
+  if (this->mode_ != LIN_MODE_COMMANDER || this->frame_pending() || this->self_test_stop_pending())
     return 0;
   if (!this->lock_data_(0)) {
     this->schedule_lock_skipped_ = true;
@@ -253,7 +273,7 @@ uint8_t LinProtocolHandler::commander_send() {
 
     uint32_t elapsed_ms = current_time_ms - this->schedule_[i].last_send_time_ms;
     if (!this->schedule_[i].sent_once || elapsed_ms >= this->schedule_[i].update_interval) {
-      if (!this->is_bus_idle(3)) {
+      if (!this->is_bus_idle(3) || this->self_test_stop_pending()) {
         this->unlock_data_();
         return 0;
       }
@@ -332,24 +352,6 @@ uint8_t LinProtocolHandler::calculate_checksum(uint8_t pid_or_id, const uint8_t 
     sum = (sum & 0xFF) + (sum >> 8);
   }
   return (uint8_t) (~sum);
-}
-
-// Get data for a specific PID, returns length or 0 if not found
-size_t LinProtocolHandler::get_data_for_id(uint8_t id, uint8_t *data_buf) {
-  if (!this->lock_data_())
-    return 0;
-  for (size_t i = 0; i < LIN_MAX_DISCOVERED_PIDS; ++i) {
-    if (this->discovered_ids_[i].data_length == 0)
-      continue;  // skip free
-    if (this->discovered_ids_[i].id == id) {
-      memcpy(data_buf, this->discovered_ids_[i].data, this->discovered_ids_[i].data_length);
-      size_t data_length = this->discovered_ids_[i].data_length;
-      this->unlock_data_();
-      return data_length;
-    }
-  }
-  this->unlock_data_();
-  return 0;
 }
 
 void inline LinProtocolHandler::reset_decode_state_() { this->state_ = READ_STATE_BREAK; }
@@ -497,10 +499,11 @@ void LinProtocolHandler::on_frame_error() {
   }
 }
 
-LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t command) {
+LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us,
+                                                bool bytes_follow) {
   // Called from the UART event task with each received byte (command = 0). Not an ISR, but
-  // still the per-byte hot path: straight fall-through state machine, no logging, no heap,
-  // no blocking, so response TX timing (on_id) stays tight (N7).
+  // still the per-byte hot path: no logging or heap allocation. Only the PID
+  // and finalized-data handlers may wait briefly for the table mutex.
 
   if (command == 0) {
     this->last_bus_activity_us_ = esp_timer_get_time();
@@ -542,7 +545,7 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
 #endif
 
         // Immediately transmit response (first data byte timing critical)
-        this->on_id(id);
+        this->on_id(id, event_time_us, bytes_follow);
         if (this->current_frame_bytes_ > 0) {
           // LIN 2.2A response maximum: 1.4 × 10 bits per response byte, including checksum.
           const auto baud = static_cast<uint32_t>(this->baud_rate_);
@@ -633,6 +636,12 @@ uint8_t LinProtocolHandler::get_id_from_pid_(uint8_t pid) {
 
 // Statistics implementation
 void LinProtocolHandler::merge_pending_statistics_() const {
+  const auto rx_drops = this->pending_rx_lock_drops_.exchange(0, std::memory_order_relaxed);
+  const auto lock_timeouts = rx_drops + this->pending_response_lock_skips_.exchange(0, std::memory_order_relaxed) +
+                             this->pending_lock_timeouts_.exchange(0, std::memory_order_relaxed);
+  this->statistics_.lock_timeouts += lock_timeouts;
+  this->statistics_.lock_timeouts_total += lock_timeouts;
+  this->statistics_.rx_lock_drops += rx_drops;
   const auto collisions = this->pending_collisions_.exchange(0, std::memory_order_relaxed);
   const auto no_responses = this->pending_no_responses_.exchange(0, std::memory_order_relaxed);
   const auto pid = this->pending_pid_errors_.exchange(0, std::memory_order_relaxed);
@@ -654,8 +663,8 @@ void LinProtocolHandler::merge_pending_statistics_() const {
   this->statistics_.total_bus_bytes += this->pending_header_bytes_.exchange(0, std::memory_order_relaxed);
 }
 
-void LinProtocolHandler::reset_statistics() {
-  if (!this->lock_data_())
+void LinProtocolHandler::reset_statistics_() {
+  if (!this->lock_data_(portMAX_DELAY))
     return;
   this->merge_pending_statistics_();
   memset(&this->statistics_, 0, sizeof(this->statistics_));
@@ -667,23 +676,17 @@ void LinProtocolHandler::reset_statistics() {
 
 void LinProtocolHandler::update_statistics() { this->update_statistics(nullptr); }
 
-void LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
-  if (!this->lock_data_())
-    return;
+bool LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
+  if (!this->lock_data_(LIN_LOOP_LOCK_TICKS)) {
+    this->note_lock_timeout();
+    return false;
+  }
   this->merge_pending_statistics_();
   int64_t now = esp_timer_get_time();
   int64_t window_duration_us = now - this->statistics_.stats_start_time;
 
   // Update every 10 seconds (10,000,000 microseconds)
   if (window_duration_us >= 10000000) {
-    // Debug: Show raw counters before calculation
-    ESP_LOGV(TAG,
-             "Stats window: commander_reqs=%" PRIu32 ", id_answers=%" PRIu32 ", data_bytes=%" PRIu32 ", errors=%" PRIu32
-             "+%" PRIu32 "+%" PRIu32,
-             this->statistics_.commander_requests_sent, this->statistics_.id_requests_answered,
-             this->statistics_.data_bytes_received, this->statistics_.commander_send_failures,
-             this->statistics_.pid_errors, this->statistics_.checksum_errors);
-
     // Calculate rates (per second)
     double window_duration_s = window_duration_us / 1000000.0;
 
@@ -701,12 +704,12 @@ void LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
     // Calculate error rates
     // Fault-event fraction: accepted frames versus transport faults observed
     // in this window (a commander's unanswered header included). Works for passive listeners as well as publishing
-    // nodes; fallback/coalescing are not wire faults. Multiple fault events may refer to one damaged transaction, so
-    // this is not a failed-transaction ratio.
+    // nodes and includes RX frames dropped due to lock contention. Fallback and coalescing
+    // do not contribute. Multiple fault events may refer to one damaged transaction.
     int64_t total_errors = static_cast<int64_t>(this->statistics_.commander_send_failures) +
                            this->statistics_.pid_errors + this->statistics_.checksum_errors +
                            this->statistics_.frame_errors + this->statistics_.collisions +
-                           this->statistics_.no_responses;
+                           this->statistics_.no_responses + this->statistics_.rx_lock_drops;
     int64_t total_transactions = this->statistics_.frames_received + total_errors;
     this->statistics_.error_rate_percent =
         (total_transactions > 0) ? (double) total_errors / total_transactions * 100.0 : 0.0;
@@ -721,6 +724,8 @@ void LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
     this->statistics_.pid_errors = 0;
     this->statistics_.checksum_errors = 0;
     this->statistics_.checksum_fallback = 0;
+    this->statistics_.lock_timeouts = 0;
+    this->statistics_.rx_lock_drops = 0;
     this->statistics_.frame_errors = 0;
     this->statistics_.collisions = 0;
     this->statistics_.no_responses = 0;
@@ -731,13 +736,16 @@ void LinProtocolHandler::update_statistics(LinStatistics *snapshot) {
   if (snapshot != nullptr)
     *snapshot = this->statistics_;
   this->unlock_data_();
+  return true;
 }
 
 const LinStatistics &LinProtocolHandler::get_statistics() const {
-  if (this->lock_data_()) {
+  if (this->lock_data_(LIN_LOOP_LOCK_TICKS)) {
     this->merge_pending_statistics_();
     this->statistics_snapshot_ = this->statistics_;
     this->unlock_data_();
+  } else {
+    this->note_lock_timeout();
   }
   return this->statistics_snapshot_;
 }

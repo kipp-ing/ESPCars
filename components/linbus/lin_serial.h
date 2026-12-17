@@ -37,6 +37,7 @@ class LinSerial {
   int tx_pin_;
   int rx_pin_;
   int baud_rate_;
+  bool normal_baud_restored_{true};  // UART-task-owned; a subsequent successful break restore reopens TX.
 
   QueueHandle_t uart_queue_{nullptr};  // driver event queue
 };

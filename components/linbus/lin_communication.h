@@ -68,19 +68,21 @@ class LINCommunication {
   // The data path (RX decode, response TX, commander schedule) runs in the
   // UART event task and does not depend on this being called.
 
+  enum class TableResult { OK, LOCK_BUSY, FULL, CONFLICT, INVALID };
+
   // Commander scheduler
-  bool commander_add_id_schedule(uint8_t id, uint32_t interval_ms);
-  bool commander_remove_id_schedule(uint8_t id);
+  TableResult commander_add_id_schedule(uint8_t id, uint32_t interval_ms);
 
   // Responses
-  bool set_response_data(uint8_t id, uint8_t *data, uint8_t data_length, bool enhanced = true,
-                         bool preserve_existing_checksum = false);
-  bool get_response_4id(uint8_t id, LinDiscoveredId *lindata);
+  TableResult set_response_data(uint8_t id, const uint8_t *data, uint8_t data_length, bool enhanced = true,
+                                bool preserve_existing_checksum = false);
+  enum class FrameLookup { FOUND, NOT_FOUND, LOCK_BUSY };
+  FrameLookup get_response_4id(uint8_t id, LinDiscoveredId *lindata);
 
   // Per-received-ID static hints from config (length-aware finalize + declared checksum mode).
   // length 0 = no length hint; checksum_mode -1 = undeclared, 0 = classic, 1 = enhanced.
   // Call after init(..., false), before start(). Hints are immutable once the task runs.
-  void configure_rx_hint(uint8_t id, uint8_t length, int8_t checksum_mode);
+  bool configure_rx_hint(uint8_t id, uint8_t length, int8_t checksum_mode);
 
   // Fold main-loop-rate on_frame coalescing into the counters (H3/N6).
   void note_frames_coalesced(uint32_t n);
@@ -89,8 +91,8 @@ class LINCommunication {
   bool self_test_passed() const { return this->self_test_passed_; }
   bool self_test_incomplete() const { return this->self_test_incomplete_; }
 
-  // Debug
-  void dump_received_pids_to_log() const;
+  bool self_test_stop_pending() const;
+  bool has_pending_lock_timeouts() const;
 
   // Enable/disable built-in LIN self test (commander only). Call before or after init().
   void enable_self_test(bool enable);
@@ -98,11 +100,11 @@ class LINCommunication {
   // Statistics (low overhead access to LinProtocolHandler statistics)
   const LinStatistics &get_statistics() const;
   void log_statistics() const;
-  void reset_statistics();
   void update_statistics();
-  void update_statistics(LinStatistics *snapshot);
+  bool update_statistics(LinStatistics *snapshot);
 
  private:
+  bool lock_loop_data_();
   void wake_schedule_();
   uart_port_t uart_num_;
   int tx_pin_;
@@ -132,6 +134,7 @@ class LINCommunication {
   bool self_test_initialized_ = false;
   bool self_test_passed_ = false;
   bool self_test_incomplete_ = false;
+  uint8_t self_test_init_attempts_ = 0;
   int64_t self_test_start_time_us_ = 0;
   int64_t self_test_last_eval_us_ = 0;  // per-instance evaluation throttle
 
@@ -141,7 +144,8 @@ class LINCommunication {
     uint32_t seen_updates;
     int64_t last_update_time_us;
     int64_t first_update_time_us;
-    uint32_t missed_windows;  // intervals where no update arrived
+    uint32_t missed_windows;
+    bool interval_unknown;  // A skipped observation left a gap in the interval measurements.
     int64_t min_interval_us;
     int64_t max_interval_us;
   };

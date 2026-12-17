@@ -53,25 +53,30 @@ struct LinRespondData {
 };
 // A free response slot has data_length == 0; its ID may be any valid value, including 0.
 
-// LIN Statistics structure (fixed, non-overlapping windows of at least 10 s; *_total fields are lifetime)
+// Allow a full 25 ms even when the tick period rounds the conversion down.
+inline constexpr TickType_t LIN_LOOP_LOCK_TICKS = pdMS_TO_TICKS(25) + 2;
+
+// Statistics use non-overlapping windows of at least 10 s. Fields ending in _total are lifetime counts.
 struct LinStatistics {
   // Windowed counters (reset every 10 s; feed the per-second rate fields below)
   uint32_t commander_requests_sent;
   uint32_t id_requests_answered;
   uint32_t data_bytes_received;
   uint32_t frames_received;  // accepted (checksum-valid) frames this window (N6)
-  uint32_t unique_ids_seen;  // lifetime despite this block: only reset_statistics() clears it, not the rollover
+  uint32_t unique_ids_seen;  // lifetime despite this block: only reset_statistics_() clears it, not the rollover
 
   // Windowed error counters — one per distinct fault class (N6 root-cause taxonomy)
   uint32_t commander_send_failures;
   uint32_t pid_errors;
   uint32_t checksum_errors;
   uint32_t checksum_fallback;  // frame accepted with the *other* checksum mode
-  uint32_t frame_errors;       // UART framing/parity/OVF resyncs (spec "framing_errors")
-  uint32_t collisions;         // TX readback mismatch — competing publisher on a shared ID (N5)
-  uint32_t no_responses;       // commander header whose slot closed with nothing decodable (0-1 bytes)
-  uint32_t frames_coalesced;   // on_frame drops when frames arrive faster than the loop drains (H3)
-  uint32_t uart_breaks;        // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
+  uint32_t lock_timeouts;
+  uint32_t rx_lock_drops;     // Subset of lock_timeouts included in the error rate.
+  uint32_t frame_errors;      // UART framing/parity/OVF resyncs (spec "framing_errors")
+  uint32_t collisions;        // TX readback mismatch — competing publisher on a shared ID (N5)
+  uint32_t no_responses;      // commander header whose slot closed with nothing decodable (0-1 bytes)
+  uint32_t frames_coalesced;  // on_frame drops when frames arrive faster than the loop drains (H3)
+  uint32_t uart_breaks;       // UART_BREAK events actually delivered by the driver (HW-0b/HW-0c)
 
   // Lifetime totals (never reset -> safe for STATE_CLASS_TOTAL_INCREASING sensors)
   uint32_t commander_requests_total;
@@ -81,6 +86,7 @@ struct LinStatistics {
   uint32_t checksum_errors_total;
   uint32_t commander_send_failures_total;
   uint32_t pid_errors_total;
+  uint32_t lock_timeouts_total;
   uint32_t frame_errors_total;
   uint32_t collisions_total;
   uint32_t no_responses_total;
@@ -116,10 +122,21 @@ class LinProtocolHandler {
   virtual ~LinProtocolHandler();
 
   // Called when a PID is received, to check for registered responses
-  void on_id(uint8_t id);
+  void on_id(uint8_t id, int64_t event_time_us = esp_timer_get_time(), bool bytes_follow = false);
 
   // Setup only, before the UART task starts.
   void set_observed_ids(uint64_t ids) { this->observed_ids_ = ids; }
+  void retry_observation() { this->observe_pending_.store(1, std::memory_order_release); }
+  void note_lock_timeout() const { this->pending_lock_timeouts_.fetch_add(1, std::memory_order_relaxed); }
+  bool has_pending_lock_timeouts() const {
+    return this->pending_lock_timeouts_.load(std::memory_order_relaxed) != 0 ||
+           this->pending_response_lock_skips_.load(std::memory_order_relaxed) != 0 ||
+           this->pending_rx_lock_drops_.load(std::memory_order_relaxed) != 0;
+  }
+  void set_self_test_stop_pending(bool pending) {
+    this->self_test_stop_pending_.store(pending, std::memory_order_release);
+  }
+  bool self_test_stop_pending() const { return this->self_test_stop_pending_.load(std::memory_order_acquire); }
   // Clear before scanning so a concurrent publication can request another pass.
   bool take_observe_pending() { return this->observe_pending_.exchange(0, std::memory_order_acquire) != 0; }
 
@@ -134,19 +151,15 @@ class LinProtocolHandler {
   bool frame_pending() const { return this->state_ == READ_STATE_DATA || this->echo_count_ > 0; }
   TickType_t event_wait_ticks(TickType_t inter_byte_ticks) const;
 
-  // Get data for a specific PID, returns length or 0 if not found
-  size_t get_data_for_id(uint8_t id, uint8_t *data_buf);
-
   // Statistics methods
   void update_statistics();
-  void update_statistics(LinStatistics *snapshot);
-  void reset_statistics();
+  bool update_statistics(LinStatistics *snapshot);
   const LinStatistics &get_statistics() const;
   void log_statistics() const;
 
-  // Called from the UART event task with each received byte (command = 0). Not an ISR —
-  // but still the per-byte hot path: no logging, no heap, no blocking (N7).
-  LinReadState receive_decode(uint8_t readbyte, uint8_t command);
+  // UART event task entry for each byte (command = 0). Bounded table waits occur at PID and frame completion.
+  LinReadState receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us = esp_timer_get_time(),
+                              bool bytes_follow = false);
 
   uint8_t calculate_checksum(uint8_t id, const uint8_t *data, size_t len, bool enhanced = true);
 
@@ -259,14 +272,17 @@ class LinProtocolHandler {
   uint64_t observed_ids_{0};  // Immutable once the UART task starts.
   std::atomic<uint32_t> observe_pending_{0};
 
+  std::atomic<bool> self_test_stop_pending_{false};  // Set by the loop, checked at TX admission.
+
   // Statistics tracking
-  // Faults cannot wait for the table mutex or disappear when the control loop
-  // owns it. Atomic deltas retain them until a statistics reader merges them
-  // under that mutex. Fault paths allocate nothing and never wait for the
-  // table mutex; ESP-IDF supplies atomic helpers on targets without HW atomics.
+  // Faults detected without the table mutex accumulate here until a statistics
+  // reader can merge them under that mutex. Recording these deltas never waits.
   mutable std::atomic<uint32_t> pending_collisions_{0};
   mutable std::atomic<uint32_t> pending_no_responses_{0};
   mutable std::atomic<uint32_t> pending_pid_errors_{0};
+  mutable std::atomic<uint32_t> pending_lock_timeouts_{0};
+  mutable std::atomic<uint32_t> pending_response_lock_skips_{0};
+  mutable std::atomic<uint32_t> pending_rx_lock_drops_{0};
   mutable std::atomic<uint32_t> pending_frame_errors_{0};
   mutable std::atomic<uint32_t> pending_uart_breaks_{0};
   mutable std::atomic<uint32_t> pending_coalesced_{0};
@@ -274,12 +290,12 @@ class LinProtocolHandler {
   void merge_pending_statistics_() const;  // caller holds data_mutex_
   mutable LinStatistics statistics_{};
   mutable LinStatistics statistics_snapshot_{};
-  uint8_t unique_id_tracker_[8];  // Bitmap of IDs seen since reset_statistics() (lifetime, not per window)
+  uint8_t unique_id_tracker_[8];  // Bitmap of IDs seen since reset_statistics_() (lifetime, not per window)
 
-  bool lock_data_(TickType_t timeout = portMAX_DELAY) const;
+  void reset_statistics_();  // Construction only.
+  bool lock_data_(TickType_t timeout) const;
   void unlock_data_() const;
 
-  // Utility
   // Utility functions
   uint8_t calculate_pid_(uint8_t id);
 

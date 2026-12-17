@@ -54,7 +54,7 @@ Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`)
 | uds | `uds_catalog.h` (467), `uds_decode.h` (240), `uds_proto.h` (182), `uds_sched.h` (263) | `uds.h` (482), `uds.cpp` (913) — L3 |
 | ccp | `ccp_proto.h` (273) | `ccp.h` (302), `ccp.cpp` (560) — L3 |
 | sd_logger | `log_format.h` (1069), `clock_basis.h` (488), `recovery_policy.h` (159), `collection_policy.h` (683), `card_reset.h` (443), `torn_seal.h` (235), `file_ident.h`, `sd_confine_policy.h`, `sd_diagnostics.h`, `status_json.h`, `utc_anchor.h`, `log_record.h`, `tap_translate.h` | `sd_logger.cpp` (4414), `sd_logger.h` (1012), `collection_server.cpp` (966) |
-| linbus | **none** | `lin_protocol_handler.cpp` (730) calls UART, timer and mutex directly; `lin_communication.cpp` (670), `linbus.cpp` (390) |
+| linbus | **none** | `lin_protocol_handler.cpp` calls UART, timer and mutex directly. `lin_communication.cpp` owns the driver, tables and task, and `linbus.cpp` owns setup, actions and loop status. |
 | portal | `portal_core.h` (2363) | `portal.h` (259), `portal.cpp` (826) |
 
 As-is violations, one line each:
@@ -105,7 +105,7 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 | `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:808` |
 | `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:343`, `sd_logger/sd_logger.cpp:3094` |
 | `SdLogger::on_log_message` | loop-only | by design: esphome calls log listeners on the main task only and replays other tasks' messages there from its task log buffer (esphome `components/logger/logger.cpp:101-110`) | `sd_logger/sd_logger.cpp:2598-2602` |
-| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | by the mutex | `linbus/linbus.cpp:317`, `linbus/lin_communication.cpp:308` |
+| `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | bounded mutex wait. A timeout preserves the existing publication and sets the loop warning. | `linbus/linbus.cpp` (`update_response`), `linbus/lin_communication.cpp` (`set_response_data`) |
 
 Rule breaks, one line each:
 
@@ -121,7 +121,7 @@ Rule breaks, one line each:
 | `SnapshotRing` seqlock (ISR → readers) | `can_gateway/gateway_core.h:580` |
 | `portMUX` sections around the TX tracker | `can_gateway/can_gateway.cpp:398-408`, `:476-489` |
 | sd_logger's own record and text rings (hand-rolled) | `sd_logger/sd_logger.cpp` → #125 |
-| linbus `data_mutex_` over the TX tables and RX data; the loop reads under it | `linbus/lin_protocol_handler.cpp:60-66`, loop `linbus/linbus.cpp:242`, read lock `linbus/lin_communication.cpp:396-410` |
+| linbus `data_mutex_` protects TX tables, RX data and statistics. The UART task waits one tick for response TX and about 5 ms for RX storage. Setup and loop waits allow at least 25 ms. Atomic deltas record timeouts for the statistics window and lifetime. | `linbus/lin_protocol_handler.h` (`LIN_LOOP_LOCK_TICKS`), `linbus/lin_protocol_handler.cpp` (`on_id`, `on_data`), `linbus/lin_communication.cpp` (`lock_loop_data_`) |
 | portal `mutex_` and one pending slot per action (httpd → loop) | `portal/portal.h:41-43`, `:156`, `:247` |
 
 ## Dependency rules
@@ -196,10 +196,10 @@ Three facts follow from the table:
 
 | Row | Path | Trigger | Gates | Default |
 |---|---|---|---|---|
-| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` (`linbus/lin_communication.cpp:224-227` → `linbus/lin_protocol_handler.cpp:237-310`) | `mode: commander` (`linbus/__init__.py:326`); `schedule:` only in commander (`:217`); bus idle and no pending echo (`linbus/lin_protocol_handler.cpp:239`, `:256`). No enable. | **on**: commander is the default |
-| (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp:70-88`) | listener refused at runtime (`:72`); `responses:` rejected in listener (`linbus/__init__.py:219`) | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | updates/re-enables only IDs declared under the target's `responses:`. A constant absent ID is a config error; a templated/C++ absent ID logs `ESP_LOGE`, takes no slot and changes no publication (`linbus/__init__.py:510-523`, `linbus/linbus.cpp:323-327`). Listener mode still refuses at (b). | configured IDs only (#155) |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config; action | commander only: the `self_test:` key in config validation (`linbus/__init__.py:222`), the action in final validation (`linbus/__init__.py:497-507`), and at runtime (`linbus/lin_communication.cpp:482-483`). Installs its own schedule, responses and temporary framing lengths (`:528-614`); stop restores tables and derived lengths and removes the framing overrides (`:445-463`). Configured response authorization stays unchanged. | off |
+| (a) | Commander schedule headers (break + sync + PID) | automatic, in `lin_uart_evt` | `mode: commander`, schedule entry due, bus idle, no pending echo, table lock immediately available and no pending self-test stop. Sync and PID require a successful break and baud restore. | **on** with a schedule. Commander is the default. |
+| (b) | Response publishing on a matching header | automatic, commander and responder (`linbus/lin_protocol_handler.cpp`, `on_id`) | matching response, one-tick mutex bound and enough time left in the response budget. A pending self-test stop or failed baud restore prevents TX. | on when `responses:` is set |
+| (c) | `linbus.update_response` | action | updates or re-enables only IDs declared under the target's `responses:`. A constant absent ID is a config error. At runtime a refused ID, conflicting length, full table or busy lock preserves the existing publication. The loop warning tracks the last result. | configured IDs only (#155) |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config and action | commander only. Installs its own schedule, responses and temporary framing lengths. Stop pauses new headers and responses, retries a contended restore on each loop pass, and then resumes using the saved tables and lengths. | off |
 
 `mode: listener` transmits nothing.
 

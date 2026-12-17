@@ -148,8 +148,10 @@ class LinBusComponent : public Component {
   uint32_t last_no_responses_{0};
   uint32_t last_send_failures_{0};
   uint32_t last_warned_send_failures_{0};
+  bool response_update_refused_{false};
 
   void schedule_statistics_();
+  void dispatch_events_(const LinStatistics &stats);
   uint32_t stats_log_interval_ms_{60000};
   void publish_statistics_(const LinStatistics &stats);
   void log_statistics_(const LinStatistics &stats);
