@@ -103,11 +103,10 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   bool send(const uint8_t *data, size_t size);
   uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
-  /// Send availability for clients such as UDS. Passive receive uses the port's own tx_state().
-  can_gateway::PortHealth port_health() const {
-    const auto state = this->port_->tx_state();
-    return can_gateway::tx_state(state, !this->port_->is_listen_only());
-  }
+  /// Outage state for clients such as UDS, including the transmit switch on active ports.
+  can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
+  /// Whether this port is configured for transmission. Check port_health() for outages.
+  bool can_transmit() const { return !this->port_->is_listen_only(); }
   bool is_busy() const { return this->tx_.is_busy(); }
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
@@ -160,7 +159,6 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   bool extended_;
   can_gateway::HealthWatch health_watch_;
   uint32_t pending_refusals_{0};
-  bool listen_only_warned_{false};
 
   /// Defaults to the component name so an instance whose codegen predates set_log_name() still
   /// logs something sensible rather than an empty prefix.
@@ -171,8 +169,6 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   RxTransfer rx_;
 
   esp_timer_handle_t pacing_timer_{nullptr};  ///< setup-owned, firmware lifetime
-  bool pacing_wake_scheduled_{false};         ///< loop-only, one arm per CF hold
-  bool pacing_arm_warned_{false};
 
   std::unique_ptr<uint8_t[]> tx_buffer_;
   std::unique_ptr<uint8_t[]> rx_buffer_;
@@ -183,6 +179,12 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint8_t error_count_{0};
   uint8_t errors_before_message_{0};  ///< FIFO entries older than the parked message.
   bool late_message_hook_warned_{false};
+  bool listen_only_warned_{false};
+  bool pacing_wake_scheduled_{false};  ///< loop-only, one arm per CF hold
+  bool pacing_arm_warned_{false};
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+  bool latency_first_block_frame_{false};  // RX: initial FC pending; TX: first CF after CTS pending
+#endif
 
   IsoTpConsumer *consumer_{nullptr};
   LazyCallbackManager<void(MessageView)> message_callback_;
@@ -211,7 +213,6 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 #ifdef ESPCARS_ISOTP_LATENCY_RX
   uint32_t delivery_latency_key_{0};
 #endif
-  bool latency_first_block_frame_{false};  // RX: initial FC pending; TX: first CF after CTS pending
 #endif
 };
 

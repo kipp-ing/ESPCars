@@ -126,8 +126,9 @@ class IsoTpProtocol {
   bool tx_enabled{true};
   bool listen_only{false};
   can_gateway::PortHealth port_health() const {
-    return can_gateway::tx_state(this->health, this->tx_enabled && !this->listen_only);
+    return can_gateway::port_tx_state(this->health, this->listen_only, this->tx_enabled);
   }
+  bool can_transmit() const { return !this->listen_only; }
   unsigned sends_refused() const { return this->sends_refused_; }
   void set_consumer(IsoTpConsumer *c) { consumer = c; }
   uint16_t get_max_message_size() const { return capacity; }

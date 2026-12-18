@@ -346,6 +346,10 @@ class TxTransfer {
     this->pending_ = Pending::PENDING_NONE;
   }
 
+  bool cf_due(const IsoTpConfig &cfg, uint32_t now_us) const {
+    return this->state_ == State::STATE_SEND_CF && this->pacing_remaining_us(cfg, now_us) == 0;
+  }
+
   /// Microseconds until the next CF may be offered, or zero when TX is not pacing.
   uint32_t pacing_remaining_us(const IsoTpConfig &cfg, uint32_t now_us) const {
     if (this->state_ != State::STATE_SEND_CF || !this->cf_paced_ || this->st_min_us_ == 0)

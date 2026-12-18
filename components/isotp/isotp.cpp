@@ -254,7 +254,10 @@ void IsoTpProtocol::loop() {
         this->latency_first_block_frame_ = false;
       }
 #endif
-      this->tx_.confirm_sent(this->cfg_, now, micros());  // STmin runs from after the accept (ITP-TX-6)
+      const uint32_t accepted_us = micros();
+      this->tx_.confirm_sent(this->cfg_, now, accepted_us);  // STmin runs from after the accept (ITP-TX-6)
+      if (i + 1 == TX_FRAMES_PER_LOOP && this->tx_.cf_due(this->cfg_, accepted_us))
+        wake_loop_threadsafe();
       continue;
     }
     if (action == TxAction::TX_ACTION_NOTHING) {
@@ -438,7 +441,6 @@ void IsoTpProtocol::dump_config() {
     ESP_LOGCONFIG(TAG, "  Padding: disabled");
   }
   ESP_LOGCONFIG(TAG, "  Max consecutive peer WAIT frames: %u", this->tx_.max_wait_frames());
-  ESP_LOGCONFIG(TAG, "  Sends refused: %" PRIu32, this->sends_refused_);
   ESP_LOGCONFIG(TAG, "  Timeouts: N_Bs %" PRIu32 " ms, N_Cr %" PRIu32 " ms, tx stall %" PRIu32 " ms",
                 this->cfg_.n_bs_timeout_ms, this->cfg_.n_cr_timeout_ms, this->cfg_.tx_stall_timeout_ms);
 }

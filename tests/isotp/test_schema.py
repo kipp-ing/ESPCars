@@ -344,6 +344,16 @@ def test_v14_timeout_keeps_its_type_for_the_language_schema(key):
     assert validator.validators[0] is cv.positive_time_period_milliseconds
 
 
+@pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
+def test_v14_timeout_uint32_millisecond_boundary(set_core_config, key):
+    setup_c6(set_core_config)
+    maximum = 2**32 - 1
+    assert validate(isotp(**{key: f"{maximum}ms"}))[key].total_milliseconds == maximum
+    with pytest.raises(cv.Invalid, match=f"'{key}' must be at most {maximum}ms"):
+        validate(isotp(**{key: f"{maximum + 1}ms"}))
+
+
+@pytest.mark.parametrize("esp_timing_present", [True, False])
 @pytest.mark.parametrize(
     ("esphome_config", "linbus_present", "conflict"),
     [
@@ -365,7 +375,7 @@ def test_v14_timeout_keeps_its_type_for_the_language_schema(key):
     ],
 )
 def test_latency_flags_conflict_with_linbus(
-    set_core_config, esphome_config, linbus_present, conflict
+    set_core_config, esphome_config, linbus_present, conflict, esp_timing_present
 ):
     from esphome.components.isotp import _final_validate
     import esphome.final_validate as fv
@@ -375,9 +385,11 @@ def test_latency_flags_conflict_with_linbus(
     full_config = {"esphome": esphome_config}
     if linbus_present:
         full_config["linbus"] = {}
+    if esp_timing_present:
+        full_config["esp_timing"] = {}
     token = fv.full_config.set(full_config)
     try:
-        if conflict:
+        if conflict and esp_timing_present:
             with pytest.raises(cv.Invalid, match="linbus.*endpoints 2 and 3"):
                 _final_validate(config)
         else:

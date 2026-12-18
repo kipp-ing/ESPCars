@@ -182,14 +182,14 @@ def passing_run():
             fields = f"id={can_id} dlc={len(data) // 2} data={data}"
             cyan[step].append(f"P9 SEEN {fields} t_ms={c_time + offset}")
             yellow[step].append(f"P9 INPUT {fields} ok=1 t_ms={y_time + offset}")
-        for data in messages.get(step, ()):
-            cyan[step].append(
-                f"P9 MSG instance={instance} size={len(data) // 2} data={data} t_ms={c_time + 260}"
-            )
         if step in errors:
             cause, count, offset = errors[step]
             cyan[step].append(
                 f"P9 ERROR instance={instance} cause={cause} count={count} t_ms={c_time + offset}"
+            )
+        for data in messages.get(step, ()):
+            cyan[step].append(
+                f"P9 MSG instance={instance} size={len(data) // 2} data={data} t_ms={c_time + 260}"
             )
         if 8 <= step <= 12:
             cyan[step].append(
@@ -341,3 +341,12 @@ def test_one_mutated_record_fails_only_its_dut_check(
     else:
         records[records.index(before)] = after
     assert failed_rows(passing_run) == {target}
+
+
+def test_replacement_sf_before_superseded_error_fails(passing_run):
+    assert not failed_rows(passing_run)
+    records = passing_run["cyan"][11]
+    error = next(i for i, record in enumerate(records) if record.startswith("P9 ERROR"))
+    message = next(i for i, record in enumerate(records) if record.startswith("P9 MSG"))
+    records[error], records[message] = records[message], records[error]
+    assert failed_rows(passing_run) == {"P9-08-refused-replace-SF"}

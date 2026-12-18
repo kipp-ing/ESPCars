@@ -91,7 +91,7 @@ NORMAL_FIXED_BASE = 0x18DA0000
 
 
 def _validate_timeout(key: str) -> Callable[[Any], core.TimePeriodMilliseconds]:
-    """V14: a timeout of at least 1 ms.
+    """V14: a nonzero timeout that fits the uint32_t C++ setter.
 
     0 ms expires in the loop pass that starts the timer, so every transfer that waits on it fails,
     or works only by accident of when frames are drained. cv.All keeps the base validator visible
@@ -104,6 +104,8 @@ def _validate_timeout(key: str) -> Callable[[Any], core.TimePeriodMilliseconds]:
                 f"'{key}' must be at least 1ms (it is {period}): a 0 ms timeout expires in the "
                 "loop pass that starts it, so the transfers it guards fail"
             )
+        if period.total_milliseconds > 2**32 - 1:
+            raise cv.Invalid(f"'{key}' must be at most {2**32 - 1}ms (it is {period})")
         return period
 
     return cv.All(cv.positive_time_period_milliseconds, check)
@@ -345,7 +347,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
 
 
 def _validate_latency_endpoints(full_config: ConfigType) -> None:
-    if "linbus" not in full_config:
+    if "linbus" not in full_config or "esp_timing" not in full_config:
         return
     esphome_config = full_config.get(CONF_ESPHOME, {})
     platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(

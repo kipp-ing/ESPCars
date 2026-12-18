@@ -82,6 +82,39 @@ void same_frame(const can_gateway::GatewayPort::Sent &a, const can_gateway::Gate
 }
 }  // namespace
 
+TEST(isotp_spec_due_cfs_wake_after_full_budget_only) {
+  for (uint8_t block_size : {0, 8, 24}) {
+    transport_now = 0;
+    transport_now_us = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    tp.setup();
+    const uint8_t payload[6 + 23 * 7]{};
+    CHECK(tp.send(payload, sizeof(payload)));
+    tp.loop();
+    receive(tp, {0x30, block_size, 0});
+    const auto wakes = transport_loop_wakes;
+    tp.loop();
+    CHECK_EQ(port.sent.size(), 9u);
+    CHECK_EQ(transport_loop_wakes, wakes + (block_size == 8 ? 0u : 1u));
+    if (block_size == 8)
+      continue;
+
+    tp.loop();
+    CHECK_EQ(port.sent.size(), 17u);
+    CHECK_EQ(transport_loop_wakes, wakes + 2);
+    port.accept = false;
+    tp.loop();
+    CHECK_EQ(port.sent.size(), 17u);
+    CHECK_EQ(transport_loop_wakes, wakes + 2);
+    port.accept = true;
+    tp.loop();
+    CHECK_EQ(port.sent.size(), 24u);
+    CHECK_EQ(tp.messages_sent(), 1u);
+    CHECK_EQ(transport_loop_wakes, wakes + 2);
+  }
+}
+
 TEST(isotp_spec_stmin_timer_arms_once_per_hold_and_leaves_sending_to_loop) {
   transport_now = 0;
   transport_now_us = 0;
@@ -182,6 +215,36 @@ TEST(isotp_spec_stmin_timer_arms_once_per_hold_and_leaves_sending_to_loop) {
   CHECK(!timer.active);
 
   transport_now = transport_now_us = 0;
+}
+
+TEST(isotp_spec_stmin_timer_create_failure_uses_loop_cadence) {
+  transport_now = 0;
+  transport_now_us = 0;
+  clear_logs();
+  can_gateway::GatewayPort port;
+  PacingProtocol tp(&port, 0x700, 0x708, false);
+  reject_create = true;
+  tp.setup();
+  reject_create = false;
+  CHECK(tp.timer() == nullptr);
+  const auto arm_attempts = transport_timer_arm_attempts;
+  const uint8_t payload[28]{};
+  CHECK(tp.send(payload, sizeof(payload)));
+  tp.loop();
+  receive(tp, {0x30, 0, 1});
+  const auto wakes = transport_loop_wakes;
+  for (uint32_t tick = 0; tick < 4; ++tick) {
+    transport_now = tick * 16;
+    tp.loop();
+    CHECK_EQ(port.sent.size(), tick + 2);
+    tp.loop();  // A second pass at the same time cannot send the next CF early.
+    CHECK_EQ(port.sent.size(), tick + 2);
+  }
+  CHECK_EQ(tp.messages_sent(), 1u);
+  CHECK_EQ(transport_timer_arm_attempts, arm_attempts);
+  CHECK_EQ(transport_loop_wakes, wakes);
+  CHECK_EQ(logs('W', "could not create STmin wake timer"), 1u);
+  CHECK_EQ(logs('W', "could not arm STmin wake timer"), 0u);
 }
 
 TEST(isotp_spec_stmin_timer_stops_on_abort) {
@@ -303,6 +366,17 @@ TEST(isotp_spec_refused_receiver_fc_does_not_wake) {
   CHECK_EQ(transport_loop_wakes, 0u);
 }
 
+TEST(isotp_spec_dump_config_omits_refusal_counter_value) {
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  CHECK(!tp.send(nullptr, 0));
+  CHECK_EQ(tp.sends_refused(), 1u);
+  clear_logs();
+  tp.dump_config();
+  CHECK_EQ(logs('C', "Sends refused"), 0u);
+}
+
 TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
   transport_now = 0;
   can_gateway::GatewayPort port;
@@ -318,10 +392,13 @@ TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
   data[0] = 99;  // The accepted message belongs to the instance now.
   clear_logs();
   CHECK(!tp.send(data, 1));
+  CHECK_EQ(tp.sends_refused(), 1u);
   CHECK_EQ(logs('W', "a transfer is already in flight"), 1u);
+  uint32_t refusals = 1;
   for (size_t size : {0u, 9u, 65537u}) {
     clear_logs();
     CHECK(!tp.send(data, size));
+    CHECK_EQ(tp.sends_refused(), ++refusals);
     CHECK_EQ(logs('W', "1-8 bytes (max_message_size)"), 1u);
   }
   CHECK(!tp.send(nullptr, 1));
@@ -336,6 +413,10 @@ TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
   CHECK_EQ(tp.frames_ignored(), 0u);
   CHECK_EQ(tp.messages_sent(), 0u);
   CHECK_EQ(tp.messages_received(), 0u);
+  CHECK_EQ(tp.deliveries_inline(), 0u);
+  CHECK_EQ(tp.errors_inline(), 0u);
+  CHECK_EQ(consumer.messages, 0u);
+  CHECK_EQ(consumer.sent, 0u);
   CHECK_EQ(tp.sends_refused(), 5u);
   receive(tp, {0x30, 0, 0});
   tp.loop();
@@ -761,7 +842,12 @@ TEST(isotp_spec_replacement_reports_interrupted_reassembly) {
     Consumer consumer;
     tp.set_consumer(&consumer);
     unsigned errors = 0;
+    unsigned messages = 0;
     tp.add_on_error_callback([&](IsoTpError) { ++errors; });
+    tp.add_on_message_callback([&](const MessageView &) {
+      CHECK_EQ(errors, 1u);
+      ++messages;
+    });
     tp.setup();
     receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
     CHECK(tp.receiving());
@@ -781,6 +867,7 @@ TEST(isotp_spec_replacement_reports_interrupted_reassembly) {
     transport_now = 1000;
     tp.loop();
     CHECK_EQ(errors, 1u);
+    CHECK_EQ(messages, 1u);
     CHECK_EQ(consumer.errors, 1u);
     CHECK_EQ(consumer.error, IsoTpError::RX_SUPERSEDED);
     CHECK_EQ(tp.transfers_failed(), 1u);
@@ -1866,7 +1953,8 @@ TEST(isotp_spec_listen_only_refuses_send_without_frame_offer) {
     ++errors;
   });
   tp.setup();
-  CHECK_EQ(tp.port_health(), can_gateway::PortHealth::TX_OFF);
+  CHECK_EQ(tp.port_health(), can_gateway::PortHealth::UP);
+  CHECK(!tp.can_transmit());
   const uint8_t data[]{42};
   CHECK(!tp.send(data, sizeof(data)));
   CHECK(!tp.is_busy());

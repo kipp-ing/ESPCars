@@ -99,6 +99,8 @@ def parse(text, allowed):
                 steps[step][kind].insert(0, values)
                 continue
         steps[step][kind].append(values)
+        if kind in {"MSG", "ERROR"}:
+            steps[step]["CALLBACK_ORDER"].append(kind)
     return steps, order, faults
 
 
@@ -184,6 +186,9 @@ def case_results(step, cyan, yellow):
             and before
             and all(int(row[-1]) < int(restored[0][-1]) for row in before)
         )
+    if name == "P9-08-refused-replace-SF":
+        expected["callback_order"] = ["ERROR", "MSG"]
+        observed["callback_order"] = cyan["CALLBACK_ORDER"]
     return name, expected, observed
 
 

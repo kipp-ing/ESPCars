@@ -55,11 +55,16 @@ struct TransportTimer {
   }
 };
 using esp_timer_handle_t = std::unique_ptr<TransportTimer>;
+inline bool reject_create = false;
+inline unsigned transport_timer_arm_attempts = 0;
 inline esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *handle) {
+  if (reject_create)
+    return ESP_ERR_INVALID_STATE;
   *handle = std::make_unique<TransportTimer>(TransportTimer{args->callback, args->arg});
   return ESP_OK;
 }
 inline esp_err_t esp_timer_start_once(const esp_timer_handle_t &timer, uint64_t delay_us) {
+  ++transport_timer_arm_attempts;
   ++timer->start_once_calls;
   if (timer->active || timer->reject_start)
     return ESP_ERR_INVALID_STATE;

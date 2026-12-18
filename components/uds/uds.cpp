@@ -323,12 +323,13 @@ void UdsHub::loop() {
     this->report_error_("catalog or ECU unavailable; request refused, no transmission", 0);
   for (uint32_t i = 0; i < session_refusals; i++)
     this->report_error_("group requires session or security access; request refused, no transmission", 0);
-  // The refusal already logged its WARN with the group name or size; only on_error is still owed.
+  // The action already logged the refusal. Deliver its deferred on_error now.
   static const char *const ACTION_REFUSAL_WHAT[ACTION_REFUSAL_COUNT] = {
       "group not in the flashed catalog; request refused, no transmission",
       "on-demand queue full; request dropped, no transmission",
       "raw request outside 1..32 bytes; request refused, no transmission",
       "a raw request is already queued; request refused, no transmission",
+      "CAN port listen-only; request refused, no transmission",
   };
   static_assert(UDS_MAX_REQUEST == 32, "the raw-size refusal text states the request buffer size");
   for (uint8_t why = 0; why < ACTION_REFUSAL_COUNT; why++) {
@@ -375,7 +376,7 @@ void UdsHub::loop() {
       this->report_group_error_(gi, what, 0);
     }
 
-    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_)
+    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_ && this->isotp_->can_transmit())
       this->issue_next_(now);
   }
   // Runs even for an inert hub: that is how the entities of a catalog that failed to open, or of a
@@ -692,8 +693,13 @@ void UdsHub::abort_port_down_() {
 
 bool UdsHub::check_port_() {
   const auto health = this->isotp_->port_health();
-  if (health == can_gateway::PortHealth::UP)
-    return true;
+  if (health == can_gateway::PortHealth::UP) {
+    if (this->isotp_->can_transmit())
+      return true;
+    ESP_LOGD(TAG, "%s: CAN port listen-only; request refused, no transmission", this->log_name_);
+    this->defer_action_refusal_(ACTION_REFUSAL_LISTEN_ONLY);
+    return false;
+  }
   ESP_LOGD(TAG, "%s: CAN port %s; request refused, no transmission", this->log_name_,
            can_gateway::port_health_str(health));
   this->pending_refusals_++;

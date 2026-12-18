@@ -44,14 +44,15 @@ struct Rig {
   sensor::Sensor sensor;
   std::vector<UdsError> errors;
 
-  Rig(uint16_t flags = GROUP_FLAG_SAFE_READ, size_t request_size = 3) : blob(hub_blob(flags, request_size)) {
+  Rig(uint16_t flags = GROUP_FLAG_SAFE_READ, size_t request_size = 3, uint32_t interval = 1000)
+      : blob(hub_blob(flags, request_size)) {
     uds_test_now = 0;
     uds_test_logs.clear();
     uds_test_log_levels.clear();
     hub.set_catalog_embedded(blob.data(), blob.size());
     hub.reserve_bindings(1);
     hub.reserve_poll_slots(1);
-    hub.add_sensor_binding("mini", "value", 0, 1000, &sensor);
+    hub.add_sensor_binding("mini", "value", 0, interval, &sensor);
     hub.add_on_error_callback([this](UdsError e) { errors.push_back(e); });
   }
   void tick(uint32_t now) {
@@ -945,18 +946,23 @@ TEST(uds_hub_switch_off_in_flight_abort_names_cause) {
   CHECK_EQ(uds_level_logs('D', "CAN port down; in-flight request aborted"), 0u);
 }
 TEST(uds_hub_listen_only_read_refuses_once_without_retry) {
-  Rig r;
+  Rig r(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
   r.tp.listen_only = true;
   r.hub.setup();
+  r.tick(0);
+  CHECK(r.errors.empty());
   CHECK(!r.hub.request_read("mini"));
   CHECK(r.errors.empty());
   for (uint32_t t = 0; t <= 5000; t += 50) {
     r.tick(t);
+    CHECK(!r.hub.warning);
     CHECK_EQ(r.hub.queued(), 0u);
     CHECK_EQ(r.tp.attempts, 0u);
     CHECK_EQ(r.tp.sends_refused(), 0u);
   }
-  check_error(r.errors, "CAN port down; request refused, no transmission");
+  CHECK_EQ(r.hub.warning_sets, 0u);
+  CHECK_EQ(uds_level_logs('W', "CAN port"), 0u);
+  check_error(r.errors, "CAN port listen-only; request refused, no transmission");
 }
 
 TEST(uds_hub_switch_off_suppresses_polls_and_resumes) {
