@@ -263,13 +263,17 @@ def healthy_poll(run):
 def action(run, step, payload, field=None, controls=0):
     frames = run.frames(step)
     accepted = run.delta(step, "ok")
-    value = run.valid(step, field) if field else []
+    value = run.valid(step, field) if field is not None else run.c("VALUE", step)
+    valid = (
+        len(value) == 1 and value[0]["value"] == 7 if field is not None else not value
+    )
+    label = f"valid {field}" if field is not None else "VALUE records"
     return (
         frames == [sf(payload), *([FC] * controls)]
         and accepted == run.delta(step, "tx") == 1
         and not run.errors(step)
-        and (field is None or len(value) == 1 and value[0]["value"] == 7),
-        f"frames={frames}, accepted={accepted}, valid {field or 'binding callbacks'}={len(value)}",
+        and valid,
+        f"frames={frames}, accepted={accepted}, {label}={len(value)}",
     )
 
 

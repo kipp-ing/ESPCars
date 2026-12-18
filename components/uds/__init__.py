@@ -541,7 +541,7 @@ def _check_request_capacity(
         )
 
 
-def _check_group_access(group: dcat.Group, path: str) -> None:
+def _check_group_access(group: dcat.Group, path: str | None = None) -> None:
     requirements = [
         reason
         for reason, needed in (
@@ -553,14 +553,14 @@ def _check_group_access(group: dcat.Group, path: str) -> None:
     if requirements:
         raise cv.Invalid(
             f"group {group.name!r} requires {' and '.join(requirements)}, which UDS does not establish",
-            path=[path],
+            path=[path] if path is not None else None,
         )
 
 
-def _check_polled_group(config: ConfigType, group: dcat.Group) -> None:
+def _check_binding_group(config: ConfigType, group: dcat.Group) -> None:
+    _check_group_access(group, CONF_FIELD)
     if binding_interval(config) == 0:
         return
-    _check_group_access(group, CONF_UPDATE_INTERVAL)
     if not group.safe_read:
         raise cv.Invalid(
             f"polling accepts SAFE_READ groups only; group {group.name!r} uses service "
@@ -609,6 +609,10 @@ def _validate_latency_endpoints(full_config: ConfigType) -> None:
     if isinstance(platformio_flags, str):
         platformio_flags = [platformio_flags]
     flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if "latency" not in full_config.get("loop_metrics", {}) and not re.search(
+        r"(?:^|\s)-D\s*ESPT_LATENCY(?=$|[\s=])", flags
+    ):
+        return
     if re.search(r"(?:^|\s)-D\s*ESPCARS_UDS_LATENCY(?=$|[\s=])", flags) and (
         "linbus" in full_config
         or re.search(r"(?:^|\s)-D\s*ESPCARS_ISOTP_LATENCY_(?:RX|TX)(?=$|[\s=])", flags)
@@ -640,7 +644,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 "transmits and could never send on a listen_only port. Remove the polled "
                 "binding or set 'update_interval: never', or use a port that is meant to transmit."
             )
-        _check_polled_group(entry, group)
+        _check_binding_group(entry, group)
         bindings += 1
         if binding_interval(entry) != 0:
             polled.add(group.name)
@@ -671,7 +675,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
         group = None
         if name in (ACTION_READ, ACTION_EXECUTE):
             group = resolve_group(ecu, action[CONF_SERVICE])
-            _check_group_access(group, CONF_SERVICE)
+            _check_group_access(group)
         if (
             name in (ACTION_EXECUTE, ACTION_RAW)
             and not config[CONF_ALLOW_ACTIVE_SERVICES]
@@ -840,7 +844,7 @@ def binding_final_validate(config: ConfigType, *, want_text: bool) -> ConfigType
     group, field = resolve_field(
         ecu, config[CONF_FIELD], config.get(CONF_SERVICE), config[CONF_ELEMENT]
     )
-    _check_polled_group(config, group)
+    _check_binding_group(config, group)
 
     is_text = field.ascii or field.hexdump or field.is_enum
     if is_text != want_text:

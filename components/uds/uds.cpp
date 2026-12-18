@@ -72,7 +72,7 @@ void UdsHub::setup() {
 #endif
 #ifdef ESPCARS_UDS_LATENCY_ACTIVE
   static uint32_t next_hub = 0;
-  this->latency_hub_key_ = next_hub++ << 16;
+  this->latency_hub_key_ = next_hub++;
 #endif
   this->sched_.init(this->poll_entries_, this->poll_capacity_, this->max_failures_);
 
@@ -623,12 +623,12 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
 #ifdef ESPCARS_UDS_LATENCY_ACTIVE
 #ifndef ESPCARS_UDS_LATENCY_PUB
   if (this->latency_gap_pending_) {
-    loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF));
+    loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, this->latency_key_(this->requests_sent_));
     this->latency_gap_pending_ = false;
   }
 #endif
   // The caller increments requests_sent_ after this successful admission.
-  loop_metrics::latency_start(RTT_LATENCY_ENDPOINT, this->latency_hub_key_ | ((this->requests_sent_ + 1) & 0xFFFF));
+  loop_metrics::latency_start(RTT_LATENCY_ENDPOINT, this->latency_key_(this->requests_sent_ + 1));
 #endif
   return SendResult::SEND_RESULT_SENT;
 }
@@ -738,10 +738,10 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   }
 
 #ifdef ESPCARS_UDS_LATENCY_ACTIVE
-  const uint32_t key = this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF);
+  const uint32_t key = this->latency_key_(this->requests_sent_);
   loop_metrics::latency_end(RTT_LATENCY_ENDPOINT, key);
-  loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, key);
 #ifndef ESPCARS_UDS_LATENCY_PUB
+  loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, key);
   this->latency_gap_pending_ = true;
 #endif
 #endif
@@ -901,6 +901,9 @@ void UdsHub::on_error(isotp::IsoTpError error) {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::decode_group_(uint16_t group_index, const uint8_t *resp, size_t resp_len, bool partial) {
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+  bool publish_sample_started = false;
+#endif
   const auto [first, end] = this->binding_range_(group_index);
   for (auto *binding = first; binding != end; ++binding) {
     auto &b = *binding;
@@ -913,8 +916,12 @@ void UdsHub::decode_group_(uint16_t group_index, const uint8_t *resp, size_t res
 #if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
     if (!uncovered || !b.uncovered) {
       this->abandon_publish_latency_(b);
-      b.latency_publish_key = this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF);
+      b.latency_publish_key = this->latency_key_(this->requests_sent_);
       b.latency_publish_pending = true;
+      if (!publish_sample_started) {
+        loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, b.latency_publish_key);
+        publish_sample_started = true;
+      }
     }
 #endif
     if (uncovered) {

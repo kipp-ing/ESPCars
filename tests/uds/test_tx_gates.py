@@ -233,10 +233,9 @@ def test_guarded_mini_group_requires_access(set_core_config, source, poll, activ
                 },
             )
 
-    if poll:
-        with pytest.raises(
-            cv.Invalid, match=f"{group}.*diagnostic session and security access"
-        ):
-            check()
-    else:
+    with pytest.raises(
+        cv.Invalid, match=f"{group}.*diagnostic session and security access"
+    ) as error:
         check()
+    if source in ("read", "execute"):
+        assert not error.value.path

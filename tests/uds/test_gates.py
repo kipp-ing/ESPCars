@@ -362,6 +362,7 @@ def test_shared_partition_with_two_sizes_rejected(set_core_config) -> None:
         fv.full_config.reset(token)
 
 
+@pytest.mark.parametrize("activation", [None, "loop_metrics", "build_flag"])
 @pytest.mark.parametrize(
     "extra",
     [
@@ -379,9 +380,26 @@ def test_shared_partition_with_two_sizes_rejected(set_core_config) -> None:
         },
     ],
 )
-def test_latency_slots_reject_conflicts(set_core_config, extra) -> None:
+def test_latency_slots_reject_active_conflicts(
+    set_core_config, extra, activation
+) -> None:
     setup_c6(set_core_config)
     config = validate(hub(catalog=catalog(MINI)))
+    extra = {**extra, "esphome": {**extra["esphome"]}}
+    if activation is None:
+        assert run_hub_final_validate(config, extra=extra) is config
+        assert (
+            run_hub_final_validate(config, extra={**extra, "loop_metrics": {}})
+            is config
+        )
+        return
+    if activation == "loop_metrics":
+        extra["loop_metrics"] = {"latency": {"endpoints": ["fwd", "obs", "rtt", "gap"]}}
+    else:
+        extra["esphome"]["build_flags"] = [
+            *extra["esphome"]["build_flags"],
+            "-DESPT_LATENCY",
+        ]
     with pytest.raises(cv.Invalid, match="esp_timing endpoints 2 and 3"):
         run_hub_final_validate(config, extra=extra)
 

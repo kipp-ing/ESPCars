@@ -90,6 +90,53 @@ void check_no_resend(Rig &r, const std::vector<uint8_t> &failed) {
 }
 }  // namespace
 
+TEST(uds_hub_latency_pairs_concurrent_hubs_and_only_samples_publishable_responses) {
+  Rig first, second;
+  first.hub.setup();
+  second.hub.set_allow_active_services(true);
+  second.hub.setup();
+  auto &rtt_starts = loop_metrics::starts[RTT_LATENCY_ENDPOINT];
+  auto &rtt_ends = loop_metrics::ends[RTT_LATENCY_ENDPOINT];
+  auto &pub_starts = loop_metrics::starts[FOLLOWUP_LATENCY_ENDPOINT];
+  auto &pub_ends = loop_metrics::ends[FOLLOWUP_LATENCY_ENDPOINT];
+  rtt_starts.clear();
+  rtt_ends.clear();
+  pub_starts.clear();
+  pub_ends.clear();
+
+  first.tick(0);
+  second.tick(0);
+  CHECK_EQ(rtt_starts.size(), 2u);
+  if (rtt_starts.size() == 2) {
+    // The profiler's 16-slot table selects slots using the low four bits.
+    CHECK((rtt_starts[0] & 15u) != (rtt_starts[1] & 15u));
+  }
+  first.tp.complete_send();
+  second.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  first.hub.on_message({answer, sizeof(answer)});
+  second.hub.on_message({answer, sizeof(answer)});
+  CHECK(rtt_starts == rtt_ends);
+  CHECK(rtt_starts == pub_starts);
+  first.tick(1);
+  second.tick(1);
+  CHECK(pub_starts == pub_ends);
+
+  CHECK(second.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  second.tick(2);
+  second.tp.complete_send();
+  second.hub.on_message({answer, sizeof(answer)});
+  CHECK(second.hub.request_read("other"));  // No bindings.
+  second.tick(3);
+  second.tp.complete_send();
+  const uint8_t unbound_answer[] = {0x62, 1, 2};
+  second.hub.on_message({unbound_answer, sizeof(unbound_answer)});
+  CHECK_EQ(second.hub.responses_accepted(), 3u);
+  CHECK_EQ(rtt_starts.size(), 4u);
+  CHECK(rtt_starts == rtt_ends);
+  CHECK_EQ(pub_starts.size(), 2u);
+}
+
 TEST(uds_hub_unsafe_poll_refused_even_with_active_services) {
   Rig r(0);  // a newer flashed catalog removed SAFE_READ
   r.hub.set_allow_active_services(true);

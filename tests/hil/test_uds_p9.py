@@ -283,6 +283,16 @@ def test_positive_cli(captures, tmp_path, capsys):
         ("P9-14-raw-static", "mini", 1, "0322f190ffffffff", "0322f191ffffffff"),
         ("P9-14-raw-template", "mini", 1, "0322f18cffffffff", "0322f18dffffffff"),
         (
+            "P9-14-raw-static",
+            "mini",
+            0,
+            "U13 STEP n=7 t_ms=33000",
+            (
+                "U13 STEP n=7 t_ms=33000\n"
+                f"U13 VALUE n=7 nrc=0 valid=0 value=0 t_ms=33045 what={TEMP_FIELD}"
+            ),
+        ),
+        (
             "P9-14-raw-33",
             "mini",
             1,

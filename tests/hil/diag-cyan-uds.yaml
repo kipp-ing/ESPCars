@@ -89,6 +89,13 @@ globals:
 sensor:
   - id: !extend rail_adc
     setup_priority: 799
+    on_value:
+      then:
+        - lambda: |-
+            static bool had_rail = false;
+            if (had_rail && !id(rail_ok))
+              id(mini).set_enabled(false);
+            had_rail = id(rail_ok);
   - platform: uds
     uds_id: mini
     field: DT_Mini_Voltage_Maximum_Cell
@@ -112,15 +119,6 @@ sensor:
     field: PRES_Mini_Cell_2Byte
     update_interval: ${uds_interval}
     name: Mini array voltage
-    internal: true
-  # This SAFE_READ group requires session/security access. The hub refuses
-  # that access by design, so keep its binding on demand.
-  - platform: uds
-    uds_id: mini
-    field: PRES_Mini_Voltage_2Byte
-    service: DT_Mini_Guarded_Block
-    update_interval: never
-    name: Mini guarded voltage
     internal: true
 
 text_sensor:
@@ -155,7 +153,7 @@ interval:
       - lambda: |-
           const auto &n = id(uds_group_counts);
           ESP_LOGI("uds_bench", "UDS role=tester ok=%u err=%u timeouts=%u "
-                   "per_group=0101:%u,0102:%u,D000:%u,F190:%u,F18C:%u,0208:%u,F1AA:%u,0318:0",
+                   "per_group=0101:%u,0102:%u,D000:%u,F190:%u,F18C:%u,0208:%u,F1AA:%u,0318:0 rail=%d",
                    (unsigned) id(mini).responses_accepted(), (unsigned) id(uds_errors),
                    (unsigned) id(mini).timeouts(), (unsigned) n[0], (unsigned) n[1],
-                   (unsigned) n[2], (unsigned) n[3], (unsigned) n[4], (unsigned) n[5], (unsigned) n[6]);
+                   (unsigned) n[2], (unsigned) n[3], (unsigned) n[4], (unsigned) n[5], (unsigned) n[6], id(rail_ok));

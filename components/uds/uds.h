@@ -52,7 +52,8 @@
 #include <utility>
 #include <vector>
 
-#if defined(ESPCARS_UDS_LATENCY) && (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
+#if defined(ESPT_LATENCY) && defined(ESPCARS_UDS_LATENCY) && \
+    (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
 #error "UDS and ISO-TP latency profiling both use esp_timing slots 2 and 3"
 #endif
 #if defined(ESPT_LATENCY) && defined(ESPCARS_UDS_LATENCY)
@@ -418,6 +419,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
 
 #ifdef ESPCARS_UDS_LATENCY_ACTIVE
   uint32_t latency_hub_key_{0};
+  // esp_timing selects an in-flight slot from the low bits of the key.
+  uint32_t latency_key_(uint32_t sequence) const { return (sequence << 8) | this->latency_hub_key_; }
 #ifndef ESPCARS_UDS_LATENCY_PUB
   bool latency_gap_pending_{false};
 #else
@@ -524,11 +527,11 @@ struct UdsRawPayload {
 
  private:
   UdsRawPayload(const uint8_t *bytes, size_t size) {
-    if (size > data.size()) {
-      len = UDS_MAX_REQUEST + 1;  // Preserve oversize refusal, without truncating or copying.
+    if (size > this->data.size()) {
+      this->len = UDS_MAX_REQUEST + 1;  // Preserve oversize refusal, without truncating or copying.
     } else if (size != 0) {
-      std::copy_n(bytes, size, data.begin());
-      len = static_cast<uint8_t>(size);
+      std::copy_n(bytes, size, this->data.begin());
+      this->len = static_cast<uint8_t>(size);
     }
   }
 };

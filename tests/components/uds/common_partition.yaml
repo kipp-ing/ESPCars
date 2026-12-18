@@ -108,17 +108,6 @@ sensor:
     update_interval: 60s
     name: "Cell 2 voltage"
 
-  # `service:` disambiguating by group, and a unit the YAML overrides — a
-  # corrected unit must not need a catalog rebuild.
-  - platform: uds
-    uds_id: mini
-    field: PRES_Mini_Voltage_2Byte
-    service: DT_Mini_Guarded_Block
-    update_interval: never
-    unit_of_measurement: "mV"
-    accuracy_decimals: 0
-    name: "Guarded block voltage"
-
   # Same fields, the other address pair — the responder rig's hub.
   - platform: uds
     uds_id: sim

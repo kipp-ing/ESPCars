@@ -698,12 +698,12 @@ subtype 0x06) once however many hubs share it.
 *Acceptance:* the two-hub shared-partition fixture compiles with one `diag` partition.
 *Source:* `uds/__init__.py:718-781`.
 
-**UDS-U24** Configuration shall reject a polled binding, `uds.read` or `uds.execute` on a group
+**UDS-U24** Configuration shall reject any sensor or text sensor binding, `uds.read` or `uds.execute` on a group
 that requires a diagnostic session or security access. The error shall name the group and the
-requirements. A binding with `update_interval: never` remains valid.
-*Acceptance:* the fictional guarded group rejects both actions and polling, and validates with
-`never` at both entity and hub validation.
-*Source:* `uds/__init__.py` (`_check_group_access`, `_check_polled_group`, `_final_validate`).
+requirements. Action errors are reported without a hub-relative service path.
+*Acceptance:* the fictional guarded group rejects both actions and bindings, including
+`update_interval: never`, at entity and hub validation.
+*Source:* `uds/__init__.py` (`_check_group_access`, `_check_binding_group`, `_final_validate`).
 
 **UDS-U25** The language schema shall expose both forms of `platform: uds` for `sensor:`.
 Configured diagnostics shall use one polling component and wire each declared counter to its
@@ -748,7 +748,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-TX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_busy_transport_retries_safe_poll_without_error`, `uds_hub_busy_raw_retries_and_sends_at_capacity`, `uds_hub_busy_ondemand_retries_byte_identical`; `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure` | covered |
 | UDS-TX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw` (after a timeout the next request is the poll, and the on-demand or raw bytes never go out again), `uds_hub_failed_ondemand_and_raw_are_not_resent` (the same after a transport error), `uds_hub_transport_failure_while_sending_does_not_wait_for_p2` | covered |
 | UDS-TX-9 | `tests/host/test_glue_uds_hub.cpp: uds_hub_queue_limits_and_priority`, `uds_hub_action_refusals_raise_deferred_on_error` | covered |
-| UDS-TX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay` (queue populated while enabled), `uds_hub_disable_does_not_cancel_in_flight`, `uds_hub_disabled_drops_and_refuses_actions`, `uds_hub_disable_in_send_error_drops_queue_before_callback_returns` | covered |
+| UDS-TX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay` (queue populated while enabled), `uds_hub_disable_does_not_cancel_in_flight`, `uds_hub_disabled_drops_and_refuses_actions`, `uds_hub_disable_in_send_error_drops_queue_before_callback_returns`; `tests/hil/diag-cyan-uds.yaml` (disables the tester after measured rail loss, bench-pending) | covered |
 | UDS-TX-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_unresolved_ecu_refuses_every_action` (three refusals, the exact reason, zero send attempts, error status, NaN), `uds_hub_failed_setup_publishes_all_bindings_and_keeps_loop`, `uds_hub_catalog_refusal_deferred`, `uds_hub_not_ready_reentrant_error_stays_bounded`; same retry bound for raw capacity in `uds_hub_oversize_raw_retry_is_deferred_to_each_pass` (UDS-TX-6) | covered |
 | UDS-TX-12 | `tests/uds/test_acceptance.py::test_session_security_flags_enforced`; `tests/host/test_glue_uds_hub.cpp: uds_hub_guarded_execute_refused_without_session`, `uds_hub_session_and_security_flags_each_refuse_read_execute_and_poll` | covered |
 | UDS-RX-1 | `tests/host/test_glue_uds_hub.cpp: uds_hub_idle_and_unrelated_frames_only_count_their_event` | covered |
@@ -758,7 +758,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-RX-5 | `tests/host/test_glue_uds_hub.cpp: uds_hub_pending_before_sent_hook_keeps_extended_deadline` (poll), `uds_hub_ondemand_pending_extends_to_p2_star` (on-demand, raw), `uds_hub_communication_failure_sets_warning` (0x78 keeps waiting), `uds_hub_pending_sixth_answer_fails`, `uds_hub_foreign_reassembly_preserves_p2_star`; `tests/host/test_uds_sched.cpp: uds_sched_extend_deadline_on_response_pending`, `uds_sched_slide_only_extends_across_wrap` | covered |
 | UDS-RX-6 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x31: warning, one error), `uds_hub_denied_suspends_only_polled_group` (unguarded NRC handling retained; guarded requests refused); `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently`; `tests/host/test_glue_uds_hub.cpp: uds_hub_raw_debug_sequence_and_permanent_nrc` | covered |
 | UDS-RX-7 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning` (0x21: warning, one error), `uds_hub_busy_nrc_is_failure_as_is` (2× interval, threshold) | covered |
-| UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published), `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_raw_success_does_not_decode_bindings` | covered |
+| UDS-RX-8 | `tests/host/test_glue_uds_hub.cpp: uds_hub_communication_failure_sets_warning`, `uds_hub_port_down_retains_ondemand_binding_in_polled_group` (decoded value published), `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_raw_success_does_not_decode_bindings`; `tests/hil/test_uds_p9.py::test_mutation_fails_its_check` (unexpected VALUE during a raw step) | covered |
 | UDS-RX-9 | `tests/host/test_glue_uds_hub.cpp: uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_p2_start_and_receive_extension_survive_clock_wrap`; `tests/host/test_uds_sched.cpp: uds_sched_silent_ecu_fails_on_its_own_deadline`, `uds_sched_arm_deadline_rebases_from_end_of_transmission`, `uds_sched_deadline_survives_the_counter_wrap` | covered |
 | UDS-RX-10 | `tests/host/test_glue_uds_hub.cpp: uds_hub_transport_failure_while_sending_does_not_wait_for_p2`, `uds_hub_rx_errors_do_not_fail_the_request_in_flight`, `uds_hub_send_side_error_after_on_sent_is_not_ours`, `uds_hub_timeout_after_rx_error_names_the_error_once`, `uds_hub_communication_failure_sets_warning`, `uds_hub_transport_errors_idle_and_direct_port_down`, `uds_hub_superseded_reassembly_keeps_request_pending` | covered |
 | UDS-RX-11 | `tests/host/test_uds_decode.cpp: uds_extract_unsigned_vectors`, `uds_extract_signed_vectors`, `uds_extract_64_bit`, `uds_extract_every_width_1_through_64`, `uds_extract_repeat_array_with_stride`, `uds_extract_skips_fields_the_response_does_not_cover`, `uds_extract_rejects_degenerate_geometry`; `tests/host/test_uds_fixture.cpp: uds_fixture_64_bit_spec_vectors`; `tests/uds/test_golden_mini.py::test_mini_64_bit_spec_vectors` | covered |
@@ -829,9 +829,10 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-U21 | `tests/uds/test_acceptance.py::test_unsupported_platform_refused` | covered |
 | UDS-U22 | `tests/uds/test_bindings.py::test_service_reference_forms` (`resolved_group` is the canonical name); `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names` (generated `main.cpp` of the compile fixture) | covered |
 | UDS-U23 | `tests/components/uds/test-partition.esp32-c6-idf.yaml` (two hubs, one partition, compiles); `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names` (sizing before bindings), `::test_shared_partition_emitted_once` | covered |
-| UDS-U24 | `tests/uds/test_tx_gates.py::test_guarded_mini_group_requires_access` | covered |
+| UDS-U24 | `tests/uds/test_tx_gates.py::test_guarded_mini_group_requires_access` (polled and never bindings at entity and hub validation, read and execute error paths) | covered |
 | UDS-U25 | `tests/uds/test_bindings.py::test_language_schema_exposes_both_sensor_shapes`; `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names`; `tests/host/test_glue_uds_hub.cpp: uds_diagnostics_publish_only_changed_counters` | covered |
 | UDS-U26 | `tests/host/test_glue_uds_hub.cpp: uds_raw_action_fixed_and_legacy_payloads`; `tests/uds/test_acceptance.py::test_codegen_uses_canonical_names` | covered |
+| UDS latency profiling | `tests/host/test_glue_uds_hub.cpp: uds_hub_latency_pairs_concurrent_hubs_and_only_samples_publishable_responses` (distinct slots, RTT pairing and publication samples); `tests/uds/test_gates.py::test_latency_slots_reject_active_conflicts` (conflicts only with latency active) | host covered, bench-pending |
 
 ## 11. Divergences and open questions
 

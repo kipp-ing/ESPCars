@@ -260,7 +260,7 @@ def test_codegen_uses_canonical_names(generated_uds):
     assert f"mini->set_expected_crc({crc});" in source
     # File-scope buffers are sized per hub and installed before either binding platform runs.
     for name, element, length, count in (
-        ("binding", "uds::UdsBinding", r"13", 13),
+        ("binding", "uds::UdsBinding", r"12", 12),
         ("text", "char", r"5 \* uds::UDS_TEXT_SLOT_CAP", 5),
         ("poll", "uds::PollEntry", r"5", 5),
     ):

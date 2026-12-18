@@ -291,9 +291,9 @@ refusing to transmit at all):
   explicit; the config-time validator rejects an `execute`/`raw` on a hub
   without the flag.
 - Groups that require a diagnostic session or security access fail configuration validation
-  for polling, `uds.read` and `uds.execute`, even with active services allowed. To migrate a
-  config that used one of those groups, remove the action and remove its polled bindings
-  or set them to `update_interval: never`. Those requests were already refused at runtime.
+  for all sensor and text sensor bindings, including `update_interval: never`, and for
+  `uds.read` and `uds.execute`, even with active services allowed. To migrate a config
+  that used one of those groups, remove its bindings and actions.
   The device checks the flashed catalog again and reports a refusal through `on_error`.
 - Disabling drops queued read/execute/raw actions and refuses new ones;
   an in-flight request may finish. Re-enable resumes polling without replay. Neither the
@@ -333,7 +333,8 @@ A polled group that fails is retried twice its `update_interval` after the
 failure, doubling on each further failure, capped at 60 s. A successful response advances
 the previous due time by one interval, so response latency does not accumulate into the
 poll period. If that due time is already more than one interval late, polling resumes
-one interval after the response.
+one interval after the response. The hub wakes the main loop itself, so polling intervals
+shorter than the main-loop period are honored.
 Because of the cap, a group with an `update_interval` above 60 s is retried after
 60 s while it fails, so a failing ECU is asked more often than a healthy one. With
 an `update_interval` between 30 s and 60 s the retry comes later than the interval.
