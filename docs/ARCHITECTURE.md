@@ -42,7 +42,7 @@ components it names. esphome's loader returns nothing for any other component
 | L0 Platform | ESP-IDF drivers: TWAI, UART, SPI, ADC, httpd, FreeRTOS |
 | L1 Cores | Freestanding headers: no ESPHome, no IDF; host-testable |
 | L2 Bus adapters | ISR and task code that owns a bus or a device |
-| L3 Protocols | isotp, uds, ccp: loop context only |
+| L3 Protocols | isotp, uds, ccp: protocol state in loop context. The ISO-TP pacing timer can request a loop wake from the ESP Timer task. |
 | L4 ESPHome glue | Entities, actions, triggers, codegen, final validation |
 
 Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`, isotp at HEAD):
@@ -70,6 +70,7 @@ As-is violations, one line each:
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
 | TWAI TX-idle pend wrapper (single-core variants, ESP-IDF 5.5.x) | TWAI ISR | Drops BIT0 set callbacks for gateway-owned groups and increments the port’s counter in internal DRAM. Other pends go to FreeRTOS with the original arguments. On the dual-core ESP32 it added ~180 µs to the receive-to-echo path on the bench (mechanism not identified, #243). | `can_gateway/idle_notify.cpp`, `can_gateway/idle_notify_state.h` |
+| ESP Timer task | ESP-IDF timer task priority | The ISO-TP STmin one-shot callback only calls `wake_loop_threadsafe()`. | `isotp/isotp.cpp` (`IsoTpProtocol::setup`), [ESPHome 2026.11.0 FreeRTOS wake implementation](https://github.com/esphome/esphome/blob/2026.11.0/esphome/core/wake/wake_freertos.h#L37-L42) |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
@@ -157,6 +158,7 @@ rule (target); the line below it is the as-is state.
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
+| STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. |
 | Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
 
 ## TX gate matrix

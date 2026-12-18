@@ -26,6 +26,54 @@ inline size_t heap_caps_get_largest_free_block(unsigned caps) {
   return caps == MALLOC_CAP_DEFAULT ? transport_largest_block : SIZE_MAX;
 }
 
+using esp_err_t = int;
+constexpr esp_err_t ESP_OK = 0;
+constexpr esp_err_t ESP_ERR_INVALID_STATE = 0x103;
+enum esp_timer_dispatch_t { ESP_TIMER_TASK };
+
+struct esp_timer_create_args_t {
+  void (*callback)(void *);
+  void *arg;
+  esp_timer_dispatch_t dispatch_method;
+  const char *name;
+  bool skip_unhandled_events;
+};
+
+struct TransportTimer {
+  void (*callback)(void *);
+  void *arg;
+  uint64_t delay_us{0};
+  unsigned start_once_calls{0};
+  bool active{false};
+  bool reject_start{false};
+
+  void expire() {
+    if (!this->active)
+      return;
+    this->active = false;
+    this->callback(this->arg);
+  }
+};
+using esp_timer_handle_t = std::unique_ptr<TransportTimer>;
+inline esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *handle) {
+  *handle = std::make_unique<TransportTimer>(TransportTimer{args->callback, args->arg});
+  return ESP_OK;
+}
+inline esp_err_t esp_timer_start_once(const esp_timer_handle_t &timer, uint64_t delay_us) {
+  ++timer->start_once_calls;
+  if (timer->active || timer->reject_start)
+    return ESP_ERR_INVALID_STATE;
+  timer->delay_us = delay_us;
+  timer->active = true;
+  return ESP_OK;
+}
+inline esp_err_t esp_timer_stop(const esp_timer_handle_t &timer) {
+  if (!timer->active)
+    return ESP_ERR_INVALID_STATE;
+  timer->active = false;
+  return ESP_OK;
+}
+
 namespace esphome {
 // Loop wake requests (core wake.h on device).
 inline uint32_t transport_loop_wakes = 0;

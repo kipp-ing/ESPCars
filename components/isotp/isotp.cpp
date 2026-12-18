@@ -61,6 +61,17 @@ void IsoTpProtocol::setup() {
   this->rx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);
   this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
+  const esp_timer_create_args_t timer_args{
+      .callback = [](void *) { wake_loop_threadsafe(); },
+      .arg = nullptr,
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "isotp_stmin",
+      .skip_unhandled_events = false,
+  };
+  if (esp_timer_create(&timer_args, &this->pacing_timer_) != ESP_OK) {
+    this->pacing_timer_ = nullptr;
+    ESP_LOGW(TAG, "%s: could not create STmin wake timer; using normal loop polling", this->log_name_);
+  }
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("itp_buffers_ready");
 #endif
@@ -171,6 +182,7 @@ void IsoTpProtocol::loop() {
 #ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
     this->latency_first_block_frame_ = false;
 #endif
+    this->stop_pacing_timer_();
     // Park both machines before callbacks, which may re-enter send().
     const bool tx_aborted = this->tx_.abort(IsoTpError::PORT_DOWN);
     const bool rx_aborted = this->rx_.abort(IsoTpError::PORT_DOWN);
@@ -223,7 +235,10 @@ void IsoTpProtocol::loop() {
   // polling a send state would arm a stall timer before the frame was offered.
   for (uint8_t i = 0; i < TX_FRAMES_PER_LOOP || this->tx_.is_complete(); i++) {
     Frame frame{};
-    const TxAction action = this->tx_.poll(this->cfg_, now, micros(), &frame);
+    const uint32_t now_us = micros();
+    const TxAction action = this->tx_.poll(this->cfg_, now, now_us, &frame);
+    if (action != TxAction::TX_ACTION_NOTHING)
+      this->stop_pacing_timer_();
     if (action == TxAction::TX_ACTION_SEND_FRAME) {
       // A refused frame is backpressure, not an error: without confirm_sent() the machine
       // re-offers the identical frame next time, sequence number and all.
@@ -238,7 +253,16 @@ void IsoTpProtocol::loop() {
       this->tx_.confirm_sent(this->cfg_, now, micros());  // STmin runs from after the accept (ITP-TX-6)
       continue;
     }
-    if (action == TxAction::TX_ACTION_COMPLETE) {
+    if (action == TxAction::TX_ACTION_NOTHING) {
+      const uint32_t remaining_us = this->tx_.pacing_remaining_us(this->cfg_, now_us);
+      if (remaining_us != 0 && this->pacing_timer_ != nullptr && !this->pacing_wake_scheduled_) {
+        this->pacing_wake_scheduled_ = esp_timer_start_once(this->pacing_timer_, remaining_us) == ESP_OK;
+        if (!this->pacing_wake_scheduled_ && !this->pacing_arm_warned_) {
+          this->pacing_arm_warned_ = true;
+          ESP_LOGW(TAG, "%s: could not arm STmin wake timer; using normal loop polling", this->log_name_);
+        }
+      }
+    } else if (action == TxAction::TX_ACTION_COMPLETE) {
 #if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
       loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
 #endif
@@ -249,6 +273,14 @@ void IsoTpProtocol::loop() {
       this->report_error_(this->tx_.error());
     }
     break;  // TX_ACTION_NOTHING, TX_ACTION_COMPLETE and TX_ACTION_FAILED all end this loop's transmit work.
+  }
+}
+
+void IsoTpProtocol::stop_pacing_timer_() {
+  if (this->pacing_wake_scheduled_) {
+    // An expired one-shot returns ESP_ERR_INVALID_STATE. Its callback can only request a wake.
+    esp_timer_stop(this->pacing_timer_);
+    this->pacing_wake_scheduled_ = false;
   }
 }
 

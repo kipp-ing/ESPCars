@@ -344,6 +344,15 @@ class TxTransfer {
     this->pending_ = Pending::PENDING_NONE;
   }
 
+  /// Microseconds until the next CF may be offered, or zero when TX is not pacing.
+  uint32_t pacing_remaining_us(const IsoTpConfig &cfg, uint32_t now_us) const {
+    if (this->state_ != State::STATE_SEND_CF || !this->cf_paced_ || this->st_min_us_ == 0)
+      return 0;
+    const uint32_t elapsed = now_us - this->last_cf_us_;
+    const uint32_t hold = this->st_min_us_ + cfg.cf_wire_us;
+    return elapsed < hold ? hold - elapsed : 0;
+  }
+
   /// Produces at most one frame per call; `now_us` is a fresh micros() taken just before the frame
   /// would be offered, so STmin is measured to the offer itself (ITP-TX-6), not to the loop start.
   TxAction poll(const IsoTpConfig &cfg, uint32_t now_ms, uint32_t now_us, Frame *out) {
@@ -369,8 +378,7 @@ class TxTransfer {
       case State::STATE_SEND_CF: {
         // STmin runs from CF n's end: its accept plus its worst-case wire time, unless it queued. At
         // STmin 0 the controller's FIFO alone keeps CF n+1 behind CF n, so nothing is held.
-        if (this->cf_paced_ && this->st_min_us_ != 0 &&
-            static_cast<uint32_t>(now_us - this->last_cf_us_) < this->st_min_us_ + cfg.cf_wire_us)
+        if (this->pacing_remaining_us(cfg, now_us) != 0)
           return TxAction::TX_ACTION_NOTHING;
         // Work out this frame's sequence number WITHOUT committing it. The CAN layer may refuse
         // the frame, and B12 requires the next poll to re-offer exactly the same one; because

@@ -5,6 +5,7 @@
 # esp_timing profile --untraced --latency cg_fwd cg_obs itp_fc itp_msg
 substitutions:
   node_name: mr-cyan
+  diag_st_min: 0ms
   id_r: 0%
   id_g: 100%
   id_b: 100%
@@ -75,6 +76,7 @@ isotp:
     tx_id: 0x7E0
     rx_id: 0x7E8
     max_message_size: 4000
+    st_min: ${diag_st_min}
     on_message:
       - lambda: |-
           const uint32_t now_us = micros();

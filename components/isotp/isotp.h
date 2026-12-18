@@ -9,6 +9,7 @@
 #include "esphome/components/sensor/sensor.h"
 #endif
 
+#include "esp_timer.h"
 #include "isotp_core.h"
 
 #include <functional>
@@ -53,8 +54,8 @@ class IsoTpConsumer {
 
 /// One ISO-TP address pair on one can_gateway port.
 ///
-/// Runs entirely in loop context: frames arrive through can_gateway's observation ring drain and
-/// transmits go out through GatewayPort::inject(). Nothing here touches the forwarding fast path.
+/// Protocol state stays in loop context. Frames arrive through the observation drain and go out
+/// through GatewayPort::inject(). The ESP Timer task only requests a main-loop wake.
 ///
 /// **Lifetime rule (normative).** The MessageView handed to a consumer or an automation points
 /// into this instance's reassembly buffer and is valid only for the duration of that call. The
@@ -136,6 +137,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   static constexpr uint8_t TX_FRAMES_PER_LOOP = 8;
 
   bool inject_frame_(const Frame &frame);
+  void stop_pacing_timer_();
   void deliver_message_();
   void report_error_(IsoTpError error);
 
@@ -153,6 +155,10 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   IsoTpConfig cfg_;
   TxTransfer tx_;
   RxTransfer rx_;
+
+  esp_timer_handle_t pacing_timer_{nullptr};  ///< setup-owned, firmware lifetime
+  bool pacing_wake_scheduled_{false};         ///< loop-only, one arm per CF hold
+  bool pacing_arm_warned_{false};
 
   std::unique_ptr<uint8_t[]> tx_buffer_;
   std::unique_ptr<uint8_t[]> rx_buffer_;

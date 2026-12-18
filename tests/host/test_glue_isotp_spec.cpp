@@ -32,6 +32,11 @@ void operator delete[](void *ptr, size_t) noexcept { std::free(ptr); }
 using namespace esphome;
 using namespace esphome::isotp;
 namespace {
+struct PacingProtocol : IsoTpProtocol {
+  using IsoTpProtocol::IsoTpProtocol;
+  TransportTimer *timer() const { return this->pacing_timer_.get(); }
+};
+
 struct Consumer : IsoTpConsumer {
   unsigned errors{0}, messages{0}, sent{0};
   IsoTpError error{IsoTpError::NONE};
@@ -71,6 +76,136 @@ void same_frame(const can_gateway::GatewayPort::Sent &a, const can_gateway::Gate
   CHECK_BYTES(a.data, b.data, a.dlc);
 }
 }  // namespace
+
+TEST(isotp_spec_stmin_timer_arms_once_per_hold_and_leaves_sending_to_loop) {
+  transport_now = 0;
+  transport_now_us = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  port.bit_rate_value = 125000;
+  PacingProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  CHECK(tp.timer() != nullptr);
+  if (tp.timer() == nullptr)
+    return;
+  auto &timer = *tp.timer();
+  constexpr uint32_t hold_us = 2056;  // 1 ms + 132 bit times at 125 kbit/s.
+  const uint8_t payload[28]{};        // FF and four CFs.
+
+  tp.loop();  // Idle.
+  CHECK(!timer.active);
+  CHECK(tp.send(payload, sizeof(payload)));
+  tp.loop();  // WAIT_FC.
+  CHECK(!timer.active);
+  receive(tp, {0x30, 0, 1});
+  port.accept = false;
+  tp.loop();  // First CF refused.
+  CHECK(!timer.active);
+  CHECK_EQ(timer.start_once_calls, 0u);
+  port.accept = true;
+  clear_logs();
+  timer.reject_start = true;
+  tp.loop();  // First CF accepted at 0 us. A failed arm falls back to loop polling.
+  CHECK(!timer.active);
+  CHECK_EQ(port.sent.size(), 2u);
+  tp.loop();  // A second arm failure still leaves the transfer on normal loop polling.
+  CHECK_EQ(timer.start_once_calls, 2u);
+  CHECK_EQ(logs('W', "could not arm STmin wake timer"), 1u);
+  timer.reject_start = false;
+  transport_now_us = 200;
+  tp.loop();
+  CHECK(timer.active);
+  CHECK_EQ(timer.delay_us, hold_us - 200);
+  CHECK_EQ(timer.start_once_calls, 3u);
+
+  transport_now = 2;
+  transport_now_us = 55;
+  tp.loop();  // An unrelated wake one microsecond early.
+  CHECK_EQ(port.sent.size(), 2u);
+  CHECK(timer.active);
+  CHECK_EQ(timer.delay_us, hold_us - 200);
+  CHECK_EQ(timer.start_once_calls, 3u);
+
+  transport_now_us = 56;
+  const auto wakes = transport_loop_wakes;
+  timer.expire();
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(port.sent.size(), 2u);
+  port.accept = false;
+  tp.loop();  // A refusal after the hold expires leaves the timer inactive.
+  CHECK_EQ(port.sent.size(), 2u);
+  CHECK(!timer.active);
+  port.accept = true;
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 3u);
+  CHECK(timer.active);
+  CHECK_EQ(timer.delay_us, hold_us);
+  CHECK_EQ(timer.start_once_calls, 4u);
+  tp.loop();  // An unrelated wake during the second hold.
+  CHECK_EQ(timer.start_once_calls, 4u);
+
+  transport_now = 4;
+  transport_now_us = 112;
+  timer.expire();
+  tp.loop();  // CF 3 starts a third hold.
+  CHECK_EQ(port.sent.size(), 4u);
+  CHECK(timer.active);
+  CHECK_EQ(timer.delay_us, hold_us);
+  CHECK_EQ(timer.start_once_calls, 5u);
+  tp.loop();
+  CHECK_EQ(timer.start_once_calls, 5u);
+
+  transport_now = 6;
+  transport_now_us = 168;
+  timer.expire();
+  tp.loop();  // CF 4 completes the transfer.
+  CHECK_EQ(port.sent.size(), 5u);
+  CHECK_EQ(timer.start_once_calls, 5u);
+  CHECK_EQ(tp.messages_sent(), 1u);
+  CHECK(!timer.active);
+
+  CHECK(tp.send(payload, sizeof(payload)));
+  tp.loop();
+  receive(tp, {0x30, 1, 1});
+  tp.loop();  // Block of one CF, immediately back to WAIT_FC.
+  CHECK(tp.is_busy());
+  CHECK(!timer.active);
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  CHECK_EQ(tp.messages_sent(), 2u);
+  CHECK_EQ(timer.start_once_calls, 5u);
+  CHECK(!timer.active);
+
+  transport_now = transport_now_us = 0;
+}
+
+TEST(isotp_spec_stmin_timer_stops_on_abort) {
+  transport_now = 0;
+  transport_now_us = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  PacingProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  CHECK(tp.timer() != nullptr);
+  if (tp.timer() == nullptr)
+    return;
+  auto &timer = *tp.timer();
+  const uint8_t payload[20]{};
+  CHECK(tp.send(payload, sizeof(payload)));
+  tp.loop();
+  receive(tp, {0x30, 0, 1});
+  tp.loop();
+  CHECK(timer.active);
+
+  port.health_value = can_gateway::PortHealth::BUS_OFF;
+  tp.loop();
+  CHECK(!timer.active);
+  CHECK(!tp.is_busy());
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  const auto wakes = transport_loop_wakes;
+  timer.expire();
+  CHECK_EQ(transport_loop_wakes, wakes);
+}
 
 TEST(isotp_spec_send_wakes_only_on_acceptance) {
   transport_now = 0;
@@ -856,8 +991,8 @@ TEST(isotp_spec_buffers_allocate_once_and_430_byte_paths_allocate_nothing) {
   count_allocations = true;
   tp.setup();
   count_allocations = false;
-  CHECK_EQ(allocation_count, 2u);
-  CHECK_EQ(allocated_bytes, 860u);
+  CHECK_EQ(allocation_count, 3u);  // Two buffers and the stub timer.
+  CHECK_EQ(allocated_bytes, 860u + sizeof(TransportTimer));
   std::array<uint8_t, 430> payload;
   for (unsigned i = 0; i < payload.size(); ++i)
     payload[i] = i * 11 + 5;
