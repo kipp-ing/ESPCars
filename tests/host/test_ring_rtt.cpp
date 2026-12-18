@@ -48,6 +48,21 @@ TEST(ring_rtt_probe_sums_the_counter_over_counted_samples_only) {
   CHECK(r.probe_sum[0] == 0 && r.probe_sum[1] == 0x20 && r.probe_mean(1) == 0x20);
 }
 
+TEST(ring_rtt_isr_stamp_splits_wire_and_wait) {
+  hil::RingRtt r;
+  r.armed = true;
+  r.on_send(4, 1000);
+  r.on_return_isr(3, 1500);  // stale lap: ignored
+  r.on_return_isr(4, 3000);
+  r.on_return_isr(4, 3400);  // repeated echo: the first frame counts
+  CHECK(r.on_return(4, 3700));
+  CHECK(r.split_n == 1 && r.sum_wire_us == 2000 && r.sum_wait_us == 700);
+  CHECK(r.min_wire_us == 2000 && r.max_wire_us == 2000 && r.max_wait_us == 700);
+  r.on_send(5, 10000);  // no ISR stamp for lap 5: sample counts, split does not
+  CHECK(r.on_return(5, 13000));
+  CHECK(r.n == 2 && r.split_n == 1);
+}
+
 TEST(ring_rtt_micros_wrap_is_harmless) {
   hil::RingRtt r;
   r.armed = true;
