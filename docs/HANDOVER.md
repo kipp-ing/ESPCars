@@ -131,6 +131,15 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   8-byte load frames. Purple's own load phase is ruled out; the LIN-schedule phase is untested (#295). #293 was
   measured this way: no RTT penalty (mean −110 µs, not significant). #296: an IRAM→flash call on Purple's TWAI
   path.
+- **2026-12-18 (isotp round, branch `isotp/optimize`):** the third driver. Diag bench: Cyan tester, Yellow simulated
+  ECU on segA (`diag-cyan`, `diag-yellow`; endpoints `itp_fc`/`itp_msg` on Cyan, `itp_cf`/`itp_xfer` on Yellow). The
+  loop now wakes after an accepted CTS or send() and when the STmin hold ends (one-shot esp_timer). Reply RTT at
+  STmin 0: 7 B 26.6 → 1.9 ms, 62 B 54.3 → 15.4 ms, 180 B 127.5 → 43.3 ms, which is the bus floor with the ring
+  load (Yellow `itp_cf` 15–17.6 ms → 17.5–44 µs). At STmin 1 ms: 180 B 345 → 54.5 ms. YAML `on_message`/`on_error`
+  run from isotp's loop, no longer inside the CAN drain (#124 R4). Also `max_wait_frames` (N_WFTmax), refusing sends
+  on listen-only ports, `sends_refused`. The esp_timer costs 5.2 kB heap in an image without Wi-Fi; the
+  scheduler alternative was 34 % slower (ARCHITECTURE). `script/hil/isotp_p9.py` covers #142's isotp rows (19/19).
+  Found on the way: #298 (a port stays mute after a bus-off that recovers during setup).
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
