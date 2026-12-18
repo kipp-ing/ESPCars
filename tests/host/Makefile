@@ -213,8 +213,9 @@ $(BUILD)/portal_runtime.h: generate_portal_runtime.py coverage_mapping.py $(PORT
 	@python3 generate_portal_runtime.py "$(BUILD)"
 
 $(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
+$(BUILD)/test_glue_isotp_latency_rx.o $(BUILD)/test_glue_isotp_latency_tx.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
 
-$(BUILD)/test_glue_ccp_spec.o: $(BUILD)/transport_observe_drain.inc
+$(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_isotp_spec.o: $(BUILD)/transport_observe_drain.inc
 
 $(BUILD)/transport_observe_drain.inc $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h: $(BUILD)/transport_runtime.h
 	@test -f $@ || python3 generate_transport_runtime.py "$(BUILD)"

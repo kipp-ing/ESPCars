@@ -1,0 +1,159 @@
+# F19, isolated diag bench only. Cyan bus0 <-> Yellow can1 (segA).
+# mr-cyan-p9 has its own build directory, separate from diag-cyan's mr-cyan.
+substitutions:
+  node_name: mr-cyan-p9
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+esphome:
+  on_boot:
+    - priority: 850
+      then:
+        - lambda: id(gw).set_enabled(false);
+    - priority: -100
+      then:
+        - delay: 15s
+        - lambda: |-
+            if (!id(rail_ok) || !id(bus0)->operational()) {
+              ESP_LOGE("p9", "P9 FAULT Cyan rail or CAN unavailable");
+              return;
+            }
+            id(gw).set_enabled(true);
+            const uint8_t ready = 0x90;
+            const bool ok = id(bus0)->inject(0x664, false, false, &ready, 1);
+            id(p9_armed) = ok;
+            ESP_LOGI("p9", "P9 READY ok=%u t_ms=%u", ok, (unsigned) millis());
+globals:
+  - id: p9_armed
+    type: bool
+    initial_value: 'false'
+  - id: p9_refused_before
+    type: uint32_t
+    initial_value: '0'
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          if (id(p9_armed) && !id(rail_ok)) {
+            id(gw).set_enabled(false);
+            id(p9_armed) = false;
+            ESP_LOGE("p9", "P9 FAULT Cyan rail lost");
+          }
+can_gateway:
+  id: gw
+  ports:
+    - id: bus0
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_frame:
+        - lambda: |-
+            if (!id(p9_armed) || !id(rail_ok) || extended || rtr ||
+                (can_id != 0x661 && can_id != 0x663 && can_id != 0x665))
+              return;
+            char hex[17]{};
+            for (unsigned i = 0; i < dlc; ++i)
+              snprintf(hex + 2 * i, 3, "%02x", data[i]);
+            ESP_LOGI("p9", "P9 SEEN id=%03x dlc=%u data=%s t_ms=%u",
+                     (unsigned) can_id, dlc, hex, (unsigned) millis());
+            if (can_id != 0x665 || dlc != 1)
+              return;
+            const uint8_t step = data[0];
+            if (step == 0xf0 || step == 0xf1) {
+              const auto refused = id(bus0)->counters().inject_refused.load() - id(p9_refused_before);
+              if (step == 0xf0)
+                id(bus0)->set_listen_only(false);
+              ESP_LOGI("p9", "P9 %s refused=%u t_ms=%u",
+                       step == 0xf0 ? "RESTORE" : "CHECK", (unsigned) refused, (unsigned) millis());
+              return;
+            }
+            if (step < 1 || step > 15)
+              return;
+            ESP_LOGI("p9", "P9 STEP n=%u t_ms=%u", step, (unsigned) millis());
+            if (step >= 8 && step <= 12) {
+              id(p9_refused_before) = id(bus0)->counters().inject_refused.load();
+              // This changes the loop-side inject gate only. Hardware remains
+              // in normal mode, and ISO-TP sees UP and keeps processing RX/expiry.
+              id(bus0)->set_listen_only(true);
+            }
+            if (step == 13 || step == 14)
+              id(p9_oversize).execute(step == 13 ? 4096 : 65537);
+            if (step == 15) {
+              for (const auto *tp : {id(p9_normal), id(p9_extended)}) {
+                ESP_LOGI("p9", "P9 COUNT instance=%s rx=%u errors=%u ignored=%u tx=%u refused=%u",
+                         tp->log_name(), (unsigned) tp->messages_received(), (unsigned) tp->transfers_failed(),
+                         (unsigned) tp->frames_ignored(), (unsigned) tp->messages_sent(),
+                         (unsigned) tp->sends_refused());
+              }
+              ESP_LOGI("p9", "P9 DONE drops=%u t_ms=%u",
+                       (unsigned) id(bus0)->counters().observe_overflow.load(), (unsigned) millis());
+            }
+      on_bus_off:
+        - lambda: ESP_LOGE("p9", "P9 FAULT Cyan bus-off");
+script:
+  - id: p9_oversize
+    parameters:
+      size: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(rail_ok) && id(p9_armed) && id(gw).is_enabled() &&
+                     id(bus0)->tx_ready() && !id(bus0)->is_listen_only() && !id(p9_normal).is_busy();
+          then:
+            - lambda: |-
+                id(p9_refused_before) = id(p9_normal).sends_refused();
+            - isotp.send:
+                id: p9_normal
+                data: !lambda return std::vector<uint8_t>(size, 0xe1);
+            - lambda: |-
+                const auto refused = id(p9_normal).sends_refused() - id(p9_refused_before);
+                ESP_LOGI("p9", "P9 SEND size=%d refused=%u t_ms=%u",
+                         size, (unsigned) refused, (unsigned) millis());
+          else:
+            - lambda: ESP_LOGE("p9", "P9 FAULT oversize send precondition");
+isotp:
+  - id: p9_normal
+    port_id: bus0
+    tx_id: 0x660
+    rx_id: 0x661
+    max_message_size: 4095
+    block_size: 1
+    n_cr_timeout: 1000ms
+    on_message:
+      - lambda: |-
+          char hex[33]{};
+          for (unsigned i = 0; i < x.size && i < 16; ++i)
+            snprintf(hex + 2 * i, 3, "%02x", x.data[i]);
+          ESP_LOGI("p9", "P9 MSG instance=p9_normal size=%u data=%s t_ms=%u",
+                   (unsigned) x.size, hex, (unsigned) millis());
+    on_error:
+      - lambda: |-
+          ESP_LOGI("p9", "P9 ERROR instance=p9_normal cause=%u count=%u t_ms=%u",
+                   (unsigned) x, (unsigned) id(p9_normal).transfers_failed(), (unsigned) millis());
+  - id: p9_extended
+    port_id: bus0
+    tx_id: 0x662
+    rx_id: 0x663
+    addressing: extended
+    source_address: 0xA1
+    target_address: 0xC3
+    max_message_size: 32
+    block_size: 1
+    n_cr_timeout: 1000ms
+    on_message:
+      - lambda: |-
+          char hex[33]{};
+          for (unsigned i = 0; i < x.size && i < 16; ++i)
+            snprintf(hex + 2 * i, 3, "%02x", x.data[i]);
+          ESP_LOGI("p9", "P9 MSG instance=p9_extended size=%u data=%s t_ms=%u",
+                   (unsigned) x.size, hex, (unsigned) millis());
+    on_error:
+      - lambda: |-
+          ESP_LOGI("p9", "P9 ERROR instance=p9_extended cause=%u count=%u t_ms=%u",
+                   (unsigned) x, (unsigned) id(p9_extended).transfers_failed(), (unsigned) millis());

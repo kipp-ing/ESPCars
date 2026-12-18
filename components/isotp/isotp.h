@@ -9,14 +9,23 @@
 #include "esphome/components/sensor/sensor.h"
 #endif
 
+#include "esp_timer.h"
 #include "isotp_core.h"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
 
 namespace esphome::isotp {
+
+#if defined(ESPT_LATENCY) && defined(ESPCARS_ISOTP_LATENCY_RX) && defined(ESPCARS_ISOTP_LATENCY_TX)
+#error "Select just one ISO-TP latency pair"
+#endif
+#if defined(ESPT_LATENCY) && (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
+#define ESPCARS_ISOTP_LATENCY_ACTIVE
+#endif
 
 /// Non-owning view of one reassembled message.
 ///
@@ -46,8 +55,8 @@ class IsoTpConsumer {
 
 /// One ISO-TP address pair on one can_gateway port.
 ///
-/// Runs entirely in loop context: frames arrive through can_gateway's observation ring drain and
-/// transmits go out through GatewayPort::inject(). Nothing here touches the forwarding fast path.
+/// Protocol state stays in loop context. Frames arrive through the observation drain and go out
+/// through GatewayPort::inject(). The ESP Timer task only requests a main-loop wake.
 ///
 /// **Lifetime rule (normative).** The MessageView handed to a consumer or an automation points
 /// into this instance's reassembly buffer and is valid only for the duration of that call. The
@@ -79,6 +88,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
     this->cfg_.target_address = target_address;
   }
   void set_receive_address(uint8_t address) { this->cfg_.receive_address = address; }
+  void set_max_wait_frames(uint8_t count) { this->tx_.set_max_wait_frames(count); }
   void set_n_bs_timeout(uint32_t ms) { this->cfg_.n_bs_timeout_ms = ms; }
   void set_n_cr_timeout(uint32_t ms) { this->cfg_.n_cr_timeout_ms = ms; }
   void set_tx_stall_timeout(uint32_t ms) { this->cfg_.tx_stall_timeout_ms = ms; }
@@ -88,12 +98,15 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   // -- C++ API for the layer above ---------------------------------------------------------
   void set_consumer(IsoTpConsumer *consumer) { this->consumer_ = consumer; }
 
-  /// Queue a message for transmission. Returns false when a send is already in flight (ISO-TP
-  /// has no multiplexing, so the caller serialises requests) or the message exceeds capacity.
+  /// Queue a message for transmission. Returns false if the port cannot transmit, another send
+  /// is in flight, or the payload is invalid. Each false return increments sends_refused().
   bool send(const uint8_t *data, size_t size);
   uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
+  /// Outage state for clients such as UDS, including the transmit switch on active ports.
   can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
+  /// Whether this port is configured for transmission. Check port_health() for outages.
+  bool can_transmit() const { return !this->port_->is_listen_only(); }
   bool is_busy() const { return this->tx_.is_busy(); }
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
@@ -105,6 +118,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   bool receiving() const { return this->rx_.is_busy(); }
 
   // -- YAML automation hooks ---------------------------------------------------------------
+  // Register before setup(), which reserves RX storage for the message callbacks.
   // Templatized so both std::function and pointer-sized forwarder structs bind without forcing
   // a heap allocation.
   template<typename F> void add_on_message_callback(F &&callback) {
@@ -118,6 +132,9 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t messages_sent() const { return this->messages_sent_; }
   uint32_t messages_received() const { return this->messages_received_; }
   uint32_t transfers_failed() const { return this->transfers_failed_; }
+  uint32_t sends_refused() const { return this->sends_refused_; }
+  uint32_t deliveries_inline() const { return this->deliveries_inline_; }
+  uint32_t errors_inline() const { return this->errors_inline_; }
   uint32_t frames_ignored() const { return this->rx_.ignored(); }
   /// So a diagnostics block can name the instance it reports on, for the same reason the
   /// instance names itself.
@@ -129,8 +146,12 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   static constexpr uint8_t TX_FRAMES_PER_LOOP = 8;
 
   bool inject_frame_(const Frame &frame);
+  void stop_pacing_timer_();
   void deliver_message_();
-  void report_error_(IsoTpError error);
+  void dispatch_next_(bool inline_fallback);
+  void dispatch_message_();
+  void report_error_(IsoTpError error, bool from_drain = false, bool wait_limit_exceeded = false);
+  void dispatch_error_();
 
   can_gateway::GatewayPort *port_;
   uint32_t tx_id_;
@@ -147,8 +168,23 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   TxTransfer tx_;
   RxTransfer rx_;
 
+  esp_timer_handle_t pacing_timer_{nullptr};  ///< setup-owned, firmware lifetime
+
   std::unique_ptr<uint8_t[]> tx_buffer_;
   std::unique_ptr<uint8_t[]> rx_buffer_;
+  std::unique_ptr<uint8_t[]> delivery_buffer_;
+  uint16_t delivery_size_{0};  ///< Zero means the delivery buffer is free.
+  std::array<IsoTpError, 4> pending_errors_{};
+  uint8_t error_head_{0};
+  uint8_t error_count_{0};
+  uint8_t errors_before_message_{0};  ///< FIFO entries older than the parked message.
+  bool late_message_hook_warned_{false};
+  bool listen_only_warned_{false};
+  bool pacing_wake_scheduled_{false};  ///< loop-only, one arm per CF hold
+  bool pacing_arm_warned_{false};
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+  bool latency_first_block_frame_{false};  // RX: initial FC pending; TX: first CF after CTS pending
+#endif
 
   IsoTpConsumer *consumer_{nullptr};
   LazyCallbackManager<void(MessageView)> message_callback_;
@@ -163,14 +199,29 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t messages_sent_{0};
   uint32_t messages_received_{0};
   uint32_t transfers_failed_{0};
+  uint32_t sends_refused_{0};
+  uint32_t deliveries_inline_{0};
+  uint32_t errors_inline_{0};
+
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+  // Upper 16 bits identify the instance (setup order); lower 16 count accepted transfers
+  // modulo 65536. A TX transfer reuses its key for sequential CTS blocks.
+  uint32_t latency_key_{0};
+  void advance_latency_key_() {
+    this->latency_key_ = (this->latency_key_ & 0xFFFF0000u) | ((this->latency_key_ + 1u) & 0xFFFFu);
+  }
+#ifdef ESPCARS_ISOTP_LATENCY_RX
+  uint32_t delivery_latency_key_{0};
+#endif
+#endif
 };
 
 #ifdef USE_SENSOR
 /// Optional diagnostic counters for one instance (B14).
 ///
 /// One polling component serves every counter rather than one per sensor: the counters are read
-/// together, and four PollingComponents per ECU adds up quickly once a config talks to several.
-class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol> {
+/// together, and six PollingComponents per ECU adds up quickly once a config talks to several.
+class IsoTpDiagnostics final : public PollingComponent, public Parented<IsoTpProtocol> {
  public:
   void update() override;
   void dump_config() override;
@@ -178,6 +229,9 @@ class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol>
   void set_messages_sent_sensor(sensor::Sensor *s) { this->messages_sent_sensor_ = s; }
   void set_messages_received_sensor(sensor::Sensor *s) { this->messages_received_sensor_ = s; }
   void set_transfers_failed_sensor(sensor::Sensor *s) { this->transfers_failed_sensor_ = s; }
+  void set_sends_refused_sensor(sensor::Sensor *s) { this->sends_refused_sensor_ = s; }
+  void set_deliveries_inline_sensor(sensor::Sensor *s) { this->deliveries_inline_sensor_ = s; }
+  void set_errors_inline_sensor(sensor::Sensor *s) { this->errors_inline_sensor_ = s; }
   void set_frames_ignored_sensor(sensor::Sensor *s) { this->frames_ignored_sensor_ = s; }
 
  protected:
@@ -188,11 +242,17 @@ class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol>
   sensor::Sensor *messages_sent_sensor_{nullptr};
   sensor::Sensor *messages_received_sensor_{nullptr};
   sensor::Sensor *transfers_failed_sensor_{nullptr};
+  sensor::Sensor *sends_refused_sensor_{nullptr};
+  sensor::Sensor *deliveries_inline_sensor_{nullptr};
+  sensor::Sensor *errors_inline_sensor_{nullptr};
   sensor::Sensor *frames_ignored_sensor_{nullptr};
 
   uint32_t last_messages_sent_{UINT32_MAX};
   uint32_t last_messages_received_{UINT32_MAX};
   uint32_t last_transfers_failed_{UINT32_MAX};
+  uint32_t last_sends_refused_{UINT32_MAX};
+  uint32_t last_deliveries_inline_{UINT32_MAX};
+  uint32_t last_errors_inline_{UINT32_MAX};
   uint32_t last_frames_ignored_{UINT32_MAX};
 };
 #endif
@@ -208,8 +268,8 @@ template<typename... Ts> class SendAction : public Action<Ts...>, public Parente
     this->data_func_ = std::move(func);
     this->is_static_ = false;
   }
-  void set_data_static(const std::vector<uint8_t> &data) {
-    this->data_static_ = data;
+  void set_data_static(std::vector<uint8_t> data) {
+    this->data_static_ = std::move(data);
     this->is_static_ = true;
   }
 

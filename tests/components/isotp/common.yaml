@@ -58,6 +58,7 @@ isotp:
     block_size: 16
     st_min: 40ms
     n_cr_timeout: 2000ms
+    max_wait_frames: 5
 
   # 29-bit normal-fixed: identifiers derive from source/target (V3).
   - id: ecu_fixed
@@ -86,6 +87,12 @@ sensor:
       name: "Engine messages received"
     transfers_failed:
       name: "Engine transfers failed"
+    sends_refused:
+      name: "Engine sends refused"
+    deliveries_inline:
+      name: "Engine inline message deliveries"
+    errors_inline:
+      name: "Engine inline error deliveries"
     frames_ignored:
       name: "Engine frames ignored"
   - platform: isotp

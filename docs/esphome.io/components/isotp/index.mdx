@@ -57,6 +57,9 @@ The identifiers here are fictional. Configure the referenced port separately as 
   100–900 µs in 100 µs steps.
   Defaults to `0ms`.
 - **padding** (*Optional*, int): Optional padding byte. Omission sends unpadded frames.
+- **max_wait_frames** (*Optional*, int) sets how many consecutive flow-control WAIT frames to accept,
+  from 0 to 255. Defaults to `3`. Each accepted WAIT restarts the flow-control timer, and each CTS resets
+  the WAIT count. Exceeding the limit fails the transfer with `TIMEOUT_FC`. Set `0` to fail on the first WAIT.
 - **n_bs_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for peer flow control, at least
   `1ms`. Defaults to `1000ms`.
 - **n_cr_timeout** (*Optional*, [Time](/guides/configuration-types/#time)): Wait for the next consecutive frame,
@@ -100,13 +103,19 @@ isotp:
 ### `on_error` Trigger
 
 Receives the `IsoTpError` enum as `x`.
-`PORT_DOWN` reports each in-flight transfer aborted and each `isotp.send` request refused because the CAN port
-is down or the can_gateway transmit switch is off. The error does not tell bus-off, a stopped controller and the
-switch apart; the instance's WARN line at the down edge names the cause (`bus-off`, `transmit switched off`, …).
-Refusal errors arrive asynchronously from the next loop pass. A down edge also discards a TX completion or
-failure still awaiting delivery and reports `PORT_DOWN` once for it; the original outcome is not delivered
-after recovery. A fresh send can be accepted before the first recovered loop pass and starts with a cleared
-stall timer, including when issued from an error callback.
+`PORT_DOWN` reports an in-flight transfer aborted by a port outage or by switching transmit off. It also
+reports `send()` calls refused because the CAN port is down, transmit is switched off, or the port
+is configured `listen_only`. The first listen-only refusal per instance logs at WARN.
+Subsequent refusals log at DEBUG.
+Port refusal errors arrive on the next loop pass. If an error handler retries once and the port still refuses
+the send, the retry's error arrives one pass later. Busy and invalid-payload refusals log a warning.
+
+**Changed** — refusals moved from `transfers_failed` to `sends_refused`. The latter counts each C++ `send()`
+call that returns false, including busy and invalid-payload calls.
+
+If the port goes down while a TX outcome is awaiting delivery, the instance reports `PORT_DOWN` once for
+that transfer and discards the queued outcome. A fresh send can be accepted before the first recovered loop pass
+and starts with a cleared stall timer, including when issued from an error callback.
 Nothing refused or dropped is sent later. With the switch off, single-frame messages are still delivered;
 first frames are dropped, so no flow control is sent. The switch does not affect a `listen_only` port.
 An oversized incoming message reports `OVERFLOW_LOCAL` once and increments `transfers_failed`,

@@ -44,7 +44,7 @@ def _run_final_validate(isotp_config: dict, observe_queue_depth: int):
 
 
 def _isotp_config(block_size: int) -> dict:
-    return {"port_id": "diag_bus", "block_size": block_size}
+    return _named("ecu", block_size)
 
 
 # block_size + BLOCK_SIZE_RING_MARGIN (4) is the requirement, so block_size 8 needs depth 12.
@@ -100,7 +100,7 @@ def test_missing_gateway_config_is_not_an_error() -> None:
 
 def test_unknown_port_id_is_not_an_error() -> None:
     """port_id already resolved at schema time, so a miss here means a shape we do not model."""
-    config = {"port_id": "some_other_bus", "block_size": 8}
+    config = _named("ecu", 8, port_id="some_other_bus")
     assert _run_final_validate(config, 32) is config
 
 

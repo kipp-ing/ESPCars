@@ -329,6 +329,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
     ACTION_REFUSAL_QUEUE_FULL,
     ACTION_REFUSAL_RAW_SIZE,
     ACTION_REFUSAL_RAW_QUEUED,
+    ACTION_REFUSAL_LISTEN_ONLY,
     ACTION_REFUSAL_COUNT,
   };
   void defer_action_refusal_(ActionRefusal why) { this->pending_action_refusals_[why]++; }

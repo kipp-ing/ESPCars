@@ -124,7 +124,12 @@ class IsoTpProtocol {
  public:
   can_gateway::PortHealth health{can_gateway::PortHealth::UP};
   bool tx_enabled{true};
-  can_gateway::PortHealth port_health() const { return can_gateway::tx_state(this->health, this->tx_enabled); }
+  bool listen_only{false};
+  can_gateway::PortHealth port_health() const {
+    return can_gateway::port_tx_state(this->health, this->listen_only, this->tx_enabled);
+  }
+  bool can_transmit() const { return !this->listen_only; }
+  unsigned sends_refused() const { return this->sends_refused_; }
   void set_consumer(IsoTpConsumer *c) { consumer = c; }
   uint16_t get_max_message_size() const { return capacity; }
   bool receiving() const { return rx_busy; }
@@ -135,8 +140,10 @@ class IsoTpProtocol {
   }
   bool send(const uint8_t *data, uint16_t size) {
     attempts++;
-    if (busy || size > capacity)
+    if (listen_only || busy || size > capacity) {
+      this->sends_refused_++;
       return false;
+    }
     sent.emplace_back(data, data + size);
     return true;
   }
@@ -144,6 +151,7 @@ class IsoTpProtocol {
   bool busy{false};
   bool rx_busy{false};
   unsigned attempts{0};
+  unsigned sends_refused_{0};
   IsoTpConsumer *consumer{nullptr};
   std::vector<std::vector<uint8_t>> sent;
 };

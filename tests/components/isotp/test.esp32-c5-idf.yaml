@@ -1,0 +1,15 @@
+# Compile-only C5 fixture. Keep the port passive even if flashed.
+can_gateway:
+  allow_unverified_hal: true
+  ports:
+    - id: diag_bus
+      rx_pin: GPIO0
+      tx_pin: GPIO8
+      bit_rate: 125kbps
+      listen_only: true
+
+isotp:
+  - id: diag_transport
+    port_id: diag_bus
+    tx_id: 0x7E0
+    rx_id: 0x7E8

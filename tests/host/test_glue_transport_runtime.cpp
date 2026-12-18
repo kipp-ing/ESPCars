@@ -247,9 +247,9 @@ TEST(isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc) {
   IsoTpProtocol protocol(&port, 0x700, 0x708, false);
   protocol.set_address_extension(0x13);
   protocol.set_receive_address(0xF1);
-  protocol.setup();
   unsigned messages = 0;
   protocol.add_on_message_callback([&](MessageView) { messages++; });
+  protocol.setup();
   const uint8_t wrong_sf[]{0x14, 1, 42};
   const uint8_t wrong_ff[]{0x14, 0x10, 8, 1, 2, 3, 4, 5};
   protocol.on_frame({0x708, wrong_sf, 3, false, false});
@@ -267,6 +267,8 @@ TEST(isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc) {
   CHECK(protocol.receiving());
   CHECK_EQ(messages, 0u);
   protocol.on_frame({0x708, cf, 5, false, false});
+  CHECK_EQ(messages, 0u);
+  protocol.loop();
   CHECK_EQ(messages, 1u);
 
   const uint8_t request[8]{};
@@ -283,6 +285,8 @@ TEST(isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc) {
   CHECK_EQ(port.sent.size(), sent + 1);
   const uint8_t sf[]{0xF1, 1, 42};
   protocol.on_frame({0x708, sf, 3, false, false});
+  CHECK_EQ(messages, 1u);
+  protocol.loop();
   CHECK_EQ(messages, 2u);
   protocol.on_frame({0x708, sf, 0, false, false});
   protocol.on_frame({0x708, sf, 1, false, false});
@@ -324,7 +328,7 @@ TEST(isotp_runtime_overflow_notifies_even_when_fc_is_refused) {
   });
   const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
   protocol.on_frame({0x708, ff, 8, false, false});
-  CHECK_EQ(errors, 1u);
+  CHECK_EQ(errors, 0u);
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK(port.sent.empty());
   port.accept = true;
@@ -356,7 +360,7 @@ TEST(isotp_runtime_overflow_notifies_consumer_callback_counter_once) {
   });
   const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
   protocol.on_frame({0x708, ff, 8, false, false});
-  CHECK_EQ(errors, 1u);
+  CHECK_EQ(errors, 0u);
   CHECK_EQ(consumer.errors, 1u);
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK_EQ(port.sent.size(), 1u);
@@ -852,7 +856,8 @@ TEST(isotp_port_down_aborts_tx_once_and_refuses_send) {
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
-  CHECK_EQ(tp.transfers_failed(), 22u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(tp.sends_refused(), 21u);
   CHECK_EQ(port.sent.size(), sent);
 }
 TEST(isotp_port_down_drops_pending_fc_no_replay_after_recovery) {
@@ -1216,7 +1221,8 @@ TEST(isotp_port_down_refused_send_reports_once_per_request) {
     CHECK(!tp.send(data, sizeof(data)));
     CHECK_EQ(errors, i - 1);
     CHECK_EQ(consumer.errors, i - 1);
-    CHECK_EQ(tp.transfers_failed(), i);
+    CHECK_EQ(tp.transfers_failed(), 0u);
+    CHECK_EQ(tp.sends_refused(), i);
     CHECK(!tp.is_busy());
     tp.loop();
     CHECK_EQ(errors, i);
@@ -1301,6 +1307,8 @@ TEST(isotp_port_down_reentrant_refusal_is_deferred_and_recovers) {
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, 0u);
     }
+    CHECK_EQ(tp.transfers_failed(), abort_in_flight ? 1u : 0u);
+    CHECK_EQ(tp.sends_refused(), abort_in_flight ? 20u : 21u);
     port.health_value = PortHealth::UP;
     tp.loop();  // The pending error's automation issues a new request after UP.
     CHECK_EQ(errors, 21u);
@@ -1440,7 +1448,8 @@ TEST(isotp_switch_off_aborts_and_refuses_no_replay) {
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
-  CHECK_EQ(tp.transfers_failed(), 22u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(tp.sends_refused(), 21u);
   CHECK_EQ(port.sent.size(), sent);
   port.tx_enabled = true;
   tp.loop();
@@ -1710,9 +1719,9 @@ TEST(isotp_switch_off_delivers_single_frames) {
   isotp::IsoTpProtocol tp(&port, 0x700, 0x708, false);
   MessageConsumer consumer;
   tp.set_consumer(&consumer);
-  tp.setup();
   unsigned callbacks = 0;
   tp.add_on_message_callback([&](isotp::MessageView) { callbacks++; });
+  tp.setup();
   port.tx_enabled = false;
   tp.loop();  // Switch-off edge.
   const uint8_t sf[]{0x03, 0x62, 0x01, 0x02};
@@ -1720,6 +1729,8 @@ TEST(isotp_switch_off_delivers_single_frames) {
   CHECK_EQ(consumer.messages.size(), 1u);
   if (!consumer.messages.empty())
     CHECK(consumer.messages[0] == std::vector<uint8_t>({0x62, 0x01, 0x02}));
+  CHECK_EQ(callbacks, 0u);
+  tp.loop();
   CHECK_EQ(callbacks, 1u);
   CHECK_EQ(tp.messages_received(), 1u);
   // First and Consecutive Frames stay dropped: no flow control now, none after switch-on.

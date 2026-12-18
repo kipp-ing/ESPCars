@@ -1,7 +1,7 @@
 # ESPCars architecture
 
 This doc describes the as-is state (esphome 2026.11.0); line cites refer to the tree at the merge
-of A5 (#113) and are refreshed whenever a PR edits a cited region. It describes the code, it does
+of A5 (#113) and are refreshed whenever a PR edits a cited region. ISO-TP cites follow HEAD. It describes the code, it does
 not prescribe. Where the code breaks a rule, one line says so and links the issue
 that fixes it. A **rule (target)** is where the code should go; it is never the current state.
 
@@ -19,8 +19,8 @@ Each edge is a hard dependency unless it says otherwise.
 
 | From | To | Evidence |
 |---|---|---|
-| uds | isotp | `uds/__init__.py:80` `DEPENDENCIES`, `uds/uds.h:25` include |
-| isotp | can_gateway | `isotp/__init__.py:34` `DEPENDENCIES`, `isotp/isotp.h:6` include |
+| uds | isotp | `uds/__init__.py:80` `DEPENDENCIES`, `uds/uds.h:26` include |
+| isotp | can_gateway | `isotp/__init__.py:42` `DEPENDENCIES`, `isotp/isotp.h:6` include |
 | ccp | can_gateway | `ccp/__init__.py:33` `DEPENDENCIES`, `ccp/ccp.h:12` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
 | sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:75-87`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:27-30`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:68`). |
 | sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:674`) |
@@ -42,15 +42,15 @@ components it names. esphome's loader returns nothing for any other component
 | L0 Platform | ESP-IDF drivers: TWAI, UART, SPI, ADC, httpd, FreeRTOS |
 | L1 Cores | Freestanding headers: no ESPHome, no IDF; host-testable |
 | L2 Bus adapters | ISR and task code that owns a bus or a device |
-| L3 Protocols | isotp, uds, ccp: loop context only |
+| L3 Protocols | isotp, uds, ccp: protocol state in loop context. The ISO-TP pacing timer can request a loop wake from the ESP Timer task. |
 | L4 ESPHome glue | Entities, actions, triggers, codegen, final validation |
 
-Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`):
+Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`, isotp at HEAD):
 
 | Component | L1 core | L2 + L4 |
 |---|---|---|
 | can_gateway | `gateway_core.h` (1219) | `can_gateway.h` (1191), `can_gateway.cpp` (1300), `__init__.py` (1871) |
-| isotp | `isotp_core.h` (623) | `isotp.h` (236), `isotp.cpp` (216) — L3 |
+| isotp | `isotp_core.h` (671) | `isotp.h` (248), `isotp.cpp` (359) — L3 |
 | uds | `uds_catalog.h` (467), `uds_decode.h` (240), `uds_proto.h` (182), `uds_sched.h` (263) | `uds.h` (482), `uds.cpp` (913) — L3 |
 | ccp | `ccp_proto.h` (273) | `ccp.h` (302), `ccp.cpp` (560) — L3 |
 | sd_logger | `log_format.h` (1069), `clock_basis.h` (488), `recovery_policy.h` (159), `collection_policy.h` (683), `card_reset.h` (443), `torn_seal.h` (235), `file_ident.h`, `sd_confine_policy.h`, `sd_diagnostics.h`, `status_json.h`, `utc_anchor.h`, `log_record.h`, `tap_translate.h` | `sd_logger.cpp` (4414), `sd_logger.h` (1012), `collection_server.cpp` (966) |
@@ -59,7 +59,7 @@ Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`)
 
 As-is violations, one line each:
 
-- L3 binds to the concrete `GatewayPort`, not to an interface (`isotp/isotp.h:59`, `:135`;
+- L3 binds to the concrete `GatewayPort`, not to an interface (`isotp/isotp.h:66`, `:142`;
   `ccp/ccp.h:38`, `:128`) → #152.
 - There is no shared primitives component; each component rolls its own rings → #125.
 - Some glue is tested by extracting source text instead of through a core → #148.
@@ -70,6 +70,7 @@ As-is violations, one line each:
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
 | TWAI TX-idle pend wrapper (single-core variants, ESP-IDF 5.5.x) | TWAI ISR | Drops BIT0 set callbacks for gateway-owned groups and increments the port’s counter in internal DRAM. Other pends go to FreeRTOS with the original arguments. On the dual-core ESP32 it added ~180 µs to the receive-to-echo path on the bench (mechanism not identified, #243). | `can_gateway/idle_notify.cpp`, `can_gateway/idle_notify_state.h` |
+| ESP Timer task | ESP-IDF timer task priority | The ISO-TP STmin one-shot callback only calls `wake_loop_threadsafe()`. | `isotp/isotp.cpp` (`IsoTpProtocol::setup`), [ESPHome 2026.11.0 FreeRTOS wake implementation](https://github.com/esphome/esphome/blob/2026.11.0/esphome/core/wake/wake_freertos.h#L37-L42) |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
@@ -98,9 +99,11 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 | `GatewayPort::health()`, `operational()` | **loop-only** | by design: atomic `state_` written by the ISR plus atomic `running_` written once in setup | `can_gateway/can_gateway.h:310-314`, `:536-541`; `can_gateway/can_gateway.cpp:992-995`, `:1067-1073` |
 | `GatewayPort::subscribe`, `subscribe_all`, `subscribe_consumer` | pre-setup | yes: refused and logged after start (`can_gateway/can_gateway.cpp:558-572`) | `can_gateway/can_gateway.h:282-304` |
 | `CanGatewayFrameConsumer::on_frame` | loop, inside the bounded drain | by construction | `can_gateway/can_gateway.cpp:599-619`, `can_gateway/can_gateway.h:297-304` |
-| `IsoTpProtocol::send` | loop-only | no | `isotp/isotp.cpp:170` |
-| `IsoTpConsumer::on_message` | loop, inside the drain | by construction | `isotp/isotp.cpp:197-205`; the rule: `uds/uds.h:11-21` |
-| `IsoTpConsumer::on_sent`, `on_error` | loop: from `IsoTpProtocol::loop()` (`isotp/isotp.cpp:108-115`, `:119-123`, `:159-164`) or inside the drain (`:86`, `:94`); `on_sent` runs in the pass accepting the final frame, including frame 8 (`:146-166`); a down edge supersedes unreported TX outcomes with `PORT_DOWN`; `on_error` for a refused `send()` is reported from the next loop pass (`:119-123`) | by construction | `isotp/isotp.h:41-44` |
+| `IsoTpProtocol::send` | loop-only, requests a main-loop wake on acceptance | no | `isotp/isotp.cpp:255-282` |
+| `IsoTpProtocol::on_frame` | loop, inside the drain, requests a main-loop wake when CTS releases the TX machine | no | `isotp/isotp.cpp:69-95` |
+| `IsoTpConsumer::on_message` | main loop, inside the drain | by construction | `IsoTpProtocol::deliver_message_()`; consumer contract in `uds/uds.h:11-21` |
+| `IsoTpConsumer::on_sent`, `on_error` | main loop. `on_sent` runs in the pass accepting the final frame, including frame 8. Errors run inline at the source, including inside the drain. A down edge supersedes unreported TX outcomes with `PORT_DOWN`; refused sends are reported on the next ISO-TP loop pass | by construction | `IsoTpProtocol::on_frame()`, `report_error_()`, `loop()` |
+| ISO-TP YAML `on_message`, `on_error` | normally `IsoTpProtocol::loop()`. A full delivery slot or error FIFO dispatches its oldest event inline in the gateway drain | per instance, one parked message and four queued errors. Both paths request a main-loop wake from the drain | `IsoTpProtocol::deliver_message_()`, `report_error_()`, `loop()` |
 | `IsoTpProtocol::set_consumer` | setup | no | called from `uds/uds.cpp:121` |
 | `GatewayPort::tx_state()`, `tx_ready()` | **loop-only** | by design: controller health plus the atomic gateway switch; a `listen_only` port reports `health()` (`can_gateway/gateway_core.h:57-60`) | `can_gateway/can_gateway.h:315-322` |
 | `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:808` |
@@ -110,8 +113,8 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 
 Rule breaks, one line each:
 
-- User automations run inside another component's drain: isotp `deliver_message_`
-  (`isotp/isotp.cpp:197-205`) and ccp `finish_` (`ccp/ccp.cpp:139-165`) → #124.
+- User automations can run inside another component's drain. ISO-TP does this when its YAML
+  delivery storage fills; CCP `finish_` also runs callbacks from the drain → #124.
 - The drain is bounded in frames, not in time (`can_gateway/can_gateway.cpp:604-619`) → #79.
 
 ### Cross-context mechanisms
@@ -135,7 +138,7 @@ rule (target); the line below it is the as-is state.
 2. **Context tags.** Every public method is tagged, and enforced where cheap. — *partly*: the
    entry points are tagged above; subscribe refuses late registration; inject and rewrite writers enforce their loop-only tags, including ISR refusal (#157, #169).
 3. **Shared primitives** for cross-context data. — *broken* → #125.
-4. **No user automations in a drain.** — *broken* → #124.
+4. **No user automations in a drain.** — *partly*: ISO-TP F8 defers YAML message and error delivery to its own loop in the normal case, with ordered inline fallback at capacity. The broader rule remains open (#124).
 5. **One priority table** with `static_assert`s. — *holds*: `espcars_task_priorities.h`, one copy each in linbus/ and sd_logger/ (see Task priorities).
 6. **Hardware ownership validated at config time.** — *holds* for SPI2 and ADC1; UART allocator
    mirroring and httpd's port-only check remain as decided in #111.
@@ -156,6 +159,7 @@ rule (target); the line below it is the as-is state.
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
+| STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. Cost: in an image that uses no other `esp_timer` API (no Wi-Fi, which arms its timers through `esp_timer`), the first `esp_timer_create` links ESP-IDF's esp_timer task and ISR (`components/esp_timer/src/esp_timer.c`, `esp_timer_init_os`): measured 5.2 kB heap and 0.7 kB static on C6 and C5 (2026-12-18). The ESPHome scheduler as the wake source avoided that but rounds to the tick: 180 B at STmin 1 ms took 73.2 ms instead of 54.5 ms, so the timer stays. |
 | Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
 
 ## TX gate matrix
@@ -175,8 +179,8 @@ The gateway switch (`CanGateway::set_enabled`, `switch.py`) sets `enabled_` and 
 | (c) | Forwarding on a route, in the RX ISR | automatic | the route exists; target not listen-only (`can_gateway/__init__.py:509-513`) | switch `enabled_` (`can_gateway/can_gateway.cpp:762`, default on `can_gateway/can_gateway.h:822`); destination bus-off (`can_gateway/can_gateway.cpp:768`); TX slot; rule filter `process_frame` (`can_gateway/can_gateway.cpp:805`); combined driver-owned and held occupancy < depth through shared admission (`GatewayPort::submit_or_hold_`) | **on** when a route exists | yes; on a dual-core ESP32 an RX ISR already past the switch check at switch-off can still admit one frame per route, subject to the residue rules in (n) |
 | (d) | `can_gateway.send`, deprecated `can_gateway.inject` → `GatewayPort::inject` (`can_gateway/can_gateway.cpp:324`) | action | port not listen-only (`can_gateway/__init__.py:1245-1249`) | ISR context refused and counted without logging first (`can_gateway/can_gateway.cpp:328-331`); then `inject_task_` → `inject_gate`: loop task, port running, node present and not listen-only, switch on, port not bus-off (`:337-340`, `can_gateway/gateway_core.h:64-74`); inject slot (`can_gateway/can_gateway.cpp:344-348`); switch and bus-off re-read and combined driver-owned and held occupancy checked under `portMUX`, then shared admission (`GatewayPort::inject_task_`, `GatewayPort::submit_or_hold_`) | — | yes, via inject (A5): `can_gateway/can_gateway.cpp:324`, `can_gateway/can_gateway.h:257-268` |
 | (e) | `cyclic_sends`; `can_gateway.start_cyclic` | automatic from boot; action | `enabled` default **true** (`can_gateway/__init__.py:748`); not on a listen-only port (`:523`) | enabled sender arms after port startup or when started by an action. Scheduler timeout → `CyclicSend::on_timer_()` → inject (d), including its port-running check. Queue or slot exhaustion can trigger retries within the period | **on** | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |
-| (f) | isotp automatic flow control: CONTINUE on each First Frame for `rx_id` (`isotp/isotp_core.h:583`) and after every `block_size` Consecutive Frames of a transfer in progress (`:615`, default 8, min 1); BUFFER_OVERFLOW on a First Frame larger than the buffer (`:570`); any data First Frame on `rx_id` triggers this FC (a remote frame never does: `on_frame` drops RTR frames, `isotp/isotp.cpp:47-50`), also one answering another tester on the same ID pair, so two testers on one ID pair conflict | automatic, no action, no enable | none: passive isotp instances stay valid | port `tx_state()` at `on_frame` (`isotp/isotp.cpp:48-57`): down drops every frame, switch off passes Single Frames only, so no FC is triggered; `tx_ready()` at `inject_frame_` (`:193-195`); transfer aborted and pending FC dropped on port down (`isotp/isotp.cpp:101-125`); inject's runtime gates (`isotp/isotp.cpp:70-84`; retry via `pending_fc_` `:133-144`); on a `listen_only` port `tx_state()` ignores the switch, so FCs reach inject, which refuses each (`can_gateway/gateway_core.h:64-74`) with a WARN at most once per second (`can_gateway/can_gateway.cpp:425-435`) and sends nothing | **on** | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |
-| (g) | `isotp.send` / `IsoTpProtocol::send` | action | rejects TX actions on a `listen_only` port (`isotp/__init__.py:278-285`) | port `tx_state()` (`isotp/isotp.cpp:171-178`); transfer aborted (including unreported DONE/FAILED outcomes) and pending FC dropped on port down (`isotp/isotp.cpp:108-116`; `isotp/isotp_core.h:328-335`); refusals reported from the next loop pass (`isotp/isotp.cpp:119-123`); size and busy (`isotp/isotp.cpp:179-190`); frames leave from `loop()` (`:146-166`) through `inject_frame_` (`:193-195`) and inject's gates | — | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |
+| (f) | isotp automatic flow control: CONTINUE on each First Frame for `rx_id` (`isotp/isotp_core.h:594`) and after every `block_size` Consecutive Frames that leave reassembly in progress (`:616-627`, default 8, min 1); BUFFER_OVERFLOW on a First Frame larger than the buffer (`:579-584`); any data First Frame on `rx_id` triggers this FC (a remote frame never does: `on_frame` drops RTR frames, `isotp/isotp.cpp:69-73`), also one answering another tester on the same ID pair, so two testers on one ID pair conflict | automatic, no action, no enable | none: passive isotp instances stay valid | port `tx_state()` at `on_frame` (`isotp/isotp.cpp:69-80`): down drops every frame, switch off passes Single Frames only, so no FC is triggered; `tx_ready()` at `inject_frame_` (`:284-286`); transfer aborted and pending FC dropped on port down (`isotp/isotp.cpp:166-190`); inject's runtime gates (`isotp/isotp.cpp:116-138`; retry via `pending_fc_` `:200-219`); on a `listen_only` port `tx_state()` ignores the switch, so FCs reach inject, which refuses each (`can_gateway/gateway_core.h:73-83`) with a WARN at most once per second (`can_gateway/can_gateway.cpp:448-463`) and sends nothing | **on** | yes, via inject (A5): `can_gateway/can_gateway.cpp:346-364`, `can_gateway/can_gateway.h:259-272` |
+| (g) | `isotp.send` / `IsoTpProtocol::send` | action | rejects TX actions on a `listen_only` port (`isotp/__init__.py:264-289`) | port `tx_state()` (`isotp/isotp.cpp:255-263`); listen-only refused at `send()`; transfer aborted (including unreported DONE/FAILED outcomes) and pending FC dropped on port down (`isotp/isotp.cpp:168-180`; `isotp/isotp_core.h:328-335`); refusals reported from the next loop pass (`isotp/isotp.cpp:184-188`); size and busy (`isotp/isotp.cpp:264-274`); accepted sends and CTS that release the TX machine request a main-loop wake (`isotp/isotp.cpp:275-282`, `isotp/isotp.cpp:82-95`); frames leave from `loop()` (`:222-251`) through `inject_frame_` (`:284-286`) and inject's gates | — | yes, via inject (A5): `can_gateway/can_gateway.cpp:346-364`, `can_gateway/can_gateway.h:259-272` |
 | (h) | uds polled bindings (`update_interval` ≠ `never`) | automatic from boot | SAFE_READ only (`uds/__init__.py:541-548`); rejects polled bindings on a `listen_only` port (`uds/__init__.py:596-601`) | port TX availability (`isotp_->port_health()`); queue dropped on port down (`uds/uds.cpp:299-313`); hub `enabled_` (default true `uds/uds.h:364`, checked `uds/uds.cpp:361`); catalog ready, including rejection of a stored SAFE_READ bit on a non-read SID at load (`:164-174`); SAFE_READ at send (`:474-475`); groups needing session/security refused (`:448-458`, `:472-473`) → `isotp_->send` (`:487`) | **on** | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |
 | (i) | `uds.read` | action | SAFE_READ only (`uds/__init__.py:642-651`); rejects TX actions on a `listen_only` port (`uds/__init__.py:624-629`) | port TX availability (`uds/uds.cpp:844-845`); disabled hub refuses actions and drops its queue (`:436-440`, `:913-928`); catalog not ready refuses with `on_error` from the next loop pass (`:441-445`, `:319-320`); SAFE_READ (`:859-861`), validated against SID at catalog load (`:164-174`); groups needing session/security refused (`:855-856`); then as (h) | — | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |
 | (j) | `uds.execute`, `uds.raw` | action | `allow_active_services`, default **false** (`uds/__init__.py:630-641`); rejects TX actions on a `listen_only` port (`uds/__init__.py:624-629`) | port TX availability; disabled hub refuses actions and drops queued work (`uds/uds.cpp:436-440`, `:913-928`); catalog not ready refuses with `on_error` from the next loop pass (`:441-445`, `:319-320`); `allow_active_services` at action and send (`:866-880`, `:885-896`, `:478-479`); execute groups needing session/security refused (`:448-458`, `:880-881`, `:472-473`); oversized raw request reports synchronous `on_error` (`:900-903`); then as (h) | off | yes, via inject (A5): `can_gateway/can_gateway.cpp:324-340`, `can_gateway/can_gateway.h:257-268` |

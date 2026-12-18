@@ -10,9 +10,12 @@ FINAL_VALIDATE_SCHEMA and needs a full-config fixture; it is covered elsewhere.
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import pytest
 
 from esphome import config_validation as cv
+from esphome.core import Lambda
 
 from .common import isotp, setup_c6, validate
 
@@ -149,6 +152,7 @@ def test_defaults(set_core_config) -> None:
     validated = validate(isotp())
     assert validated["max_message_size"] == 256
     assert validated["block_size"] == 8
+    assert validated["max_wait_frames"] == 3
     assert validated["st_min"] == 0
     assert validated["use_extended_id"] is False
 
@@ -338,3 +342,198 @@ def test_v14_timeout_keeps_its_type_for_the_language_schema(key):
     schema = next(v for v in CONFIG_SCHEMA.validators if isinstance(v, cv.Schema))
     validator = next(v for k, v in schema.schema.items() if str(k) == key)
     assert validator.validators[0] is cv.positive_time_period_milliseconds
+
+
+@pytest.mark.parametrize("key", ["n_bs_timeout", "n_cr_timeout", "tx_stall_timeout"])
+def test_v14_timeout_uint32_millisecond_boundary(set_core_config, key):
+    setup_c6(set_core_config)
+    maximum = 2**32 - 1
+    assert validate(isotp(**{key: f"{maximum}ms"}))[key].total_milliseconds == maximum
+    with pytest.raises(cv.Invalid, match=f"'{key}' must be at most {maximum}ms"):
+        validate(isotp(**{key: f"{maximum + 1}ms"}))
+
+
+@pytest.mark.parametrize("esp_timing_present", [True, False])
+@pytest.mark.parametrize(
+    ("esphome_config", "linbus_present", "conflict"),
+    [
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}, True, True),
+        ({"build_flags": ["-D", "ESPCARS_ISOTP_LATENCY_TX=1"]}, True, True),
+        (
+            {"platformio_options": {"build_flags": "-Os -DESPCARS_ISOTP_LATENCY_TX=1"}},
+            True,
+            True,
+        ),
+        (
+            {"platformio_options": {"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}},
+            True,
+            True,
+        ),
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}, False, False),
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX_EXTRA"]}, True, False),
+        ({}, True, False),
+    ],
+)
+def test_latency_flags_conflict_with_linbus(
+    set_core_config, esphome_config, linbus_present, conflict, esp_timing_present
+):
+    from esphome.components.isotp import _final_validate
+    import esphome.final_validate as fv
+
+    setup_c6(set_core_config)
+    config = validate(isotp())
+    full_config = {"esphome": esphome_config}
+    if linbus_present:
+        full_config["linbus"] = {}
+    if esp_timing_present:
+        full_config["esp_timing"] = {}
+    token = fv.full_config.set(full_config)
+    try:
+        if conflict and esp_timing_present:
+            with pytest.raises(cv.Invalid, match="linbus.*endpoints 2 and 3"):
+                _final_validate(config)
+        else:
+            assert _final_validate(config) is config
+    finally:
+        fv.full_config.reset(token)
+
+
+def test_v10_st_min_keeps_its_type_for_the_language_schema():
+    from esphome.components.isotp import CONFIG_SCHEMA
+
+    schema = next(v for v in CONFIG_SCHEMA.validators if isinstance(v, cv.Schema))
+    validator = next(v for k, v in schema.schema.items() if str(k) == "st_min")
+    assert validator.validators[0] is cv.positive_time_period_microseconds
+
+
+@pytest.mark.parametrize("value", ["-1us", "invalid"])
+def test_v10_st_min_preserves_base_validator_errors(set_core_config, value):
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid) as base_error:
+        cv.positive_time_period_microseconds(value)
+    with pytest.raises(cv.Invalid) as schema_error:
+        validate(isotp(st_min=value))
+    assert schema_error.value.msg == base_error.value.msg
+    assert schema_error.value.path == ["st_min"]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"delay": "1ms"},
+        {"wait_until": {"condition": {"lambda": Lambda("return true;")}}},
+    ],
+)
+def test_on_message_warns_for_nested_deferred_actions(set_core_config, caplog, action):
+    setup_c6(set_core_config)
+    trigger = {
+        "then": [
+            {
+                "if": {
+                    "condition": {"lambda": Lambda("return true;")},
+                    "else": [{"repeat": {"count": 2, "then": [action]}}],
+                }
+            }
+        ]
+    }
+    validated = validate(isotp(id="transport", on_message=trigger))
+    assert "on_message" in validated
+    warnings = [
+        record.message
+        for record in caplog.records
+        if record.name == "esphome.components.isotp" and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    assert "isotp transport: on_message" in warnings[0]
+    assert "script parameter or global" in warnings[0]
+
+
+def test_sync_on_message_and_unrelated_delay_do_not_warn(set_core_config, caplog):
+    setup_c6(set_core_config)
+    validate(
+        isotp(
+            on_message={"then": [{"lambda": Lambda("(void) x.size;")}]},
+            on_error={"then": [{"delay": "1ms"}]},
+        )
+    )
+    assert "x.data" not in caplog.text
+
+
+def test_on_message_can_copy_values_into_script_parameters_without_warning(
+    set_core_config, caplog
+):
+    import_module("esphome.components.script")  # Registers script.execute.
+
+    setup_c6(set_core_config)
+    validate(
+        isotp(
+            on_message={
+                "then": [
+                    {
+                        "script.execute": {
+                            "id": "synthetic_script",
+                            "message_size": Lambda("return x.size;"),
+                        }
+                    }
+                ]
+            }
+        )
+    )
+    assert "x.data" not in caplog.text
+
+
+def test_final_validate_requires_instance_id(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport"))
+    del config["id"]
+    with pytest.raises(KeyError, match="id"):
+        _run_listen_only_final(config)
+
+
+def test_nested_oversized_send_keeps_path_and_precedes_listen_only_error(
+    set_core_config,
+):
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport", max_message_size=8))
+    actions = [
+        {"isotp.send": SEND_ACTION_SCHEMA({"id": "transport", "data": [1]})},
+        {
+            "if": {
+                "else": [
+                    {
+                        "isotp.send": SEND_ACTION_SCHEMA(
+                            {"id": "transport", "data": [1] * 9}
+                        )
+                    }
+                ]
+            }
+        },
+    ]
+    with pytest.raises(cv.Invalid, match="max_message_size.*8") as err:
+        _run_listen_only_final(config, actions)
+    assert err.value.path == [
+        "script",
+        0,
+        "then",
+        1,
+        "if",
+        "else",
+        0,
+        "isotp.send",
+        "data",
+    ]
+
+
+@pytest.mark.parametrize("count", [0, 1, 255])
+def test_max_wait_frames_accepts_configured_limit(set_core_config, count: int) -> None:
+    setup_c6(set_core_config)
+    assert validate(isotp(max_wait_frames=count))["max_wait_frames"] == count
+
+
+@pytest.mark.parametrize("count", [-1, 256, 1.5])
+def test_max_wait_frames_rejects_invalid_limit(set_core_config, count: float) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="max_wait_frames"):
+        validate(isotp(max_wait_frames=count))

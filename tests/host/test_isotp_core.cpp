@@ -116,6 +116,23 @@ TEST(isotp_core_single_frame_roundtrip) {
   CHECK_EQ(r.fc_count, 0u);
 }
 
+TEST(isotp_core_accepts_predecoded_extended_pci) {
+  IsoTpConfig cfg{};
+  cfg.address_extension_len = 1;
+  cfg.receive_address = 0x42;
+  uint8_t buffer[16]{};
+  RxTransfer rx;
+  rx.init(buffer, sizeof(buffer));
+  Frame out{};
+  const uint8_t ff[]{0x42, 0x10, 0x08, 1, 2, 3, 4, 5};
+  const uint8_t cf[]{0x42, 0x21, 6, 7, 8};
+  CHECK(rx.on_frame(cfg, ff, decode_pci(cfg, ff, sizeof(ff)), 0, &out) == RxAction::RX_ACTION_SEND_FLOW_CONTROL);
+  CHECK(rx.on_frame(cfg, cf, decode_pci(cfg, cf, sizeof(cf)), 1, &out) == RxAction::RX_ACTION_MESSAGE_COMPLETE);
+  const uint8_t expected[]{1, 2, 3, 4, 5, 6, 7, 8};
+  CHECK_EQ(rx.size(), sizeof(expected));
+  CHECK(std::memcmp(rx.data(), expected, sizeof(expected)) == 0);
+}
+
 TEST(isotp_core_one_block_17_bytes_the_size_the_bench_proved) {
   // 17 bytes = FF(6) + 2 CFs: one flow control total.
   const ExchangeResult r = exchange(17, 8, 20);

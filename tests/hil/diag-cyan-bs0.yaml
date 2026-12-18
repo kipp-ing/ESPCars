@@ -1,0 +1,13 @@
+# Cyan grants Yellow BS 0 and STmin 0 for segmented diagnostic replies.
+# Shares node_name and the build directory with diag-cyan.yaml.
+# Never build both in parallel. Run esphome clean when switching between them.
+substitutions:
+  diag_st_min: 0ms
+packages:
+  diag: !include diag-cyan.yaml
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        # Bench-only override. Validated ISO-TP configuration requires BS >= 1.
+        - lambda: id(diag_transport).set_block_size(0);

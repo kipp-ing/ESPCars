@@ -14,6 +14,25 @@ flow control and reports `OVERFLOW_LOCAL` once through `on_error`, registered
 consumers and `transfers_failed`, even if the CAN port refuses the flow control.
 The next valid transfer starts with a cleared receive error.
 
+ISO-TP normally delivers YAML `on_message` and `on_error` from its own loop.
+A configured `on_message` uses one extra buffer of `max_message_size` bytes.
+Errors raised in the CAN gateway drain use a four-entry queue. Both hooks
+share one event order per ISO-TP instance. When either storage limit is reached,
+ISO-TP delivers events inline in that order until there is room for the new event.
+
+Add `deliveries_inline` and `errors_inline` under `sensor: platform: isotp`
+with the instance's `isotp_id` to monitor inline fallback. These totals count
+message and error callbacks dispatched inline because delivery storage filled.
+An increasing total means the gateway drain had to run that hook before the
+ISO-TP loop could take over. Each hook logs its first fallback at DEBUG.
+
+In an `on_message` automation, `x.data` is valid only until the automation
+returns for the first time. Finish using `x` before any `delay:`, `wait_until:`
+or other deferred action. To keep data for later, copy bytes to a global or pass
+an owning value derived from `x` as a script parameter. `script.execute` evaluates
+its parameters immediately, so the script can use those values after it yields.
+Config validation warns about deferred actions, including in nested branches.
+
 `isotp.send` accepts 1–4095 bytes, further bounded by the instance's
 `max_message_size`. Static lists and UTF-8 strings are checked during configuration;
 lambda payloads are checked at their full length at runtime before any transmission.
