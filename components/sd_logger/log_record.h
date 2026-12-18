@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 
 #if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
 #if defined(ESPCARS_UDS_LATENCY) || defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX)
@@ -21,9 +22,12 @@ struct LogRecord {
   uint8_t len;     // payload length, 0..8
   uint8_t data[8];
 #ifdef ESPCARS_SD_LATENCY_ACTIVE
-  uint32_t latency_key{0};  // Set by push_record() before the writer can see the record.
+  uint8_t espt_tag;  // Nonzero only for a sampled CAN tap.
 #endif
 };
+
+static_assert(sizeof(LogRecord) == 20, "LogRecord must stay a compact 20 bytes");
+static_assert(std::is_trivially_default_constructible_v<LogRecord>, "The record ring allocates uninitialized slots");
 
 // Record flag bits.
 static constexpr uint8_t REC_FLAG_EXTENDED = 1 << 0;

@@ -355,6 +355,7 @@ class SdLogger {
   bool flush_block_(bool);
   bool ensure_room_(size_t);
   void commit_line_(size_t);
+  int sync_fd_();
   void sync_file_();
   void emergency_close_();
   void monitor_loop_();

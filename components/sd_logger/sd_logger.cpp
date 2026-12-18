@@ -160,8 +160,7 @@ static constexpr uint32_t SD_FATFS_FF_MAX_SS = 0;  // unknown; the dump still re
 
 #ifdef ESPCARS_SD_LATENCY_ACTIVE
 // Names come from the esp_timing configuration, after cg_fwd and cg_obs.
-static constexpr uint8_t SD_RECORD_LATENCY_ENDPOINT = 2;  // sd_rec
-static constexpr uint8_t SD_WRITE_LATENCY_ENDPOINT = 3;   // sd_wr
+static constexpr uint8_t SD_WRITE_LATENCY_ENDPOINT = 3;  // sd_wr
 #endif
 
 #ifdef USE_SD_LOGGER_CAN_TAP
@@ -1118,6 +1117,12 @@ bool SdLogger::mount_card_(bool allow_format) {
 
   this->capacity_state_ = CapacityState::CAPACITY_STATE_HEALTHY;
   this->mounts_ok_++;
+  const uint32_t max_khz = this->card_->max_freq_khz;
+  const int real_khz = this->card_->real_freq_khz;
+  this->card_max_freq_khz_.store(max_khz, std::memory_order_relaxed);
+  this->card_real_freq_khz_.store(real_khz, std::memory_order_relaxed);
+  ESP_LOGI(TAG, "SPI clock: configured_khz=%" PRIu32 " max_freq_khz=%" PRIu32 " real_freq_khz=%d",
+           this->clock_hz_ / 1000, max_khz, real_khz);
   // Per mount, not per boot: the card may be a different one (the same reason the seq is rescanned).
   this->capture_card_ident_();
   this->write_recovery_stopped_ = false;
@@ -2282,7 +2287,7 @@ bool SdLogger::close_file_(const char *reason) {
   // line states is spent, and the writer stops owing it. This is also what guarantees the successor
   // file opens with no in-flight window and no stale end offset.
   this->retire_gap_if_durable_();
-  if (fsync(this->fd_) != 0) {
+  if (this->sync_fd_() != 0) {
     ESP_LOGE(TAG, "fsync failed (errno %d)", errno);
     this->enter_failed_("fsync");
     return false;
@@ -2627,12 +2632,6 @@ bool SdLogger::push_record(const LogRecord &rec) {
   if (this->head_ == this->tail_)
     this->ring_observed_us_ = static_cast<uint64_t>(esp_timer_get_time());
   this->ring_[this->head_] = rec;
-#ifdef ESPCARS_SD_LATENCY_ACTIVE
-  // The sequence's low bits distribute in-flight records across esp_timing's slots.
-  const uint32_t key = this->record_latency_sequence_++;
-  this->ring_[this->head_].latency_key = key;
-  loop_metrics::latency_start(SD_RECORD_LATENCY_ENDPOINT, key);
-#endif
   this->head_ = next;
   taskEXIT_CRITICAL(&this->ring_mux_);
   return true;
@@ -2780,6 +2779,9 @@ void SdLogger::log_frame(uint8_t source, uint32_t id, uint8_t flags, const uint8
   // counted exactly once and in one place. It used to return here silently, which made an outage
   // and a quiet bus produce identical statistics.
   LogRecord rec;
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  rec.espt_tag = 0;
+#endif
   rec.t_us = static_cast<uint32_t>(esp_timer_get_time());
   rec.id = id;
   rec.source = source;
@@ -2828,10 +2830,10 @@ bool SdLogger::flush_block_(bool all) {
 #endif
     const int64_t held_us = esp_timer_get_time() - t0;
     const uint32_t spi_end = g_sdspi_trace.write_index();
-#ifdef ESPCARS_SD_LATENCY_ACTIVE
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) && defined(USE_SD_LOGGER_CAN_TAP)
     if (written > 0) {
-      this->unflushed_records_.consume(static_cast<size_t>(written), [](uint32_t key) {
-        loop_metrics::latency_end(SD_RECORD_LATENCY_ENDPOINT, key);
+      this->record_latency_.complete(derived_offset + static_cast<uint32_t>(written), [](uint32_t key) {
+        loop_metrics::latency_end(can_gateway::SD_RECORD_LATENCY_ENDPOINT, key);
       });
     }
 #endif
@@ -2864,9 +2866,7 @@ bool SdLogger::flush_block_(bool all) {
     }
     this->block_.consume(static_cast<size_t>(written));
     this->pending_drops_.consume(static_cast<size_t>(written));
-#ifndef ESPCARS_SD_LATENCY_ACTIVE
     this->unflushed_records_.consume(static_cast<size_t>(written));
-#endif
     this->bytes_written_.fetch_add(static_cast<uint32_t>(written), std::memory_order_relaxed);
     len -= static_cast<size_t>(written);
   }
@@ -2912,11 +2912,10 @@ void SdLogger::write_record_(const LogRecord &rec, uint64_t now64) {
   const size_t n = format_record(this->block_.cursor(), this->block_.room(), this->stamps_, rec,
                                  reconstruct_us(now64, rec.t_us), this->sources_);
   this->commit_line_(n);
-#ifdef ESPCARS_SD_LATENCY_ACTIVE
-  if (n != 0)
-    this->unflushed_records_.commit_record(this->block_.pending(), rec.latency_key);
-#else
   this->unflushed_records_.commit_record(this->block_.pending());
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) && defined(USE_SD_LOGGER_CAN_TAP)
+  if (rec.espt_tag != 0 && n != 0)
+    this->record_latency_.commit(this->file_bytes_, can_gateway::tap_latency_key(rec.t_us, rec.espt_tag));
 #endif
   this->records_written_.fetch_add(1, std::memory_order_relaxed);
   this->maybe_rotate_(now64);
@@ -3073,6 +3072,9 @@ void SdLogger::retire_gap_if_durable_() {
 
 void SdLogger::drop_unflushed_gap_() {
   this->pending_drops_.rollback();
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) && defined(USE_SD_LOGGER_CAN_TAP)
+  this->record_latency_.reset();
+#endif
   // The block buffer is about to lose whatever is committed in it — a dead card, a remount, a fresh
   // file. A `#gap` line in there never reached the card, so the window it states goes back to being
   // owed and is stated by the first marker pass of the next file that opens. That is exactly the
@@ -3960,6 +3962,19 @@ uint64_t SdLogger::collection_discarded_bytes() const {
 }
 #endif
 
+int SdLogger::sync_fd_() {
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  loop_metrics::latency_start(SD_WRITE_LATENCY_ENDPOINT, 0);
+#endif
+  const int result = fsync(this->fd_);
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  const int sync_errno = errno;
+  loop_metrics::latency_end(SD_WRITE_LATENCY_ENDPOINT, 0);
+  errno = sync_errno;
+#endif
+  return result;
+}
+
 void SdLogger::sync_file_() {
   if (this->fd_ < 0)
     return;
@@ -3969,7 +3984,7 @@ void SdLogger::sync_file_() {
   // sectors away from the data stream, which is precisely the access pattern that sends a card
   // into its garbage collector.
   const int64_t t0 = esp_timer_get_time();
-  if (fsync(this->fd_) != 0) {
+  if (this->sync_fd_() != 0) {
     ESP_LOGE(TAG, "fsync failed (errno %d)", errno);
     this->enter_failed_("fsync");
     return;
@@ -4216,7 +4231,7 @@ void SdLogger::emergency_close_() {
   };
   // Do not flush the RAM block first: protect bytes already written since the cadence sync before
   // risking another card write. A slow sync spends the drain budget, leaving the close next.
-  if (this->file_ok_() && fsync(this->fd_) != 0) {
+  if (this->file_ok_() && this->sync_fd_() != 0) {
     ESP_LOGE(TAG, "fsync failed (errno %d)", errno);
     this->enter_failed_("fsync");
   }
@@ -4481,6 +4496,9 @@ void SdLogger::dump_config() {
   ESP_LOGCONFIG(TAG, "SD logger:");
   ESP_LOGCONFIG(TAG, "  SPI: clk=%d mosi=%d miso=%d cs=%d @ %" PRIu32 " Hz", this->clk_pin_, this->mosi_pin_,
                 this->miso_pin_, this->cs_pin_, this->clock_hz_);
+  ESP_LOGCONFIG(TAG, "  Last successful mount SPI clock: max_freq_khz=%" PRIu32 " real_freq_khz=%d",
+                this->card_max_freq_khz_.load(std::memory_order_relaxed),
+                this->card_real_freq_khz_.load(std::memory_order_relaxed));
   ESP_LOGCONFIG(TAG, "  mount=%s buffer_depth=%" PRIu32 " sync_interval=%" PRIu32 "ms", this->mount_point_.c_str(),
                 this->buffer_depth_, this->sync_interval_ms_);
   ESP_LOGCONFIG(TAG, "  max_file_size=%" PRIu32 " B  mounted=%s", this->max_file_size_,

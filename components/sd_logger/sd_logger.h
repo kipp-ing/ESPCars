@@ -615,6 +615,7 @@ class SdLogger final : public Component {
   // Push whole sectors to the card. `all` also writes the sub-sector remainder,
   // which is only ever correct as the last write of a file.
   bool flush_block_(bool all);
+  int sync_fd_();
   void sync_file_();
   // Header block: #sdlog, #ident, one #src per declared source, #types, #flags, #pad.
   void write_file_header_();
@@ -663,14 +664,14 @@ class SdLogger final : public Component {
   int8_t clk_pin_{-1}, mosi_pin_{-1}, miso_pin_{-1}, cs_pin_{-1};
   int8_t card_power_pin_{-1};
   uint32_t clock_hz_{20000000};
+  // Snapshot of the last successful mount, read by dump_config on the main loop.
+  std::atomic<uint32_t> card_max_freq_khz_{0};
+  std::atomic<int> card_real_freq_khz_{0};
   std::string mount_point_{"/sdcard"};
   bool format_if_mount_failed_{false};
 
   // Ring
   LogRecord *ring_{nullptr};
-#ifdef ESPCARS_SD_LATENCY_ACTIVE
-  uint32_t record_latency_sequence_{0};  // Serialised by ring_mux_ with the record.
-#endif
   uint32_t buffer_depth_{2048};
   uint32_t ring_mask_{0};
   std::atomic<uint32_t> head_{0};  // producer index
@@ -699,6 +700,9 @@ class SdLogger final : public Component {
   int fd_{-1};
   BlockBuffer block_;
   UnflushedRecordTracker unflushed_records_;
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) && defined(USE_SD_LOGGER_CAN_TAP)
+  RecordLatencyTracker record_latency_;
+#endif
   PendingDrops pending_drops_;
   char *block_storage_{nullptr};
   std::atomic<uint32_t> seq_{0};

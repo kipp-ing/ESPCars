@@ -845,9 +845,33 @@ struct TapRecord {
   uint8_t flags{0};     ///< bit0 extended, bit1 rtr, bit2 shed (dropped pre-forward), bit3 tx
                         ///< (this node transmitted)
   uint8_t source{0};    ///< producer id: gateway port index for S2, or a linbus/user id (S1/S3)
-  uint8_t reserved{0};  ///< pad the trailing byte quartet out; keeps the struct 4-byte aligned
+  uint8_t reserved{0};  ///< nonzero sd_rec sample tag in profiling builds
 };
 static_assert(sizeof(TapRecord) == 20, "TapRecord must stay a compact 20 bytes");
+
+#ifdef ESPCARS_SD_LATENCY
+static constexpr uint8_t SD_RECORD_LATENCY_ENDPOINT = 2;
+static constexpr uint8_t SD_RECORD_SAMPLE_INTERVAL = 16;
+
+class TapLatencySampler {
+ public:
+  CAN_GATEWAY_CORE_INLINE uint8_t next_tag() {
+    if (++this->frames_ != SD_RECORD_SAMPLE_INTERVAL)
+      return 0;
+    this->frames_ = 0;
+    // Skip the entire first group of 16 at wrap, preserving slot order.
+    if (++this->tag_ == 0)
+      this->tag_ = 16;
+    return this->tag_;
+  }
+
+ private:
+  uint8_t frames_{0};
+  uint8_t tag_{15};
+};
+
+CAN_GATEWAY_CORE_INLINE uint32_t tap_latency_key(uint32_t t_us, uint8_t tag) { return (t_us << 8) | tag; }
+#endif
 
 /// Bit positions in TapRecord::flags. Kept next to the struct so the writer and the ISR producer
 /// cannot drift apart on the encoding.

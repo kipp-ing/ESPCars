@@ -38,6 +38,7 @@ parts = [
         "void SdLogger::restart_after_format_(",
         "void SdLogger::unmount_card_()",
         "bool SdLogger::close_file_(",
+        "int SdLogger::sync_fd_()",
         "void SdLogger::sync_file_()",
         "bool SdLogger::flush_block_(",
         "bool SdLogger::ensure_room_(",

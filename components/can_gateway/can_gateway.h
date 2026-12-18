@@ -479,6 +479,9 @@ class GatewayPort {
       record.source = this->index_;
       for (uint8_t i = 0, n = rtr ? 0 : dlc; i < n; i++)  // RTR: dlc only, buffer bytes are stale (#171)
         record.data[i] = data[i];
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+      this->sample_tap_latency_(record);
+#endif
       if (this->log_tap_ring_->push(record)) {
         this->log_tap_rx_accepted_.fetch_add(1, std::memory_order_relaxed);
       } else {
@@ -750,6 +753,9 @@ class GatewayPort {
 #endif
 
 #ifdef USE_CAN_GATEWAY_LOG_TAP
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+  static void sample_tap_latency_(TapRecord &record);
+#endif
   ObserveRing<CAN_GATEWAY_LOG_TAP_DEPTH, TapRecord> *log_tap_ring_{nullptr};
   ObserveRing<CAN_GATEWAY_LOG_TAP_TX_DEPTH, TapRecord> *log_tap_tx_ring_{nullptr};
   std::atomic<uint32_t> log_tap_dropped_{0};

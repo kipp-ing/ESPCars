@@ -363,6 +363,25 @@ Rig v2 acceptance (2026-12-06): `verify.py` ALL GREEN, zero errors, LIN 2.5 % /
 ring's lap rate to this topology
 ([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
 
+## SD on Yellow (ring-yellow-sd)
+
+Use [ring-yellow-sd.yaml](ring-yellow-sd.yaml) on Yellow. The card uses
+GPIO6 (CLK), GPIO7 (MOSI), GPIO5 (MISO), and GPIO23 (CS) at a configured
+10 MHz. Yellow's shared AWAKE line is GPIO9. The image records CAN RX on
+both ports and reports the working SPI frequency at mount.
+
+For SD stress on the isolated bench, use [stress-cyan.yaml](stress-cyan.yaml)
+on Cyan. After the 12 V rail passes its check, it offers two eight-byte CAN
+frames (0x170 and 0x171) every millisecond on bus0 (segA, 125 kbit/s).
+Yellow logs them on segA. Its ring route admits only the ring IDs onto segB.
+Cyan's 10 s summary reports accepted submissions, refused attempts (including
+retries), and failed TX completions.
+
+During a held bench session, resolve serial ports read-only with
+`script/hil/ports.py --json` and match the board identity by MAC. A positional
+`script/hil/ports.py <board>` invalidates that board's flash record to
+`unknown` because it prepares for a manual upload.
+
 ## LEDs
 
 Hue is identity: Cyan cyan, Yellow yellow. Brightness is state: steady 20% idle,
