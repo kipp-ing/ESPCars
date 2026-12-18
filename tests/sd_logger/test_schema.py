@@ -2,7 +2,7 @@
 
 V1/V8 pins must be distinct.
 V2   clock capped at the SD-over-SPI ceiling (20 MHz) on the C6.
-V3   vcc_monitor.adc_pin must be an ADC1 GPIO (0-6).
+V3   vcc_monitor.adc_pin must be an ADC1 GPIO (C5: 1–6, C6: 0–6).
 V5   buffer_depth is a power of two in range.
 V6   sync_interval is a non-negative duration; 0s syncs on every writer pass.
 V7   can_ports entries reference declared can_gateway ports.
@@ -68,6 +68,79 @@ def test_v9_variant_and_idf_floor(set_core_config, variant, version, reason) -> 
     )
     with pytest.raises(cv.Invalid, match=reason):
         validate(sd_logger())
+
+
+@pytest.fixture
+def c5_config(set_core_config):
+    from esphome.components.esp32.const import KEY_BOARD, KEY_VARIANT, VARIANT_ESP32C5
+    from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
+
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        core_data={KEY_FRAMEWORK_VERSION: cv.Version(5, 5, 4)},
+        platform_data={KEY_BOARD: "esp32-c5-devkitc-1", KEY_VARIANT: VARIANT_ESP32C5},
+    )
+    return sd_logger(miso_pin="GPIO5", cs_pin="GPIO23")
+
+
+def test_v9_c5_sd_pins_and_strapping_warning(c5_config, caplog) -> None:
+    config = validate(c5_config)
+    assert tuple(
+        config[key] for key in ("clk_pin", "mosi_pin", "miso_pin", "cs_pin")
+    ) == (6, 7, 5, 23)
+    assert "strapping pin" in caplog.text
+
+
+def test_c5_flash_pins_rejected(c5_config) -> None:
+    with pytest.raises(cv.Invalid, match=r"SPI Flash|SPI flash|SPI/PSRAM"):
+        validate({**c5_config, "cs_pin": "GPIO16"})
+
+
+def test_c5_usb_pin_warns(c5_config, caplog) -> None:
+    assert validate({**c5_config, "cs_pin": "GPIO14"})["cs_pin"] == 14
+    assert "USB-Serial-JTAG" in caplog.text
+
+
+def test_v3_c5_adc_starts_at_gpio1(c5_config) -> None:
+    assert (
+        validate({**c5_config, "vcc_monitor": vcc_monitor(adc_pin=1)})["vcc_monitor"][
+            "adc_pin"
+        ]
+        == 1
+    )
+    with pytest.raises(cv.Invalid, match="ADC1 on ESP32-C5 requires GPIO1-GPIO6"):
+        validate({**c5_config, "vcc_monitor": vcc_monitor(adc_pin=0)})
+
+
+@pytest.mark.parametrize(
+    ("other", "other_flag"),
+    [
+        ("linbus", ""),
+        ("uds", "-DESPCARS_UDS_LATENCY=1"),
+        ("isotp", "-D ESPCARS_ISOTP_LATENCY_RX"),
+        ("isotp", "-DESPCARS_ISOTP_LATENCY_TX"),
+    ],
+)
+def test_latency_slot_conflicts_only_when_active(other, other_flag) -> None:
+    from esphome.components.sd_logger import _validate_latency_endpoints
+
+    config = {
+        "esphome": {
+            "build_flags": ["-DESPCARS_SD_LATENCY"],
+            "platformio_options": {"build_flags": other_flag},
+        },
+        other: {},
+    }
+    _validate_latency_endpoints(config)
+    config["loop_metrics"] = {"latency": {}}
+    with pytest.raises(cv.Invalid, match="endpoints 2 and 3"):
+        _validate_latency_endpoints(config)
+    del config["loop_metrics"]
+    config["esphome"]["build_flags"].append("-DESPT_LATENCY")
+    with pytest.raises(cv.Invalid, match="endpoints 2 and 3"):
+        _validate_latency_endpoints(config)
+    config["esphome"]["build_flags"].remove("-DESPCARS_SD_LATENCY")
+    _validate_latency_endpoints(config)
 
 
 def test_v4_inconsistent_threshold_validates_as_is(set_core_config) -> None:

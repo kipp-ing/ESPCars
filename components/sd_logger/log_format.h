@@ -1079,16 +1079,37 @@ class UnflushedRecordTracker {
   /// against it (sd_logger.cpp), and commit refuses anything larger rather than masking it.
   static constexpr size_t MAX_LINE_END = 0x7FFF;
 
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  void commit_record(size_t end, uint32_t key) {
+    if (this->count_ < MAX_RECORDS && end <= MAX_LINE_END)
+      this->keys_[this->count_] = key;
+    this->commit_(end, 0);
+  }
+#else
   void commit_record(size_t end) { this->commit_(end, 0); }
+#endif
   void commit_text(size_t end) { this->commit_(end, TEXT_FLAG); }
 
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  void consume(size_t bytes, void (*record_written)(uint32_t)) {
+#else
   void consume(size_t bytes) {
+#endif
     size_t first = 0;
-    while (first < this->count_ && (this->ends_[first] & END_MASK) <= bytes)
+    while (first < this->count_ && (this->ends_[first] & END_MASK) <= bytes) {
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+      if ((this->ends_[first] & TEXT_FLAG) == 0)
+        record_written(this->keys_[first]);
+#endif
       first++;
+    }
     for (size_t i = first; i < this->count_; i++) {
       const uint16_t flag = this->ends_[i] & TEXT_FLAG;
       this->ends_[i - first] = static_cast<uint16_t>(((this->ends_[i] & END_MASK) - bytes) | flag);
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+      if (flag == 0)
+        this->keys_[i - first] = this->keys_[i];
+#endif
     }
     this->count_ = static_cast<uint16_t>(this->count_ - first);
   }
@@ -1115,6 +1136,9 @@ class UnflushedRecordTracker {
   }
 
   uint16_t ends_[MAX_RECORDS]{};
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  uint32_t keys_[MAX_RECORDS];
+#endif
   uint16_t count_{0};
 };
 

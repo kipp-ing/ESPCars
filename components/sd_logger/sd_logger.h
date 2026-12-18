@@ -668,6 +668,9 @@ class SdLogger final : public Component {
 
   // Ring
   LogRecord *ring_{nullptr};
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  uint32_t record_latency_sequence_{0};  // Serialised by ring_mux_ with the record.
+#endif
   uint32_t buffer_depth_{2048};
   uint32_t ring_mask_{0};
   std::atomic<uint32_t> head_{0};  // producer index
@@ -783,6 +786,7 @@ class SdLogger final : public Component {
   // the writer task always sees the reason that set the flag.
   std::atomic<const char *> close_reason_{"emergency"};
   adc_oneshot_unit_handle_t adc_handle_{nullptr};
+  adc_channel_t vcc_adc_channel_{ADC_CHANNEL_0};
   // The eFuse calibration curve. Without it the raw-count estimate below reads ~26 % low on the
   // C6 — measured 8.94 V for a rail an esphome `adc:` on the same pin put at 12.07 V — which
   // trips the emergency close on a perfectly healthy supply and latches logging off for the run.

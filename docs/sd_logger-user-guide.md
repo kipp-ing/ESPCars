@@ -1,7 +1,6 @@
 # Using `sd_logger` — a bus datalogger in an ESPHome project
 
-Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Only ESP32-C6 is supported; the existing variant restriction and ESP-IDF 5.5 minimum remain in force.
+Supported variants are **ESP32-C5 and ESP32-C6** with **ESP-IDF 5.5 or later**.
 
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up card to a checked-out
@@ -45,7 +44,7 @@ Two things make this different from a normal ESPHome sensor component:
 ## 2. The three things a working setup needs
 
 1. **A card wired to four free GPIO in SPI mode** (`clk`/`mosi`/`miso`/`cs`) —
-   SD-over-SPI on the C6, capped at 20 MHz. FAT32, one partition, formatted
+   SD-over-SPI, capped at 20 MHz. FAT32, one partition, formatted
    (`format_if_mount_failed: true` is a recovery switch, not a routine one).
 2. **Firmware YAML** — `sd_logger:` (the card + writer) fed by one or more of
    its three shipped sources: the generic `sd_logger.log` action, a native
@@ -71,7 +70,7 @@ sd_logger:
   mosi_pin: GPIO22
   miso_pin: GPIO20
   cs_pin: GPIO15
-  clock: 10MHz              # capped at 20MHz over SPI on the C6 — start lower with long/flying leads
+  clock: 10MHz              # capped at 20MHz over SPI — start lower with long/flying leads
   buffer_depth: 4096        # records in the RAM ring; raise it on a config that taps a busy bus
   sync_interval: 1s         # bounded fsync cadence => max data-loss window on a hard cut
   max_file_size: 4MB        # rotation threshold — 1-4MB chunks are the collection sweet spot
@@ -340,6 +339,20 @@ that produces chunks faster than they are confirmed will still hit
 until a remount can see them. Size `max_chunks` for the longest stretch the
 device will run **without confirmations**, not for a single drive.
 
+### 3.6 Profile queue and write latency (optional)
+
+Set `-DESPCARS_SD_LATENCY` in `esphome.build_flags` and enable esp_timing
+latency profiling with `--latency cg_fwd cg_obs sd_rec sd_wr`. The
+`ring-yellow-sd.yaml` bench image already supplies the build flag.
+
+- `sd_rec` measures from frame acceptance into the logger's queue through the
+  block write that completes its line. Check esp_timing's `lost` and
+  `unmatched` counters alongside percentiles. When more records are pending
+  than the endpoint has in-flight slots, later records overwrite older starts.
+- `sd_wr` measures each buffered block write, including calls that return a
+  short write or an error. File sync duration is separate.
+- A memory-gauge build emits `sd_setup_begin` and `sd_ready`.
+
 ## 4. `packages:` — splitting "this board" from "this logging setup"
 
 Same pattern as every other component in this repo: a leaf file carries what
@@ -368,12 +381,12 @@ compiles on every change.
 
 ## 5. Config reference
 
-### `sd_logger:` (one instance; ESP32-C6 only)
+### `sd_logger:` (one instance on ESP32-C5 or ESP32-C6)
 
 | key | meaning |
 |---|---|
 | `clk_pin` / `mosi_pin` / `miso_pin` / `cs_pin` | the only required keys — SD-over-SPI pins, all distinct from each other and from every other pin below |
-| `clock` | default `20MHz`; SD-over-SPI on the C6 is capped there (400kHz–20MHz) — start lower with long/flying leads |
+| `clock` | default `20MHz`; SD-over-SPI is capped there (400kHz–20MHz) — start lower with long/flying leads |
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
 | `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Raise it on a config that taps a busy bus — the burst it must absorb is one SD latency spike |
@@ -443,7 +456,7 @@ rings fully.
 
 | key | meaning |
 |---|---|
-| `adc_pin` | required; an ADC1-capable GPIO (0–6 on the C6) on the rail's divider |
+| `adc_pin` | required; an ADC1-capable GPIO (1–6 on C5, 0–6 on C6) on the rail's divider |
 | `threshold` | required, a voltage; trip **above** the 3V3 regulator's dropout, not at brownout, so warning arrives while 3V3 is still valid |
 | `divider` | required; `V_rail = V_adc * divider`, the physical resistor ratio |
 | `adc_full_scale` | default `3100`; ADC full-scale in mV at 12dB attenuation. This is a sag detector, not a calibrated meter — if a board logs `UNCALIBRATED estimate` at setup it has no eFuse curve and the threshold is not trustworthy without checking against a meter |

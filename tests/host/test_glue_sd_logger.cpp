@@ -74,6 +74,7 @@ template<typename... Ts> static void fake_log(char level, const char *, const ch
 #define portEXIT_CRITICAL(m) (m)->unlock()
 #define taskENTER_CRITICAL(m) (m)->lock()
 #define taskEXIT_CRITICAL(m) (m)->unlock()
+constexpr int ESP_ERR_INVALID_ARG = 0x102;
 constexpr int ESP_ERR_TIMEOUT = 0x107;
 constexpr int ESP_OK = 0, pdTRUE = 1, pdPASS = 1, portMAX_DELAY = -1, tskNO_AFFINITY = 0;
 constexpr uint32_t UNMOUNT_DRAIN_MS = 2500;
@@ -271,6 +272,7 @@ static int fake_rename(const char *from, const char *to) {
 #define LOG_STR_LITERAL(s) s
 using gpio_num_t = int;
 using adc_channel_t = int;
+using adc_unit_t = int;
 constexpr int ADC_UNIT_1 = 1, ADC_ATTEN_DB_12 = 12, ADC_BITWIDTH_DEFAULT = 0;
 struct adc_oneshot_unit_init_cfg_t {
   int unit_id;
@@ -278,6 +280,11 @@ struct adc_oneshot_unit_init_cfg_t {
 struct adc_oneshot_chan_cfg_t {
   int atten, bitwidth;
 };
+static int adc_oneshot_io_to_channel(int gpio, adc_unit_t *unit, adc_channel_t *channel) {
+  *unit = ADC_UNIT_1;
+  *channel = gpio - 1;  // C5 ADC1 numbering.
+  return gpio >= 1 && gpio <= 6 ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
 static int adc_oneshot_new_unit(adc_oneshot_unit_init_cfg_t *cfg, void **handle) {
   CHECK_EQ(cfg->unit_id, 1);
   events.push_back("adc_unit");
@@ -285,13 +292,15 @@ static int adc_oneshot_new_unit(adc_oneshot_unit_init_cfg_t *cfg, void **handle)
     *handle = reinterpret_cast<void *>(1);
   return adc_unit_result;
 }
-static int adc_oneshot_config_channel(void *, int, adc_oneshot_chan_cfg_t *) {
+static int adc_oneshot_config_channel(void *, int channel, adc_oneshot_chan_cfg_t *) {
+  CHECK_EQ(channel, 0);
   events.push_back("adc_channel");
   return adc_channel_result;
 }
 // A sample of ADC_READ_FAILS makes that read return an error instead of a value.
 static constexpr int ADC_READ_FAILS = -1;
-static int adc_oneshot_read(void *, int, int *out) {
+static int adc_oneshot_read(void *, int channel, int *out) {
+  CHECK_EQ(channel, 0);
   // An unexpected extra read fails immediately rather than hanging the suite.
   CHECK(adc_position < adc_samples.size());
   if (adc_position >= adc_samples.size())
@@ -407,7 +416,8 @@ class SdLogger {
     events.push_back("discard");
   }
   void init_vcc_calibration_(int) { events.push_back("calibration"); }
-  int8_t vcc_adc_gpio_ = 0, card_power_pin_ = -1;
+  int8_t vcc_adc_gpio_ = 1, card_power_pin_ = -1;
+  adc_channel_t vcc_adc_channel_ = 0;
   void *adc_handle_ = nullptr, *adc_cali_ = nullptr;
   float vcc_threshold_v_ = 10.5f, vcc_divider_ = 4.0f;
   uint32_t vcc_full_scale_mv_ = 3100;
@@ -1406,7 +1416,7 @@ TEST(sdl_w17_adc_initialization_failures_disable_monitor_visibly) {
   for (bool unit : {false, true}) {
     reset_fakes();
     SdLogger log;
-    log.vcc_adc_gpio_ = 0;
+    log.vcc_adc_gpio_ = 1;
     if (unit)
       adc_unit_result = -1;
     else
@@ -1415,7 +1425,7 @@ TEST(sdl_w17_adc_initialization_failures_disable_monitor_visibly) {
     log.start_monitor();
     CHECK(log.monitor_task_ == nullptr);
     CHECK(log.vcc_monitor_unavailable_);
-    CHECK_EQ(sd_glue_test_health::count_logs(unit ? "ADC init failed" : "ADC channel 0 config failed"), 1u);
+    CHECK_EQ(sd_glue_test_health::count_logs(unit ? "ADC init failed" : "ADC GPIO1 channel 0 config failed"), 1u);
     CHECK_EQ(sd_glue_test_health::count_logs("VCC emergency-close disabled"), 1u);
     log.loop();
     CHECK(log.warning);
@@ -1663,7 +1673,7 @@ TEST(sdl_w3_mount_allocation_unit_is_16k) { CHECK_EQ(allocation_unit(), 16384u);
 TEST(sdl_w16_monitor_start_uses_sd_vcc_monitor_priority) {
   reset_fakes();
   SdLogger log;
-  log.vcc_adc_gpio_ = 0;
+  log.vcc_adc_gpio_ = 1;
   create_result = pdPASS;
   log.start_monitor();
   CHECK(log.monitor_task_ != nullptr);

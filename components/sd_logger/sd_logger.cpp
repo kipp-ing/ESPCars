@@ -22,6 +22,10 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #ifdef USE_LOGGER
 #include "esphome/components/logger/logger.h"
 #endif
@@ -154,6 +158,12 @@ static constexpr uint32_t SD_FATFS_FF_MAX_SS = FF_MAX_SS;
 static constexpr uint32_t SD_FATFS_FF_MAX_SS = 0;  // unknown; the dump still reports sizeof(FIL)
 #endif
 
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+// Names come from the esp_timing configuration, after cg_fwd and cg_obs.
+static constexpr uint8_t SD_RECORD_LATENCY_ENDPOINT = 2;  // sd_rec
+static constexpr uint8_t SD_WRITE_LATENCY_ENDPOINT = 3;   // sd_wr
+#endif
+
 #ifdef USE_SD_LOGGER_CAN_TAP
 // Tap-drain task cadence. At 7000 f/s (two segments saturated at 500 kbit/s) one pass moves ~35
 // records; a 1024-slot tap ring gives ~146 ms of slack, so 5 ms of drain latency leaves a wide
@@ -163,13 +173,10 @@ static constexpr uint32_t TAP_DRAIN_POLL_MS = 5;
 // heap's min-since-boot at 1668 B under load, and a task stack taken from the heap at setup would
 // move that floor down by its whole size.
 static constexpr uint32_t TAP_DRAIN_STACK_BYTES = 3072;
-// xTaskCreateStatic()'s depth argument is in StackType_t entries; on the ESP-IDF RISC-V port
-// StackType_t is uint8_t, so on the C6 that is bytes and this division is by one. Keep the
-// allocation and the advertised depth derived from the same value regardless, so the two can never
-// drift apart on a port where they are not the same unit.
+// ESP-IDF takes a byte depth. Its C5 and C6 RISC-V ports both use a byte-sized StackType_t,
+// so the byte depth also equals the number of array entries on both targets.
 static constexpr uint32_t TAP_DRAIN_STACK_WORDS = TAP_DRAIN_STACK_BYTES / sizeof(StackType_t);
-static_assert(TAP_DRAIN_STACK_WORDS * sizeof(StackType_t) == TAP_DRAIN_STACK_BYTES,
-              "tap-drain stack byte budget must contain whole StackType_t entries");
+static_assert(sizeof(StackType_t) == 1, "ESP-IDF stack depth must equal the backing array length");
 static StaticTask_t tap_drain_tcb;                          // NOLINT
 static StackType_t tap_drain_stack[TAP_DRAIN_STACK_WORDS];  // NOLINT
 #endif
@@ -499,6 +506,9 @@ bool append_json(char *out, size_t out_size, size_t *used, const char *format, .
 }
 
 void SdLogger::setup() {
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("sd_setup_begin");
+#endif
   ESP_LOGCONFIG(TAG, "Setting up SD logger...");
 
   // The policy is the only rotation authority from here on, and its bounds default to unbounded.
@@ -639,8 +649,12 @@ void SdLogger::setup() {
   if (this->vcc_adc_gpio_ >= 0) {
     adc_oneshot_unit_init_cfg_t init_cfg = {};
     init_cfg.unit_id = ADC_UNIT_1;
-    const adc_channel_t channel = static_cast<adc_channel_t>(this->vcc_adc_gpio_);
-    esp_err_t err = adc_oneshot_new_unit(&init_cfg, &this->adc_handle_);
+    adc_unit_t unit;
+    esp_err_t err = adc_oneshot_io_to_channel(this->vcc_adc_gpio_, &unit, &this->vcc_adc_channel_);
+    if (err == ESP_OK && unit != ADC_UNIT_1)
+      err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK)
+      err = adc_oneshot_new_unit(&init_cfg, &this->adc_handle_);
     if (err != ESP_OK) {
       this->vcc_monitor_unavailable_ = true;
       ESP_LOGW(TAG, "ADC init failed (%s) — VCC emergency-close disabled", esp_err_to_name(err));
@@ -650,13 +664,13 @@ void SdLogger::setup() {
       chan_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
       // Checked, not discarded: a channel that never got configured still reads — it returns
       // whatever the unit defaults to — so the monitor would trip on a number that means nothing.
-      err = adc_oneshot_config_channel(this->adc_handle_, channel, &chan_cfg);
+      err = adc_oneshot_config_channel(this->adc_handle_, this->vcc_adc_channel_, &chan_cfg);
       if (err != ESP_OK) {
         this->vcc_monitor_unavailable_ = true;
-        ESP_LOGW(TAG, "ADC channel %d config failed (%s) — VCC emergency-close disabled", this->vcc_adc_gpio_,
-                 esp_err_to_name(err));
+        ESP_LOGW(TAG, "ADC GPIO%d channel %d config failed (%s) — VCC emergency-close disabled", this->vcc_adc_gpio_,
+                 this->vcc_adc_channel_, esp_err_to_name(err));
       } else {
-        this->init_vcc_calibration_(channel);
+        this->init_vcc_calibration_(this->vcc_adc_channel_);
         if (xTaskCreatePinnedToCore(&SdLogger::monitor_trampoline, "sdlog_vcc", 3072, this, SD_VCC_MONITOR_PRIORITY,
                                     &this->monitor_task_, tskNO_AFFINITY) != pdPASS) {
           this->monitor_task_ = nullptr;
@@ -704,6 +718,9 @@ void SdLogger::setup() {
       this->collection_serve_ && this->index_mux_ != nullptr && this->confirm_q_ != nullptr;
 #endif
 
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("sd_ready");
+#endif
   ESP_LOGCONFIG(TAG, "SD logger up: mount=%s file seq=%" PRIu32, this->mount_point_.c_str(),
                 this->seq_.load(std::memory_order_relaxed));
 }
@@ -1021,7 +1038,7 @@ bool SdLogger::mount_card_(bool allow_format) {
   }
   this->spi_bus_ok_ = (err == ESP_OK);
 
-  // H2: the C6 needs a short settle between bus init and mount to init the card
+  // H2: allow a short settle between bus init and mount to init the card
   // reliably on every boot.
   vTaskDelay(pdMS_TO_TICKS(20));
 
@@ -2610,6 +2627,12 @@ bool SdLogger::push_record(const LogRecord &rec) {
   if (this->head_ == this->tail_)
     this->ring_observed_us_ = static_cast<uint64_t>(esp_timer_get_time());
   this->ring_[this->head_] = rec;
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  // The sequence's low bits distribute in-flight records across esp_timing's slots.
+  const uint32_t key = this->record_latency_sequence_++;
+  this->ring_[this->head_].latency_key = key;
+  loop_metrics::latency_start(SD_RECORD_LATENCY_ENDPOINT, key);
+#endif
   this->head_ = next;
   taskEXIT_CRITICAL(&this->ring_mux_);
   return true;
@@ -2793,11 +2816,25 @@ bool SdLogger::flush_block_(bool all) {
     const uint32_t write_offset =
         (pos >= 0 && static_cast<uint64_t>(pos) <= UINT32_MAX) ? static_cast<uint32_t>(pos) : UINT32_MAX;
     const int64_t t0 = esp_timer_get_time();
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+    // The writer serializes block writes, so this endpoint needs just one in-flight slot.
+    loop_metrics::latency_start(SD_WRITE_LATENCY_ENDPOINT, 0);
+#endif
     errno = 0;
     const ssize_t written = write(this->fd_, this->block_.data(), len);
     const int write_errno = errno;
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+    loop_metrics::latency_end(SD_WRITE_LATENCY_ENDPOINT, 0);
+#endif
     const int64_t held_us = esp_timer_get_time() - t0;
     const uint32_t spi_end = g_sdspi_trace.write_index();
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+    if (written > 0) {
+      this->unflushed_records_.consume(static_cast<size_t>(written), [](uint32_t key) {
+        loop_metrics::latency_end(SD_RECORD_LATENCY_ENDPOINT, key);
+      });
+    }
+#endif
     if (held_us > STALL_WARN_US) {
       ESP_LOGW(TAG, "write() held %" PRId64 " ms (%u B) — card internally busy", held_us / 1000,
                static_cast<unsigned>(len));
@@ -2827,7 +2864,9 @@ bool SdLogger::flush_block_(bool all) {
     }
     this->block_.consume(static_cast<size_t>(written));
     this->pending_drops_.consume(static_cast<size_t>(written));
+#ifndef ESPCARS_SD_LATENCY_ACTIVE
     this->unflushed_records_.consume(static_cast<size_t>(written));
+#endif
     this->bytes_written_.fetch_add(static_cast<uint32_t>(written), std::memory_order_relaxed);
     len -= static_cast<size_t>(written);
   }
@@ -2873,7 +2912,12 @@ void SdLogger::write_record_(const LogRecord &rec, uint64_t now64) {
   const size_t n = format_record(this->block_.cursor(), this->block_.room(), this->stamps_, rec,
                                  reconstruct_us(now64, rec.t_us), this->sources_);
   this->commit_line_(n);
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  if (n != 0)
+    this->unflushed_records_.commit_record(this->block_.pending(), rec.latency_key);
+#else
   this->unflushed_records_.commit_record(this->block_.pending());
+#endif
   this->records_written_.fetch_add(1, std::memory_order_relaxed);
   this->maybe_rotate_(now64);
 }
@@ -4237,8 +4281,7 @@ void SdLogger::monitor_loop_() {
   uint32_t failed_reads = 0;
   for (;;) {
     int raw = 0;
-    const esp_err_t read_err =
-        adc_oneshot_read(this->adc_handle_, static_cast<adc_channel_t>(this->vcc_adc_gpio_), &raw);
+    const esp_err_t read_err = adc_oneshot_read(this->adc_handle_, this->vcc_adc_channel_, &raw);
     if (read_err != ESP_OK) {
       // No sample, so never a low one: a failed read must not trip a power loss. It also breaks the
       // low streak, because VCC_TRIP_SAMPLES means consecutive *measured* samples. What it must not

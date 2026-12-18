@@ -1,0 +1,11 @@
+packages:
+  sd_logger: !include common.yaml
+
+sd_logger:
+  clk_pin: GPIO6
+  mosi_pin: GPIO7  # C5 strapping pin, wired to the card on Yellow.
+  miso_pin: GPIO5
+  cs_pin: GPIO23
+  card_power_pin: GPIO9
+  vcc_monitor:
+    adc_pin: 1  # C5 ADC1 channel 0. Compile coverage only.

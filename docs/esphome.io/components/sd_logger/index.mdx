@@ -5,8 +5,8 @@ description: "Record raw bus frames and ESPHome logs to a buffered SD card."
 
 import APIRef from '@components/APIRef.astro';
 
-The `sd_logger` component supports ESP32-C6 with ESP-IDF 5.5 or later only. All other variants, including
-ESP32-C5, are rejected. It owns a separate SD-over-SPI host; do not declare these pins on [SPI Bus](/components/spi/).
+The `sd_logger` component supports ESP32-C5 and ESP32-C6 with ESP-IDF 5.5 or later.
+It owns a separate SD-over-SPI host. Keep these pins separate from [SPI Bus](/components/spi/).
 The logger writes storage records and never sends vehicle-bus frames.
 
 Configuration validation rejects hardware `spi:` buses because sd_logger owns SPI2 (use `interface: software`), and
@@ -102,7 +102,8 @@ sd_logger:
   starting before that sync, then writes the close marker and syncs again. Queued entries left at
   the deadline are discarded and counted (`#drop,…,ring_shutdown` / `text_shutdown`). An in-flight
   card operation can overrun the budget. An orderly shutdown (OTA, restart) drains fully.
-  - **adc_pin** (**Required**, int): ADC1 pin number, 0–6 on C6; distinct from other logger pins.
+  - **adc_pin** (**Required**, int): ADC1 pin number, 1–6 on C5 or 0–6 on C6.
+    Use a pin distinct from the other logger pins.
   - **threshold** (**Required**, voltage): Rail voltage at which closing begins.
   - **divider** (**Required**, positive float): Physical ratio in `rail voltage = ADC voltage × divider`.
   - **adc_full_scale** (*Optional*, int): ADC full scale in millivolts, 1000–3300. Defaults to `3100`.

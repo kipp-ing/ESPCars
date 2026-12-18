@@ -1,4 +1,4 @@
-"""sd_logger: buffered SD-card bus datalogger for the ESP32-C6.
+"""sd_logger: buffered SD-card bus datalogger for the ESP32-C5 and ESP32-C6.
 
 Captures records into a RAM ring from producer context (the ``sd_logger.log``
 action for now; native can_gateway/linbus taps are a later increment) and drains
@@ -28,11 +28,12 @@ from esphome.components import time
 from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
+    get_esp32_variant,
     include_builtin_idf_component,
     only_on_variant,
     require_vfs_dir,
 )
-from esphome.components.esp32.const import VARIANT_ESP32C6
+from esphome.components.esp32.const import VARIANT_ESP32C5, VARIANT_ESP32C6
 from esphome.components.logger import (
     CONF_TASK_LOG_BUFFER_SIZE,
     LOG_LEVEL_SEVERITY,
@@ -40,9 +41,11 @@ from esphome.components.logger import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BUILD_FLAGS,
     CONF_CLK_PIN,
     CONF_CS_PIN,
     CONF_DATA,
+    CONF_ESPHOME,
     CONF_FRAMEWORK,
     CONF_ID,
     CONF_LEVEL,
@@ -50,6 +53,7 @@ from esphome.const import (
     CONF_MISO_PIN,
     CONF_MOSI_PIN,
     CONF_NAME,
+    CONF_PLATFORMIO_OPTIONS,
     CONF_PORT,
     CONF_SOURCE,
     CONF_TAG,
@@ -163,24 +167,22 @@ def _get_data() -> _SdLoggerData:
     return CORE.data[DOMAIN]
 
 
-# H1: SD over SPI on the C6 is capped at SDMMC_FREQ_DEFAULT (20 MHz). Do not
+# H1: SD over SPI on both variants is capped at SDMMC_FREQ_DEFAULT (20 MHz). Do not
 # silently clamp a higher value — reject it so the ceiling is explicit (V2).
 SDSPI_MAX_HZ = 20_000_000
 SDSPI_MIN_HZ = 400_000
 
-# H4: the C6 has one SAR ADC (ADC1) on GPIO0-GPIO6. A VCC-divider tap must land
-# on one of those (V3).
-ADC1_GPIO_MIN = 0
+# H4: ADC1 reaches GPIO0-GPIO6 on C6 and GPIO1-GPIO6 on C5.
 ADC1_GPIO_MAX = 6
 
 
 def _validate_clock(value: Any) -> int:
     """V2: SPI clock, accepts '20MHz'/'400kHz'/plain Hz, capped at the SD-over-SPI
-    ceiling on the C6."""
+    ceiling."""
     hz = int(cv.frequency(value))
     if not SDSPI_MIN_HZ <= hz <= SDSPI_MAX_HZ:
         raise cv.Invalid(
-            "clock must be between 400kHz and 20MHz; SD-over-SPI on the ESP32-C6 "
+            "clock must be between 400kHz and 20MHz; SD-over-SPI "
             "is capped at SDMMC_FREQ_DEFAULT (20MHz)"
         )
     return hz
@@ -729,10 +731,18 @@ COLLECTION_SCHEMA = cv.Schema(
 )
 
 
+def _validate_adc1_pin(pin: int) -> int:
+    if get_esp32_variant() == VARIANT_ESP32C5 and pin == 0:
+        raise cv.Invalid("ADC1 on ESP32-C5 requires GPIO1-GPIO6")
+    return pin
+
+
 VCC_MONITOR_SCHEMA = cv.Schema(
     {
         # V3: ADC1-capable pin only.
-        cv.Required(CONF_ADC_PIN): cv.int_range(min=ADC1_GPIO_MIN, max=ADC1_GPIO_MAX),
+        cv.Required(CONF_ADC_PIN): cv.All(
+            cv.int_range(min=0, max=ADC1_GPIO_MAX), _validate_adc1_pin
+        ),
         # Rail voltage that triggers the emergency close. cv.voltage -> float volts.
         cv.Required(CONF_THRESHOLD): cv.voltage,
         # Rail-to-ADC divider ratio: V_rail = V_adc * divider.
@@ -804,7 +814,9 @@ CONFIG_SCHEMA = cv.All(
             ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
-    only_on_variant(supported=[VARIANT_ESP32C6], msg_prefix="sd_logger"),
+    only_on_variant(
+        supported=[VARIANT_ESP32C5, VARIANT_ESP32C6], msg_prefix="sd_logger"
+    ),
     # esp_vfs_fat_sdspi_mount / the node-friendly SD-SPI host live in IDF >= 5.5,
     # matching the sibling components' floor.
     cv.require_framework_version(esp_idf=cv.Version(5, 5, 0)),
@@ -1059,6 +1071,31 @@ def _warn_wl_sector_size(full_config: ConfigType) -> None:
     )
 
 
+def _validate_latency_endpoints(full_config: ConfigType) -> None:
+    esphome_config = full_config.get(CONF_ESPHOME, {})
+    platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(
+        CONF_BUILD_FLAGS, []
+    )
+    if isinstance(platformio_flags, str):
+        platformio_flags = [platformio_flags]
+    flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if "latency" not in full_config.get("loop_metrics", {}) and not re.search(
+        r"(?:^|\s)-D\s*ESPT_LATENCY(?=$|[\s=])", flags
+    ):
+        return
+    if re.search(r"(?:^|\s)-D\s*ESPCARS_SD_LATENCY(?=$|[\s=])", flags) and (
+        "linbus" in full_config
+        or re.search(
+            r"(?:^|\s)-D\s*ESPCARS_(?:UDS_LATENCY|ISOTP_LATENCY_(?:RX|TX))(?=$|[\s=])",
+            flags,
+        )
+    ):
+        raise cv.Invalid(
+            "SD latency profiling conflicts with LIN, UDS or ISO-TP latency profiling: "
+            "they share esp_timing endpoints 2 and 3."
+        )
+
+
 def _final_validate(config: ConfigType) -> ConfigType:
     """V12: a tapped port must have `log_tap: true` on the can_gateway side.
 
@@ -1084,7 +1121,9 @@ def _final_validate(config: ConfigType) -> ConfigType:
 
     full_config = fv.full_config.get()
 
-    # C6 has only SPI2 and ADC1; IDF cannot share our raw driver claims with
+    _validate_latency_endpoints(full_config)
+
+    # C5 and C6 have only SPI2 and ADC1; IDF cannot share our raw driver claims with
     # ESPHome's separately managed bus/unit handles.
     for bus in full_config.get("spi") or []:
         if "interface_index" in bus:

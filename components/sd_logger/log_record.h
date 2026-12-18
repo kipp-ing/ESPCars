@@ -2,6 +2,13 @@
 
 #include <cstdint>
 
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+#if defined(ESPCARS_UDS_LATENCY) || defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX)
+#error "SD, UDS and ISO-TP latency profiling share esp_timing slots 2 and 3"
+#endif
+#define ESPCARS_SD_LATENCY_ACTIVE
+#endif
+
 namespace esphome::sd_logger {
 
 // One captured frame. Packed to ~20 bytes so the RAM ring stays small: a
@@ -13,6 +20,9 @@ struct LogRecord {
   uint8_t flags;   // bit0 extended, bit1 rtr, bit2 tx, bit3 shed, bit7 truncated
   uint8_t len;     // payload length, 0..8
   uint8_t data[8];
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  uint32_t latency_key{0};  // Set by push_record() before the writer can see the record.
+#endif
 };
 
 // Record flag bits.

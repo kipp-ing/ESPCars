@@ -347,7 +347,11 @@ def main() -> int:
     variants = {
         prefix: all(
             records[bench_lock.board_id(name)].get("image")
-            == f"tests/hil/{prefix}-{name}.yaml"
+            in (
+                (f"tests/hil/{prefix}-{name}.yaml", "tests/hil/ring-yellow-sd.yaml")
+                if prefix == "ring" and name == "yellow"
+                else (f"tests/hil/{prefix}-{name}.yaml",)
+            )
             for name in ("cyan", "yellow", "purple")
         )
         for prefix in ("ring", "ring-perf")

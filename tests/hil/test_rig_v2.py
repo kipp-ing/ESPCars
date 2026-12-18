@@ -693,6 +693,7 @@ def test_verify_rtt_gates_cyan(rtt, expected, reasons):
     "variant, status, prefix, suffix",
     [
         ("ring", 1, "FAIL", "<< lost 1 > 0"),
+        ("ring-yellow-sd", 1, "FAIL", "<< lost 1 > 0"),
         ("ring-perf", 0, "info", "(ring-perf: not gated, #282)"),
     ],
 )
@@ -700,9 +701,12 @@ def test_verify_rtt_policy_uses_flashed_images(
     monkeypatch, capsys, variant, status, prefix, suffix
 ):
     names = [name.removeprefix("mr-") for name in verify.CRITERIA]
+    ring_prefix = "ring" if variant == "ring-yellow-sd" else variant
     records = {
         verify.bench_lock.board_id(name): {
-            "image": f"tests/hil/{variant}-{name}.yaml",
+            "image": "tests/hil/ring-yellow-sd.yaml"
+            if variant == "ring-yellow-sd" and name == "yellow"
+            else f"tests/hil/{ring_prefix}-{name}.yaml",
             "commit": "fictional",
             "sha256": "fictional",
         }

@@ -71,7 +71,7 @@ inline void dec_fixed(LineWriter &w, uint64_t v, unsigned digits) {
 
 /// `mac`: the 6-byte MAC-48 ESPHome reports as the device's (`get_mac_address_raw()`, the WiFi
 /// "Local MAC"). The array reference is the point: an 8-byte buffer cannot bind to it. On chips with
-/// IEEE 802.15.4 (ESP32-C6, -H2) `esp_efuse_mac_get_default()` returns the EUI-64 — the MAC-48 with
+/// IEEE 802.15.4 (ESP32-C5, -C6, -H2) `esp_efuse_mac_get_default()` returns the EUI-64 — the MAC-48 with
 /// `ff:fe` inserted after the OUI — so its first six bytes are `aa:bb:cc:ff:fe:dd`, not the MAC, and
 /// the two extra bytes land past a 6-byte buffer (field test, 2026-10-11). All zeros is ESPHome's
 /// "could not read one" and writes `mac=-`.
