@@ -159,7 +159,7 @@ rule (target); the line below it is the as-is state.
 | SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
-| STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. |
+| STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. Cost: in an image that uses no other `esp_timer` API (no Wi-Fi, which arms its timers through `esp_timer`), the first `esp_timer_create` links ESP-IDF's esp_timer task and ISR (`components/esp_timer/src/esp_timer.c`, `esp_timer_init_os`): measured 5.2 kB heap and 0.7 kB static on C6 and C5 (2026-12-18). The ESPHome scheduler as the wake source avoided that but rounds to the tick: 180 B at STmin 1 ms took 73.2 ms instead of 54.5 ms, so the timer stays. |
 | Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
 
 ## TX gate matrix
