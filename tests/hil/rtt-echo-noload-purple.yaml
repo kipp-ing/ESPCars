@@ -1,0 +1,8 @@
+# #295 proof run: rtt-echo-purple without Purple's own 4/10 ms MCP2515 load on segC.
+# Tests whether the per-boot RTT spread comes from the phase of Purple's load against Cyan's.
+packages:
+  ring: !include 'ring-purple.yaml'
+  echo: !include 'rtt_echo_purple.yaml'
+interval:
+  - id: !remove purple_load_fast
+  - id: !remove purple_load_slow

@@ -1,0 +1,23 @@
+# Bench measurement package (#295), Cyan: splits each RTT sample at Cyan's RX ISR.
+#   RING split n=<samples> wire=<mean send->RX ISR> wire_min= wire_max= wait=<mean RX ISR->return stamp> wait_max=
+# wire covers Cyan's TX arbitration, the Yellow hop and Purple's echo; wait is Cyan's loop.
+esphome:
+  includes:
+    - rtt_split_cyan.h
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [rtt_split]
+rtt_split:
+  port: can2
+  can_id: 0x3B0
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &r = hil::ring_rtt;
+          const uint32_t n = r.split_n ? r.split_n : 1;
+          ESP_LOGI("ring", "RING split n=%u wire=%u wire_min=%u wire_max=%u wait=%u wait_max=%u", (unsigned) r.split_n,
+                   (unsigned) (r.sum_wire_us / n), (unsigned) (r.split_n ? r.min_wire_us : 0),
+                   (unsigned) r.max_wire_us, (unsigned) (r.sum_wait_us / n), (unsigned) r.max_wait_us);

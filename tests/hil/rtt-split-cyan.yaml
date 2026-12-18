@@ -1,0 +1,6 @@
+# #295 boot-spread runs on Cyan: ring-cyan + RX-ISR split + C6 cache counters.
+# Flash on Cyan only; Yellow and Purple stay on ring-*.
+packages:
+  ring: !include 'ring-cyan.yaml'
+  cache: !include 'rtt_cache_c6.yaml'
+  split: !include 'rtt_split.yaml'

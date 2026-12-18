@@ -121,8 +121,16 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   4-byte response). Every linbus data-lock wait is bounded and counted (`lock_timeouts`). The response budget is
   anchored at the PID's arrival. RX drains the whole ring buffer on every DATA event. The `lin_uart_evt` stack
   stays at 4096 B because IDF UART error paths log on that task. The heap is flat over a 1 h Cyan soak. The CAN
-  RTT mean rose by about 12 % with the observe-path change; dropping the wake did not undo it (spread 2971–3819 µs, all gates green); attribution points
-  at code layout, not LIN logic.
+  RTT mean rose by about 12 % with the observe-path change; dropping the wake did not undo it (spread 2971–3819 µs,
+  all gates green). #295 later showed this to be inside the per-boot spread, not a slowdown.
+- **2026-12-18 (#295, branch `rtt/layout`):** the CAN RTT does not depend on code layout. A 3 KB layout shift on
+  Cyan moved nothing, and C6 cache line fills cost 20–50 per round trip. The RTT mean varies about 400 µs from
+  boot to boot with identical images, so one A/B pair cannot resolve ±10 %; compare 8 boots per side. The split
+  packages (`rtt-split-cyan`, `rtt-echo-purple`) show the code-side parts: Cyan's loop wait is about 40 µs and
+  Purple's echo about 700 µs (floor about 420 µs). Both are steady per boot. The spread sits in bus queuing behind the
+  8-byte load frames. Purple's own load phase is ruled out; the LIN-schedule phase is untested (#295). #293 was
+  measured this way: no RTT penalty (mean −110 µs, not significant). #296: an IRAM→flash call on Purple's TWAI
+  path.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 

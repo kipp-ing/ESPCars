@@ -1,0 +1,9 @@
+# #295 layout A/B on Cyan: ring-cyan + C6 cache counters + layout pad 3088 B.
+# Flash on Cyan only; Yellow and Purple stay on ring-*. A and B differ only in pad.
+packages:
+  ring: !include 'ring-cyan.yaml'
+  cache: !include 'rtt_cache_c6.yaml'
+  pad: !include
+    file: layout_pad.yaml
+    vars:
+      pad: 3088

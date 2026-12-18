@@ -32,6 +32,26 @@ struct RingRtt {
   uint32_t max_us{0};
   uint64_t sum_us{0};
 
+  // Optional free-running counters read at each sample's two ends (bench
+  // measurement packages only, e.g. rtt_cache_c6.yaml). Read after the stamps,
+  // so they add nothing to the RTT. Null = off; sums are per counted sample.
+  static constexpr uint8_t PROBES = 2;
+  uint32_t (*probe[PROBES])(){};
+  uint32_t probe_at_send[PROBES]{};
+  uint64_t probe_sum[PROBES]{};
+
+  // Optional RX-ISR stamp of the return (rtt_split.yaml): splits each counted
+  // sample into wire (send -> Cyan RX ISR: Yellow hop, Purple echo, arbitration)
+  // and wait (RX ISR -> return stamp: Cyan's loop). First matching frame only.
+  volatile uint16_t isr_lap{0};
+  volatile uint32_t isr_us{0};
+  uint32_t split_n{0};
+  uint64_t sum_wire_us{0};
+  uint64_t sum_wait_us{0};
+  uint32_t min_wire_us{UINT32_MAX};
+  uint32_t max_wire_us{0};
+  uint32_t max_wait_us{0};
+
   uint16_t sent_lap{0};
   uint32_t sent_us{0};
   bool armed{false};
@@ -45,8 +65,19 @@ struct RingRtt {
       this->sent_us = now_us;
       this->pending = true;
       this->resent = false;
+      for (uint8_t i = 0; i < PROBES; i++)
+        if (this->probe[i] != nullptr)
+          this->probe_at_send[i] = this->probe[i]();
     } else if (this->pending) {
       this->resent = true;
+    }
+  }
+
+  /// RX ISR, every frame carrying a token value. Keeps the first one per lap in flight.
+  void on_return_isr(uint16_t value, uint32_t t_us) {
+    if (this->pending && value == this->sent_lap && this->isr_lap != value) {
+      this->isr_us = t_us;
+      this->isr_lap = value;
     }
   }
 
@@ -60,8 +91,24 @@ struct RingRtt {
       return false;
     }
     this->add(now_us - this->sent_us);  // modular: micros() wrap is harmless
+    for (uint8_t i = 0; i < PROBES; i++)
+      if (this->probe[i] != nullptr)
+        this->probe_sum[i] += this->probe[i]() - this->probe_at_send[i];  // modular
     if (this->resent)
       this->lost++;
+    if (this->isr_lap == this->sent_lap) {
+      const uint32_t wire = this->isr_us - this->sent_us;  // modular
+      const uint32_t wait = now_us - this->isr_us;
+      this->split_n++;
+      this->sum_wire_us += wire;
+      this->sum_wait_us += wait;
+      if (wire < this->min_wire_us)
+        this->min_wire_us = wire;
+      if (wire > this->max_wire_us)
+        this->max_wire_us = wire;
+      if (wait > this->max_wait_us)
+        this->max_wait_us = wait;
+    }
     return true;
   }
 
@@ -104,6 +151,7 @@ struct RingRtt {
     return this->max_us;
   }
 
+  uint32_t probe_mean(uint8_t i) const { return this->n ? static_cast<uint32_t>(this->probe_sum[i] / this->n) : 0; }
   uint32_t mean_us() const { return this->n ? static_cast<uint32_t>(this->sum_us / this->n) : 0; }
   uint32_t min_or_zero() const { return this->n ? this->min_us : 0; }
 };
