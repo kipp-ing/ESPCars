@@ -420,3 +420,78 @@ binding per DID. DID `0x0318` requires session and security access and stays
 bound on demand. Yellow's `UDS role=ecu` lines show admitted positive and
 NRC `0x31` replies, transport errors, and completed RX/TX messages. Compare
 deltas between summaries after startup.
+
+## U13 UDS P9 on segA
+
+Use the isolated Cyan bus0–Yellow can1 pair at 125 kbit/s. These images only
+transmit on the fictional MINI bench pair, `0x7E7` and `0x7EF`. Cyan starts CAN
+after the measured rail passes `rail_guard`, then sends one start marker.
+Yellow owns the step clock and returns markers on `0x7EF`, so a zero-TX step
+contains no Cyan control frames. Both consoles record step boundaries in their
+local clocks. Step 4 sends NRC `0x31` to retire the remaining poll before the
+isolated action windows. Step 24 ends the run and reports observer drops.
+
+The Cyan build validates against the stock mini catalog and reads the flashed
+`diag` partition at runtime. All five runs reuse the same firmware. The grader
+identifies the run by the CRC Cyan computes from the flashed blob. The
+`catalogs` command uses the repo writer to generate the three variants, and
+copies the stock `mini.dcat` and `mini-multi.dcat` into the run directory.
+Use a fresh scratch directory for each campaign.
+
+From the repo root, build outside the lock:
+
+```bash
+export UDS_P9_DIR="$(mktemp -d)"
+.venv/bin/python script/hil/uds_p9.py catalogs "$UDS_P9_DIR"
+.venv/bin/esphome compile tests/hil/diag-cyan-uds-p9.yaml
+.venv/bin/esphome compile tests/hil/diag-yellow-uds-p9.yaml
+```
+
+Upload the prebuilt images, flash each catalog, and capture both consoles
+inside one bench session. Resolve the USB ports again after each reset or
+upload. `ports.py <board>` applies the normal manual-upload ownership and
+flash-proof invalidation rules.
+
+```bash
+.venv/bin/python script/hil/bench_lock.py run --purpose "U13 UDS P9" cyan yellow -- sh -ec '
+  py=.venv/bin/python
+  yellow_port=$($py script/hil/ports.py yellow)
+  .venv/bin/esphome upload tests/hil/diag-yellow-uds-p9.yaml --device "$yellow_port"
+  cyan_port=$($py script/hil/ports.py cyan)
+  .venv/bin/esphome upload tests/hil/diag-cyan-uds-p9.yaml --device "$cyan_port"
+  for run in mini unsafe missing forged multi; do
+    cyan_port=$($py script/hil/ports.py cyan)
+    $py script/uds_catalog.py flash "$UDS_P9_DIR/$run.dcat" \
+      --build-dir tests/hil/.esphome/build/mr-cyan-uds-p9 \
+      --port "$cyan_port" --esptool .venv/bin/esptool
+    $py script/hil/uds_p9.py capture "$UDS_P9_DIR/$run"
+  done
+'
+.venv/bin/python script/hil/uds_p9.py grade \
+  "$UDS_P9_DIR"/{mini,unsafe,missing,forged,multi}
+```
+
+Each capture resets both held boards and takes 45 seconds. The five captures
+take 3 min 45 s plus resets and uploads. Allow about 6–8 minutes in the
+session and up to 15 minutes for the campaign with cached builds. Initial
+toolchain setup is outside the lock. The grader exits 0 only when all five
+captures and every check pass. Keep both logs from each run with the verdict.
+
+| Grader row | Capture | Step(s) | Evidence |
+| --- | --- | --- | --- |
+| P9-09a | `unsafe` | 1, 23 | Cleared SAFE_READ on `DT_Mini_Voltage`. No voltage polling or on-demand frames. The other group keeps polling. |
+| P9-09b | `missing` | 1–23 | MINI is absent from the flashed catalog. No post-handshake tester frames and each action reports refusal. |
+| P9-09-cadence | `mini` | 1 | Both SAFE_READ requests maintain a 400 ms cadence. |
+| P9-09-read | `mini` | 5 | `uds.read` of the on-demand mini temperature group sends once and publishes 7 °C. |
+| P9-09e | `forged` | 1–23 | SAFE_READ asserted on the existing routine SID. The entire catalog is refused and no post-handshake tester frames appear. |
+| P9-09-multi | `multi` | 1, 5 | Firmware selects the named MINI ECU in `mini-multi.dcat` and reads its groups. |
+| P9-14-execute | `mini` | 6 | `RT_Mini_Routine_Start` sends the exact request and accepts the positive response ([#72](https://github.com/kipp-ing/ESPCars/issues/72)). |
+| P9-14-raw-static, P9-14-raw-template | `mini` | 7, 8 | Each action sends its exact bytes and accepts one response. |
+| P9-14-raw-33, P9-14-raw-29 | `mini` | 9, 10 | Separate raw-buffer and transport-capacity errors, each with zero tester frames. |
+| P9-14-busy, P9-14-unsupported | `mini` | 2, 3 | NRC `0x21` backs off to 800 ms and recovers to 400 ms. NRC `0x31` suspends voltage while state polling continues. |
+| P9-14-delay | `mini` | 2, 3 | The busy and unsupported poll errors occur before the first delayed callback resumes. Each callback retains its original reason. |
+| P9-14-P2-from-sent | `mini` | 11 | A 27-byte request spans more than P2 under Yellow's 100 ms STmin. The silence timeout occurs one P2 after the final CF. |
+| P9-14-P2-slide | `mini` | 12 | A slow positive response spans three FC blocks and completes beyond initial P2. |
+| P9-14-P2-star | `mini` | 13 | Two pending NRCs extend P2. Slow foreign reassembly completes, followed by a gap longer than P2 and a positive response within P2*. |
+| P9-14-warning | `mini` | 14, 15 | Silence produces one warning edge. The next accepted response clears it with one edge. |
+| P9-14-64-bit | `mini` | 16–22 | Raw response bytes and exact UDS extractor bits match each CSV vector, including signed and byte-swapped values. The hardware hook checks exact bits before float conversion. |
