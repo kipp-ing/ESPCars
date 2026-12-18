@@ -101,8 +101,9 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 | `CanGatewayFrameConsumer::on_frame` | loop, inside the bounded drain | by construction | `can_gateway/can_gateway.cpp:599-619`, `can_gateway/can_gateway.h:297-304` |
 | `IsoTpProtocol::send` | loop-only, requests a main-loop wake on acceptance | no | `isotp/isotp.cpp:255-282` |
 | `IsoTpProtocol::on_frame` | loop, inside the drain, requests a main-loop wake when CTS releases the TX machine | no | `isotp/isotp.cpp:69-95` |
-| `IsoTpConsumer::on_message` | loop, inside the drain | by construction | `isotp/isotp.cpp:288-300`; the rule: `uds/uds.h:11-21` |
-| `IsoTpConsumer::on_sent`, `on_error` | loop: from `IsoTpProtocol::loop()` (`isotp/isotp.cpp:168-180`, `:184-188`, `:241-250`) or inside the drain (`:103-104`, `:137-138`, `:150-155`); `on_sent` runs in the pass accepting the final frame, including frame 8 (`:222-251`); a down edge supersedes unreported TX outcomes with `PORT_DOWN`; `on_error` for a refused `send()` is reported from the next loop pass (`:184-188`) | by construction | `isotp/isotp.h:48-51` |
+| `IsoTpConsumer::on_message` | main loop, inside the drain | by construction | `IsoTpProtocol::deliver_message_()`; consumer contract in `uds/uds.h:11-21` |
+| `IsoTpConsumer::on_sent`, `on_error` | main loop. `on_sent` runs in the pass accepting the final frame, including frame 8. Errors run inline at the source, including inside the drain. A down edge supersedes unreported TX outcomes with `PORT_DOWN`; refused sends are reported on the next ISO-TP loop pass | by construction | `IsoTpProtocol::on_frame()`, `report_error_()`, `loop()` |
+| ISO-TP YAML `on_message`, `on_error` | normally `IsoTpProtocol::loop()`. A full delivery slot or error FIFO dispatches its oldest event inline in the gateway drain | per instance, one parked message and four queued errors. Both paths request a main-loop wake from the drain | `IsoTpProtocol::deliver_message_()`, `report_error_()`, `loop()` |
 | `IsoTpProtocol::set_consumer` | setup | no | called from `uds/uds.cpp:121` |
 | `GatewayPort::tx_state()`, `tx_ready()` | **loop-only** | by design: controller health plus the atomic gateway switch; a `listen_only` port reports `health()` (`can_gateway/gateway_core.h:57-60`) | `can_gateway/can_gateway.h:315-322` |
 | `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:808` |
@@ -112,8 +113,8 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 
 Rule breaks, one line each:
 
-- User automations run inside another component's drain: isotp `deliver_message_`
-  (`isotp/isotp.cpp:288-300`) and ccp `finish_` (`ccp/ccp.cpp:139-165`) → #124.
+- User automations can run inside another component's drain. ISO-TP does this when its YAML
+  delivery storage fills; CCP `finish_` also runs callbacks from the drain → #124.
 - The drain is bounded in frames, not in time (`can_gateway/can_gateway.cpp:604-619`) → #79.
 
 ### Cross-context mechanisms
@@ -137,7 +138,7 @@ rule (target); the line below it is the as-is state.
 2. **Context tags.** Every public method is tagged, and enforced where cheap. — *partly*: the
    entry points are tagged above; subscribe refuses late registration; inject and rewrite writers enforce their loop-only tags, including ISR refusal (#157, #169).
 3. **Shared primitives** for cross-context data. — *broken* → #125.
-4. **No user automations in a drain.** — *broken* → #124.
+4. **No user automations in a drain.** — *partly*: ISO-TP F8 defers YAML message and error delivery to its own loop in the normal case, with ordered inline fallback at capacity. The broader rule remains open (#124).
 5. **One priority table** with `static_assert`s. — *holds*: `espcars_task_priorities.h`, one copy each in linbus/ and sd_logger/ (see Task priorities).
 6. **Hardware ownership validated at config time.** — *holds* for SPI2 and ADC1; UART allocator
    mirroring and httpd's port-only check remain as decided in #111.

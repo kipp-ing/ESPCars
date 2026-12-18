@@ -48,9 +48,9 @@ ISO-TP protocol state belongs to the ESPHome main loop.
 
 | Context | Runs |
 |---|---|
-| setup | buffer allocation (ITP-RX-10) and creation of one STmin wake timer per instance (ITP-TX-6) |
-| loop, inside can_gateway's bounded observation drain | `IsoTpProtocol::on_frame`: decode, receiver FC sent inline, FC fed to the TX machine with a main-loop wake on accepted CTS, `on_message` and RX `on_error` delivery |
-| loop, `IsoTpProtocol::loop()` | health edges, deferred refusal errors, N_Cr, pending FC retry, TX machine (up to 8 frames), STmin timer arm and stop, `on_sent`, TX `on_error` |
+| setup | TX/RX buffer allocation and optional YAML delivery buffer (ITP-RX-10) and creation of one STmin wake timer per instance (ITP-TX-6) |
+| loop, inside can_gateway's bounded observation drain | `IsoTpProtocol::on_frame`: decode, receiver FC sent inline, FC fed to the TX machine with a main-loop wake on accepted CTS, inline C++ consumer delivery, park YAML messages and queue RX errors (inline YAML fallback at capacity) |
+| loop, `IsoTpProtocol::loop()` | deliver parked YAML message and queued RX errors, health edges, deferred refusal errors, N_Cr, pending FC retry, TX machine (up to 8 frames), STmin timer arm and stop, `on_sent`, TX `on_error` |
 | loop, an action or a caller's `loop()` | `IsoTpProtocol::send` (`isotp.send`, uds, lambdas), with a main-loop wake on acceptance |
 | ESP Timer task (`ESP_TIMER_TASK`) | The STmin one-shot callback only calls `wake_loop_threadsafe()`. |
 
@@ -288,17 +288,31 @@ FF reports one `WRONG_SEQUENCE`; a stray CF with no transfer raises `frames_igno
 *Source:* `isotp/isotp_core.h:52-59`, `:592-593`, `:615`, `:644-654`; `isotp/isotp.cpp:189-199`.
 
 **ITP-RX-8** A completed message shall count one `messages_received` and be passed as a `MessageView`
-into the instance's RX buffer, first to the C++ consumer's `on_message`, then to the `on_message`
-automations, all inside can_gateway's drain. In YAML, `x.data` is valid only until the automation
-returns for the first time. Finish using `x` before the first `delay:`, `wait_until:` or other
+into the instance's RX buffer to the C++ consumer's `on_message` inline in can_gateway's drain.
+With a YAML `on_message` automation, completion parks the message, swaps RX buffers, and requests a
+main-loop wake. `IsoTpProtocol::loop()` delivers the parked message. If another message completes
+first, deliver through the older parked message inline before parking the new one. The two YAML
+hooks share one event order per instance. The parked message records how many queued errors
+precede it, so each dispatch takes the oldest pending event.
+The RX latency pair `itp_msg` measures completion to YAML dispatch, including inline fallback.
+In YAML, `x.data` is valid only until the automation returns for the first time. Finish using `x` before the first `delay:`, `wait_until:` or other
 deferred action. To keep data for later, copy bytes to a global or pass an owning value derived
 from `x` as a script parameter. `script.execute` evaluates its parameters immediately.
 Config validation warns about deferred actions at any nesting depth.
 ([#124](https://github.com/kipp-ing/ESPCars/issues/124))
-*Acceptance:* an SF `03 62 01 02` reaches the consumer as `62 01 02`, the automation once and the
-counter once. The consumer runs first. Nested deferred actions log a warning and the config
+*Acceptance:* an SF `03 62 01 02` reaches the consumer as `62 01 02` and increments the receive
+counter in the drain. The automation runs once on the next ISO-TP loop pass. Two messages in one
+drain reach YAML intact and in order, with one inline delivery counted. Nested deferred actions log a warning and the config
 remains valid. Passing an owning value via `script.execute` is accepted without a warning.
-*Source:* `isotp/isotp.cpp:288-300`; `isotp/isotp.h:28-36`, `:59-61`; `isotp/__init__.py:197-207`, `:401-404`.
+*Source:* `IsoTpProtocol::deliver_message_()`, `dispatch_message_()` and `loop()`, and
+`isotp/__init__.py` (`_warn_deferred_on_message`).
+
+YAML `on_error` events raised in the drain use a four-entry FIFO and request a main-loop wake.
+A full FIFO delivers through its oldest error inline before enqueueing the new one. This can
+also dispatch an older parked message. The ISO-TP loop delivers pending events in order before
+processing new transport outcomes. Each inline fallback increments the counter for the hook
+actually dispatched (`deliveries_inline` or `errors_inline`). C++ consumer errors retain their
+existing timing.
 
 **ITP-RX-9** `on_frame` shall ignore a remote (RTR) frame on `rx_id`, whatever its DLC, before it is
 decoded: it starts, feeds and ends no transfer, releases no waiting sender, sends no FC and counts
@@ -309,11 +323,13 @@ transfers, with `frames_ignored`, `transfers_failed` and errors at 0.
 *Source:* at HEAD: `isotp/isotp.cpp:69-76`; the pattern: `can_gateway/can_gateway.cpp:1447-1450`.
 
 **ITP-RX-10** The TX and RX buffers, `max_message_size` bytes each, shall be allocated once in
-`setup()`; `on_frame` and `loop()` shall allocate nothing, except that a templated `isotp.send`
+`setup()`. An instance with YAML `on_message` shall allocate one additional buffer of the same
+size in `setup()`. ISO-TP delivery shall allocate nothing after setup. A templated `isotp.send`
 builds one `std::vector` per call ([#64](https://github.com/kipp-ing/ESPCars/issues/64)).
 *Acceptance:* with an allocation counter, a 430-byte send and a 430-byte receive after `setup()`
-allocate zero bytes; a lambda `isotp.send` allocates once per play.
-*Source:* `isotp/isotp.cpp:50-67`; `isotp/isotp.h:217-240`; `isotp/isotp_core.h:15-20`.
+allocate zero bytes; only the instance with a message hook allocates a third payload buffer;
+a lambda `isotp.send` allocates once per play.
+*Source:* `IsoTpProtocol::setup()`, `deliver_message_()` and `SendAction::play()`.
 
 ## 5. Port health and the transmit switch (ITP-HLT)
 
@@ -527,7 +543,7 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ITP-RX-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_foreign_cf_does_not_extend_receive_timeout`, `isotp_b2_empty_cf_cannot_extend_n_cr`, `isotp_b2_pending_fc_live_retry_and_clock_wrap`; `tests/host/test_isotp_core.cpp: isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_n_cr_boundary_and_wrap_reports_once` | covered |
 | ITP-RX-8 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames`, `isotp_listen_only_port_unaffected_by_switch_as_is`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer` | covered |
 | ITP-RX-9 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_rtr_frames_are_ignored` | covered |
-| ITP-RX-10 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_buffers_allocate_once_and_430_byte_paths_allocate_nothing` | covered |
+| ITP-RX-10 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_buffers_allocate_once_and_430_byte_paths_allocate_nothing`, `isotp_spec_yaml_message_buffer_allocates_only_in_setup` | covered |
 | ITP-HLT-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames` (bus-off and not-running, both switch positions), `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_frames_leave_machines_counters_and_port_untouched` | covered |
 | ITP-HLT-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames`, `isotp_ff_while_switch_off_no_fc_after_on`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_switch_off_fc_cannot_release_waiting_sender` | covered |
 | ITP-HLT-3 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_port_down_aborts_rx_reassembly_with_port_down`, `isotp_switch_off_aborts_and_refuses_no_replay`, `isotp_switch_off_aborts_rx`, `isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_isotp_core.cpp: tx_abort_with_error_only_when_busy`, `rx_abort_with_error_only_when_receiving`, `tx_abort_with_error_discards_done`, `tx_abort_with_error_replaces_failed_cause`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_edge_parks_both_before_callbacks_as_is`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge` | covered |

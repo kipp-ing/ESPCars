@@ -13,7 +13,7 @@ def test_sensor_requires_at_least_one_counter(set_core_config):
     setup_c6(set_core_config)
     with pytest.raises(
         cv.Invalid,
-        match="Must contain at least one of messages_sent, messages_received, transfers_failed, frames_ignored",
+        match="Must contain at least one of messages_sent, messages_received, transfers_failed, deliveries_inline, errors_inline, frames_ignored",
     ):
         CONFIG_SCHEMA({"isotp_id": "transport"})
 

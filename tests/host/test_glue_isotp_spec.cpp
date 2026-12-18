@@ -4,6 +4,11 @@
 #define LOG_UPDATE_INTERVAL(...) ((void) 0)
 #define LOG_SENSOR(...) ((void) 0)
 #include "transport_runtime.h"
+
+namespace esphome::can_gateway {
+#include "transport_observe_drain.inc"
+}  // namespace esphome::can_gateway
+
 #include <array>
 #include <cstdlib>
 #include <new>
@@ -793,6 +798,8 @@ TEST(isotp_spec_oversized_replacement_reports_both_failed_receptions) {
   CHECK(tp.receiving());
   receive(tp, {0x10, 17, 1, 2, 3, 4, 5, 6});  // one byte over max_message_size
   CHECK(!tp.receiving());
+  CHECK(seen.empty());
+  tp.loop();
   CHECK_EQ(seen.size(), 2u);
   if (seen.size() == 2) {
     CHECK_EQ(seen[0], IsoTpError::RX_SUPERSEDED);
@@ -820,13 +827,14 @@ TEST(isotp_spec_wrong_sequence_reports_reason_and_stray_cf_counts) {
   tp.setup();
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
   receive(tp, {0x22, 7, 8, 9});
-  CHECK_EQ(errors, 1u);
+  CHECK_EQ(errors, 0u);
   CHECK_EQ(consumer.errors, 1u);
   CHECK_EQ(consumer.error, IsoTpError::WRONG_SEQUENCE);
   CHECK(!tp.receiving());
   CHECK_EQ(tp.transfers_failed(), 1u);
   receive(tp, {0x21, 7, 8, 9});
   CHECK_EQ(tp.frames_ignored(), 1u);
+  tp.loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(consumer.messages, 0u);
 }
@@ -837,7 +845,6 @@ TEST(isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer) {
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
   Consumer consumer;
   tp.set_consumer(&consumer);
-  tp.setup();
   uint8_t data[]{3, 0x62, 1, 2};
   unsigned calls = 0;
   tp.add_on_message_callback([&](MessageView msg) {
@@ -848,9 +855,149 @@ TEST(isotp_spec_consumer_precedes_automation_and_view_uses_rx_buffer) {
     CHECK(msg.data != data + 1);
     ++calls;
   });
+  tp.setup();
+  transport_loop_wakes = 0;
   tp.on_frame({0x708, data, 4, false, false});
+  CHECK_EQ(consumer.messages, 1u);
+  CHECK_EQ(calls, 0u);
+  CHECK_EQ(transport_loop_wakes, 1u);
+  tp.loop();
   CHECK_EQ(calls, 1u);
   CHECK_EQ(tp.messages_received(), 1u);
+}
+
+TEST(isotp_spec_late_yaml_message_hook_delivers_inline_and_warns_once) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  std::vector<uint8_t> seen;
+  tp.add_on_message_callback([&](MessageView msg) { seen.push_back(msg.data[0]); });
+  clear_logs();
+  receive(tp, {1, 42});
+  receive(tp, {1, 43});
+  CHECK((seen == std::vector<uint8_t>{42, 43}));
+  CHECK_EQ(tp.deliveries_inline(), 0u);
+  CHECK_EQ(logs('W', "on_message registered after setup"), 1u);
+  tp.loop();
+  CHECK_EQ(seen.size(), 2u);
+}
+
+TEST(isotp_spec_yaml_message_and_error_delivery_share_one_order) {
+  for (bool overflow : {false, true}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    std::vector<int> seen;
+    tp.add_on_message_callback([&](MessageView msg) { seen.push_back(msg.data[0]); });
+    tp.add_on_error_callback([&](IsoTpError error) { seen.push_back(-static_cast<int>(error)); });
+    tp.setup();
+    const int wrong_sequence = -static_cast<int>(IsoTpError::WRONG_SEQUENCE);
+    const int superseded = -static_cast<int>(IsoTpError::RX_SUPERSEDED);
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    receive(tp, {0x22, 7, 8, 9});
+    receive(tp, {1, 42});
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    CHECK(seen.empty());
+    if (overflow) {
+      receive(tp, {1, 43});
+      CHECK((seen == std::vector<int>{wrong_sequence, 42}));
+    }
+    tp.loop();
+    if (overflow)
+      CHECK((seen == std::vector<int>{wrong_sequence, 42, superseded, superseded, 43}));
+    else
+      CHECK((seen == std::vector<int>{wrong_sequence, 42, superseded}));
+  }
+}
+
+TEST(isotp_spec_yaml_parked_message_survives_port_down) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  std::vector<int> seen;
+  tp.add_on_message_callback([&](MessageView msg) { seen.push_back(msg.data[0]); });
+  tp.add_on_error_callback([&](IsoTpError error) { seen.push_back(-static_cast<int>(error)); });
+  tp.setup();
+  tp.loop();  // Observe UP before the down edge.
+  receive(tp, {1, 42});
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  CHECK(tp.receiving());
+  CHECK(seen.empty());
+  port.health_value = can_gateway::PortHealth::BUS_OFF;
+  tp.loop();
+  CHECK(!tp.receiving());
+  CHECK((seen == std::vector<int>{42, -static_cast<int>(IsoTpError::PORT_DOWN)}));
+  tp.loop();
+  CHECK_EQ(seen.size(), 2u);
+}
+
+TEST(isotp_spec_yaml_buffers_swap_during_extended_address_reception) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_address_extension(0x13);
+  tp.set_receive_address(0xF1);
+  std::vector<std::vector<uint8_t>> received;
+  tp.add_on_message_callback([&](MessageView msg) { received.emplace_back(msg.data, msg.data + msg.size); });
+  tp.setup();
+
+  port.subscribers_.push_back(
+      {0x708, false, false,
+       [](void *ctx, const can_gateway::FrameView &view) { static_cast<IsoTpProtocol *>(ctx)->on_frame(view); }, &tp});
+  const auto stage = [&](std::initializer_list<uint8_t> bytes) {
+    can_gateway::FrameRecord record{};
+    record.can_id = 0x708;
+    record.dlc = bytes.size();
+    std::copy(bytes.begin(), bytes.end(), record.data);
+    CHECK(port.observation_ring.push(record));
+  };
+  stage({0xF1, 2, 42, 43});
+  stage({0xF1, 0x10, 8, 1, 2, 3, 4, 5});
+  stage({0xF1, 0x21, 6, 7, 8});
+  port.drain_observations_();
+  CHECK((received == std::vector<std::vector<uint8_t>>{{42, 43}}));
+  CHECK_EQ(tp.deliveries_inline(), 1u);
+  // Start writing into the freed buffer before the loop delivers the parked reassembly.
+  receive(tp, {0xF1, 0x10, 8, 11, 12, 13, 14, 15});
+  tp.loop();
+  CHECK((received == std::vector<std::vector<uint8_t>>{{42, 43}, {1, 2, 3, 4, 5, 6, 7, 8}}));
+  CHECK(tp.receiving());
+  receive(tp, {0xF1, 0x21, 16, 17, 18});
+  tp.loop();
+  CHECK((received ==
+         std::vector<std::vector<uint8_t>>{{42, 43}, {1, 2, 3, 4, 5, 6, 7, 8}, {11, 12, 13, 14, 15, 16, 17, 18}}));
+  CHECK_EQ(tp.deliveries_inline(), 1u);
+}
+
+TEST(isotp_spec_yaml_error_overflow_dispatches_oldest_and_preserves_fifo) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(16);
+  std::vector<IsoTpError> errors;
+  tp.add_on_error_callback([&](IsoTpError error) { errors.push_back(error); });
+  tp.setup();
+
+  receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  receive(tp, {0x22, 7, 8, 9});
+  for (int i = 0; i < 2; i++) {
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+    receive(tp, {0x10, 17, 1, 2, 3, 4, 5, 6});
+    if (i == 0)
+      CHECK(errors.empty());
+  }
+  CHECK((errors == std::vector<IsoTpError>{IsoTpError::WRONG_SEQUENCE}));
+  CHECK_EQ(tp.errors_inline(), 1u);
+  port.tx_enabled = false;
+  tp.loop();
+  CHECK((errors == std::vector<IsoTpError>{IsoTpError::WRONG_SEQUENCE, IsoTpError::RX_SUPERSEDED,
+                                           IsoTpError::OVERFLOW_LOCAL, IsoTpError::RX_SUPERSEDED,
+                                           IsoTpError::OVERFLOW_LOCAL}));
+  CHECK_EQ(tp.transfers_failed(), errors.size());
+  tp.loop();
+  CHECK_EQ(errors.size(), 5u);
 }
 
 TEST(isotp_spec_rtr_frames_are_ignored) {
@@ -926,17 +1073,21 @@ TEST(isotp_spec_diagnostics_first_zero_then_changed_only) {
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
   tp.set_max_message_size(8);
+  tp.add_on_message_callback([](MessageView) {});
+  tp.add_on_error_callback([](IsoTpError) {});
   tp.setup();
-  sensor::Sensor sent, received, failed, ignored;
+  sensor::Sensor sent, received, failed, ignored, deliveries_inline, errors_inline;
   IsoTpDiagnostics diag;
   diag.set_parent(&tp);
   diag.set_messages_sent_sensor(&sent);
   diag.set_messages_received_sensor(&received);
   diag.set_transfers_failed_sensor(&failed);
   diag.set_frames_ignored_sensor(&ignored);
+  diag.set_deliveries_inline_sensor(&deliveries_inline);
+  diag.set_errors_inline_sensor(&errors_inline);
   diag.update();
   diag.update();
-  for (auto *s : {&sent, &received, &failed, &ignored}) {
+  for (auto *s : {&sent, &received, &failed, &ignored, &deliveries_inline, &errors_inline}) {
     CHECK_EQ(s->samples.size(), 1u);
     if (!s->samples.empty())
       CHECK_EQ(s->samples[0], 0.0f);
@@ -954,12 +1105,24 @@ TEST(isotp_spec_diagnostics_first_zero_then_changed_only) {
     if (!s->samples.empty())
       CHECK_EQ(s->samples.back(), 1.0f);
   }
+  clear_logs();
   receive(tp, {1, 42});
   diag.update();
   CHECK_EQ(received.samples.size(), 3u);
   CHECK_EQ(received.samples.back(), 2.0f);
   for (auto *s : {&sent, &failed, &ignored})
     CHECK_EQ(s->samples.size(), 2u);
+  CHECK((deliveries_inline.samples == std::vector<float>{0, 1}));
+  CHECK((errors_inline.samples == std::vector<float>{0}));
+  // A full error FIFO dispatches the older parked message before an error.
+  for (int i = 0; i < 6; i++)
+    receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
+  diag.update();
+  diag.update();
+  CHECK((deliveries_inline.samples == std::vector<float>{0, 1, 2}));
+  CHECK((errors_inline.samples == std::vector<float>{0, 3}));
+  CHECK_EQ(logs('D', "first inline on_message"), 1u);
+  CHECK_EQ(logs('D', "first inline on_error"), 1u);
   IsoTpDiagnostics absent;
   absent.set_parent(&tp);
   absent.update();
@@ -975,6 +1138,32 @@ TEST(isotp_spec_transfer_warn_names_instance_and_reason) {
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
   receive(tp, {0x22, 7, 8, 9});
   CHECK_EQ(logs('W', "synthetic_transport: transfer failed: wrong sequence number"), 1u);
+}
+
+TEST(isotp_spec_yaml_message_buffer_allocates_only_in_setup) {
+  transport_now = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.set_max_message_size(430);
+  unsigned calls = 0;
+  tp.add_on_message_callback([&](MessageView) { ++calls; });
+  tp.add_on_error_callback([](IsoTpError) {});
+  transport_capture_logs = false;
+  allocation_count = allocated_bytes = 0;
+  count_allocations = true;
+  tp.setup();
+  count_allocations = false;
+  CHECK_EQ(allocation_count, 4u);  // Three buffers and the stub timer.
+  CHECK_EQ(allocated_bytes, 1290u + sizeof(TransportTimer));
+  allocation_count = 0;
+  count_allocations = true;
+  receive(tp, {1, 42});
+  receive(tp, {1, 43});
+  tp.loop();
+  count_allocations = false;
+  transport_capture_logs = true;
+  CHECK_EQ(allocation_count, 0u);
+  CHECK_EQ(calls, 2u);
 }
 
 TEST(isotp_spec_buffers_allocate_once_and_430_byte_paths_allocate_nothing) {

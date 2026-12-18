@@ -59,6 +59,8 @@ void IsoTpProtocol::setup() {
   this->cfg_.cf_wire_us = frame_wire_us(this->extended_, 8, this->port_->bit_rate());  // a full CF (ITP-TX-6)
   this->tx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->rx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
+  if (!this->message_callback_.empty())
+    this->delivery_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);
   this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
   const esp_timer_create_args_t timer_args{
@@ -112,7 +114,7 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
     this->latency_first_block_frame_ = false;
 #endif
     if (this->rx_.abort(IsoTpError::RX_SUPERSEDED))
-      this->report_error_(IsoTpError::RX_SUPERSEDED);
+      this->report_error_(IsoTpError::RX_SUPERSEDED, true);
   }
 
   Frame out{};
@@ -146,7 +148,7 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
 #endif
       }
       if (action == RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED)
-        this->report_error_(this->rx_.error());
+        this->report_error_(this->rx_.error(), true);
       break;
     case RxAction::RX_ACTION_MESSAGE_COMPLETE:
       this->has_pending_fc_ = false;
@@ -163,7 +165,7 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
       this->latency_first_block_frame_ = false;
 #endif
       this->has_pending_fc_ = false;
-      this->report_error_(this->rx_.error());
+      this->report_error_(this->rx_.error(), true);
       break;
     case RxAction::RX_ACTION_NOTHING:
       break;
@@ -174,6 +176,8 @@ void IsoTpProtocol::loop() {
   // Snapshot before any callbacks: re-entrant refusals belong to the next pass.
   const uint32_t refusals = this->pending_refusals_;
   this->pending_refusals_ = 0;
+  while (this->delivery_size_ != 0 || this->error_count_ != 0)
+    this->dispatch_next_(false);
   const auto health = this->port_health();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
@@ -321,17 +325,62 @@ void IsoTpProtocol::deliver_message_() {
   this->messages_received_++;
   const MessageView msg{this->rx_.data(), this->rx_.size()};
   ESP_LOGV(TAG, "%s: received %u bytes", this->log_name_, msg.size);
-  // Both consumers run inside can_gateway's bounded drain, so they are expected to be brief:
-  // parse and buffer, act on the next tick.
 #if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
-  loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
+  if (!this->delivery_buffer_)
+    loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
 #endif
   if (this->consumer_ != nullptr)
     this->consumer_->on_message(msg);
+  if (!this->delivery_buffer_) {
+    // Preserve direct delivery for C++ hooks registered after setup without a parked buffer.
+    if (!this->message_callback_.empty()) {
+      if (!this->late_message_hook_warned_) {
+        this->late_message_hook_warned_ = true;
+        ESP_LOGW(TAG, "%s: on_message registered after setup without a delivery buffer; delivering inline",
+                 this->log_name_);
+      }
+      while (this->error_count_ != 0)
+        this->dispatch_next_(false);
+      this->message_callback_.call(msg);
+    }
+    return;
+  }
+  while (this->delivery_size_ != 0)
+    this->dispatch_next_(true);
+  this->errors_before_message_ = this->error_count_;
+  this->rx_buffer_.swap(this->delivery_buffer_);
+  this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
+  this->delivery_size_ = msg.size;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+  this->delivery_latency_key_ = this->latency_key_;
+#endif
+  wake_loop_threadsafe();
+}
+
+void IsoTpProtocol::dispatch_next_(bool inline_fallback) {
+  if (this->delivery_size_ != 0 && this->errors_before_message_ == 0) {
+    if (inline_fallback && ++this->deliveries_inline_ == 1) {
+      ESP_LOGD(TAG, "%s: first inline on_message delivery (YAML delivery storage full)", this->log_name_);
+    }
+    this->dispatch_message_();
+    return;
+  }
+  if (inline_fallback && ++this->errors_inline_ == 1) {
+    ESP_LOGD(TAG, "%s: first inline on_error delivery (YAML delivery storage full)", this->log_name_);
+  }
+  this->dispatch_error_();
+}
+
+void IsoTpProtocol::dispatch_message_() {
+  const MessageView msg{this->delivery_buffer_.get(), this->delivery_size_};
+  this->delivery_size_ = 0;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+  loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->delivery_latency_key_);
+#endif
   this->message_callback_.call(msg);
 }
 
-void IsoTpProtocol::report_error_(IsoTpError error) {
+void IsoTpProtocol::report_error_(IsoTpError error, bool from_drain) {
   this->transfers_failed_++;
   // Both can repeat for benign reasons (an outage, a peer repeating its FF or two responders), so DEBUG.
   if (error == IsoTpError::PORT_DOWN || error == IsoTpError::RX_SUPERSEDED) {
@@ -341,6 +390,26 @@ void IsoTpProtocol::report_error_(IsoTpError error) {
   }
   if (this->consumer_ != nullptr)
     this->consumer_->on_error(error);
+  if (!from_drain) {
+    this->error_callback_.call(error);
+    return;
+  }
+  if (this->error_callback_.empty())
+    return;
+  while (this->error_count_ == this->pending_errors_.size())
+    this->dispatch_next_(true);
+  const auto tail = (this->error_head_ + this->error_count_) % this->pending_errors_.size();
+  this->pending_errors_[tail] = error;
+  this->error_count_++;
+  wake_loop_threadsafe();
+}
+
+void IsoTpProtocol::dispatch_error_() {
+  const auto error = this->pending_errors_[this->error_head_];
+  this->error_head_ = (this->error_head_ + 1) % this->pending_errors_.size();
+  this->error_count_--;
+  if (this->errors_before_message_ != 0)
+    this->errors_before_message_--;
   this->error_callback_.call(error);
 }
 
@@ -375,6 +444,8 @@ void IsoTpDiagnostics::update() {
   publish_changed(this->messages_sent_sensor_, p->messages_sent(), this->last_messages_sent_);
   publish_changed(this->messages_received_sensor_, p->messages_received(), this->last_messages_received_);
   publish_changed(this->transfers_failed_sensor_, p->transfers_failed(), this->last_transfers_failed_);
+  publish_changed(this->deliveries_inline_sensor_, p->deliveries_inline(), this->last_deliveries_inline_);
+  publish_changed(this->errors_inline_sensor_, p->errors_inline(), this->last_errors_inline_);
   publish_changed(this->frames_ignored_sensor_, p->frames_ignored(), this->last_frames_ignored_);
 }
 
@@ -384,6 +455,8 @@ void IsoTpDiagnostics::dump_config() {
   LOG_SENSOR("  ", "Messages sent", this->messages_sent_sensor_);
   LOG_SENSOR("  ", "Messages received", this->messages_received_sensor_);
   LOG_SENSOR("  ", "Transfers failed", this->transfers_failed_sensor_);
+  LOG_SENSOR("  ", "Inline message deliveries", this->deliveries_inline_sensor_);
+  LOG_SENSOR("  ", "Inline error deliveries", this->errors_inline_sensor_);
   LOG_SENSOR("  ", "Frames ignored", this->frames_ignored_sensor_);
 }
 #endif

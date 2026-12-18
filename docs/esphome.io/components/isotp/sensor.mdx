@@ -30,6 +30,10 @@ At least one counter is required. All counters are monotonic totals.
 - **messages_received** (*Optional*, sensor): Completed messages received.
 - **transfers_failed** (*Optional*, sensor): Failed transfers, including requests refused while the CAN port is down.
 - **frames_ignored** (*Optional*, sensor): Frames ignored by the transport.
+- **deliveries_inline** (*Optional*, sensor): `on_message` automations that ran inside the CAN drain because a
+  previous message was still waiting for delivery. Normally 0.
+- **errors_inline** (*Optional*, sensor): `on_error` automations that ran inside the CAN drain because the error
+  queue was full. Normally 0.
 - **update_interval** (*Optional*, [Time](/guides/configuration-types/#time)): Counter publication interval. Defaults to
   `60s`.
 - All other options from [Sensor](/components/sensor/) apply to each nested counter.

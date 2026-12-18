@@ -86,6 +86,10 @@ sensor:
       name: "Engine messages received"
     transfers_failed:
       name: "Engine transfers failed"
+    deliveries_inline:
+      name: "Engine inline message deliveries"
+    errors_inline:
+      name: "Engine inline error deliveries"
     frames_ignored:
       name: "Engine frames ignored"
   - platform: isotp

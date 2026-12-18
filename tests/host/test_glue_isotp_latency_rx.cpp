@@ -20,6 +20,13 @@ TEST(isotp_latency_rx_initial_fc_retry_and_message_dispatch_share_key) {
   can_gateway::GatewayPort port;
   IsoTpProtocol tp(&port, 0x700, 0x708, false);
   loop_metrics::marks.clear();
+  bool delivered = false;
+  tp.add_on_message_callback([&](MessageView msg) {
+    CHECK_EQ(events.size(), 4u);
+    CHECK(!events.at(3).start);
+    CHECK_EQ(msg.size, 14u);
+    delivered = true;
+  });
   tp.setup();
   CHECK_EQ(loop_metrics::marks.size(), 2u);
   CHECK(std::string(loop_metrics::marks.at(0)) == "itp_setup_begin");
@@ -41,14 +48,10 @@ TEST(isotp_latency_rx_initial_fc_retry_and_message_dispatch_share_key) {
 
   receive(tp, {0x21, 7, 8, 9, 10, 11, 12, 13});
   CHECK_EQ(events.size(), 2u);  // block FC is not an initial FC
-  bool delivered = false;
-  tp.add_on_message_callback([&](MessageView msg) {
-    CHECK_EQ(events.size(), 4u);
-    CHECK(!events.at(3).start);
-    CHECK_EQ(msg.size, 14u);
-    delivered = true;
-  });
   receive(tp, {0x22, 14});
+  CHECK(!delivered);
+  CHECK_EQ(events.size(), 3u);
+  tp.loop();
   CHECK(delivered);
   CHECK(events.at(2).start);
   CHECK_EQ(events.at(2).endpoint, 3u);
@@ -82,4 +85,26 @@ TEST(isotp_latency_rx_replacement_and_counter_wrap_keep_keys_scoped) {
   }
   CHECK_EQ(events.at(0).key, original);
   CHECK_EQ(events.at(1).key, original);
+}
+
+TEST(isotp_latency_rx_back_to_back_messages_end_with_their_own_keys) {
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.add_on_message_callback([](MessageView) {});
+  tp.setup();
+  events.clear();
+
+  receive(tp, {0x01, 42});
+  receive(tp, {0x01, 43});
+  CHECK_EQ(events.size(), 3u);
+  CHECK(events.at(0).start);
+  CHECK(events.at(1).start);
+  CHECK(!events.at(2).start);
+  CHECK_EQ(events.at(2).key, events.at(0).key);
+  CHECK(events.at(0).key != events.at(1).key);
+
+  tp.loop();
+  CHECK_EQ(events.size(), 4u);
+  CHECK(!events.at(3).start);
+  CHECK_EQ(events.at(3).key, events.at(1).key);
 }
