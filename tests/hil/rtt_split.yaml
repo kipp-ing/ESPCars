@@ -1,6 +1,9 @@
 # Bench measurement package (#295), Cyan: splits each RTT sample at Cyan's RX ISR.
 #   RING split n=<samples> wire=<mean send->RX ISR> wire_min= wire_max= wait=<mean RX ISR->return stamp> wait_max=
 # wire covers Cyan's TX arbitration, the Yellow hop and Purple's echo; wait is Cyan's loop.
+esphome:
+  includes:
+    - rtt_split_cyan.h
 external_components:
   - source:
       type: local

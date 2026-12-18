@@ -1,0 +1,35 @@
+# Bench measurement package (#295), Purple: token TWAI RX ISR -> echo submitted to the MCP2515.
+# The probe sensor registers after ring-purple's `token` sensor, so can_gateway dispatches it after
+# the echo's canbus.send returned (registration order, gateway_core.h dispatch_record).
+#   RING echo n=<tokens> p50= p99= min= max= mean=   (µs, cumulative since boot)
+esphome:
+  includes:
+    - ring_rtt.h
+    - rtt_echo_purple.h
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [rtt_split]
+rtt_split:
+  port: can0
+  can_id: 0x3B0
+sensor:
+  - platform: can_gateway
+    port_id: can0
+    can_id: 944
+    offset: 0
+    length: 2
+    byte_order: big
+    id: echo_probe
+    internal: true
+    on_value:
+      - lambda: hil::echo_done((uint16_t) x, micros());
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &r = hil::purple_echo;
+          ESP_LOGI("ring", "RING echo n=%u p50=%uus p99=%uus min=%uus max=%uus mean=%uus", (unsigned) r.n,
+                   (unsigned) r.percentile(500), (unsigned) r.percentile(990), (unsigned) r.min_or_zero(),
+                   (unsigned) r.max_us, (unsigned) r.mean_us());

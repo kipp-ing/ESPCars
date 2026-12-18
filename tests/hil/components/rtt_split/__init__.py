@@ -1,7 +1,8 @@
 """Bench measurement consumer (#295): stamps the ring token's return in Cyan's RX ISR.
 
 Owns the opt-in USE_CAN_GATEWAY_ISR_HOOK define, as a can_gateway consumer must.
-Used only through tests/hil/rtt_split.yaml; never in a ring image.
+Used only through tests/hil/rtt_split.yaml (Cyan) and rtt_echo_purple.yaml; never in a ring
+image. The board package defines hil::rtt_isr_stamp().
 """
 
 import esphome.codegen as cg

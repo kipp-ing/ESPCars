@@ -1,0 +1,4 @@
+# #295 boot-spread runs on Purple: ring-purple + echo timing. Flash with rtt-split-cyan on Cyan.
+packages:
+  ring: !include 'ring-purple.yaml'
+  echo: !include 'rtt_echo_purple.yaml'
