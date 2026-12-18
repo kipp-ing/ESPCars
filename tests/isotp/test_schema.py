@@ -338,3 +338,45 @@ def test_v14_timeout_keeps_its_type_for_the_language_schema(key):
     schema = next(v for v in CONFIG_SCHEMA.validators if isinstance(v, cv.Schema))
     validator = next(v for k, v in schema.schema.items() if str(k) == key)
     assert validator.validators[0] is cv.positive_time_period_milliseconds
+
+
+@pytest.mark.parametrize(
+    ("esphome_config", "linbus_present", "conflict"),
+    [
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}, True, True),
+        ({"build_flags": ["-D", "ESPCARS_ISOTP_LATENCY_TX=1"]}, True, True),
+        (
+            {"platformio_options": {"build_flags": "-Os -DESPCARS_ISOTP_LATENCY_TX=1"}},
+            True,
+            True,
+        ),
+        (
+            {"platformio_options": {"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}},
+            True,
+            True,
+        ),
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX"]}, False, False),
+        ({"build_flags": ["-DESPCARS_ISOTP_LATENCY_RX_EXTRA"]}, True, False),
+        ({}, True, False),
+    ],
+)
+def test_latency_flags_conflict_with_linbus(
+    set_core_config, esphome_config, linbus_present, conflict
+):
+    from esphome.components.isotp import _final_validate
+    import esphome.final_validate as fv
+
+    setup_c6(set_core_config)
+    config = validate(isotp())
+    full_config = {"esphome": esphome_config}
+    if linbus_present:
+        full_config["linbus"] = {}
+    token = fv.full_config.set(full_config)
+    try:
+        if conflict:
+            with pytest.raises(cv.Invalid, match="linbus.*endpoints 2 and 3"):
+                _final_validate(config)
+        else:
+            assert _final_validate(config) is config
+    finally:
+        fv.full_config.reset(token)

@@ -432,6 +432,10 @@ class TxTransfer {
     this->pending_ = Pending::PENDING_NONE;
   }
 
+#if defined(ESPT_LATENCY) && defined(ESPCARS_ISOTP_LATENCY_TX)
+  bool waiting_for_flow_control() const { return this->state_ == State::STATE_WAIT_FC; }
+#endif
+
   /// Feed a received flow control frame. Frames of other types are not this machine's business.
   void on_flow_control(const PciInfo &info, uint32_t now_ms) {
     if (this->state_ != State::STATE_WAIT_FC)

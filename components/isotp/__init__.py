@@ -7,6 +7,7 @@ V7 are unassigned); the numbering is kept stable so test names and error message
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 from typing import Any
 
 from esphome import automation, core
@@ -20,10 +21,13 @@ from esphome.components.can_gateway import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BUILD_FLAGS,
     CONF_DATA,
+    CONF_ESPHOME,
     CONF_ID,
     CONF_ON_ERROR,
     CONF_ON_MESSAGE,
+    CONF_PLATFORMIO_OPTIONS,
     CONF_SOURCE,
     CONF_TARGET,
 )
@@ -269,8 +273,10 @@ def _final_validate(config: ConfigType) -> ConfigType:
     dropped consecutive frames, which surfaces as intermittent N_Cr timeouts a long way from
     the cause.
     """
-    _validate_send_actions(fv.full_config.get(), config)
-    port = find_port_config(fv.full_config.get(), config[CONF_PORT_ID])
+    full_config = fv.full_config.get()
+    _validate_latency_endpoints(full_config)
+    _validate_send_actions(full_config, config)
+    port = find_port_config(full_config, config[CONF_PORT_ID])
     if port is None:
         # The port id resolved at schema time, so a miss here means an unexpected config shape
         # rather than a user error; leave it to can_gateway's own validation to report.
@@ -315,6 +321,23 @@ def _final_validate(config: ConfigType) -> ConfigType:
             path=[CONF_BLOCK_SIZE],
         )
     return config
+
+
+def _validate_latency_endpoints(full_config: ConfigType) -> None:
+    if "linbus" not in full_config:
+        return
+    esphome_config = full_config.get(CONF_ESPHOME, {})
+    platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(
+        CONF_BUILD_FLAGS, []
+    )
+    if isinstance(platformio_flags, str):
+        platformio_flags = [platformio_flags]
+    flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if re.search(r"(?:^|\s)-D\s*ESPCARS_ISOTP_LATENCY_(?:RX|TX)(?=$|[\s=])", flags):
+        raise cv.Invalid(
+            "ISO-TP latency profiling conflicts with linbus: both use esp_timing endpoints 2 and 3. "
+            "Remove linbus or the ESPCARS_ISOTP_LATENCY_RX/TX build flag."
+        )
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate

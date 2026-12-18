@@ -36,9 +36,10 @@ def test_ci_coverage_and_unique_builds(capsys):
     ]
     compiled = runner.list_targets()
     all_targets = runner.list_targets(include_validate=True)
-    assert len(matrix) == 22
-    assert len(compiled) == 22
-    assert len(all_targets) == 23
+    assert len(compiled) == 23
+    assert matrix == compiled
+    assert "tests/components/isotp/test.esp32-c5-idf.yaml" in matrix
+    assert len(all_targets) == 24
     assert len({runner.node_name(target) for target in all_targets}) == len(all_targets)
     assert len({runner.build_path(target) for target in all_targets}) == len(
         all_targets
@@ -53,18 +54,6 @@ def test_ci_coverage_and_unique_builds(capsys):
         "sd_logger",
         "uds",
     }
-
-
-def test_legacy_mapping_is_bijective():
-    mapping = ROOT / "tests/test_build_components/legacy_map.txt"
-    if not mapping.is_file():
-        pytest.skip("Temporary mapping removed after P6 codegen verification")
-    lines = mapping.read_text(encoding="utf-8").splitlines()
-    assert lines[0].startswith("# Temporary")
-    pairs = [line.split("\t") for line in lines[1:] if line]
-    assert len(pairs) == 21
-    assert len({old for old, _ in pairs}) == 21
-    assert {new for _, new in pairs} == set(runner.list_targets(include_validate=True))
 
 
 @pytest.mark.parametrize("target", runner.list_targets(include_validate=True))

@@ -1,5 +1,9 @@
 #include "isotp.h"
 
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include <cinttypes>
 
 #include "esphome/core/application.h"
@@ -9,6 +13,12 @@
 namespace esphome::isotp {
 
 ESPHOME_LOG_TAG(TAG, "isotp");
+
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+// Endpoint names are selected by the esp_timing configuration. All calls are loop-only.
+static constexpr uint8_t BLOCK_LATENCY_ENDPOINT = 2;    // RX itp_fc / TX itp_cf
+static constexpr uint8_t MESSAGE_LATENCY_ENDPOINT = 3;  // RX itp_msg / TX itp_xfer
+#endif
 
 static const char *error_to_string(IsoTpError error) {
   switch (error) {
@@ -37,12 +47,22 @@ static const char *error_to_string(IsoTpError error) {
 }
 
 void IsoTpProtocol::setup() {
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("itp_setup_begin");
+#endif
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+  static uint32_t next_instance = 0;
+  this->latency_key_ = next_instance++ << 16;
+#endif
   // One allocation each, here and never again, so a long diagnostic session cannot fragment the heap.
   this->cfg_.cf_wire_us = frame_wire_us(this->extended_, 8, this->port_->bit_rate());  // a full CF (ITP-TX-6)
   this->tx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->rx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);
   this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("itp_buffers_ready");
+#endif
 }
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
@@ -61,13 +81,25 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   if (info.type == PciType::PCI_TYPE_FLOW_CONTROL) {
     // Belongs to the send machine. Its failure (a peer overflow) parks in the machine and is
     // reported from the next loop(), which is why on_flow_control() returns nothing.
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
+    const bool accepted_cts = this->tx_.waiting_for_flow_control() && info.status == FlowStatus::FLOW_STATUS_CONTINUE;
+#endif
     this->tx_.on_flow_control(info, millis());
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
+    if (accepted_cts) {
+      this->latency_first_block_frame_ = true;
+      loop_metrics::latency_start(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
+    }
+#endif
     return;
   }
 
   // Accepted SF/FF replaces the old receive transfer, including its refused FC.
   if (info.type == PciType::PCI_TYPE_SINGLE || info.type == PciType::PCI_TYPE_FIRST) {
     this->has_pending_fc_ = false;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+    this->latency_first_block_frame_ = false;
+#endif
     if (this->rx_.abort(IsoTpError::RX_SUPERSEDED))
       this->report_error_(IsoTpError::RX_SUPERSEDED);
   }
@@ -82,19 +114,43 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
       // between a brisk transfer and a visibly slow one. inject() is loop context and short, and
       // the drain we are inside is already loop context, so this is legal.
       this->has_pending_fc_ = false;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      this->latency_first_block_frame_ =
+          info.type == PciType::PCI_TYPE_FIRST && action == RxAction::RX_ACTION_SEND_FLOW_CONTROL;
+      if (this->latency_first_block_frame_) {
+        this->advance_latency_key_();
+        loop_metrics::latency_start(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
+      }
+#endif
       if (!this->inject_frame_(out)) {
         this->pending_fc_ = out;
         this->has_pending_fc_ = true;
         this->pending_fc_started_ = millis();
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      } else {
+        if (this->latency_first_block_frame_) {
+          loop_metrics::latency_end(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
+          this->latency_first_block_frame_ = false;
+        }
+#endif
       }
       if (action == RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED)
         this->report_error_(this->rx_.error());
       break;
     case RxAction::RX_ACTION_MESSAGE_COMPLETE:
       this->has_pending_fc_ = false;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      this->latency_first_block_frame_ = false;
+      if (info.type == PciType::PCI_TYPE_SINGLE)
+        this->advance_latency_key_();
+      loop_metrics::latency_start(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
+#endif
       this->deliver_message_();
       break;
     case RxAction::RX_ACTION_FAILED:
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      this->latency_first_block_frame_ = false;
+#endif
       this->has_pending_fc_ = false;
       this->report_error_(this->rx_.error());
       break;
@@ -112,6 +168,9 @@ void IsoTpProtocol::loop() {
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
     ESP_LOGW(TAG, "%s: CAN port %s", this->log_name_, can_gateway::port_health_str(health));
     this->has_pending_fc_ = false;
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+    this->latency_first_block_frame_ = false;
+#endif
     // Park both machines before callbacks, which may re-enter send().
     const bool tx_aborted = this->tx_.abort(IsoTpError::PORT_DOWN);
     const bool rx_aborted = this->rx_.abort(IsoTpError::PORT_DOWN);
@@ -133,6 +192,9 @@ void IsoTpProtocol::loop() {
 
   // Expire the transfer before retrying permission to send any more of it.
   if (this->rx_.poll(this->cfg_, now) == RxAction::RX_ACTION_FAILED) {
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+    this->latency_first_block_frame_ = false;
+#endif
     this->has_pending_fc_ = false;
     this->report_error_(this->rx_.error());
   } else if (this->has_pending_fc_) {
@@ -142,8 +204,17 @@ void IsoTpProtocol::loop() {
     // transfer whose timestamp is later than this iteration's time snapshot.
     if (elapsed_ms(now, this->pending_fc_started_) >= this->cfg_.n_cr_timeout_ms) {
       this->has_pending_fc_ = false;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      this->latency_first_block_frame_ = false;
+#endif
       ESP_LOGW(TAG, "%s: dropping expired flow control", this->log_name_);
     } else if (this->inject_frame_(this->pending_fc_)) {
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+      if (this->latency_first_block_frame_) {
+        loop_metrics::latency_end(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
+        this->latency_first_block_frame_ = false;
+      }
+#endif
       this->has_pending_fc_ = false;
     }
   }
@@ -158,10 +229,19 @@ void IsoTpProtocol::loop() {
       // re-offers the identical frame next time, sequence number and all.
       if (!this->inject_frame_(frame))
         break;
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
+      if (this->latency_first_block_frame_) {
+        loop_metrics::latency_end(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
+        this->latency_first_block_frame_ = false;
+      }
+#endif
       this->tx_.confirm_sent(this->cfg_, now, micros());  // STmin runs from after the accept (ITP-TX-6)
       continue;
     }
     if (action == TxAction::TX_ACTION_COMPLETE) {
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
+      loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
+#endif
       this->messages_sent_++;
       if (this->consumer_ != nullptr)
         this->consumer_->on_sent();
@@ -192,6 +272,11 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
                                  : LOG_STR_LITERAL("message exceeds max_message_size"));
     return false;
   }
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
+  this->latency_first_block_frame_ = false;
+  this->advance_latency_key_();
+  loop_metrics::latency_start(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
+#endif
   return true;
 }
 
@@ -205,6 +290,9 @@ void IsoTpProtocol::deliver_message_() {
   ESP_LOGV(TAG, "%s: received %u bytes", this->log_name_, msg.size);
   // Both consumers run inside can_gateway's bounded drain, so they are expected to be brief:
   // parse and buffer, act on the next tick.
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_RX)
+  loop_metrics::latency_end(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
+#endif
   if (this->consumer_ != nullptr)
     this->consumer_->on_message(msg);
   this->message_callback_.call(msg);

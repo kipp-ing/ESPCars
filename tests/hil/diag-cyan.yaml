@@ -1,0 +1,124 @@
+# HIL only: Cyan tester on segA. Keep the ring's 4/10 ms background load.
+# Plan for at least 3.34 completed replies/s total (1.12/s per size), or >=100
+# per size in 90 s at the default sizes. The mean cycle budget is 300 ms, including
+# the 20 ms gap. This is a capture target to check on the bench.
+# esp_timing profile --untraced --latency cg_fwd cg_obs itp_fc itp_msg
+substitutions:
+  node_name: mr-cyan
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+esphome:
+  includes:
+    - diag_rtt.h
+  build_flags:
+    - -DESPCARS_ISOTP_LATENCY_RX
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+can_gateway:
+  id: gw
+  ports:
+    - id: bus0
+      tx_order: priority
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("diag", "CAN bus-off");
+    - id: bus1
+      tx_order: priority
+      tx_pin: GPIO10
+      rx_pin: GPIO11
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("diag", "CAN bus-off");
+  cyclic_sends:
+    - id: load_fast
+      port: bus0
+      can_id: 336
+      interval: 4ms
+      data:
+        - 222
+        - 173
+        - 190
+        - 239
+        - 1
+        - 2
+        - 3
+        - 4
+    - id: load_slow
+      port: bus0
+      can_id: 352
+      interval: 10ms
+      data:
+        - 202
+        - 254
+        - 186
+        - 190
+        - 5
+        - 6
+        - 7
+        - 8
+  statistics:
+    log_interval: 10s
+globals:
+  - id: diag_bytes
+    type: uint32_t
+    initial_value: '0'
+isotp:
+  - id: diag_transport
+    port_id: bus0
+    tx_id: 0x7E0
+    rx_id: 0x7E8
+    max_message_size: 4000
+    on_message:
+      - lambda: |-
+          const uint32_t now_us = micros();
+          id(diag_bytes) += x.size;
+          if (hil::diag_rtt.on_response(x.data, x.size, now_us))
+            id(led_token).execute();
+    on_error:
+      - lambda: id(healthy) = false;
+      - script.execute: led_fault
+interval:
+  - interval: 5ms
+    then:
+      - lambda: |-
+          auto &rtt = hil::diag_rtt;
+          auto *tp = id(diag_transport);
+          if (!rtt.ready(micros()) || !id(rail_ok) ||
+              tp->port_health() != can_gateway::PortHealth::UP || tp->is_busy())
+            return;
+          const uint16_t did = rtt.next_did();
+          const uint8_t request[] = {0x22, uint8_t(did >> 8), uint8_t(did)};
+          if (tp->send(request, sizeof(request))) {
+            rtt.on_accept(micros());
+            if (!id(healthy)) {
+              id(healthy) = true;
+              id(led_fault).stop();
+              id(led_health).execute();
+            }
+          }
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto *tp = id(diag_transport);
+          const auto &rtt = hil::diag_rtt;
+          // Cumulative since boot. Each rtt<size>_us is count,min,mean,max.
+          ESP_LOGI("diag",
+                   "DIAG role=tester messages=%u errors=%u bytes=%u tx_messages=%u unanswered=%u "
+                   "rtt7_us=%u,%u,%u,%u rtt62_us=%u,%u,%u,%u rtt180_us=%u,%u,%u,%u rtt4000_us=%u,%u,%u,%u",
+                   (unsigned) tp->messages_received(), (unsigned) tp->transfers_failed(),
+                   (unsigned) id(diag_bytes), (unsigned) tp->messages_sent(), (unsigned) rtt.unanswered,
+                   (unsigned) rtt.size7.count, (unsigned) rtt.size7.min_or_zero(),
+                   (unsigned) rtt.size7.mean_us(), (unsigned) rtt.size7.max_us,
+                   (unsigned) rtt.size62.count, (unsigned) rtt.size62.min_or_zero(),
+                   (unsigned) rtt.size62.mean_us(), (unsigned) rtt.size62.max_us,
+                   (unsigned) rtt.size180.count, (unsigned) rtt.size180.min_or_zero(),
+                   (unsigned) rtt.size180.mean_us(), (unsigned) rtt.size180.max_us,
+                   (unsigned) rtt.size4000.count, (unsigned) rtt.size4000.min_or_zero(),
+                   (unsigned) rtt.size4000.mean_us(), (unsigned) rtt.size4000.max_us);

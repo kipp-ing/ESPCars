@@ -18,6 +18,13 @@
 
 namespace esphome::isotp {
 
+#if defined(ESPT_LATENCY) && defined(ESPCARS_ISOTP_LATENCY_RX) && defined(ESPCARS_ISOTP_LATENCY_TX)
+#error "Select just one ISO-TP latency pair"
+#endif
+#if defined(ESPT_LATENCY) && (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
+#define ESPCARS_ISOTP_LATENCY_ACTIVE
+#endif
+
 /// Non-owning view of one reassembled message.
 ///
 /// Small and trivially copyable on purpose: it is passed by value into YAML automation lambdas,
@@ -163,6 +170,16 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t messages_sent_{0};
   uint32_t messages_received_{0};
   uint32_t transfers_failed_{0};
+
+#ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
+  // Upper 16 bits identify the instance (setup order); lower 16 count accepted transfers
+  // modulo 65536. A TX transfer reuses its key for sequential CTS blocks.
+  uint32_t latency_key_{0};
+  void advance_latency_key_() {
+    this->latency_key_ = (this->latency_key_ & 0xFFFF0000u) | ((this->latency_key_ + 1u) & 0xFFFFu);
+  }
+  bool latency_first_block_frame_{false};  // RX: initial FC pending; TX: first CF after CTS pending
+#endif
 };
 
 #ifdef USE_SENSOR
