@@ -49,9 +49,12 @@ Everything isotp does runs in the ESPHome main loop:
 | Context | Runs |
 |---|---|
 | setup | buffer allocation (ITP-RX-10) |
-| loop, inside can_gateway's bounded observation drain | `IsoTpProtocol::on_frame`: decode, receiver FC sent inline, FC fed to the TX machine, `on_message` and RX `on_error` delivery |
+| loop, inside can_gateway's bounded observation drain | `IsoTpProtocol::on_frame`: decode, receiver FC sent inline, FC fed to the TX machine with a main-loop wake on accepted CTS, `on_message` and RX `on_error` delivery |
 | loop, `IsoTpProtocol::loop()` | health edges, deferred refusal errors, N_Cr, pending FC retry, TX machine (up to 8 frames), `on_sent`, TX `on_error` |
-| loop, an action or a caller's `loop()` | `IsoTpProtocol::send` (`isotp.send`, uds, lambdas) |
+| loop, an action or a caller's `loop()` | `IsoTpProtocol::send` (`isotp.send`, uds, lambdas), with a main-loop wake on acceptance |
+
+`wake_loop_threadsafe()` lets ESPHome run the component phase again without waiting for
+`loop_interval`. If ISO-TP still has its turn in the current phase, it can service the work then.
 
 Row letters (f), (g), (l), (n) refer to [ARCHITECTURE.md §TX gate matrix, CAN](ARCHITECTURE.md#can).
 
@@ -71,18 +74,23 @@ moment; `inject_frame_` shall have exactly three callers: the inline receiver FC
 pending FC retry and the TX machine in `loop()`.
 *Acceptance:* no other `inject` call exists in `components/isotp/`; with tx_state `BUS_OFF`,
 `NOT_RUNNING` or `TX_OFF`, `inject_frame_` returns false without calling `inject`.
-*Source:* `isotp/isotp.cpp:125`, `:211`, `:230`, `:283-285`.
+*Source:* `isotp/isotp.cpp:125`, `:211`, `:230`, `:284-286`.
 *Rationale:* one choke point makes the port-health and switch gates (§5) and inject's own gates
 complete for every isotp frame.
 
 **ITP-TX-2** `send(data, size)` shall accept a message only when tx_state is `UP`, `data` is not null,
 `1 ≤ size ≤ max_message_size` (checked on the full `size_t` before narrowing) and no transfer is in
-flight; it shall copy the bytes into the instance's TX buffer and return true; a size or busy
-rejection shall log a WARN, return false, leave an in-flight transfer untouched and raise no
-`on_error` and no counter.
+flight. An accepted send shall copy the bytes into the instance's TX buffer, request one main-loop
+wake and return true. A size or busy rejection shall log a WARN, return false and leave the in-flight
+transfer, callbacks and counters untouched. A rejected send shall request no wake.
+
+The wake removes the `loop_interval` limit on an automation's send rate, so an automation with a
+shorter interval can send on its own cadence as transfer completion and gateway admission allow.
+
 *Acceptance:* a 65537-byte payload on an 8-byte instance sends nothing, also from `isotp.send`; an
 oversize `send()` during an in-flight transfer leaves that transfer's FF on the wire unchanged.
-*Source:* `isotp/isotp.cpp:255-281`; `isotp/isotp_core.h:312-325`; `isotp/isotp.h:233-240`.
+The wake counter increments once per accepted send and stays unchanged on rejection.
+*Source:* `isotp/isotp.cpp:255-282`; `isotp/isotp_core.h:312-325`; `isotp/isotp.h:233-240`.
 
 **ITP-TX-3** The TX machine shall send a message of at most SF capacity as one SF
 (`[AE] 0x0L data`), and a longer one as one FF (`[AE] 0x1H LL` + the first FF-capacity bytes) followed
@@ -100,15 +108,18 @@ an FC is DLC 3 unpadded, 8 padded; with `target_address: 0x13` byte 0 of every e
 *Source:* `isotp/isotp_core.h:156-168`, `:207-215`.
 
 **ITP-TX-5** After its FF is accepted the TX machine shall wait for an FC up to N_Bs; CTS shall start
-CFs with the peer's BS (0 = no further FC) and STmin; WAIT shall restart N_Bs and keep waiting;
-OVFLW shall fail the transfer with `OVERFLOW_REMOTE`; no FC within N_Bs shall fail it with
-`TIMEOUT_FC`; after BS CFs (if BS ≠ 0) it shall wait for the next FC with N_Bs restarted. An FC that
+CFs with the peer's BS (0 = no further FC) and STmin. Only a CTS that releases the TX machine
+shall request a main-loop wake, once per accepted CTS. WAIT shall restart N_Bs and keep waiting.
+OVFLW shall fail the transfer with `OVERFLOW_REMOTE`. If no FC arrives within N_Bs, the transfer
+shall fail with `TIMEOUT_FC`. After BS CFs (if BS ≠ 0) the machine shall wait for the next FC with
+N_Bs restarted. An FC that
 arrives in any other state shall be ignored and not counted. A failure shall be reported from the
 next `loop()` unless a down edge supersedes the parked outcome with `PORT_DOWN` (ITP-HLT-3).
 *Acceptance:* with a lost second FC the sender fails `TIMEOUT_FC`; after an OVFLW FC the next poll
 returns FAILED with `OVERFLOW_REMOTE`; a WAIT FC at 900 ms defers `TIMEOUT_FC` to 1900 ms; peer BS 0
-lets every CF go without another FC.
-*Source:* `isotp/isotp_core.h:362-367`, `:409-430`, `:440-459`, `:465-480`; `isotp/isotp.cpp:81-95`, `:168-180`, `:248-250`.
+lets every CF go without another FC. The wake counter increments once when CTS releases the TX
+machine.
+*Source:* `isotp/isotp_core.h:362-367`, `:409-430`, `:438-457`, `:463-478`; `isotp/isotp.cpp:82-95`, `:168-180`, `:248-250`.
 
 **ITP-TX-6** A CF shall be offered to `inject` no sooner than the peer's STmin after the estimated
 end of the previous CF of the block: its acceptance by `inject` plus its worst-case wire time, a full
@@ -130,7 +141,7 @@ and the CTS of a second transfer releases its first CF at once; with STmin 0 and
 8 CFs. `micros()` wraps every 2³² µs (about 71.6 min); a wrap can only delay a CF, by at most STmin
 plus the wire time.
 *Source:* at HEAD: `isotp/isotp_core.h:91`, `:110-135`, `:370-374`, `:417-419`,
-`:446-450`, `:508-510`; `isotp/isotp.h:135-137`; `isotp/isotp.cpp:58`, `:222-251`.
+`:444-448`, `:506-508`; `isotp/isotp.h:135-137`; `isotp/isotp.cpp:59`, `:222-251`.
 *Rationale:* The eight-frame cap bounds one instance's work in a loop pass (N3). It matches the
 gateway's default TX queue depth and limits how much a single ISO-TP burst can take from a larger
 queue shared with forwarding and other injectors. STmin is the peer's receive limit, and
@@ -149,13 +160,14 @@ the end of CF n to the start of CF n+1, on an idle port and with competing TX on
 frame (same sequence number, not yet committed) shall be offered again on the next pass and nothing
 after it sent first; when the CAN layer has refused the same frame for `tx_stall_timeout` since it
 was first offered, the transfer shall fail with `TX_STALLED`; `abort(IsoTpError)` and a new `begin()` shall
-clear the pending offer so no later transfer inherits its stall timer.
+clear the pending offer so no later transfer inherits its stall timer. Refused offers and idle
+passes shall request no wake.
 *Acceptance:* an FF refused at 0 ms and 500 ms is sent at the next accepted pass and the transfer
 completes; a CF refused once is re-sent with the same N; continuous refusal fails `TX_STALLED` at
 `tx_stall_timeout`, and a WAIT phase longer than `tx_stall_timeout` without refusals does not. After
 a refused SF or FF and a down edge, a recovery callback send is offered even when `begin()` reads
 a later millisecond than the loop-start snapshot; it raises no spurious `TX_STALLED`.
-*Source:* `isotp/isotp_core.h:311-336`, `:375-383`, `:401-432`, `:489-500`; `isotp/isotp.cpp:222-239`.
+*Source:* `isotp/isotp_core.h:311-336`, `:375-383`, `:401-432`, `:487-498`; `isotp/isotp.cpp:222-239`.
 
 **ITP-TX-8** On the `poll()` after the final frame is confirmed accepted by `inject`, the instance
 shall count one `messages_sent` and call the consumer's `on_sent()` exactly once, from the same
@@ -176,7 +188,7 @@ declaring more than `max_message_size`; it shall never emit WAIT, and a remote f
 *Acceptance:* 17 bytes → 1 FC; 62 bytes at BS 8 → 1 FC; 63 bytes → 2; 430 bytes → 8; BS 1 on 63 bytes
 → 9; an FF declaring 9 bytes on an 8-byte instance → one FC `32 00 00`; the FC is in `port.sent`
 when `on_frame` returns.
-*Source:* `isotp/isotp_core.h:578-597`, `:600-632`; `isotp/isotp.cpp:107-139`.
+*Source:* `isotp/isotp_core.h:576-595`, `:598-630`; `isotp/isotp.cpp:107-139`.
 *Rationale:* automatic TX with no action and no enable (row (f)): on a transmit-capable port with
 the switch on, any FF on `rx_id`, including one answering another tester, makes this instance
 transmit, so two testers on one ID pair conflict
@@ -186,7 +198,7 @@ transmit, so two testers on one ID pair conflict
 retried from `loop()` while tx_state is `UP`, after the N_Cr check; it shall be dropped without
 sending when an SF or FF is accepted, the transfer completes or fails, N_Cr expires, the port goes
 down, or `n_cr_timeout` has passed since the refusal (WARN "dropping expired flow control", no
-error event).
+error event). Storing or retrying a refused FC shall request no wake.
 *Acceptance:* a refused CTS is sent by a retry at 999 ms and not at 1000 ms (also across the 2³² ms
 wrap); a refused OVFLW is never sent after 1000 ms and `transfers_failed` stays 1; a replacement FF
 or SF or a wrong-sequence CF leaves nothing to retry.
@@ -196,14 +208,14 @@ or SF or a wrong-sequence CF leaves nothing to retry.
 component shall offer no cancel operation, and `ABORTED` shall never be reported.
 *Acceptance:* no caller of `TxTransfer::abort()` or `RxTransfer::reset()` exists; `IsoTpProtocol`
 has no abort method.
-*Source:* `isotp/isotp.h:95-122`; `isotp/isotp_core.h:338-344`, `:557-560`.
+*Source:* `isotp/isotp.h:95-122`; `isotp/isotp_core.h:338-344`, `:555-558`.
 
 Cross-check against [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#can), row by row, at HEAD:
 
 | Row | Path | isotp requirements | Result |
 |---|---|---|---|
-| (f) | automatic FC | ITP-TX-1, -9, -10; ITP-HLT-1, -2, -3, -6, -7 | agrees. Every cite holds: `isotp/isotp_core.h:583`, `:596`, `:628`; `isotp/isotp.cpp:68-79`, `:107-139`, `:166-190`, `:193-219`, `:283-285`. On a `listen_only` port the FC reaches `inject` and is refused there (D6) |
-| (g) | `isotp.send` / `send()` | ITP-TX-1…-8; ITP-HLT-4…-6; ITP-V13 | agrees: `isotp/__init__.py:264-289`, `isotp/isotp.cpp:255-263`, `:184-188`, `:264-281`, `:222-251`, `:283-285` |
+| (f) | automatic FC | ITP-TX-1, -9, -10; ITP-HLT-1, -2, -3, -6, -7 | agrees. Every cite holds: `isotp/isotp_core.h:581`, `:594`, `:626`; `isotp/isotp.cpp:69-80`, `:107-139`, `:166-190`, `:193-219`, `:284-286`. On a `listen_only` port the FC reaches `inject` and is refused there (D6) |
+| (g) | `isotp.send` / `send()` | ITP-TX-1…-8; ITP-HLT-4…-6; ITP-V13 | agrees: `isotp/__init__.py:264-289`, `isotp/isotp.cpp:255-263`, `:184-188`, `:264-282`, `:222-251`, `:284-286` |
 | (h)–(j) | uds → `isotp_->send` | as (g) | the isotp gates of (g) apply below uds's own gates |
 | (l) | lambdas | ITP-TX-2, ITP-HLT-4…-7 | agrees: config gates V12/V13 are skipped; on a `listen_only` port `send()` is accepted (tx_state is health), every frame is refused by `inject` and the transfer fails `TX_STALLED` |
 | (n) | queued frames retried until ACK | ITP-TX-8 | agrees: `on_sent` means "accepted by `inject`" |
@@ -222,7 +234,7 @@ shall be ignored and counted in `frames_ignored` before it can deliver data, cha
 state, restart N_Cr or trigger an FC.
 *Acceptance:* a foreign SF/FF delivers nothing and sends nothing; a foreign CF neither completes nor
 extends a transfer (N_Cr still expires at 1000 ms after the FF); a foreign FC does not release CFs.
-*Source:* `isotp/isotp_core.h:220-227`, `:639-642`; `isotp/isotp.cpp:75-87`, `:107-108`.
+*Source:* `isotp/isotp_core.h:220-227`, `:637-640`; `isotp/isotp.cpp:76-87`, `:107-108`.
 
 **ITP-RX-3** A frame shall be ignored and counted in `frames_ignored` when it is shorter than its own
 PCI, has an unknown type nibble, is an SF with length 0, above SF capacity or beyond its DLC, an FF
@@ -232,7 +244,7 @@ assumed).
 *Acceptance:* an SF with DLC 0 or 1 for declared length 1 is not delivered; a PCI-only CF neither
 consumes a sequence number nor grants a block nor restarts N_Cr; a CAN-FD SF escape (length nibble 0)
 and an FF escape (length 0) are ignored.
-*Source:* `isotp/isotp_core.h:220-283`, `:639-642`.
+*Source:* `isotp/isotp_core.h:220-283`, `:637-640`.
 
 **ITP-RX-4** An accepted SF shall be delivered at once as a complete message, replacing any
 reassembly in progress. Before processing a replacement SF or FF, report the interrupted
@@ -241,7 +253,7 @@ reception once as `RX_SUPERSEDED` through the consumer and `on_error`, increment
 *Acceptance:* an SF mid-transfer delivers the SF, and a replacement FF starts a fresh transfer.
 Each interruption gives one error with no later timeout for the old transfer; an oversized
 replacement FF gives `RX_SUPERSEDED` then `OVERFLOW_LOCAL`; a malformed SF leaves the reassembly running.
-*Source:* `isotp/isotp_core.h:570-576`; `isotp/isotp.cpp:97-108`, `:137-149`.
+*Source:* `isotp/isotp_core.h:568-574`; `isotp/isotp.cpp:97-108`, `:137-149`.
 
 **ITP-RX-5** An accepted FF declaring at most `max_message_size` bytes shall start, or restart, a
 reassembly (expected sequence 1, N_Cr from now, BS counter = `block_size`) and trigger CTS
@@ -250,7 +262,7 @@ reassembly (expected sequence 1, N_Cr from now, BS counter = `block_size`) and t
 `transfers_failed`, even when the FC is refused; the next valid transfer starts with a cleared error.
 *Acceptance:* an FF for 9 bytes on an 8-byte instance gives one `OVERFLOW_LOCAL` with FC refused or
 sent; a following 8-byte FF+CF delivers one message and no further error.
-*Source:* `isotp/isotp_core.h:578-597`; `isotp/isotp.cpp:107-139`, `:301-312`.
+*Source:* `isotp/isotp_core.h:576-595`; `isotp/isotp.cpp:107-139`, `:302-313`.
 
 **ITP-RX-6** A CF shall be ignored and counted when no reassembly is in progress; otherwise a CF whose
 sequence is not (last + 1) mod 16 shall fail the transfer with `WRONG_SEQUENCE` and no
@@ -258,13 +270,13 @@ resynchronisation, and an in-sequence CF shall append min(data bytes, bytes miss
 and complete the message when the declared length is reached.
 *Acceptance:* a 430-byte transfer with sequence wrap reassembles byte-exact; a CF with N = 2 after the
 FF reports one `WRONG_SEQUENCE`; a stray CF with no transfer raises `frames_ignored` by 1.
-*Source:* `isotp/isotp_core.h:600-632`; `isotp/isotp.cpp:140-156`.
+*Source:* `isotp/isotp_core.h:598-630`; `isotp/isotp.cpp:140-156`.
 
 **ITP-RX-7** A reassembly shall fail with `TIMEOUT_CF` on the first `loop()` pass, with tx_state
 `UP`, at which `n_cr_timeout` has elapsed since the FF or the last accepted CF (modular 32-bit ms).
 *Acceptance:* FF at 0, nothing else: still receiving at 999 ms, `TIMEOUT_CF` at 1000 ms; across the
 2³² wrap the same; ignored CFs at 100…900 ms do not move the deadline.
-*Source:* `isotp/isotp_core.h:52-59`, `:594-595`, `:617`, `:646-656`; `isotp/isotp.cpp:189-199`.
+*Source:* `isotp/isotp_core.h:52-59`, `:592-593`, `:615`, `:644-654`; `isotp/isotp.cpp:189-199`.
 
 **ITP-RX-8** A completed message shall count one `messages_received` and be passed as a `MessageView`
 into the instance's RX buffer, first to the C++ consumer's `on_message`, then to the `on_message`
@@ -277,7 +289,7 @@ Config validation warns about deferred actions at any nesting depth.
 *Acceptance:* an SF `03 62 01 02` reaches the consumer as `62 01 02`, the automation once and the
 counter once. The consumer runs first. Nested deferred actions log a warning and the config
 remains valid. Passing an owning value via `script.execute` is accepted without a warning.
-*Source:* `isotp/isotp.cpp:287-299`; `isotp/isotp.h:28-36`, `:59-61`; `isotp/__init__.py:197-207`, `:401-404`.
+*Source:* `isotp/isotp.cpp:288-300`; `isotp/isotp.h:28-36`, `:59-61`; `isotp/__init__.py:197-207`, `:401-404`.
 
 **ITP-RX-9** `on_frame` shall ignore a remote (RTR) frame on `rx_id`, whatever its DLC, before it is
 decoded: it starts, feeds and ends no transfer, releases no waiting sender, sends no FC and counts
@@ -285,14 +297,14 @@ nothing, as can_gateway's decode consumers skip RTR frames.
 *Acceptance:* RTR frames whose bytes form an FF, an SF, a CTS and a CF start no reassembly, send no
 FC, deliver nothing and release no sender; the same bytes as data frames then complete both
 transfers, with `frames_ignored`, `transfers_failed` and errors at 0.
-*Source:* at HEAD: `isotp/isotp.cpp:68-75`; the pattern: `can_gateway/can_gateway.cpp:1447-1450`.
+*Source:* at HEAD: `isotp/isotp.cpp:69-76`; the pattern: `can_gateway/can_gateway.cpp:1447-1450`.
 
 **ITP-RX-10** The TX and RX buffers, `max_message_size` bytes each, shall be allocated once in
 `setup()`; `on_frame` and `loop()` shall allocate nothing, except that a templated `isotp.send`
 builds one `std::vector` per call ([#64](https://github.com/kipp-ing/ESPCars/issues/64)).
 *Acceptance:* with an allocation counter, a 430-byte send and a 430-byte receive after `setup()`
 allocate zero bytes; a lambda `isotp.send` allocates once per play.
-*Source:* `isotp/isotp.cpp:49-66`; `isotp/isotp.h:217-240`; `isotp/isotp_core.h:15-20`.
+*Source:* `isotp/isotp.cpp:50-67`; `isotp/isotp.h:217-240`; `isotp/isotp_core.h:15-20`.
 
 ## 5. Port health and the transmit switch (ITP-HLT)
 
@@ -300,13 +312,13 @@ allocate zero bytes; a lambda `isotp.send` allocates once per play.
 transmit switch on or off: no delivery, no state change, no `inject` call.
 *Acceptance:* an SF delivers nothing and an FF calls `inject` zero times, for both states and both
 switch positions.
-*Source:* `isotp/isotp.cpp:68-72`.
+*Source:* `isotp/isotp.cpp:69-73`.
 
 **ITP-HLT-2** While tx_state is `TX_OFF`, `on_frame` shall deliver SFs and drop FFs, CFs and FCs
 before they reach either machine, so no FC is triggered, now or after switch-on.
 *Acceptance:* with the switch off an SF is delivered once to consumer, automation and counter; an FF
 and a CF leave `receiving()` false and `inject` uncalled, also after switch-on.
-*Source:* `isotp/isotp.cpp:75-79`.
+*Source:* `isotp/isotp.cpp:76-80`.
 
 **ITP-HLT-3** On the `loop()` pass that sees tx_state leave `UP`, the instance shall log one WARN
 naming the cause, drop the pending FC, park both machines and then report `PORT_DOWN` once for an
@@ -316,7 +328,7 @@ aborted TX transfer and once for an aborted reassembly (each through consumer, a
 transfer in flight or a parked DONE/FAILED gives one `PORT_DOWN`; a reassembly gives one
 `PORT_DOWN`; a refused FC is not sent after recovery. Repeated down passes give no additional
 errors; a fresh send is accepted after recovery, even before the first UP pass.
-*Source:* `isotp/isotp.cpp:166-180`, `:301-312`; `isotp/isotp_core.h:328-336`, `:549-555`.
+*Source:* `isotp/isotp.cpp:166-180`, `:302-313`; `isotp/isotp_core.h:328-336`, `:547-553`.
 
 **ITP-HLT-4** `send()` while tx_state is not `UP` shall return false without touching the TX
 machine, log one DEBUG line, count one `transfers_failed` and queue one `PORT_DOWN` that is delivered
@@ -339,14 +351,14 @@ empty until a new `send()`; a healthy instance logs no health line.
 if `loop()` read tx_state as `UP` earlier in the same pass.
 *Acceptance:* an `on_error` automation that switches transmit off during the refusal delivery leaves
 the queued SF unsent and `inject` uncalled.
-*Source:* `isotp/isotp.cpp:283-285`.
+*Source:* `isotp/isotp.cpp:284-286`.
 
 **ITP-HLT-7** On a `listen_only` port the transmit switch shall not affect the instance (no
 `TX_OFF`, no edge): it shall receive SFs and FFs normally, attempt its FCs through `inject`, which
 refuses them, and still reassemble a message whose CFs another node's FC releases.
 *Acceptance:* with `listen_only` and the switch off, no "transmit switched off" line; an SF and a
 9-byte FF+CF are both delivered; `sent` stays empty.
-*Source:* `can_gateway/gateway_core.h:57-60`, `:73-83`; `isotp/isotp.cpp:68-79`, `:125-138`, `:211-219`, `:283-285`.
+*Source:* `can_gateway/gateway_core.h:57-60`, `:73-83`; `isotp/isotp.cpp:69-80`, `:125-138`, `:211-219`, `:284-286`.
 
 ## 6. Counters, sensors and logs (ITP-STAT)
 
@@ -357,21 +369,21 @@ for size or busy rejections; `frames_ignored` +1 per frame of ITP-RX-2, ITP-RX-3
 (ITP-RX-6), not for frames dropped by port state (§5) and not for FCs outside `WAIT_FC`.
 *Acceptance:* nine PCI-only CFs raise `frames_ignored` by 9; one overflow raises `transfers_failed`
 by 1; a TX abort plus 21 refusals raise it by 22.
-*Source:* `isotp/isotp.cpp:245`, `:260`, `:288`, `:302`; `isotp/isotp.h:125-128`; `isotp/isotp_core.h:547`, `:601-604`, `:639-642`.
+*Source:* `isotp/isotp.cpp:245`, `:260`, `:289`, `:303`; `isotp/isotp.h:125-128`; `isotp/isotp_core.h:545`, `:599-602`, `:637-640`.
 
 **ITP-STAT-2** The `isotp` sensor platform shall create one polling component per entry (default
 `update_interval` 60 s) that publishes each configured counter as a diagnostic `total_increasing`
 sensor with 0 decimals, on its first update and then only when the value changed.
 *Acceptance:* an unchanged counter is not republished; a counter at 0 is published once on the
 first update.
-*Source:* `isotp/sensor.py:40-72`; `isotp/isotp.cpp:333-346`; `isotp/isotp.h:190-214`.
+*Source:* `isotp/sensor.py:40-72`; `isotp/isotp.cpp:334-347`; `isotp/isotp.h:190-214`.
 
 **ITP-STAT-3** Every log line shall name the instance by its YAML id; transfer failures shall log
 WARN, except `PORT_DOWN`, `RX_SUPERSEDED` and port refusals at DEBUG, so a down port costs one
 WARN per transition.
 *Acceptance:* two instances generate `set_log_name("<id>")` each; 20 refused sends while down add 20
 DEBUG lines and no WARN beyond the transition's one.
-*Source:* `isotp/__init__.py:380`; `isotp/isotp.cpp:169`, `:258-259`, `:301-312`.
+*Source:* `isotp/__init__.py:380`; `isotp/isotp.cpp:169`, `:258-259`, `:302-313`.
 
 ## 7. Configuration rules (ITP-V)
 
@@ -487,15 +499,15 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ID | Test(s) | Status |
 |---|---|---|
 | ITP-TX-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_inject_frame_refuses_down_port`, `isotp_inject_frame_gate_catches_switch_off_mid_loop`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wire_bytes_address_padding_and_flags`; `tests/isotp/test_spec_structure.py::test_inject_has_one_choke_point_and_three_callers` | covered |
-| ITP-TX-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_payload_action_rejects_before_narrowing`, `isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight`, `isotp_healthy_no_health_lines`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters` | covered |
+| ITP-TX-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_payload_action_rejects_before_narrowing`, `isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight`, `isotp_healthy_no_health_lines`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_wakes_only_on_acceptance` | covered |
 | ITP-TX-3 | `tests/host/test_isotp_core.cpp: isotp_core_single_frame_roundtrip`, `isotp_core_exactly_one_full_block_62_bytes`, `isotp_core_eight_flow_controls_430_bytes` (sequence wrap, byte-exact); `tests/host/test_glue_transport_runtime.cpp: isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight` (FF bytes), `isotp_resumes_after_recovery` (SF bytes); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wire_bytes_address_padding_and_flags` | covered |
 | ITP-TX-4 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wire_bytes_address_padding_and_flags` | covered |
-| ITP-TX-5 | `tests/host/test_isotp_core.cpp: isotp_core_second_block_begins_at_63_bytes`, `isotp_core_block_size_1_paces_every_frame`, `isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`, `tx_abort_with_error_replaces_failed_cause` (down edge supersedes parked OVFLW); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (peer BS 0), `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (FC releases a CF); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge` | covered |
+| ITP-TX-5 | `tests/host/test_isotp_core.cpp: isotp_core_second_block_begins_at_63_bytes`, `isotp_core_block_size_1_paces_every_frame`, `isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`, `tx_abort_with_error_replaces_failed_cause` (down edge supersedes parked OVFLW); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (peer BS 0), `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (FC releases a CF); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_cts_wakes_only_when_it_releases_tx` | covered |
 | ITP-TX-6 | `tests/host/test_isotp_core.cpp: isotp_core_eight_flow_controls_430_bytes` (≥ 53 × 20 ms); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (20 ms steps through the glue); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stmin_never_early_and_eight_frame_cap` (µs pacing from the accept plus the worst-case wire time at 125 and 500 kbit/s, tick boundaries, a late loop pass, reserved STmin, the eight-frame cap at STmin 0), `isotp_spec_first_cf_after_each_cts_is_unpaced` (block 2 and a second transfer) | partial. **GAP (bench)**: end of CF n to start of CF n+1 on the wire against the requested STmin, idle and with competing TX on the port (#183, #142). |
-| ITP-TX-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (FF refused twice, then completes); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_refused_cf_retries_identically_and_stall_deadline`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_long_wait_without_refusal_is_not_stalled`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stale_pending_recovery_callback_offers_new_frame`; `tests/host/test_isotp_core.cpp: tx_abort_discards_unconfirmed_frame`, `tx_begin_resets_pending_before_first_offer` | covered |
+| ITP-TX-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (FF refused twice, then completes); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_refused_cf_retries_identically_and_stall_deadline`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_long_wait_without_refusal_is_not_stalled`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stale_pending_recovery_callback_offers_new_frame`; `tests/host/test_isotp_core.cpp: tx_abort_discards_unconfirmed_frame`, `tx_begin_resets_pending_before_first_offer`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_wakes_only_on_acceptance` | covered |
 | ITP-TX-8 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_eighth_frame_completion_same_pass`, `isotp_spec_eighth_frame_completion_callback_resend_obeys_budget`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge` | covered |
 | ITP-TX-9 | `tests/host/test_isotp_core.cpp: isotp_core_one_block_17_bytes_the_size_the_bench_proved`, `isotp_core_exactly_one_full_block_62_bytes`, `isotp_core_second_block_begins_at_63_bytes`, `isotp_core_four_flow_controls_192_bytes`, `isotp_core_eight_flow_controls_430_bytes`, `isotp_core_block_size_1_paces_every_frame`; `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_overflow_notifies_consumer_callback_counter_once` (`0x32`, inline), `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (inline, AE `0x13`), `isotp_b2_empty_cf_cannot_extend_n_cr` (empty CFs grant no block); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_overflow_fc_zero_fields_and_inline_cts`, `isotp_spec_rtr_frames_are_ignored` (a remote FF triggers no FC); `tests/isotp/test_spec_structure.py::test_receiver_never_encodes_wait` | covered |
-| ITP-TX-10 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_pending_fc_dropped_on_transfer_end`, `isotp_b2_refused_overflow_fc_retry_expires`, `isotp_b2_pending_fc_live_retry_and_clock_wrap`, `isotp_b2_timeout_callback_can_replace_transfer_before_next_retry`, `isotp_runtime_overflow_notifies_even_when_fc_is_refused`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery` | covered |
+| ITP-TX-10 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_pending_fc_dropped_on_transfer_end`, `isotp_b2_refused_overflow_fc_retry_expires`, `isotp_b2_pending_fc_live_retry_and_clock_wrap`, `isotp_b2_timeout_callback_can_replace_transfer_before_next_retry`, `isotp_runtime_overflow_notifies_even_when_fc_is_refused`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_refused_receiver_fc_does_not_wake` | covered |
 | ITP-TX-11 | `tests/isotp/test_spec_structure.py::test_no_cancel_call_or_aborted_report_as_is` | covered |
 | ITP-RX-1 | `tests/isotp/test_codegen.py::test_codegen_subscribes_once_per_instance_with_id_and_ide`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_dispatch_filters_id_and_ide` | covered |
 | ITP-RX-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc`, `isotp_runtime_foreign_cf_does_not_extend_receive_timeout`; `tests/isotp/test_codegen.py::test_codegen_configures_distinct_extended_receive_address`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_foreign_frames_count_and_timeout_reason` | covered |

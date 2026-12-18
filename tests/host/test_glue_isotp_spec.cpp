@@ -72,6 +72,97 @@ void same_frame(const can_gateway::GatewayPort::Sent &a, const can_gateway::Gate
 }
 }  // namespace
 
+TEST(isotp_spec_send_wakes_only_on_acceptance) {
+  transport_now = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t payload[]{1};
+
+  tp.loop();
+  CHECK(!tp.send(nullptr, 1));
+  CHECK_EQ(transport_loop_wakes, 0u);
+  CHECK(tp.send(payload, sizeof(payload)));
+  CHECK_EQ(transport_loop_wakes, 1u);
+  CHECK(port.offered.empty());
+  CHECK(!tp.send(payload, sizeof(payload)));
+  CHECK_EQ(transport_loop_wakes, 1u);
+
+  port.accept = false;
+  for (int pass = 0; pass < 3; ++pass)
+    tp.loop();
+  CHECK_EQ(port.offered.size(), 3u);
+  CHECK_EQ(transport_loop_wakes, 1u);
+
+  port.accept = true;
+  tp.loop();
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 1u);
+  CHECK_EQ(transport_loop_wakes, 1u);
+}
+
+TEST(isotp_spec_send_does_not_wake_when_port_down_or_tx_off) {
+  transport_now = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t payload[]{1};
+
+  port.health_value = can_gateway::PortHealth::BUS_OFF;
+  CHECK(!tp.send(payload, sizeof(payload)));
+  CHECK_EQ(transport_loop_wakes, 0u);
+
+  port.health_value = can_gateway::PortHealth::UP;
+  port.tx_enabled = false;
+  CHECK(!tp.send(payload, sizeof(payload)));
+  CHECK_EQ(transport_loop_wakes, 0u);
+}
+
+TEST(isotp_spec_cts_wakes_only_when_it_releases_tx) {
+  transport_now = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+  const uint8_t payload[8]{};
+
+  receive(tp, {0x30, 0, 0});
+  CHECK_EQ(transport_loop_wakes, 0u);
+  CHECK(tp.send(payload, sizeof(payload)));
+  tp.loop();
+  const auto wakes_before_cts = transport_loop_wakes;
+  receive(tp, {0x31, 0, 0});
+  receive(tp, {0x30, 0});  // Truncated CTS.
+  CHECK_EQ(transport_loop_wakes, wakes_before_cts);
+  receive(tp, {0x30, 0, 0});
+  CHECK_EQ(transport_loop_wakes, wakes_before_cts + 1);
+  CHECK_EQ(port.sent.size(), 1u);
+  receive(tp, {0x30, 0, 0});
+  tp.loop();
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);
+  CHECK_EQ(transport_loop_wakes, wakes_before_cts + 1);
+}
+
+TEST(isotp_spec_refused_receiver_fc_does_not_wake) {
+  transport_now = 0;
+  transport_loop_wakes = 0;
+  can_gateway::GatewayPort port;
+  port.accept = false;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  tp.setup();
+
+  receive(tp, {0x10, 8, 1, 2, 3, 4, 5, 6});
+  CHECK_EQ(port.offered.size(), 1u);
+  CHECK_EQ(transport_loop_wakes, 0u);
+  for (int pass = 0; pass < 3; ++pass)
+    tp.loop();
+  CHECK_EQ(port.offered.size(), 4u);
+  CHECK_EQ(transport_loop_wakes, 0u);
+}
+
 TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
   transport_now = 0;
   can_gateway::GatewayPort port;
@@ -197,8 +288,11 @@ TEST(isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred) {
     tp.loop();
     CHECK(tp.is_busy());
     CHECK_EQ(errors, 0u);
-    if (overflow)
+    if (overflow) {
+      const auto wakes_before_overflow = transport_loop_wakes;
       receive(tp, {0x32, 0, 0});
+      CHECK_EQ(transport_loop_wakes, wakes_before_overflow);
+    }
     CHECK_EQ(errors, 0u);
     CHECK_EQ(consumer.errors, 0u);
     transport_now = 1900;
@@ -936,7 +1030,9 @@ TEST(isotp_spec_switch_off_fc_cannot_release_waiting_sender) {
   CHECK(tp.send(data, 8));
   tp.loop();
   port.tx_enabled = false;
+  const auto wakes_before_cts = transport_loop_wakes;
   receive(tp, {0x30, 0, 0});
+  CHECK_EQ(transport_loop_wakes, wakes_before_cts);
   port.tx_enabled = true;
   tp.loop();
   CHECK_EQ(port.sent.size(), 1u);

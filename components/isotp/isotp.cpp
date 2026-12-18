@@ -9,6 +9,7 @@
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/wake.h"
 
 namespace esphome::isotp {
 
@@ -81,16 +82,15 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   if (info.type == PciType::PCI_TYPE_FLOW_CONTROL) {
     // Belongs to the send machine. Its failure (a peer overflow) parks in the machine and is
     // reported from the next loop(), which is why on_flow_control() returns nothing.
-#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
     const bool accepted_cts = this->tx_.waiting_for_flow_control() && info.status == FlowStatus::FLOW_STATUS_CONTINUE;
-#endif
     this->tx_.on_flow_control(info, millis());
-#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
     if (accepted_cts) {
+#if defined(ESPCARS_ISOTP_LATENCY_ACTIVE) && defined(ESPCARS_ISOTP_LATENCY_TX)
       this->latency_first_block_frame_ = true;
       loop_metrics::latency_start(BLOCK_LATENCY_ENDPOINT, this->latency_key_);
-    }
 #endif
+      wake_loop_threadsafe();
+    }
     return;
   }
 
@@ -277,6 +277,7 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
   this->advance_latency_key_();
   loop_metrics::latency_start(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
 #endif
+  wake_loop_threadsafe();
   return true;
 }
 

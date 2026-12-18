@@ -27,7 +27,7 @@ inline size_t heap_caps_get_largest_free_block(unsigned caps) {
 }
 
 namespace esphome {
-// Loop wake from the observe drain's re-arm (core wake.h on device).
+// Loop wake requests (core wake.h on device).
 inline uint32_t transport_loop_wakes = 0;
 inline void wake_loop_threadsafe() { transport_loop_wakes++; }
 inline std::vector<std::string> transport_logs;
