@@ -23,6 +23,7 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
 )
+from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType
 
 from . import (
@@ -109,7 +110,10 @@ DIAGNOSTICS_SCHEMA = cv.All(
 )
 
 
+@schema_extractor("schema")
 def CONFIG_SCHEMA(config: ConfigType) -> ConfigType:  # ESPHome's platform entry point.
+    if config is SCHEMA_EXTRACT:
+        return cv.Any(VALUE_SCHEMA, DIAGNOSTICS_SCHEMA)
     if isinstance(config, dict) and CONF_FIELD in config:
         return VALUE_SCHEMA(config)
     if isinstance(config, dict) and any(
@@ -146,7 +150,15 @@ async def to_code(config: ConfigType) -> None:
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await cg.register_parented(var, config[CONF_UDS_ID])
-    for counter in (*COUNTERS, CONF_LAST_NRC):
-        if (conf := config.get(counter)) is not None:
-            sens = await sensor.new_sensor(conf)
-            cg.add(getattr(var, f"set_{counter}_sensor")(sens))
+    sensors = sensor.sub_sensors(config)
+    await sensors(CONF_REQUESTS_SENT, var.set_requests_sent_sensor)
+    await sensors(CONF_RESPONSES_ACCEPTED, var.set_responses_accepted_sensor)
+    await sensors(CONF_TIMEOUTS, var.set_timeouts_sensor)
+    await sensors(CONF_NEGATIVE_RESPONSES, var.set_negative_responses_sensor)
+    await sensors(CONF_DECODE_UNMATCHED, var.set_decode_unmatched_sensor)
+    await sensors(CONF_GROUPS_SUSPENDED, var.set_groups_suspended_sensor)
+    await sensors(CONF_PARTIAL_RESPONSES, var.set_partial_responses_sensor)
+    await sensors(CONF_FIELDS_UNCOVERED, var.set_fields_uncovered_sensor)
+    await sensors(CONF_FOREIGN_RESPONSES, var.set_foreign_responses_sensor)
+    await sensors(CONF_SHORT_RESPONSES, var.set_short_responses_sensor)
+    await sensors(CONF_LAST_NRC, var.set_last_nrc_sensor)

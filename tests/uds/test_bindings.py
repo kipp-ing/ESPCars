@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import pytest
 
+from esphome.components.uds import sensor as uds_sensor
 import esphome.config_validation as cv
+from esphome.schema_extractors import SCHEMA_EXTRACT
 
 from .glue import (
     MINI,
@@ -350,6 +352,15 @@ def test_sensor_platform_needs_field_or_a_counter(set_core_config) -> None:
     message = str(excinfo.value)
     assert "'field:'" in message
     assert "requests_sent" in message
+
+
+def test_language_schema_exposes_both_sensor_shapes(set_core_config) -> None:
+    setup_c6(set_core_config)
+    extracted = uds_sensor.CONFIG_SCHEMA(SCHEMA_EXTRACT)
+    assert extracted(sensor_entry(field="DT_Mini_Voltage_Maximum_Cell"))["field"]
+    for counter in (*uds_sensor.COUNTERS, uds_sensor.CONF_LAST_NRC):
+        config = extracted({"uds_id": "bms", counter: {"name": f"Mini {counter}"}})
+        assert counter in config
 
 
 def test_diagnostics_shape_accepted(set_core_config) -> None:

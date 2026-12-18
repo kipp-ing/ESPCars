@@ -44,7 +44,6 @@ KNOWN_FINDINGS = {
     ("Missing CONFIG_SCHEMA in dump: can_gateway.binary_sensor", "cg#10 in #135"),
     ("Missing CONFIG_SCHEMA in dump: can_gateway.sensor", "cg#10 in #135"),
     ("Missing CONFIG_SCHEMA in dump: can_gateway.text_sensor", "cg#10 in #135"),
-    ("Missing CONFIG_SCHEMA in dump: uds.sensor", "uds#10 in #133"),
 }
 
 

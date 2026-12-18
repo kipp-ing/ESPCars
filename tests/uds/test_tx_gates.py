@@ -185,3 +185,58 @@ def test_request_for_other_hub_on_listen_only_transport_accepted(set_core_config
         "on_boot": [{"uds.raw": {"id": ID("other"), "data": [0x22]}}],
     }
     assert run_hub_final_validate(config, extra=extra) is config
+
+
+@pytest.mark.parametrize(
+    ("source", "poll", "active"),
+    [
+        ("entity", True, False),
+        ("entity", False, False),
+        ("binding", True, False),
+        ("binding", False, False),
+        ("read", True, False),
+        ("execute", True, False),
+        ("execute", True, True),
+    ],
+)
+def test_guarded_mini_group_requires_access(set_core_config, source, poll, active):
+    setup_c6(set_core_config)
+    config = validate(hub(allow_active_services=active))
+    group = "DT_Mini_Guarded_Block"
+    if source in ("entity", "binding"):
+        bound = validate_sensor(
+            sensor_entry(
+                field="PRES_Mini_Voltage_2Byte",
+                service=group,
+                update_interval="60s" if poll else "never",
+            )
+        )
+        if source == "entity":
+
+            def check():
+                return run_entity_final_validate(bound, config)
+        else:
+
+            def check():
+                return run_hub_final_validate(
+                    config, sensors=[{**bound, "platform": "uds"}]
+                )
+    else:
+
+        def check():
+            return run_hub_final_validate(
+                config,
+                extra={
+                    "on_boot": [
+                        {f"uds.{source}": {"id": config["id"], "service": group}}
+                    ]
+                },
+            )
+
+    if poll:
+        with pytest.raises(
+            cv.Invalid, match=f"{group}.*diagnostic session and security access"
+        ):
+            check()
+    else:
+        check()

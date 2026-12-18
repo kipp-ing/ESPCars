@@ -318,9 +318,9 @@ to match.
   ESPHome and overlays this tree's components in a temporary directory, then runs
   the checksum-verified upstream dumper from the pinned tag unchanged. Exceptions,
   missing component dumps or missing hub/platform CONFIG_SCHEMA entries fail.
-  Q4 tolerates four known omitted CONFIG_SCHEMA entries: can_gateway's sensor,
-  binary_sensor and text_sensor platforms, and uds.sensor. They use function
-  dispatchers that upstream does not extract (cg#10 in #135, uds#10 in #133).
+  Q4 tolerates three known omitted CONFIG_SCHEMA entries: can_gateway's sensor,
+  binary_sensor and text_sensor platforms. They use function dispatchers that
+  upstream does not extract (cg#10 in #135).
   Only those `KNOWN_FINDINGS` are tolerated; new findings and setup/dump failures
   block `check.sh` and CI's validate job. `--report-only` is a compatibility
   alias for the same policy. A disappeared known finding fails with exit 1 and

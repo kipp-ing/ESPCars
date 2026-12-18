@@ -223,7 +223,7 @@ class GroupScheduler {
   }
 
   /// Report a validated positive response for the slot. Clears the failure streak and the
-  /// backoff, schedules the next poll one interval out. Returns true when the group had been
+  /// backoff and advances the previous due time by one interval. Returns true when the group had been
   /// flagged unavailable — the caller republishes real values exactly once on recovery.
   bool on_success(uint8_t slot, uint32_t now_ms) {
     if (slot >= this->count_)
@@ -233,7 +233,9 @@ class GroupScheduler {
     PollEntry &e = this->entries_[slot];
     e.consecutive_failures = 0;
     e.backoff_ms = 0;
-    e.next_due_ms = now_ms + e.interval_ms;
+    e.next_due_ms += e.interval_ms;
+    if (sched_time_reached(now_ms, e.next_due_ms) && now_ms - e.next_due_ms > e.interval_ms)
+      e.next_due_ms = now_ms + e.interval_ms;
     const bool recovered = (e.flags & POLL_FLAG_UNAVAILABLE) != 0;
     e.flags &= static_cast<uint8_t>(~POLL_FLAG_UNAVAILABLE);
     return recovered;

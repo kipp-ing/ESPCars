@@ -31,7 +31,6 @@ def test_known_debt_and_fifth_omission(
     assert gate.main(flags) == int(extra is not None)
     output = capsys.readouterr()
     assert "known (cg#10 in #135)" in output.err
-    assert "known (uds#10 in #133)" in output.err
     assert ("NEW:" in output.err) == (extra is not None)
 
 

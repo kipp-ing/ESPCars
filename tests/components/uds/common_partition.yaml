@@ -114,7 +114,7 @@ sensor:
     uds_id: mini
     field: PRES_Mini_Voltage_2Byte
     service: DT_Mini_Guarded_Block
-    update_interval: 60s
+    update_interval: never
     unit_of_measurement: "mV"
     accuracy_decimals: 0
     name: "Guarded block voltage"

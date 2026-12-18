@@ -162,6 +162,21 @@ class IsoTpProtocol {
 #define ESP_LOGW(...) esphome::uds_test_log('W', __VA_ARGS__)
 #define ESP_LOGI(...) esphome::uds_test_log('I', __VA_ARGS__)
 #define ESP_LOGD(...) esphome::uds_test_log('D', __VA_ARGS__)
+#define ESP_LOGD_HEX(tag, data, len, max_bytes, format, ...) \
+  do { \
+    char hex[(max_bytes) * 3]; \
+    for (size_t i = 0; i < (len); i++) \
+      std::snprintf(hex + i * 3, 3, "%02X", (data)[i]); \
+    for (size_t i = 1; i < (len); i++) \
+      hex[i * 3 - 1] = ':'; \
+    ESP_LOGD(tag, format, __VA_ARGS__, hex); \
+  } while (0)
+#define SUB_SENSOR(name) \
+ protected: \
+  ::esphome::sensor::Sensor *name##_sensor_{nullptr}; \
+\
+ public: \
+  void set_##name##_sensor(::esphome::sensor::Sensor *s) { this->name##_sensor_ = s; }
 #define ESP_LOGCONFIG(...) esphome::uds_test_log('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(x) x
 #define LOG_STR(x) x

@@ -376,3 +376,21 @@ TEST(uds_sched_success_and_suspend_abandon_the_deadline) {
   CHECK(!s.deadline_pending());
   CHECK_EQ(s.poll(1000000).slot, SCHED_NONE);
 }
+
+TEST(uds_sched_success_preserves_phase_and_bounds_late_catch_up) {
+  PollEntry table[1];
+  GroupScheduler sched;
+  sched.init(table, 1, 5);
+  constexpr uint32_t first = UINT32_MAX - 500;
+  CHECK(sched.add(7, 1000, first));
+  CHECK_EQ(sched.next(first + 20, P2), 0);
+  sched.on_success(0, first + 200);
+  CHECK_EQ(sched.entry(0).next_due_ms, first + 1000);
+  CHECK_EQ(sched.next(first + 1000, P2), 0);
+  sched.on_success(0, first + 2900);
+  CHECK_EQ(sched.entry(0).next_due_ms, first + 2000);
+  CHECK_EQ(sched.next(first + 2900, P2), 0);
+  sched.on_success(0, first + 4100);
+  CHECK_EQ(sched.entry(0).next_due_ms, first + 5100);
+  CHECK_EQ(sched.next(first + 4100, P2), SCHED_NONE);
+}
