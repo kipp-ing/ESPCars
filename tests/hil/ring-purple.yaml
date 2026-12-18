@@ -100,7 +100,8 @@ interval:
                 can_id: 944
                 data: !lambda |-
                   return {(uint8_t)(id(token_n) >> 8), (uint8_t)id(token_n)};
-  - interval: 4ms
+  - id: purple_load_fast
+    interval: 4ms
     then:
       - canbus.send:
           canbus_id: mcp
@@ -114,7 +115,8 @@ interval:
             - 2
             - 3
             - 4
-  - interval: 10ms
+  - id: purple_load_slow
+    interval: 10ms
     then:
       - canbus.send:
           canbus_id: mcp
