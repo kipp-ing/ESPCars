@@ -1,0 +1,115 @@
+# F19, isolated diag bench only. Yellow can1 -> Cyan bus0 (segA).
+# The P9 node name gives this image its own build directory.
+packages:
+  base: !include yellow_common.yaml
+esphome:
+  name: mr-yellow-p9
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_frame:
+        - lambda: |-
+            if (can_id < 0x660 || can_id > 0x665)
+              return;
+            char hex[17]{};
+            for (unsigned i = 0; i < dlc; ++i)
+              snprintf(hex + 2 * i, 3, "%02x", data[i]);
+            const auto now = millis();
+            ESP_LOGI("p9", "P9 FRAME id=%03x dlc=%u data=%s ide=%u rtr=%u t_ms=%u",
+                     (unsigned) can_id, dlc, hex, extended, rtr, (unsigned) now);
+            if (can_id == 0x664 && !extended && !rtr && dlc == 1 && data[0] == 0x90 && !id(p9_started)) {
+              id(p9_started) = true;
+              id(p9_start_ms) = now;
+            }
+      on_bus_off:
+        - lambda: ESP_LOGE("p9", "P9 FAULT Yellow bus-off");
+globals:
+  - id: p9_started
+    type: bool
+    initial_value: 'false'
+  - id: p9_start_ms
+    type: uint32_t
+    initial_value: '0'
+interval:
+  - interval: 5ms
+    then:
+      - lambda: |-
+          // Offsets are relative to the raw step marker. 0x665 is control,
+          // 0x661 normal RX, 0x663 extended RX. Every send runs in loop context.
+          struct Stimulus {
+            uint8_t step;
+            uint16_t offset_ms;
+            uint16_t can_id;
+            uint8_t dlc;
+            uint8_t data[8];
+          };
+          static constexpr Stimulus frames[] = {
+            {1, 100, 0x663, 4, {0xa1, 0x02, 0x11, 0x12}},
+            {1, 200, 0x663, 8, {0xa1, 0x10, 0x0d, 0x21, 0x22, 0x23, 0x24, 0x25}},
+            {1, 300, 0x663, 4, {0xb2, 0x21, 0xee, 0xee}},  // Wrong address during live RX.
+            {1, 400, 0x663, 8, {0xa1, 0x21, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b}},
+            {1, 500, 0x663, 4, {0xa1, 0x22, 0x2c, 0x2d}},
+            {2, 100, 0x663, 4, {0xb2, 0x02, 0x31, 0x32}},
+            {2, 200, 0x663, 8, {0xb2, 0x10, 0x08, 0x31, 0x32, 0x33, 0x34, 0x35}},
+            {2, 300, 0x663, 5, {0xb2, 0x21, 0x36, 0x37, 0x38}},
+            {3, 100, 0x663, 8, {0xa1, 0x10, 0x21, 0x41, 0x42, 0x43, 0x44, 0x45}},
+            {4, 100, 0x661, 8, {0x10, 0x08, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56}},
+            {4, 750, 0x661, 1, {0x21}},
+            {5, 100, 0x661, 8, {0x10, 0x08, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66}},
+            {5, 750, 0x661, 1, {0x21}},
+            {5, 850, 0x661, 3, {0x21, 0x67, 0x68}},
+            {6, 100, 0x663, 8, {0xa1, 0x10, 0x08, 0x71, 0x72, 0x73, 0x74, 0x75}},
+            {6, 750, 0x663, 2, {0xa1, 0x21}},
+            {7, 100, 0x663, 8, {0xa1, 0x10, 0x08, 0x81, 0x82, 0x83, 0x84, 0x85}},
+            {7, 750, 0x663, 2, {0xa1, 0x21}},
+            {7, 850, 0x663, 5, {0xa1, 0x21, 0x86, 0x87, 0x88}},
+            {8, 100, 0x661, 8, {0x10, 0x08, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96}},
+            {8, 350, 0x665, 1, {0xf0}},  // Restore TX with live CTS still pending.
+            {8, 500, 0x661, 3, {0x21, 0x97, 0x98}},
+            {9, 100, 0x661, 8, {0x10, 0x08, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6}},
+            {9, 200, 0x661, 3, {0x21, 0xa7, 0xa8}},
+            {9, 350, 0x665, 1, {0xf0}},
+            {10, 100, 0x661, 8, {0x10, 0x08, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6}},
+            {10, 1400, 0x665, 1, {0xf0}},
+            {11, 100, 0x661, 8, {0x10, 0x08, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6}},
+            {11, 200, 0x661, 3, {0x02, 0xc7, 0xc8}},  // SF replaces pending reassembly.
+            {11, 350, 0x665, 1, {0xf0}},
+            {12, 100, 0x663, 8, {0xa1, 0x10, 0x21, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5}},
+            {12, 1250, 0x665, 1, {0xf1}},  // Observe that retries stopped while still blocked.
+            {12, 1400, 0x665, 1, {0xf0}},
+          };
+          static unsigned step = 0;
+          static size_t next = 0;
+          static uint32_t step_ms = 0;
+          if (!id(p9_started) || step == 15)
+            return;
+          const auto now = millis();
+          auto send = [&](unsigned can_id, const uint8_t *bytes, uint8_t dlc) {
+            const bool ok = id(can1)->inject(can_id, false, false, bytes, dlc);
+            char hex[17]{};
+            for (unsigned i = 0; i < dlc; ++i)
+              snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+            ESP_LOGI("p9", "P9 INPUT id=%03x dlc=%u data=%s ok=%u t_ms=%u",
+                     can_id, dlc, hex, ok, (unsigned) millis());
+          };
+          if (step == 0 ? now - id(p9_start_ms) >= 300 : now - step_ms >= 2200) {
+            const uint8_t marker = ++step;
+            step_ms = now;
+            ESP_LOGI("p9", "P9 STEP n=%u t_ms=%u", step, (unsigned) now);
+            send(0x665, &marker, 1);
+            if (step == 15) {
+              ESP_LOGI("p9", "P9 DONE drops=%u t_ms=%u",
+                       (unsigned) id(can1)->counters().observe_overflow.load(), (unsigned) millis());
+            }
+          }
+          if (next < std::size(frames) && frames[next].step == step &&
+              now - step_ms >= frames[next].offset_ms) {
+            const auto &frame = frames[next++];
+            send(frame.can_id, frame.data, frame.dlc);
+          }
