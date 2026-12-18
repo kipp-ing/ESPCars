@@ -1,5 +1,9 @@
 #include "uds.h"
 
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
@@ -7,35 +11,17 @@
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/wake.h"
 
 namespace esphome::uds {
 
 ESPHOME_LOG_TAG(TAG, "uds");
 
-// -------------------------------------------------------------------------------------------
-// Allocation — all of it, once, from codegen statements that run ahead of App.setup()
-// -------------------------------------------------------------------------------------------
-
-void UdsHub::reserve_bindings(uint16_t count) {
-  if (this->bindings_ != nullptr || count == 0)
-    return;
-  this->bindings_ = std::make_unique<UdsBinding[]>(count);
-  this->binding_capacity_ = count;
-}
-
-void UdsHub::reserve_poll_slots(uint8_t count) {
-  if (this->poll_entries_ != nullptr || count == 0)
-    return;
-  this->poll_entries_ = std::make_unique<PollEntry[]>(count);
-  this->poll_capacity_ = count;
-}
-
-void UdsHub::reserve_text_slots(uint16_t count) {
-  if (this->text_block_ != nullptr || count == 0)
-    return;
-  this->text_block_ = std::make_unique<char[]>(static_cast<size_t>(count) * UDS_TEXT_SLOT_CAP);
-  this->text_capacity_ = count;
-}
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+// Names come from the esp_timing configuration. All hooks run on the loop task.
+static constexpr uint8_t RTT_LATENCY_ENDPOINT = 2;       // uds_rtt
+static constexpr uint8_t FOLLOWUP_LATENCY_ENDPOINT = 3;  // uds_gap / uds_pub
+#endif
 
 #ifdef USE_SENSOR
 void UdsHub::add_sensor_binding(const char *group, const char *field, uint16_t element, uint32_t interval_ms,
@@ -66,7 +52,7 @@ void UdsHub::add_text_binding(const char *group, const char *field, uint16_t ele
   b.field_name = field;
   b.interval_ms = interval_ms;
   b.element = element;
-  b.text = this->text_block_.get() + static_cast<size_t>(this->text_used_++) * UDS_TEXT_SLOT_CAP;
+  b.text = this->text_block_ + static_cast<size_t>(this->text_used_++) * UDS_TEXT_SLOT_CAP;
   b.text[0] = '\0';
   b.value = NAN;
   b.text_sensor = s;
@@ -81,7 +67,14 @@ void UdsHub::add_text_binding(const char *group, const char *field, uint16_t ele
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::setup() {
-  this->sched_.init(this->poll_entries_.get(), this->poll_capacity_, this->max_failures_);
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("uds_setup_begin");
+#endif
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  static uint32_t next_hub = 0;
+  this->latency_hub_key_ = next_hub++;
+#endif
+  this->sched_.init(this->poll_entries_, this->poll_capacity_, this->max_failures_);
 
   if (!this->open_catalog_() || !this->resolve_ecu_()) {
     // Inert, deliberately: no requests, every entity unavailable, one explanatory line. A missing
@@ -107,19 +100,36 @@ void UdsHub::setup() {
 
   for (uint16_t i = 0; i < this->binding_count_; i++) {
     UdsBinding &b = this->bindings_[i];
-    b.resolved = this->resolve_binding_(b);
+    const char *reason = this->resolve_binding_(b);
+    b.resolved = reason == nullptr;
     if (!b.resolved) {
-      // §3.2: one line per entity that failed to resolve, naming what is missing.
-      ESP_LOGW(TAG, "%s: unresolved: field '%s' in group '%s' — entity unavailable", this->log_name_, b.field_name,
-               b.group_name);
-      b.valid = false;
-      b.dirty = true;
+      ESP_LOGW(TAG, "%s: unresolved: field '%s' in group '%s' (%s) — entity unavailable", this->log_name_, b.field_name,
+               b.group_name, reason);
     }
   }
 
   this->build_poll_table_();
+  this->build_binding_ranges_();
+  for (uint16_t i = this->resolved_count_; i < this->binding_count_; i++)
+    this->mark_dirty_(this->bindings_[i]);
+  if (this->sched_.size() != 0) {
+    const esp_timer_create_args_t timer_args{
+        .callback = [](void *) { wake_loop_threadsafe(); },
+        .arg = nullptr,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "uds_wake",
+        .skip_unhandled_events = false,
+    };
+    if (esp_timer_create(&timer_args, &this->wake_timer_) != ESP_OK) {
+      this->wake_timer_ = nullptr;
+      ESP_LOGW(TAG, "%s: could not create UDS wake timer; using normal loop polling", this->log_name_);
+    }
+  }
   this->isotp_->set_consumer(this);
   this->log_report_();
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("uds_ready");
+#endif
 }
 
 bool UdsHub::open_catalog_() {
@@ -207,13 +217,13 @@ bool UdsHub::find_group_(const char *name, uint16_t *out) const {
   return true;
 }
 
-bool UdsHub::resolve_binding_(UdsBinding &b) {
+const char *UdsHub::resolve_binding_(UdsBinding &b) {
   uint16_t gi = 0;
   if (!this->find_group_(b.group_name, &gi))
-    return false;
+    return "group or field missing";
   GroupView g;
   if (!this->catalog_.group(gi, &g))
-    return false;
+    return "group or field missing";
   // Format §5.1a makes a group's field names unique, so a linear walk over its own fields is both
   // the cheapest and the only unambiguous lookup — the name index cannot distinguish two groups'
   // identically named fields, and codegen already decided which group this binding meant.
@@ -221,19 +231,71 @@ bool UdsHub::resolve_binding_(UdsBinding &b) {
     const uint32_t fi = static_cast<uint32_t>(g.field_first) + i;
     FieldView f;
     if (!this->catalog_.field(fi, &f))
-      return false;
+      return "group or field missing";
     if (std::strcmp(f.name, b.field_name) != 0)
       continue;
-    if (b.element >= f.repeat_count) {
-      ESP_LOGW(TAG, "%s: field '%s' holds %u element(s); this catalog cannot serve element %u", this->log_name_,
-               b.field_name, f.repeat_count, b.element);
-      return false;
+    if (b.element >= f.repeat_count)
+      return "array element outside catalog repeat count";
+    const bool is_text = (f.flags & (FIELD_FLAG_ASCII | FIELD_FLAG_HEXDUMP | FIELD_FLAG_ENUM)) != 0;
+    if (is_text != (b.text != nullptr))
+      return "catalog field kind does not match the entity";
+    if (is_text) {
+      size_t width = 0;
+      if ((f.flags & FIELD_FLAG_ASCII) != 0) {
+        width = f.bit_size / 8;
+      } else if ((f.flags & FIELD_FLAG_HEXDUMP) != 0) {
+        width = f.bit_size / 4;
+      } else {
+        for (uint8_t row = 0; row < f.scale_count; row++) {
+          ScaleView scale;
+          if (!this->catalog_.scale(static_cast<uint32_t>(f.scale_first) + row, &scale))
+            return "invalid enum scale";
+          width = std::max(width, std::strlen(scale.text));
+        }
+      }
+      if (width >= UDS_TEXT_SLOT_CAP)
+        return "catalog text exceeds the text slot";
     }
     b.group_index = gi;
     b.field_index = static_cast<uint16_t>(fi);
-    return true;
+    return nullptr;
   }
-  return false;
+  return "group or field missing";
+}
+
+void UdsHub::build_binding_ranges_() {
+  if (this->binding_count_ == 0)
+    return;
+  auto *begin = this->bindings_;
+  auto *end = begin + this->binding_count_;
+  // Reuse the dirty link as the registration order until the queue is populated.
+  for (uint16_t i = 0; i < this->binding_count_; i++)
+    begin[i].next_dirty = i;
+  std::sort(begin, end, [](const UdsBinding &a, const UdsBinding &b) {
+    const uint16_t a_group = a.resolved ? a.group_index : UINT16_MAX;
+    const uint16_t b_group = b.resolved ? b.group_index : UINT16_MAX;
+    return a_group != b_group ? a_group < b_group : a.next_dirty < b.next_dirty;
+  });
+  uint16_t first = 0;
+  while (first < this->binding_count_ && begin[first].resolved) {
+    uint16_t past = first + 1;
+    while (past < this->binding_count_ && begin[past].resolved && begin[past].group_index == begin[first].group_index)
+      past++;
+    begin[first].group_end = past;
+    first = past;
+  }
+  this->resolved_count_ = first;
+}
+
+std::pair<UdsBinding *, UdsBinding *> UdsHub::binding_range_(uint16_t group_index) {
+  if (this->resolved_count_ == 0)
+    return {nullptr, nullptr};
+  auto *end = this->bindings_ + this->resolved_count_;
+  auto *first = std::lower_bound(this->bindings_, end, group_index,
+                                 [](const UdsBinding &b, uint16_t group) { return b.group_index < group; });
+  if (first == end || first->group_index != group_index)
+    return {nullptr, nullptr};
+  return {first, this->bindings_ + first->group_end};
 }
 
 void UdsHub::build_poll_table_() {
@@ -328,6 +390,7 @@ void UdsHub::loop() {
       "group not in the flashed catalog; request refused, no transmission",
       "on-demand queue full; request dropped, no transmission",
       "raw request outside 1..32 bytes; request refused, no transmission",
+      "raw request exceeds isotp max_message_size; request refused, no transmission",
       "a raw request is already queued; request refused, no transmission",
       "CAN port listen-only; request refused, no transmission",
   };
@@ -336,6 +399,7 @@ void UdsHub::loop() {
     for (uint32_t i = 0; i < action_refusals[why]; i++)
       this->error_callback_.call(UdsError{ACTION_REFUSAL_WHAT[why], 0});
   }
+  bool send_busy = false;
   if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
@@ -377,23 +441,74 @@ void UdsHub::loop() {
     }
 
     if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_ && this->isotp_->can_transmit())
-      this->issue_next_(now);
+      send_busy = this->issue_next_(now);
   }
   // Runs even for an inert hub: that is how the entities of a catalog that failed to open, or of a
   // binding that failed to resolve, reach Home Assistant as unavailable rather than as nothing.
   this->publish_dirty_();
+  this->update_wake_timer_(send_busy);
 }
 
-void UdsHub::issue_next_(uint32_t now) {
+void UdsHub::update_wake_timer_(bool send_busy) {
+  if (this->wake_timer_ == nullptr || this->wake_timer_failed_)
+    return;
+
+  // Use fresh time after processing and publishing. The loop timestamp used to select a
+  // request can predate its next due time even when that time has already arrived.
+  const uint32_t now = millis();
+  std::optional<uint32_t> target;
+  if (this->enabled_ && this->catalog_ready() && this->isotp_->port_health() == can_gateway::PortHealth::UP) {
+    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE) {
+      if (this->isotp_->can_transmit())
+        target = this->sched_.next_due(now);
+    } else if (this->response_waiting_) {
+      target = this->in_flight_ == InFlight::IN_FLIGHT_POLLED ? this->sched_.deadline_ms() : this->own_deadline_ms_;
+    }
+  }
+
+  if (target && sched_time_reached(now, *target)) {
+    this->stop_wake_timer_();
+    // Let ISO-TP make progress before retrying a due request it could not admit.
+    if (!send_busy)
+      wake_loop_threadsafe();
+    return;
+  }
+  if (target == this->wake_target_ms_)
+    return;
+
+  this->stop_wake_timer_();
+  if (target) {
+    const uint64_t delay_us = static_cast<uint64_t>(*target - now) * 1000;
+    if (esp_timer_start_once(this->wake_timer_, delay_us) == ESP_OK) {
+      this->wake_target_ms_ = target;
+    } else {
+      this->wake_timer_failed_ = true;
+      ESP_LOGW(TAG, "%s: could not arm UDS wake timer; using normal loop polling", this->log_name_);
+    }
+  }
+}
+
+void UdsHub::stop_wake_timer_() {
+  if (this->wake_target_ms_) {
+    // A one-shot may have already expired. Only the loop task tracks its target.
+    esp_timer_stop(this->wake_timer_);
+    this->wake_target_ms_.reset();
+  }
+}
+
+bool UdsHub::issue_next_(uint32_t now) {
   // An operator's explicit action outranks the poller. Retry only transient backpressure.
   if (this->raw_pending_len_ != 0) {
     const SendResult result = this->send_request_(this->raw_pending_, this->raw_pending_len_, 0xFFFF, true);
     if (result == SendResult::SEND_RESULT_BUSY)
-      return;
+      return true;
     if (result == SendResult::SEND_RESULT_UNSENDABLE) {
       this->raw_pending_len_ = 0;
-      return;
+      return false;
     }
+    this->raw_in_flight_sequence_ = this->raw_sequence_;
+    ESP_LOGD_HEX(TAG, this->raw_pending_, this->raw_pending_len_, UDS_MAX_REQUEST,
+                 "%s: raw request #%" PRIu32 " sent: %s", this->log_name_, this->raw_in_flight_sequence_);
     std::memcpy(this->req_, this->raw_pending_, this->raw_pending_len_);
     this->req_len_ = this->raw_pending_len_;
     this->raw_pending_len_ = 0;
@@ -402,7 +517,7 @@ void UdsHub::issue_next_(uint32_t now) {
     this->in_flight_resp_min_ = 0;
     this->response_waiting_ = false;
     this->requests_sent_++;
-    return;
+    return false;
   }
 
   if (this->ondemand_count_ != 0) {
@@ -417,18 +532,18 @@ void UdsHub::issue_next_(uint32_t now) {
       // BUSY has no callback: put the identical request back at the head.
       this->ondemand_head_ = head;
       this->ondemand_count_++;
-      return;
+      return true;
     }
     if (result == SendResult::SEND_RESULT_UNSENDABLE)
-      return;  // dropped: retrying would log once per loop and never succeed
+      return false;  // dropped: retrying would log once per loop and never succeed
     this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
     this->response_waiting_ = false;
-    return;
+    return false;
   }
 
   const int16_t slot = this->sched_.next(now, this->p2_ms_);
   if (slot == SCHED_NONE)
-    return;
+    return false;
   const uint16_t gi = this->sched_.entry(static_cast<uint8_t>(slot)).group_index;
   const SendResult result = this->send_group_(gi);
   if (result == SendResult::SEND_RESULT_BUSY) {
@@ -436,7 +551,7 @@ void UdsHub::issue_next_(uint32_t now) {
     // that is backpressure, not an answer the ECU failed to give. on_failure() here would apply a
     // doubling backoff and an unavailability count to a request that was never asked.
     this->sched_.cancel_in_flight();
-    return;
+    return true;
   }
   if (result == SendResult::SEND_RESULT_UNSENDABLE) {
     // Suspend rather than back off: the request bytes will not become assemblable, so this is the
@@ -444,11 +559,12 @@ void UdsHub::issue_next_(uint32_t now) {
     this->sched_.suspend(static_cast<uint8_t>(slot));
     this->groups_suspended_++;
     this->publish_group_unavailable_(gi);
-    return;
+    return false;
   }
   this->response_waiting_ = false;
   this->in_flight_ = InFlight::IN_FLIGHT_POLLED;
   this->in_flight_slot_ = static_cast<uint8_t>(slot);
+  return false;
 }
 
 bool UdsHub::check_ready_() {
@@ -502,7 +618,19 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
     this->report_group_error_(group_index, reason, 0);
     return SendResult::SEND_RESULT_UNSENDABLE;
   }
-  return this->isotp_->send(data, len) ? SendResult::SEND_RESULT_SENT : SendResult::SEND_RESULT_BUSY;
+  if (!this->isotp_->send(data, len))
+    return SendResult::SEND_RESULT_BUSY;
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  if (this->latency_gap_pending_) {
+    loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, this->latency_key_(this->requests_sent_));
+    this->latency_gap_pending_ = false;
+  }
+#endif
+  // The caller increments requests_sent_ after this successful admission.
+  loop_metrics::latency_start(RTT_LATENCY_ENDPOINT, this->latency_key_(this->requests_sent_ + 1));
+#endif
+  return SendResult::SEND_RESULT_SENT;
 }
 
 UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) {
@@ -543,6 +671,13 @@ void UdsHub::on_sent() {
   } else {
     this->own_deadline_ms_ = now + this->p2_ms_;
   }
+  this->wake_after_callback_();
+}
+
+void UdsHub::wake_after_callback_() {
+  // The ISO-TP callback may run after this hub's loop in the current pass.
+  if (this->enabled_)
+    wake_loop_threadsafe();
 }
 
 void UdsHub::finish_in_flight_() {
@@ -595,11 +730,21 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
       this->negative_responses_++;
       this->last_nrc_ = rc.nrc;
       this->handle_negative_(rc, now);
+      this->wake_after_callback_();
       return;
     case RespVerdict::RESP_VERDICT_PARTIAL:
     case RespVerdict::RESP_VERDICT_ACCEPT:
       break;
   }
+
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  const uint32_t key = this->latency_key_(this->requests_sent_);
+  loop_metrics::latency_end(RTT_LATENCY_ENDPOINT, key);
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, key);
+  this->latency_gap_pending_ = true;
+#endif
+#endif
 
   // RESP_VERDICT_PARTIAL is a success. An ECU answering with fewer array elements than its database declares is
   // ordinary — a real factory database can model more elements than a particular unit has wired —
@@ -611,7 +756,8 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   if (partial)
     this->partial_responses_++;
   if (this->in_flight_ == InFlight::IN_FLIGHT_RAW) {
-    ESP_LOGD(TAG, "%s: raw response accepted, %u bytes", this->log_name_, msg.size);
+    ESP_LOGD(TAG, "%s: raw response accepted for request #%" PRIu32 ", %u bytes", this->log_name_,
+             this->raw_in_flight_sequence_, msg.size);
   } else {
     this->decode_group_(this->in_flight_group_, msg.data, msg.size, partial);
   }
@@ -621,6 +767,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
     this->sched_.on_ondemand_success(this->in_flight_group_);
   }
   this->finish_in_flight_();
+  this->wake_after_callback_();
 }
 
 void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
@@ -662,6 +809,13 @@ void UdsHub::fail_in_flight_(uint32_t now, const char *what, uint8_t nrc) {
 }
 
 void UdsHub::suspend_in_flight_(uint8_t nrc) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_RAW) {
+    ESP_LOGW(TAG, "%s: raw request answered NRC 0x%02X", this->log_name_, nrc);
+    this->finish_in_flight_();
+    this->status_set_warning();
+    this->error_callback_.call(UdsError{"raw request: negative response", nrc});
+    return;
+  }
   const uint16_t gi = this->in_flight_group_;
   GroupView g;
   const char *name = this->catalog_.group(gi, &g) ? g.name : "?";
@@ -678,9 +832,10 @@ void UdsHub::suspend_in_flight_(uint8_t nrc) {
   this->report_group_error_(gi, "group unsupported", nrc);
 }
 
-void UdsHub::abort_port_down_() {
+bool UdsHub::abort_port_down_() {
+  this->stop_wake_timer_();
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
-    return;
+    return false;
   if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED)
     this->sched_.cancel_in_flight();
   this->finish_in_flight_();
@@ -689,6 +844,7 @@ void UdsHub::abort_port_down_() {
   ESP_LOGD(TAG, "%s: CAN port %s; in-flight request aborted", this->log_name_,
            health == can_gateway::PortHealth::UP ? LOG_STR_LITERAL("down") : can_gateway::port_health_str(health));
   this->error_callback_.call(UdsError{"CAN port down", 0});
+  return true;
 }
 
 bool UdsHub::check_port_() {
@@ -711,7 +867,8 @@ void UdsHub::on_error(isotp::IsoTpError error) {
   if (error == isotp::IsoTpError::RX_SUPERSEDED)
     return;
   if (error == isotp::IsoTpError::PORT_DOWN) {
-    this->abort_port_down_();
+    if (this->abort_port_down_())
+      this->wake_after_callback_();
     return;
   }
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
@@ -736,6 +893,7 @@ void UdsHub::on_error(isotp::IsoTpError error) {
     return;
   }
   this->fail_in_flight_(millis(), "transport error", 0);
+  this->wake_after_callback_();
 }
 
 // -------------------------------------------------------------------------------------------
@@ -743,16 +901,30 @@ void UdsHub::on_error(isotp::IsoTpError error) {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::decode_group_(uint16_t group_index, const uint8_t *resp, size_t resp_len, bool partial) {
-  for (uint16_t i = 0; i < this->binding_count_; i++) {
-    UdsBinding &b = this->bindings_[i];
-    if (!b.resolved || b.group_index != group_index)
-      continue;
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+  bool publish_sample_started = false;
+#endif
+  const auto [first, end] = this->binding_range_(group_index);
+  for (auto *binding = first; binding != end; ++binding) {
+    auto &b = *binding;
     FieldView f;
     if (!this->catalog_.field(b.field_index, &f))
       continue;
     // `resp_min_len` is the fast-path hint: at or above it every field of the group is covered, so
     // only a short response needs the per-field coverage question asked at all (format §4).
-    if (partial && !field_covered(f, resp_len, b.element)) {
+    const bool uncovered = partial && !field_covered(f, resp_len, b.element);
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    if (!uncovered || !b.uncovered) {
+      this->abandon_publish_latency_(b);
+      b.latency_publish_key = this->latency_key_(this->requests_sent_);
+      b.latency_publish_pending = true;
+      if (!publish_sample_started) {
+        loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, b.latency_publish_key);
+        publish_sample_started = true;
+      }
+    }
+#endif
+    if (uncovered) {
       this->note_uncovered_(b);
       continue;
     }
@@ -766,7 +938,7 @@ void UdsHub::decode_group_(uint16_t group_index, const uint8_t *resp, size_t res
         this->decode_unmatched_++;
     }
     b.uncovered = false;
-    b.dirty = true;
+    this->mark_dirty_(b);
   }
 }
 
@@ -775,7 +947,7 @@ void UdsHub::note_uncovered_(UdsBinding &b) {
     return;  // already reported and already published unavailable — do not flap
   b.uncovered = true;
   b.valid = false;
-  b.dirty = true;
+  this->mark_dirty_(b);
   this->fields_uncovered_++;
   if (!b.uncovered_logged) {
     b.uncovered_logged = true;
@@ -804,19 +976,48 @@ void UdsHub::decode_text_(UdsBinding &b, const FieldView &f, const uint8_t *resp
     this->decode_unmatched_++;
 }
 
-void UdsHub::publish_dirty_() {
-  if (this->binding_count_ == 0)
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+void UdsHub::abandon_publish_latency_(const UdsBinding &binding) {
+  if (!binding.latency_publish_pending)
     return;
-  uint8_t published = 0;
-  // A round-robin cursor rather than a scan from zero: a long response marks many slots dirty at
-  // once, and restarting at zero every iteration would starve the tail of the table.
-  for (uint16_t examined = 0; examined < this->binding_count_ && published < UDS_PUBLISH_PER_LOOP; examined++) {
-    UdsBinding &b = this->bindings_[this->publish_cursor_];
-    this->publish_cursor_ = static_cast<uint16_t>((this->publish_cursor_ + 1) % this->binding_count_);
-    if (!b.dirty)
-      continue;
+  const auto [first, end] = this->binding_range_(binding.group_index);
+  for (auto *b = first; b != end; ++b) {
+    if (b->latency_publish_pending && b->latency_publish_key == binding.latency_publish_key)
+      b->latency_publish_pending = false;
+  }
+}
+
+bool UdsHub::has_pending_publish_(const UdsBinding &binding) {
+  const auto [first, end] = this->binding_range_(binding.group_index);
+  for (const auto *b = first; b != end; ++b) {
+    if (b->latency_publish_pending && b->latency_publish_key == binding.latency_publish_key)
+      return true;
+  }
+  return false;
+}
+#endif
+
+void UdsHub::mark_dirty_(UdsBinding &b) {
+  if (b.dirty)
+    return;
+  const auto index = static_cast<uint16_t>(&b - this->bindings_);
+  b.dirty = true;
+  b.next_dirty = NO_BINDING;
+  if (this->dirty_tail_ == NO_BINDING) {
+    this->dirty_head_ = index;
+  } else {
+    this->bindings_[this->dirty_tail_].next_dirty = index;
+  }
+  this->dirty_tail_ = index;
+}
+
+void UdsHub::publish_dirty_() {
+  for (uint8_t published = 0; published < UDS_PUBLISH_PER_LOOP && this->dirty_head_ != NO_BINDING; published++) {
+    UdsBinding &b = this->bindings_[this->dirty_head_];
+    this->dirty_head_ = b.next_dirty;
+    if (this->dirty_head_ == NO_BINDING)
+      this->dirty_tail_ = NO_BINDING;
     b.dirty = false;
-    published++;
     FieldView f{};
     const bool have_field = b.resolved && this->catalog_.field(b.field_index, &f);
 #ifdef USE_TEXT_SENSOR
@@ -830,28 +1031,41 @@ void UdsHub::publish_dirty_() {
     if (b.text == nullptr && b.sensor != nullptr)
       b.sensor->publish_state(b.valid ? b.value : NAN);
 #endif
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    if (b.latency_publish_pending) {
+      b.latency_publish_pending = false;
+      if (!this->has_pending_publish_(b))
+        loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, b.latency_publish_key);
+    }
+#endif
     if (this->value_callback_.empty())
       continue;
     const UdsValue v{b.field_name, have_field ? f.unit : "", b.text != nullptr ? b.text : "", b.valid ? b.value : NAN,
                      b.valid};
     this->value_callback_.call(v);
   }
+  if (this->dirty_head_ != NO_BINDING)
+    wake_loop_threadsafe();
 }
 
 void UdsHub::publish_group_unavailable_(uint16_t group_index, bool polled_only) {
-  for (uint16_t i = 0; i < this->binding_count_; i++) {
-    UdsBinding &b = this->bindings_[i];
-    if (!b.resolved || b.group_index != group_index || (polled_only && b.interval_ms == UDS_INTERVAL_NEVER))
+  const auto [first, end] = this->binding_range_(group_index);
+  for (auto *binding = first; binding != end; ++binding) {
+    auto &b = *binding;
+    if (polled_only && b.interval_ms == UDS_INTERVAL_NEVER)
       continue;
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    this->abandon_publish_latency_(b);
+#endif
     b.valid = false;
-    b.dirty = true;
+    this->mark_dirty_(b);
   }
 }
 
 void UdsHub::mark_all_unavailable_() {
   for (uint16_t i = 0; i < this->binding_count_; i++) {
     this->bindings_[i].valid = false;
-    this->bindings_[i].dirty = true;
+    this->mark_dirty_(this->bindings_[i]);
   }
 }
 
@@ -967,7 +1181,8 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   }
   if (len > this->isotp_->get_max_message_size()) {
     this->status_set_warning();
-    this->report_error_("raw request exceeds isotp max_message_size; request refused, no transmission", 0);
+    ESP_LOGW(TAG, "%s: raw request exceeds isotp max_message_size; request refused, no transmission", this->log_name_);
+    this->defer_action_refusal_(ACTION_REFUSAL_RAW_CAPACITY);
     return false;
   }
   if (this->raw_pending_len_ != 0) {
@@ -977,6 +1192,9 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   }
   std::memcpy(this->raw_pending_, data, len);
   this->raw_pending_len_ = static_cast<uint8_t>(len);
+  this->raw_sequence_++;
+  ESP_LOGD_HEX(TAG, data, len, UDS_MAX_REQUEST, "%s: raw request #%" PRIu32 " queued: %s", this->log_name_,
+               this->raw_sequence_);
   return true;
 }
 
@@ -985,6 +1203,7 @@ void UdsHub::set_enabled(bool enabled) {
     return;
   this->enabled_ = enabled;
   if (!enabled) {
+    this->stop_wake_timer_();
     // Dropped actions raise no on_error (UDS-TX-10); the WARN is the only trace.
     const unsigned dropped = this->ondemand_count_ + (this->raw_pending_len_ != 0 ? 1u : 0u);
     this->ondemand_count_ = 0;

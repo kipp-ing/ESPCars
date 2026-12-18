@@ -1,0 +1,323 @@
+# Isolated HIL rig only. Cyan bus0 -> Yellow can1 on 125 kbit/s segA.
+# U13. Compile against mini; flash each test catalog to the diag partition.
+substitutions:
+  node_name: mr-cyan-uds-p9
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+
+esphome:
+  on_boot:
+    - priority: 850
+      then:
+        - lambda: id(mini).set_enabled(false);
+    - priority: -100
+      then:
+        - delay: 12s
+        - lambda: |-
+            if (!id(rail_ok) || !id(bus0)->tx_ready()) {
+              ESP_LOGE("u13", "U13 FAULT rail_or_port");
+              return;
+            }
+            const auto *part =
+                esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "diag");
+            const void *mapped = nullptr;
+            esp_partition_mmap_handle_t handle;
+            if (part == nullptr ||
+                esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &mapped, &handle) != ESP_OK) {
+              ESP_LOGE("u13", "U13 FAULT partition_map");
+              return;
+            }
+            const auto *blob = static_cast<const uint8_t *>(mapped);
+            uint32_t total = 0, stored_crc = 0;
+            memcpy(&total, blob + 12, sizeof(total));
+            memcpy(&stored_crc, blob + 16, sizeof(stored_crc));
+            const bool bounded = total >= 64 && total <= part->size;
+            const uint32_t crc = bounded ? uds::crc32_ieee(blob + 64, total - 64) : 0;
+            esp_partition_munmap(handle);
+            if (!bounded || crc != stored_crc) {
+              ESP_LOGE("u13", "U13 FAULT partition_crc");
+              return;
+            }
+            id(armed) = true;
+            const uint8_t start[] = {0xf9, 0};
+            const bool ok = id(bus0)->inject(0x7e7, false, false, start, sizeof(start));
+            ESP_LOGI("u13", "U13 READY ok=%u rail=%u crc=%08x t_ms=%u",
+                     ok, id(rail_ok), (unsigned) crc, (unsigned) millis());
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components:
+      - rail_guard
+
+# Let USB-PD (800) and the ADC run before the guard. App keeps servicing
+# both while it waits. CAN starts afterward, so even ACK/error frames
+# cannot reach segA before the first successful rail measurement.
+rail_guard:
+  setup_priority: 798
+  ready: !lambda return id(rail_ok);
+
+can_gateway:
+  id: gw
+  setup_priority: 797
+  ports:
+    - id: bus0
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      tx_order: priority
+      observe_queue_depth: 64
+
+      on_frame:
+        - lambda: |-
+            if (!id(armed) || !id(rail_ok) || extended || rtr || can_id != 0x7ef ||
+                dlc != 2 || data[0] != 0xf9)
+              return;
+            if (data[1] != id(step) + 1 || data[1] > 24) {
+              ESP_LOGE("u13", "U13 FAULT step_sequence");
+              return;
+            }
+            id(snapshot).execute();
+            id(step) = data[1];
+            ESP_LOGI("u13", "U13 STEP n=%u t_ms=%u", (unsigned) id(step), (unsigned) millis());
+            if (id(step) == 24) {
+              id(mini).set_enabled(false);
+              ESP_LOGI("u13", "U13 DONE drops=%u t_ms=%u",
+                       (unsigned) id(bus0)->counters().observe_overflow.load(), (unsigned) millis());
+            } else {
+              id(run_step).execute(id(step));
+            }
+      on_bus_off:
+        - lambda: ESP_LOGE("u13", "U13 FAULT bus_off");
+
+isotp:
+  - id: mini_transport
+    port_id: bus0
+    tx_id: 0x7E7
+    rx_id: 0x7EF
+    max_message_size: 28
+    padding: 0xFF
+    block_size: 1
+    st_min: 100ms
+    n_cr_timeout: 2500ms
+    on_message:
+      - lambda: |-
+          // UdsValue exposes float. Check the exact wire extraction separately.
+          if (id(step) < 16 || id(step) > 22 || x.size != 11 ||
+              x.data[0] != 0x62 || x.data[1] != 0xf2 || x.data[2] != id(step) - 16)
+            return;
+          constexpr uint8_t flags[] = {0, 0, 1, 1, 1, 2, 3};
+          uds::FieldView field{};
+          field.bit_pos = 24;
+          field.bit_size = 64;
+          field.repeat_count = 1;
+          field.flags = flags[x.data[2]];
+          uint64_t wire = 0;
+          for (unsigned i = 3; i < 11; ++i)
+            wire = (wire << 8) | x.data[i];
+          uint64_t bits = 0;
+          const bool ok = uds::extract_raw_bits(x.data, x.size, field, 0, &bits);
+          ESP_LOGI("u13", "U13 VECTOR n=%u ok=%u wire=%016llx bits=%016llx t_ms=%u",
+                   (unsigned) id(step), ok, (unsigned long long) wire, (unsigned long long) bits,
+                   (unsigned) millis());
+
+uds:
+  - id: mini
+    isotp_id: mini_transport
+    catalog:
+      file: ../uds/fixtures/mini.dcat
+      partition: diag
+      size: 4KB
+    ecu: MINI
+    allow_active_services: true
+    on_error:
+      - lambda: |-
+          ESP_LOGI("u13", "U13 ERROR n=%u nrc=%u t_ms=%u what=%s",
+                   (unsigned) id(step), x.nrc, (unsigned) millis(), x.what);
+      - if:
+          condition:
+            lambda: return x.nrc == 0x21 || (id(step) == 3 && x.nrc == 0x31);
+          then:
+            - delay: 3200ms
+            - lambda: |-
+                ESP_LOGI("u13", "U13 LATER n=%u nrc=%u t_ms=%u what=%s",
+                         (unsigned) id(step), x.nrc, (unsigned) millis(), x.what);
+    on_value:
+      - lambda: |-
+          ESP_LOGI("u13", "U13 VALUE n=%u nrc=0 valid=%u value=%.9g t_ms=%u what=%s",
+                   (unsigned) id(step), x.valid, x.value, (unsigned) millis(), x.field);
+
+globals:
+  - id: armed
+    type: bool
+  - id: step
+    type: uint8_t
+  - id: warning
+    type: bool
+
+sensor:
+  - id: !extend rail_adc
+    setup_priority: 799
+  - platform: uds
+    uds_id: mini
+    field: DT_Mini_Voltage_Maximum_Cell
+    update_interval: 400ms
+    internal: true
+    name: Mini cell voltage
+  - platform: uds
+    uds_id: mini
+    field: DT_Mini_Temperature_Maximum
+    update_interval: never
+    internal: true
+    name: Mini temperature
+
+text_sensor:
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_State
+    update_interval: 400ms
+    internal: true
+    name: Mini state
+
+interval:
+  - interval: 5ms
+    then:
+      - lambda: |-
+          if (!id(armed))
+            return;
+          if (!id(rail_ok)) {
+            id(mini).set_enabled(false);
+            id(gw).set_enabled(false);
+            id(armed) = false;
+            ESP_LOGE("u13", "U13 FAULT rail_lost");
+            return;
+          }
+          const bool warning_now = id(mini).status_has_warning();
+          if (warning_now != id(warning)) {
+            id(warning) = warning_now;
+            ESP_LOGI("u13", "U13 WARN n=%u set=%u t_ms=%u",
+                     (unsigned) id(step), warning_now, (unsigned) millis());
+          }
+
+script:
+  - id: snapshot
+    then:
+      - lambda: |-
+          const auto &hub = *id(mini);
+          ESP_LOGI("u13", "U13 COUNT n=%u ready=%u tx=%u ok=%u timeout=%u nrc=%u suspended=%u foreign=%u "
+                   "short=%u partial=%u uncovered=%u unmatched=%u last=%u t_ms=%u",
+                   (unsigned) id(step), hub.catalog_ready(), (unsigned) hub.requests_sent(),
+                   (unsigned) hub.responses_accepted(), (unsigned) hub.timeouts(),
+                   (unsigned) hub.negative_responses(), (unsigned) hub.groups_suspended(),
+                   (unsigned) hub.foreign_responses(), (unsigned) hub.short_responses(),
+                   (unsigned) hub.partial_responses(), (unsigned) hub.fields_uncovered(),
+                   (unsigned) hub.decode_unmatched(), hub.last_nrc(), (unsigned) millis());
+  - id: run_step
+    parameters:
+      n: int
+    then:
+      - delay: 30ms
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 1);
+          then:
+            - uds.set_enabled:
+                id: mini
+                enabled: true
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 5);
+          then:
+            - uds.read:
+                id: mini
+                service: DT_Mini_Temperature
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 6);
+          then:
+            - uds.execute:
+                id: mini
+                service: RT_Mini_Routine_Start
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 7);
+          then:
+            - uds.raw:
+                id: mini
+                data: [0x22, 0xf1, 0x90]
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 8);
+          then:
+            - uds.raw:
+                id: mini
+                data: !lambda return {0x22, 0xf1, 0x8c};
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 9);
+          then:
+            - uds.raw:
+                id: mini
+                data: !lambda return std::vector<uint8_t>(33, 0x22);
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 10);
+          then:
+            - uds.raw:
+                id: mini
+                data: !lambda return std::vector<uint8_t>(29, 0x22);
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 11);
+          then:
+            - uds.raw:
+                id: mini
+                data: !lambda return std::vector<uint8_t>(27, 0x22);
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 12);
+          then:
+            - uds.raw:
+                id: mini
+                data: [0x22, 0x02, 0x08]
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 13);
+          then:
+            - uds.raw:
+                id: mini
+                data: [0x22, 0x02, 0x08]
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 14);
+          then:
+            - uds.read:
+                id: mini
+                service: DT_Mini_Temperature
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 15);
+          then:
+            - uds.read:
+                id: mini
+                service: DT_Mini_Temperature
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n >= 16 && n <= 22);
+          then:
+            - uds.raw:
+                id: mini
+                data: !lambda return {0x22, 0xf2, static_cast<uint8_t>(n - 16)};
+      - if:
+          condition:
+            lambda: return id(armed) && id(rail_ok) && (n == 23);
+          then:
+            - uds.read:
+                id: mini
+                service: DT_Mini_Voltage

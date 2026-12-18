@@ -154,7 +154,8 @@ Bindings: 6 of 6    Polled groups: 3 of 3
 
 A CRC mismatch is a warning, not an error — the catalog may legitimately be
 newer than the firmware. `Bindings: 6 of 6` is what to check after any catalog
-reflash: if it drops below the count you expect, a field stopped resolving.
+reflash: if it drops below the count you expect, a field stopped resolving. A replacement catalog can leave a binding unavailable if
+its field changes between numeric and text, or its rendered text exceeds 63 bytes.
 
 ## 4. `packages:` — splitting "this board" from "this diagnostic setup"
 
@@ -268,7 +269,7 @@ so the honest default is "read once, on demand."
 |---|---|---|
 | `uds.read: {id, service}` | no | queue a read of a `SAFE_READ` group once, regardless of the flag |
 | `uds.execute: {id, service}` | **yes** | run a non-read service (session, routine, IO control, …) — rejected at config time without the flag |
-| `uds.raw: {id, data}` | **yes** | send exact request bytes — `data` is a list of hex bytes or a `!lambda` returning `std::vector<uint8_t>` |
+| `uds.raw: {id, data}` | **yes** | send exact request bytes — `data` is a list of hex bytes or a `!lambda` with a braced return such as `return {0x22, 0x01, 0x01};` |
 | `uds.set_enabled: {id, enabled}` | no | disable/enable new requests; disable drops queued actions and refuses new ones — WARN only, no `on_error` |
 
 ## 6. Safety model
@@ -289,9 +290,12 @@ refusing to transmit at all):
   sets `allow_active_services: true`. Both the flag and the action are
   explicit; the config-time validator rejects an `execute`/`raw` on a hub
   without the flag.
-- Groups marked as needing a session or security access are refused with `on_error`,
-  including `uds.read` and `uds.execute` with active services allowed: no session/security
-  step exists. Disabling drops queued read/execute/raw actions and refuses new ones;
+- Groups that require a diagnostic session or security access fail configuration validation
+  for all sensor and text sensor bindings, including `update_interval: never`, and for
+  `uds.read` and `uds.execute`, even with active services allowed. To migrate a config
+  that used one of those groups, remove its bindings and actions.
+  The device checks the flashed catalog again and reports a refusal through `on_error`.
+- Disabling drops queued read/execute/raw actions and refuses new ones;
   an in-flight request may finish. Re-enable resumes polling without replay. Neither the
   drop nor a refusal while disabled raises `on_error`: each logs a WARN only, like an
   `allow_active_services` or SAFE_READ refusal. Every other action refusal (a group not in
@@ -309,12 +313,15 @@ and reports its own error on the next pass. An `on_error` action that retries is
 again to a later pass, so it cannot recurse through the not-ready refusal.
 Requests must fit both the component's 32-byte request buffer and ISO-TP's
 `max_message_size`. Known catalog and static raw requests are checked during
-configuration; runtime capacity refusals report one error and drop the request
-(suspending a polled group), so other polling can continue. A busy transport
+configuration. At runtime, an oversized raw action logs a warning immediately and reports
+`on_error` on the next loop pass. A capacity refusal at send drops the request or suspends
+the polled group, so other polling can continue. A busy transport
 still retries normally.
 
 `on_error` receives a static reason in `x.what`, safe to retain across `delay:`
-or later errors without allocating per error. Group names remain in the log.
+or later errors without allocating per error. Group names remain in the log. At DEBUG,
+raw requests show the queued and sent bytes and a sequence number that matches the
+accepted-response line. Raw NRCs 0x31, 0x33 and 0x35 report `raw request: negative response`.
 
 P2 starts when ISO-TP reports the complete request sent, after segmentation and
 CAN backpressure. Communication failures set a component warning; the next
@@ -323,7 +330,11 @@ retried specially: it fails the request with `on_error` "negative response",
 like any NRC without a rule of its own, and a polled group backs off as below.
 
 A polled group that fails is retried twice its `update_interval` after the
-failure, doubling on each further failure, capped at 60 s; a success restores the plain interval.
+failure, doubling on each further failure, capped at 60 s. A successful response advances
+the previous due time by one interval, so response latency does not accumulate into the
+poll period. If that due time is already more than one interval late, polling resumes
+one interval after the response. The hub wakes the main loop itself, so polling intervals
+shorter than the main-loop period are honored.
 Because of the cap, a group with an `update_interval` above 60 s is retried after
 60 s while it fails, so a failing ECU is asked more often than a healthy one. With
 an `update_interval` between 30 s and 60 s the retry comes later than the interval.
@@ -335,6 +346,16 @@ These limits are checked during configuration.
 
 Default every hub to `allow_active_services: false` unless you specifically
 need it, and keep it observe-first the way the rest of this repo does.
+
+For long segmented responses, observe the existing traffic first. The tester's Flow Control
+`st_min` sets the ECU's spacing between Consecutive Frames (CFs), and `block_size` (BS) sets
+how often the ECU waits for another Flow Control. The tester's `padding` adds bytes to its
+Flow Control frames. At 125 kbit/s, a full 8-byte classic CAN frame takes up to 1.056 ms on
+an 11-bit ID or 1.256 ms on a 29-bit ID, including worst-case stuffing. A standard-ID
+3-byte Flow Control takes up to 0.656 ms, so padding it to 8 bytes adds up to 0.400 ms of
+frame time. A 430-byte response at BS 8 and STmin 20 ms spends at least 1.06 s in the 53
+requested CF gaps alone. Use a capture of the bus and the ECU's requirements when choosing
+these settings.
 
 ## 7. Troubleshooting
 

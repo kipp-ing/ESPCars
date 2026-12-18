@@ -1,0 +1,159 @@
+# Isolated HIL rig only. Cyan bus0 -> Yellow can1 on 125 kbit/s segA.
+# esp_timing profile --untraced --latency cg_fwd cg_obs uds_rtt uds_gap
+substitutions:
+  node_name: mr-cyan-uds
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+  uds_interval: 1ms
+  uds_followup_flag: -UESPCARS_UDS_LATENCY_PUB
+
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+
+esphome:
+  build_flags:
+    - -DESPCARS_UDS_LATENCY
+    - ${uds_followup_flag}
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components:
+      - rail_guard
+
+# Let USB-PD (800) and the ADC run before the guard. App keeps servicing
+# both while it waits. CAN starts afterward, so even ACK/error frames
+# cannot reach segA before the first successful rail measurement.
+rail_guard:
+  setup_priority: 798
+  ready: !lambda return id(rail_ok);
+
+can_gateway:
+  id: gw
+  setup_priority: 797
+  ports:
+    - id: bus0
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      tx_order: priority
+      observe_queue_depth: 64
+
+isotp:
+  - id: mini_transport
+    port_id: bus0
+    tx_id: 0x7E7
+    rx_id: 0x7EF
+    max_message_size: 11
+    padding: 0xFF
+    block_size: 8
+    st_min: 20ms
+    n_cr_timeout: 2500ms
+
+uds:
+  - id: mini
+    isotp_id: mini_transport
+    catalog:
+      file: ../uds/fixtures/mini.dcat
+      embed: true
+    ecu: MINI
+    on_error:
+      - lambda: ++id(uds_errors);
+    on_value:
+      - lambda: |-
+          if (!x.valid)
+            return;
+          const char *const fields[] = {
+              "DT_Mini_Voltage_Maximum_Cell", "DT_Mini_Temperature_Maximum",
+              "PRES_Mini_State", "PRES_Mini_VIN_4Byte", "PRES_Mini_Hex_2Byte",
+              "PRES_Mini_Cell_2Byte", "PRES_Mini_Hex_2Byte@3.0",
+          };
+          for (unsigned i = 0; i < std::size(fields); ++i) {
+            if (strcmp(x.field, fields[i]) == 0) {
+              ++id(uds_group_counts)[i];
+              break;
+            }
+          }
+
+globals:
+  - id: uds_errors
+    type: uint32_t
+    initial_value: '0'
+  - id: uds_group_counts
+    type: 'std::array<uint32_t, 7>'
+
+sensor:
+  - id: !extend rail_adc
+    setup_priority: 799
+    on_value:
+      then:
+        - lambda: |-
+            static bool had_rail = false;
+            if (had_rail && !id(rail_ok))
+              id(mini).set_enabled(false);
+            had_rail = id(rail_ok);
+  - platform: uds
+    uds_id: mini
+    field: DT_Mini_Voltage_Maximum_Cell
+    update_interval: ${uds_interval}
+    name: Mini cell voltage
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: DT_Mini_Voltage_Minimum_Cell
+    update_interval: ${uds_interval}
+    name: Mini cell voltage minimum
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: DT_Mini_Temperature_Maximum
+    update_interval: ${uds_interval}
+    name: Mini temperature
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_Cell_2Byte
+    update_interval: ${uds_interval}
+    name: Mini array voltage
+    internal: true
+
+text_sensor:
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_State
+    update_interval: ${uds_interval}
+    name: Mini state
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_VIN_4Byte
+    update_interval: ${uds_interval}
+    name: Mini identifier
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_Hex_2Byte
+    update_interval: ${uds_interval}
+    name: Mini serial
+    internal: true
+  - platform: uds
+    uds_id: mini
+    field: PRES_Mini_Hex_2Byte@3.0
+    update_interval: ${uds_interval}
+    name: Mini dual block
+    internal: true
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &n = id(uds_group_counts);
+          ESP_LOGI("uds_bench", "UDS role=tester ok=%u err=%u timeouts=%u "
+                   "per_group=0101:%u,0102:%u,D000:%u,F190:%u,F18C:%u,0208:%u,F1AA:%u,0318:0 rail=%d",
+                   (unsigned) id(mini).responses_accepted(), (unsigned) id(uds_errors),
+                   (unsigned) id(mini).timeouts(), (unsigned) n[0], (unsigned) n[1],
+                   (unsigned) n[2], (unsigned) n[3], (unsigned) n[4], (unsigned) n[5], (unsigned) n[6], id(rail_ok));

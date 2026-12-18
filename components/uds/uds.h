@@ -19,8 +19,7 @@
 /// from inside it (as-is; #124). isotp RX errors never fail a request (they cannot be attributed to
 /// our transfer; P2 decides). Port-down and action refusals are deferred to the next loop pass.
 ///
-/// Allocation happens once, from the `reserve_*()` setters codegen emits ahead of `App.setup()`,
-/// and never again — a diagnostic session runs for weeks and must not fragment the heap.
+/// Codegen provides fixed, per-hub storage for bindings, polls and text slots.
 
 #include "esphome/components/can_gateway/gateway_core.h"
 #include "esphome/components/isotp/isotp.h"
@@ -43,10 +42,23 @@
 #include "uds_proto.h"
 #include "uds_sched.h"
 
+#include <esp_timer.h>
+
+#include <algorithm>
+#include <array>
 #include <functional>
-#include <memory>
+#include <initializer_list>
+#include <optional>
 #include <utility>
 #include <vector>
+
+#if defined(ESPT_LATENCY) && defined(ESPCARS_UDS_LATENCY) && \
+    (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
+#error "UDS and ISO-TP latency profiling both use esp_timing slots 2 and 3"
+#endif
+#if defined(ESPT_LATENCY) && defined(ESPCARS_UDS_LATENCY)
+#define ESPCARS_UDS_LATENCY_ACTIVE
+#endif
 
 namespace esphome::uds {
 
@@ -125,6 +137,8 @@ struct UdsBinding {
   uint16_t element;      ///< index into a collapsed array (format §5.1b); 0 for a scalar
   uint16_t group_index;  ///< resolved in setup()
   uint16_t field_index;
+  uint16_t group_end;  ///< Exclusive binding offset, stored on the first binding of a group.
+  uint16_t next_dirty;
   // Written only during setup or in loop context, including the ISO-TP observation drain.
   bool resolved : 1;
   bool dirty : 1;
@@ -135,6 +149,10 @@ struct UdsBinding {
   /// one line each is a report while one line each per poll is a flood.
   bool uncovered : 1;
   bool uncovered_logged : 1;
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+  bool latency_publish_pending{false};
+  uint32_t latency_publish_key{0};
+#endif
 };
 
 /// One diagnostic client: a catalog, an ISO-TP address pair, a poll table and a set of entities.
@@ -174,11 +192,19 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void set_max_consecutive_failures(uint8_t n) { this->max_failures_ = n; }
   void set_allow_active_services(bool allow) { this->allow_active_services_ = allow; }
 
-  /// Both fixed arrays are sized by codegen and allocated here, from statements that run ahead of
-  /// `App.setup()`. Nothing allocates after that.
-  void reserve_bindings(uint16_t count);
-  void reserve_poll_slots(uint8_t count);
-  void reserve_text_slots(uint16_t count);
+  // Codegen supplies zero-initialized arrays with firmware lifetime.
+  void set_binding_storage(UdsBinding *storage, uint16_t count) {
+    this->bindings_ = storage;
+    this->binding_capacity_ = count;
+  }
+  void set_poll_storage(PollEntry *storage, uint8_t count) {
+    this->poll_entries_ = storage;
+    this->poll_capacity_ = count;
+  }
+  void set_text_storage(char *storage, uint16_t count) {
+    this->text_block_ = storage;
+    this->text_capacity_ = count;
+  }
 
 #ifdef USE_SENSOR
   void add_sensor_binding(const char *group, const char *field, uint16_t element, uint32_t interval_ms,
@@ -257,11 +283,14 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
 
   bool open_catalog_();
   bool resolve_ecu_();
-  bool resolve_binding_(UdsBinding &b);
+  const char *resolve_binding_(UdsBinding &b);
+  void build_binding_ranges_();
+  std::pair<UdsBinding *, UdsBinding *> binding_range_(uint16_t group_index);
+  void mark_dirty_(UdsBinding &b);
   void build_poll_table_();
   void log_report_();
 
-  void issue_next_(uint32_t now);
+  bool issue_next_(uint32_t now);  // True if ISO-TP refused the send as busy.
   SendResult send_group_(uint16_t group_index, bool allow_active = false);
   SendResult send_request_(const uint8_t *data, uint8_t len, uint16_t group_index, bool allow_active);
   bool check_ready_();
@@ -270,7 +299,10 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   const char *timeout_reason_(const char *plain) const;
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
-  void abort_port_down_();
+  bool abort_port_down_();
+  void update_wake_timer_(bool send_busy);
+  void wake_after_callback_();
+  void stop_wake_timer_();
   bool check_port_();
   void suspend_in_flight_(uint8_t nrc);
 
@@ -328,6 +360,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
     ACTION_REFUSAL_UNKNOWN_GROUP,
     ACTION_REFUSAL_QUEUE_FULL,
     ACTION_REFUSAL_RAW_SIZE,
+    ACTION_REFUSAL_RAW_CAPACITY,
     ACTION_REFUSAL_RAW_QUEUED,
     ACTION_REFUSAL_LISTEN_ONLY,
     ACTION_REFUSAL_COUNT,
@@ -341,17 +374,23 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
 #endif
 
   // -- bindings and the poll table -------------------------------------------------------
-  std::unique_ptr<UdsBinding[]> bindings_;
+  UdsBinding *bindings_{nullptr};
   uint16_t binding_capacity_{0};
   uint16_t binding_count_{0};
-  uint16_t publish_cursor_{0};
-  std::unique_ptr<char[]> text_block_;
+  static constexpr uint16_t NO_BINDING = UINT16_MAX;
+  uint16_t resolved_count_{0};
+  uint16_t dirty_head_{NO_BINDING};
+  uint16_t dirty_tail_{NO_BINDING};
+  char *text_block_{nullptr};
   uint16_t text_capacity_{0};
   uint16_t text_used_{0};
 
-  std::unique_ptr<PollEntry[]> poll_entries_;
+  PollEntry *poll_entries_{nullptr};
   uint8_t poll_capacity_{0};
   GroupScheduler sched_;
+  esp_timer_handle_t wake_timer_{nullptr};  ///< Setup-owned, firmware lifetime.
+  std::optional<uint32_t> wake_target_ms_;  ///< Last armed target, owned by the loop task.
+  bool wake_timer_failed_{false};
 
   // -- in flight -------------------------------------------------------------------------
   uint8_t req_[UDS_MAX_REQUEST]{};
@@ -375,6 +414,20 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   uint8_t ondemand_count_{0};
   uint8_t raw_pending_[UDS_MAX_REQUEST]{};
   uint8_t raw_pending_len_{0};
+  uint32_t raw_sequence_{0};
+  uint32_t raw_in_flight_sequence_{0};
+
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  uint32_t latency_hub_key_{0};
+  // esp_timing selects an in-flight slot from the low bits of the key.
+  uint32_t latency_key_(uint32_t sequence) const { return (sequence << 8) | this->latency_hub_key_; }
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  bool latency_gap_pending_{false};
+#else
+  void abandon_publish_latency_(const UdsBinding &binding);
+  bool has_pending_publish_(const UdsBinding &binding);
+#endif
+#endif
 
   // -- knobs and counters ----------------------------------------------------------------
   uint8_t max_failures_{3};
@@ -408,34 +461,22 @@ class UdsDiagnostics final : public PollingComponent, public Parented<UdsHub> {
   void update() override;
   void dump_config() override;
 
-  void set_requests_sent_sensor(sensor::Sensor *s) { this->requests_sent_sensor_ = s; }
-  void set_responses_accepted_sensor(sensor::Sensor *s) { this->responses_accepted_sensor_ = s; }
-  void set_timeouts_sensor(sensor::Sensor *s) { this->timeouts_sensor_ = s; }
-  void set_negative_responses_sensor(sensor::Sensor *s) { this->negative_responses_sensor_ = s; }
-  void set_decode_unmatched_sensor(sensor::Sensor *s) { this->decode_unmatched_sensor_ = s; }
-  void set_groups_suspended_sensor(sensor::Sensor *s) { this->groups_suspended_sensor_ = s; }
-  void set_partial_responses_sensor(sensor::Sensor *s) { this->partial_responses_sensor_ = s; }
-  void set_fields_uncovered_sensor(sensor::Sensor *s) { this->fields_uncovered_sensor_ = s; }
-  void set_foreign_responses_sensor(sensor::Sensor *s) { this->foreign_responses_sensor_ = s; }
-  void set_short_responses_sensor(sensor::Sensor *s) { this->short_responses_sensor_ = s; }
-  void set_last_nrc_sensor(sensor::Sensor *s) { this->last_nrc_sensor_ = s; }
+  SUB_SENSOR(requests_sent)
+  SUB_SENSOR(responses_accepted)
+  SUB_SENSOR(timeouts)
+  SUB_SENSOR(negative_responses)
+  SUB_SENSOR(decode_unmatched)
+  SUB_SENSOR(groups_suspended)
+  SUB_SENSOR(partial_responses)
+  SUB_SENSOR(fields_uncovered)
+  SUB_SENSOR(foreign_responses)
+  SUB_SENSOR(short_responses)
+  SUB_SENSOR(last_nrc)
 
  protected:
   /// Publish only on change: these counters are mostly idle, and a diagnostic session should not
   /// generate API traffic in proportion to its poll rate.
   static void publish_changed(sensor::Sensor *s, uint32_t value, uint32_t &last);
-
-  sensor::Sensor *requests_sent_sensor_{nullptr};
-  sensor::Sensor *responses_accepted_sensor_{nullptr};
-  sensor::Sensor *timeouts_sensor_{nullptr};
-  sensor::Sensor *negative_responses_sensor_{nullptr};
-  sensor::Sensor *decode_unmatched_sensor_{nullptr};
-  sensor::Sensor *groups_suspended_sensor_{nullptr};
-  sensor::Sensor *partial_responses_sensor_{nullptr};
-  sensor::Sensor *fields_uncovered_sensor_{nullptr};
-  sensor::Sensor *foreign_responses_sensor_{nullptr};
-  sensor::Sensor *short_responses_sensor_{nullptr};
-  sensor::Sensor *last_nrc_sensor_{nullptr};
 
   uint32_t last_requests_sent_{UINT32_MAX};
   uint32_t last_responses_accepted_{UINT32_MAX};
@@ -474,34 +515,41 @@ template<typename... Ts> class UdsExecuteAction : public Action<Ts...>, public P
   const char *group_{nullptr};
 };
 
+/// Fixed-size payload for the usual YAML list or braced lambda return.
+struct UdsRawPayload {
+  UdsRawPayload() = default;
+  UdsRawPayload(std::initializer_list<uint8_t> bytes) : UdsRawPayload(bytes.begin(), bytes.size()) {}
+  // Preserve YAML lambdas that explicitly return a vector. Any allocation is in user code.
+  UdsRawPayload(const std::vector<uint8_t> &bytes) : UdsRawPayload(bytes.data(), bytes.size()) {}
+
+  std::array<uint8_t, UDS_MAX_REQUEST> data{};
+  uint8_t len{0};
+
+ private:
+  UdsRawPayload(const uint8_t *bytes, size_t size) {
+    if (size > this->data.size()) {
+      this->len = UDS_MAX_REQUEST + 1;  // Preserve oversize refusal, without truncating or copying.
+    } else if (size != 0) {
+      std::copy_n(bytes, size, this->data.begin());
+      this->len = static_cast<uint8_t>(size);
+    }
+  }
+};
+
 /// `uds.raw` — bytes the catalog never saw. Same gate as `uds.execute`.
-///
-/// Tier 1, loop context: this is the control plane, so the allocation a templatable payload costs
-/// (the lambda returns a vector by value) is paid only when an automation actually fires.
 template<typename... Ts> class UdsRawAction : public Action<Ts...>, public Parented<UdsHub> {
  public:
-  void set_data_template(std::function<std::vector<uint8_t>(Ts...)> func) {
-    this->data_func_ = std::move(func);
-    this->is_static_ = false;
-  }
-  void set_data_static(const std::vector<uint8_t> &data) {
-    this->data_static_ = data;
-    this->is_static_ = true;
-  }
+  void set_data_template(std::function<UdsRawPayload(Ts...)> func) { this->data_func_ = std::move(func); }
+  void set_data_static(UdsRawPayload data) { this->data_static_ = data; }
 
   void play(const Ts &...x) override {
-    if (this->is_static_) {
-      this->parent_->send_raw(this->data_static_.data(), this->data_static_.size());
-      return;
-    }
-    const std::vector<uint8_t> data = this->data_func_(x...);
-    this->parent_->send_raw(data.data(), data.size());
+    const auto data = this->data_func_ ? this->data_func_(x...) : this->data_static_;
+    this->parent_->send_raw(data.data.data(), data.len);
   }
 
  protected:
-  bool is_static_{true};
-  std::function<std::vector<uint8_t>(Ts...)> data_func_{};
-  std::vector<uint8_t> data_static_{};
+  std::function<UdsRawPayload(Ts...)> data_func_{};
+  UdsRawPayload data_static_{};
 };
 
 /// `uds.set_enabled` — stop or resume polling without a reflash. Disabling does not cancel a

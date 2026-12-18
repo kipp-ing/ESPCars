@@ -57,12 +57,15 @@ from esphome.components.isotp import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BUILD_FLAGS,
     CONF_DATA,
+    CONF_ESPHOME,
     CONF_FILE,
     CONF_ID,
     CONF_ON_ERROR,
     CONF_ON_VALUE,
     CONF_PLATFORM,
+    CONF_PLATFORMIO_OPTIONS,
     CONF_SERVICE,
     CONF_SIZE,
     CONF_UPDATE_INTERVAL,
@@ -124,11 +127,11 @@ _PARTITION_LABEL_RE = re.compile(r"^[A-Za-z0-9_]+$")
 TEXT_SLOT_CAP = 64
 # Mirrors UDS_MAX_REQUEST in uds.h.
 MAX_REQUEST = 32
-# GroupScheduler capacity and UdsHub::reserve_poll_slots use uint8_t.
+# GroupScheduler capacity and UdsHub::set_poll_storage use uint8_t.
 MAX_POLLED_GROUPS = 255
 # GroupScheduler::add requires intervals below the modular clock's 2^31 ms horizon.
 MAX_POLL_INTERVAL_MS = 0x7FFFFFFF
-# UdsHub binding/text counts and reserve_* setters use uint16_t.
+# UdsHub binding/text counts and storage setters use uint16_t.
 MAX_BINDINGS = 0xFFFF
 
 _SIZE_UNITS = {
@@ -538,8 +541,27 @@ def _check_request_capacity(
         )
 
 
-def _check_polled_group(config: ConfigType, group: dcat.Group) -> None:
-    if binding_interval(config) != 0 and not group.safe_read:
+def _check_group_access(group: dcat.Group, path: str | None = None) -> None:
+    requirements = [
+        reason
+        for reason, needed in (
+            ("a diagnostic session", group.needs_session),
+            ("security access", group.needs_security),
+        )
+        if needed
+    ]
+    if requirements:
+        raise cv.Invalid(
+            f"group {group.name!r} requires {' and '.join(requirements)}, which UDS does not establish",
+            path=[path] if path is not None else None,
+        )
+
+
+def _check_binding_group(config: ConfigType, group: dcat.Group) -> None:
+    _check_group_access(group, CONF_FIELD)
+    if binding_interval(config) == 0:
+        return
+    if not group.safe_read:
         raise cv.Invalid(
             f"polling accepts SAFE_READ groups only; group {group.name!r} uses service "
             f"0x{group.sid:02X}, which can change ECU state. Set 'update_interval: never' and use "
@@ -579,7 +601,30 @@ def _check_siblings(config: ConfigType) -> None:
             )
 
 
+def _validate_latency_endpoints(full_config: ConfigType) -> None:
+    esphome_config = full_config.get(CONF_ESPHOME, {})
+    platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(
+        CONF_BUILD_FLAGS, []
+    )
+    if isinstance(platformio_flags, str):
+        platformio_flags = [platformio_flags]
+    flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if "latency" not in full_config.get("loop_metrics", {}) and not re.search(
+        r"(?:^|\s)-D\s*ESPT_LATENCY(?=$|[\s=])", flags
+    ):
+        return
+    if re.search(r"(?:^|\s)-D\s*ESPCARS_UDS_LATENCY(?=$|[\s=])", flags) and (
+        "linbus" in full_config
+        or re.search(r"(?:^|\s)-D\s*ESPCARS_ISOTP_LATENCY_(?:RX|TX)(?=$|[\s=])", flags)
+    ):
+        raise cv.Invalid(
+            "UDS latency profiling conflicts with linbus and ISO-TP latency profiling: "
+            "they share esp_timing endpoints 2 and 3."
+        )
+
+
 def _final_validate(config: ConfigType) -> ConfigType:
+    _validate_latency_endpoints(fv.full_config.get())
     _cat, ecu = catalog_of(config)
     groups: dict[str, dcat.Group] = {}
     polled: set[str] = set()
@@ -599,7 +644,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 "transmits and could never send on a listen_only port. Remove the polled "
                 "binding or set 'update_interval: never', or use a port that is meant to transmit."
             )
-        _check_polled_group(entry, group)
+        _check_binding_group(entry, group)
         bindings += 1
         if binding_interval(entry) != 0:
             polled.add(group.name)
@@ -627,6 +672,10 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 "send on a listen_only port. Remove the action or use a port that is meant "
                 "to transmit."
             )
+        group = None
+        if name in (ACTION_READ, ACTION_EXECUTE):
+            group = resolve_group(ecu, action[CONF_SERVICE])
+            _check_group_access(group)
         if (
             name in (ACTION_EXECUTE, ACTION_RAW)
             and not config[CONF_ALLOW_ACTIVE_SERVICES]
@@ -639,9 +688,8 @@ def _final_validate(config: ConfigType) -> ConfigType:
                 f"is deliberate — set the flag only if transmitting it to this bus is intended.",
                 path=[CONF_ALLOW_ACTIVE_SERVICES],
             )
-        if name == ACTION_READ:
-            group = resolve_group(ecu, action[CONF_SERVICE])
-            if not group.safe_read:
+        if group is not None:
+            if name == ACTION_READ and not group.safe_read:
                 # U10: the scheduler and uds.read are the two paths that may run unattended, so
                 # both are SAFE_READ-only whatever the flag says.
                 raise cv.Invalid(
@@ -649,9 +697,6 @@ def _final_validate(config: ConfigType) -> ConfigType:
                     f"0x{group.sid:02X}, which can change ECU state. Use 'uds.execute' on a hub "
                     f"with '{CONF_ALLOW_ACTIVE_SERVICES}: true' if that is really intended."
                 )
-            groups[group.name] = group
-        elif name == ACTION_EXECUTE:
-            group = resolve_group(ecu, action[CONF_SERVICE])
             groups[group.name] = group
         elif (
             name == ACTION_RAW
@@ -696,9 +741,8 @@ def _emit_blob(config_id: ID, blob: bytes) -> cg.MockObj:
 def _sizes(config: ConfigType) -> tuple[int, int, int]:
     """(bindings, text slots, poll slots) for one hub, from the entities that reference it.
 
-    Counted here rather than accumulated during platform codegen because the arrays have to be
-    allocated before the first `add_*_binding()` runs, and this is the only place that knows the
-    whole list at that moment.
+    The hub sees the full entity list and supplies the storage before platform codegen adds
+    the first binding.
     """
     _cat, ecu = catalog_of(config)
     bindings = 0
@@ -723,12 +767,19 @@ async def to_code(config: ConfigType) -> None:
     isotp = await cg.get_variable(config[CONF_ISOTP_ID])
     bindings, texts, polled = _sizes(config)
     var = cg.new_Pvariable(config[CONF_ID], isotp)
-    # Emitted with no `await` in between, so these land in main.cpp immediately after the `new`.
-    # A platform's codegen cannot run before that point — it has to await this variable first — so
-    # every array is allocated before the first binding is added.
-    cg.add(var.reserve_bindings(bindings))
-    cg.add(var.reserve_text_slots(texts))
-    cg.add(var.reserve_poll_slots(polled))
+    # These buffers precede platform codegen, which awaits the hub before adding bindings.
+    owner = config[CONF_ID]
+    if bindings:
+        storage = cg.static_buffer(owner, uds_ns.struct("UdsBinding"), bindings)
+        cg.add(var.set_binding_storage(storage, bindings))
+    if texts:
+        storage = cg.static_buffer(
+            owner, cg.char, f"{texts} * {uds_ns}::UDS_TEXT_SLOT_CAP"
+        )
+        cg.add(var.set_text_storage(storage, texts))
+    if polled:
+        storage = cg.static_buffer(owner, uds_ns.struct("PollEntry"), polled)
+        cg.add(var.set_poll_storage(storage, polled))
     # The hub's id, so every line it logs says which hub said it. A config that talks to two ECUs
     # runs two hubs under one `uds` tag, and without this their lines are indistinguishable — two
     # hubs reading the same catalog even emit a byte-identical "catalog ok:" line. That ambiguity
@@ -793,7 +844,7 @@ def binding_final_validate(config: ConfigType, *, want_text: bool) -> ConfigType
     group, field = resolve_field(
         ecu, config[CONF_FIELD], config.get(CONF_SERVICE), config[CONF_ELEMENT]
     )
-    _check_polled_group(config, group)
+    _check_binding_group(config, group)
 
     is_text = field.ascii or field.hexdump or field.is_enum
     if is_text != want_text:
@@ -968,7 +1019,7 @@ async def uds_raw_to_code(
     await cg.register_parented(var, config[CONF_ID])
     data = config[CONF_DATA]
     if isinstance(data, core.Lambda):
-        templ = await cg.templatable(data, args, cg.std_vector.template(cg.uint8))
+        templ = await cg.templatable(data, args, uds_ns.struct("UdsRawPayload"))
         cg.add(var.set_data_template(templ))
     else:
         cg.add(var.set_data_static(data))

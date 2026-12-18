@@ -579,6 +579,9 @@ TEST(isotp_spec_stmin_never_early_and_eight_frame_cap) {
   }
   // Worst case with stuffing: 132 bits standard, 157 extended, for 8 data bytes.
   CHECK_EQ(frame_wire_us(false, 8, 125000), 1056u);
+  const uint32_t unpadded_fc = frame_wire_us(false, 3, 125000);
+  CHECK_EQ(unpadded_fc, 656u);
+  CHECK_EQ(frame_wire_us(false, 8, 125000) - unpadded_fc, 400u);
   CHECK_EQ(frame_wire_us(true, 8, 125000), 1256u);
   CHECK_EQ(frame_wire_us(false, 8, 500000), 264u);
   CHECK_EQ(frame_wire_us(false, 8, 1000000), 132u);

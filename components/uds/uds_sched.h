@@ -42,6 +42,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace esphome::uds {
 
@@ -132,6 +133,19 @@ class GroupScheduler {
     return true;
   }
 
+  /// Earliest non-suspended poll in the same modular time window as next().
+  std::optional<uint32_t> next_due(uint32_t now_ms) const {
+    // Measure forward from the start of the window so overdue entries sort before future ones.
+    const uint32_t window_start = now_ms - 0x7fffffffu;
+    std::optional<uint32_t> due;
+    for (uint8_t i = 0; i < this->count_; i++) {
+      const PollEntry &e = this->entries_[i];
+      if ((e.flags & POLL_FLAG_SUSPENDED) == 0 && (!due || e.next_due_ms - window_start < *due - window_start))
+        due = e.next_due_ms;
+    }
+    return due;
+  }
+
   /// Pick the most-overdue due group, mark it in flight, arm its P2 deadline, and return its
   /// slot. SCHED_NONE when a request is already in flight (one at a time — ISO-TP has no
   /// multiplexing) or nothing is due. A linear scan on purpose: the table is tens of entries and
@@ -209,7 +223,7 @@ class GroupScheduler {
   }
 
   /// Report a validated positive response for the slot. Clears the failure streak and the
-  /// backoff, schedules the next poll one interval out. Returns true when the group had been
+  /// backoff and advances the previous due time by one interval. Returns true when the group had been
   /// flagged unavailable — the caller republishes real values exactly once on recovery.
   bool on_success(uint8_t slot, uint32_t now_ms) {
     if (slot >= this->count_)
@@ -219,7 +233,9 @@ class GroupScheduler {
     PollEntry &e = this->entries_[slot];
     e.consecutive_failures = 0;
     e.backoff_ms = 0;
-    e.next_due_ms = now_ms + e.interval_ms;
+    e.next_due_ms += e.interval_ms;
+    if (sched_time_reached(now_ms, e.next_due_ms) && now_ms - e.next_due_ms > e.interval_ms)
+      e.next_due_ms = now_ms + e.interval_ms;
     const bool recovered = (e.flags & POLL_FLAG_UNAVAILABLE) != 0;
     e.flags &= static_cast<uint8_t>(~POLL_FLAG_UNAVAILABLE);
     return recovered;

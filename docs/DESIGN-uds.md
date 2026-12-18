@@ -379,9 +379,9 @@ implemented together; the freestanding core below them is already fixed
   `Catalog::open(base, size)`, so one code path is under test either way.
 - `set_expected_crc(uint32_t)`, `set_ecu_name(const char *)`,
   `set_max_consecutive_failures(uint8_t)`, `set_allow_active_services(bool)`.
-- `add_binding(UdsBinding *)` — one per entity (see below). Codegen also calls
-  `reserve_bindings(n)` and `reserve_poll_slots(n)` so both fixed arrays are
-  allocated once, in `setup()`, and never again.
+- `add_sensor_binding` or `add_text_binding` — one call per entity. Codegen installs generated
+  static binding, text and poll arrays before registering bindings. Setup sorts resolved bindings
+  into group ranges. A queue of dirty binding indices drives bounded publishing.
 - `setup()`: open the catalog, resolve the ECU, resolve every binding's
   `field`/`service` names, build the poll table from the distinct groups that
   have an interval, then log the §3.2 report. A catalog that fails to open leaves

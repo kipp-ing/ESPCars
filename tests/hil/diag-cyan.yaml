@@ -39,6 +39,7 @@ can_gateway:
         - lambda: ESP_LOGE("diag", "CAN bus-off");
   cyclic_sends:
     - id: load_fast
+      enabled: false
       port: bus0
       can_id: 336
       interval: 4ms
@@ -52,6 +53,7 @@ can_gateway:
         - 3
         - 4
     - id: load_slow
+      enabled: false
       port: bus0
       can_id: 352
       interval: 10ms
@@ -89,6 +91,19 @@ isotp:
 interval:
   - interval: 5ms
     then:
+      - if:
+          condition:
+            lambda: return id(rail_ok) != id(load_fast)->is_running();
+          then:
+            - if:
+                condition:
+                  lambda: return id(rail_ok);
+                then:
+                  - can_gateway.start_cyclic: load_fast
+                  - can_gateway.start_cyclic: load_slow
+                else:
+                  - can_gateway.stop_cyclic: load_fast
+                  - can_gateway.stop_cyclic: load_slow
       - lambda: |-
           auto &rtt = hil::diag_rtt;
           auto *tp = id(diag_transport);

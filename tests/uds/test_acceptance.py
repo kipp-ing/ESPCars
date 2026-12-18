@@ -9,6 +9,7 @@ import zlib
 
 import pytest
 
+from esphome.components.uds import sensor as uds_sensor
 import esphome.config_validation as cv
 from esphome.const import PlatformFramework
 
@@ -257,15 +258,20 @@ def test_codegen_uses_canonical_names(generated_uds):
         assert f'set_group("{name}")' in source
     crc = struct.unpack_from("<I", MINI_PATH.read_bytes(), 0x10)[0]
     assert f"mini->set_expected_crc({crc});" in source
-    # Sizing statements precede every binding, not merely the first numeric entity.
-    for name in ("reserve_bindings", "reserve_text_slots", "reserve_poll_slots"):
-        assert source.index(f"mini->{name}(") < source.index(
-            "mini->add_sensor_binding("
-        )
-        assert source.index(f"mini->{name}(") < source.index("mini->add_text_binding(")
-    assert "mini->reserve_bindings(13);" in source
-    assert "mini->reserve_text_slots(5);" in source
-    assert "mini->reserve_poll_slots(6);" in source
+    # File-scope buffers are sized per hub and installed before either binding platform runs.
+    for name, element, length, count in (
+        ("binding", "uds::UdsBinding", r"12", 12),
+        ("text", "char", r"5 \* uds::UDS_TEXT_SLOT_CAP", 5),
+        ("poll", "uds::PollEntry", r"5", 5),
+    ):
+        storage = re.search(rf"static {element} (\w+)\[{length}\];", source)
+        assert storage
+        init = source.index(f"mini->set_{name}_storage({storage[1]}, {count});")
+        assert init < source.index("mini->add_sensor_binding(")
+        assert init < source.index("mini->add_text_binding(")
+    assert re.search(r"-> uds::UdsRawPayload\s*\{", source)
+    for counter in (*uds_sensor.COUNTERS, uds_sensor.CONF_LAST_NRC):
+        assert f"->set_{counter}_sensor(" in source
 
 
 def test_shared_partition_emitted_once(generated_uds):

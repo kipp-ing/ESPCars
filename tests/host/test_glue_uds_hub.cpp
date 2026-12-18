@@ -31,10 +31,20 @@ class Hub : public UdsHub {
   using UdsHub::UdsHub;
   using UdsHub::report_group_error_;
   using UdsHub::send_group_;
+  using UdsHub::update_wake_timer_;
   const PollEntry &poll_entry() const { return this->sched_.entry(0); }
+  TransportTimer *wake_timer() const { return this->wake_timer_.get(); }
   unsigned poll_count() const { return this->sched_.size(); }
   const PollEntry &entry(unsigned i) const { return this->sched_.entry(i); }
   unsigned queued() const { return this->ondemand_count_ + (this->raw_pending_len_ ? 1 : 0); }
+  void use_bindings(uint16_t count) { this->set_binding_storage(bindings, count); }
+  void use_polls(uint8_t count) { this->set_poll_storage(polls, count); }
+  void use_text_slots(uint16_t count) { this->set_text_storage(text, count); }
+
+ private:
+  UdsBinding bindings[24]{};
+  PollEntry polls[9]{};
+  char text[4 * UDS_TEXT_SLOT_CAP]{};
 };
 
 struct Rig {
@@ -50,8 +60,8 @@ struct Rig {
     uds_test_logs.clear();
     uds_test_log_levels.clear();
     hub.set_catalog_embedded(blob.data(), blob.size());
-    hub.reserve_bindings(1);
-    hub.reserve_poll_slots(1);
+    hub.use_bindings(1);
+    hub.use_polls(1);
     hub.add_sensor_binding("mini", "value", 0, interval, &sensor);
     hub.add_on_error_callback([this](UdsError e) { errors.push_back(e); });
   }
@@ -79,6 +89,53 @@ void check_no_resend(Rig &r, const std::vector<uint8_t> &failed) {
   CHECK_EQ(r.hub.queued(), 0u);
 }
 }  // namespace
+
+TEST(uds_hub_latency_pairs_concurrent_hubs_and_only_samples_publishable_responses) {
+  Rig first, second;
+  first.hub.setup();
+  second.hub.set_allow_active_services(true);
+  second.hub.setup();
+  auto &rtt_starts = loop_metrics::starts[RTT_LATENCY_ENDPOINT];
+  auto &rtt_ends = loop_metrics::ends[RTT_LATENCY_ENDPOINT];
+  auto &pub_starts = loop_metrics::starts[FOLLOWUP_LATENCY_ENDPOINT];
+  auto &pub_ends = loop_metrics::ends[FOLLOWUP_LATENCY_ENDPOINT];
+  rtt_starts.clear();
+  rtt_ends.clear();
+  pub_starts.clear();
+  pub_ends.clear();
+
+  first.tick(0);
+  second.tick(0);
+  CHECK_EQ(rtt_starts.size(), 2u);
+  if (rtt_starts.size() == 2) {
+    // The profiler's 16-slot table selects slots using the low four bits.
+    CHECK((rtt_starts[0] & 15u) != (rtt_starts[1] & 15u));
+  }
+  first.tp.complete_send();
+  second.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  first.hub.on_message({answer, sizeof(answer)});
+  second.hub.on_message({answer, sizeof(answer)});
+  CHECK(rtt_starts == rtt_ends);
+  CHECK(rtt_starts == pub_starts);
+  first.tick(1);
+  second.tick(1);
+  CHECK(pub_starts == pub_ends);
+
+  CHECK(second.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  second.tick(2);
+  second.tp.complete_send();
+  second.hub.on_message({answer, sizeof(answer)});
+  CHECK(second.hub.request_read("other"));  // No bindings.
+  second.tick(3);
+  second.tp.complete_send();
+  const uint8_t unbound_answer[] = {0x62, 1, 2};
+  second.hub.on_message({unbound_answer, sizeof(unbound_answer)});
+  CHECK_EQ(second.hub.responses_accepted(), 3u);
+  CHECK_EQ(rtt_starts.size(), 4u);
+  CHECK(rtt_starts == rtt_ends);
+  CHECK_EQ(pub_starts.size(), 2u);
+}
 
 TEST(uds_hub_unsafe_poll_refused_even_with_active_services) {
   Rig r(0);  // a newer flashed catalog removed SAFE_READ
@@ -122,7 +179,7 @@ TEST(uds_hub_unresolved_ecu_refuses_every_action) {
 }
 
 TEST(uds_hub_catalog_refusal_deferred) {
-  // Not-ready refusals are delivered on the next loop; raw capacity errors remain synchronous.
+  // Neither catalog nor raw capacity refusals invoke automations in the action.
   Rig r;
   r.hub.set_ecu_name("missing");
   r.hub.set_allow_active_services(true);
@@ -143,6 +200,8 @@ TEST(uds_hub_catalog_refusal_deferred) {
   big.hub.setup();
   const uint8_t oversized[9] = {0x31};
   CHECK(!big.hub.send_raw(oversized, sizeof(oversized)));
+  CHECK(big.errors.empty());
+  big.tick(0);
   CHECK_EQ(big.errors.size(), 1u);
 }
 
@@ -265,7 +324,7 @@ TEST(uds_hub_failed_setup_publishes_all_bindings_and_keeps_loop) {
   sensor::Sensor sensors[UDS_PUBLISH_PER_LOOP + 1];
   hub.set_catalog_embedded(blob.data(), blob.size());
   hub.set_ecu_name("missing");
-  hub.reserve_bindings(UDS_PUBLISH_PER_LOOP + 1);
+  hub.use_bindings(UDS_PUBLISH_PER_LOOP + 1);
   for (auto &s : sensors) {
     s.state = 42;
     hub.add_sensor_binding("mini", "value", 0, 1000, &s);
@@ -405,8 +464,8 @@ TEST(uds_hub_duplicate_group_names_resolve_within_selected_ecu) {
     sensor::Sensor sensor;
     hub.set_catalog_embedded(blob.data(), blob.size());
     hub.set_ecu_name(ecu);
-    hub.reserve_bindings(1);
-    hub.reserve_poll_slots(1);
+    hub.use_bindings(1);
+    hub.use_polls(1);
     hub.add_sensor_binding("DT_Mini_Voltage", "DT_Mini_Voltage_Maximum_Cell", 0, 1000, &sensor);
     uds_test_now = 0;
     hub.setup();
@@ -632,6 +691,236 @@ size_t uds_level_logs(char level, const char *text) {
   return n;
 }
 }  // namespace
+TEST(uds_hub_wake_timer_idle_due_and_unchanged_target) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, 10);
+  r.hub.setup();
+  auto *timer = r.hub.wake_timer();
+  CHECK(timer != nullptr);
+  if (timer == nullptr)
+    return;
+
+  r.tick(0);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  r.tick(1);
+  CHECK(timer->active);
+  CHECK_EQ(timer->delay_us, 9000u);
+  r.tick(2);
+  CHECK_EQ(timer->start_once_calls, 1u);
+  const auto wakes = transport_loop_wakes;
+  timer->expire();
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tick(10);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+}
+
+TEST(uds_hub_wake_timer_p2_and_p2_star) {
+  for (bool polled : {true, false}) {
+    Rig r;
+    r.hub.setup();
+    auto *timer = r.hub.wake_timer();
+    CHECK(timer != nullptr);
+    if (timer == nullptr)
+      return;
+    if (!polled)
+      CHECK(r.hub.request_read("mini"));
+    r.tick(1);
+    CHECK(!timer->active);  // ISO-TP still owns the request's transmit wait.
+    r.tp.complete_send();
+    r.tick(2);
+    CHECK(timer->active);
+    CHECK_EQ(timer->delay_us, 149000u);
+    r.tick(3);
+    CHECK_EQ(timer->start_once_calls, 1u);
+    const uint8_t pending[] = {0x7f, 0x22, 0x78};
+    const auto wakes = transport_loop_wakes;
+    r.hub.on_message({pending, sizeof(pending)});
+    CHECK_EQ(transport_loop_wakes, wakes + 1);
+    r.tick(4);
+    CHECK(timer->active);
+    CHECK_EQ(timer->delay_us, 1999000u);
+    CHECK_EQ(timer->start_once_calls, 2u);
+    r.tick(151);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    timer->expire();
+    r.tick(2003);
+    CHECK_EQ(r.hub.timeouts(), 1u);
+  }
+}
+
+TEST(uds_hub_inline_reply_after_loop_wakes_next_pass) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, 1);
+  r.hub.setup();
+  r.tick(0);
+  const auto before_sent = transport_loop_wakes;
+  r.tp.complete_send();
+  CHECK_EQ(transport_loop_wakes, before_sent + 1);
+  CHECK(!r.hub.wake_timer()->active);
+
+  // The hub runs before the gateway drain in this pass and arms P2.
+  r.tick(1);
+  CHECK(r.hub.wake_timer()->active);
+  const auto before_reply = transport_loop_wakes;
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.tp.consumer->on_message({answer, sizeof(answer)});
+  CHECK_EQ(transport_loop_wakes, before_reply + 1);
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tick(2);
+  CHECK_EQ(transport_loop_wakes, before_reply + 1);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+}
+
+TEST(uds_hub_callback_errors_wake_once_when_enabled) {
+  for (bool enabled : {false, true}) {
+    for (bool negative : {false, true}) {
+      Rig r;
+      r.hub.setup();
+      r.tick(0);
+      r.hub.set_enabled(enabled);
+      const auto wakes = transport_loop_wakes;
+      if (negative) {
+        const uint8_t denied[] = {0x7f, 0x22, 0x31};
+        r.tp.consumer->on_message({denied, sizeof(denied)});
+      } else {
+        r.tp.consumer->on_error(isotp::IsoTpError::TIMEOUT_FC);
+      }
+      CHECK_EQ(r.errors.size(), 1u);
+      CHECK_EQ(transport_loop_wakes, wakes + (enabled ? 1u : 0u));
+    }
+  }
+}
+
+TEST(uds_hub_disabled_sent_and_accepted_reply_do_not_wake) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.hub.set_enabled(false);
+  const auto wakes = transport_loop_wakes;
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.tp.consumer->on_message({answer, sizeof(answer)});
+  r.tick(1);
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+}
+
+TEST(uds_hub_port_abort_wakes_only_from_callback_when_enabled) {
+  for (bool enabled : {false, true}) {
+    for (bool from_callback : {false, true}) {
+      Rig r;
+      r.hub.setup();
+      r.tick(0);
+      r.tp.complete_send();
+      r.tick(1);
+      r.hub.set_enabled(enabled);
+      const auto wakes = transport_loop_wakes;
+      r.tp.health = PortHealth::BUS_OFF;
+      if (from_callback)
+        r.tp.consumer->on_error(isotp::IsoTpError::PORT_DOWN);
+      r.tick(2);
+      r.tp.consumer->on_error(isotp::IsoTpError::PORT_DOWN);
+      check_error(r.errors, "CAN port down");
+      CHECK_EQ(transport_loop_wakes, wakes + (enabled && from_callback ? 1u : 0u));
+    }
+  }
+}
+
+TEST(uds_hub_wake_timer_due_now_wakes_without_arming) {
+  Rig r;
+  r.hub.setup();
+  const auto wakes = transport_loop_wakes;
+  const auto arms = transport_timer_arm_attempts;
+  r.hub.update_wake_timer_(false);
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(transport_timer_arm_attempts, arms);
+}
+
+TEST(uds_hub_busy_due_poll_does_not_wake_each_pass) {
+  Rig r;
+  r.hub.setup();
+  r.tp.busy = true;
+  const auto wakes = transport_loop_wakes;
+  const auto arms = transport_timer_arm_attempts;
+  r.tick(0);
+  r.tick(1);
+  CHECK_EQ(r.tp.attempts, 2u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+  CHECK_EQ(transport_timer_arm_attempts, arms);
+  r.tp.busy = false;
+  r.tick(2);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+}
+
+TEST(uds_hub_wake_timer_stops_on_port_down_and_disable) {
+  for (bool disable : {false, true}) {
+    Rig r;
+    r.hub.setup();
+    auto *timer = r.hub.wake_timer();
+    CHECK(timer != nullptr);
+    if (timer == nullptr)
+      return;
+    r.tick(0);
+    r.tp.complete_send();
+    r.tick(1);
+    CHECK(timer->active);
+    if (disable) {
+      r.hub.set_enabled(false);
+      CHECK(!timer->active);
+    } else {
+      r.tp.health = PortHealth::BUS_OFF;
+    }
+    r.tick(2);
+    CHECK(!timer->active);
+    CHECK_EQ(timer->start_once_calls, 1u);
+    if (disable) {
+      r.tick(150);
+      CHECK_EQ(r.hub.timeouts(), 1u);
+    }
+  }
+}
+
+TEST(uds_hub_wake_timer_failure_falls_back_to_polling) {
+  for (bool create_failure : {false, true}) {
+    Rig r(GROUP_FLAG_SAFE_READ, 3, 1);
+    reject_create = create_failure;
+    r.hub.setup();
+    reject_create = false;
+    auto *timer = r.hub.wake_timer();
+    CHECK_EQ(timer == nullptr, create_failure);
+    if (timer != nullptr)
+      timer->reject_start = true;
+    const auto wakes = transport_loop_wakes;
+    const auto arms = transport_timer_arm_attempts;
+    r.tick(0);
+    r.tp.complete_send();
+    r.tick(0);
+    const uint8_t answer[] = {0x62, 0, 0, 42};
+    r.hub.on_message({answer, sizeof(answer)});
+    r.tick(16);
+    r.tp.complete_send();
+    r.tick(17);
+    CHECK_EQ(r.tp.sent.size(), 2u);
+    CHECK_EQ(uds_level_logs('W', "using normal loop polling"), 1u);
+    CHECK_EQ(transport_loop_wakes, wakes + 3);  // Two sends completed and one response accepted.
+    CHECK_EQ(transport_timer_arm_attempts, arms + (create_failure ? 0u : 1u));
+  }
+}
+
+TEST(uds_hub_wake_timer_requires_resolved_poll_table) {
+  Rig never(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
+  never.hub.setup();
+  CHECK(never.hub.wake_timer() == nullptr);
+
+  Rig bad_catalog;
+  bad_catalog.blob[0] ^= 0xff;
+  bad_catalog.hub.setup();
+  bad_catalog.tick(1);
+  CHECK(bad_catalog.hub.wake_timer() == nullptr);
+}
+
 TEST(uds_hub_port_down_suppresses_polls_and_resumes) {
   Rig r;
   r.hub.setup();
@@ -733,8 +1022,8 @@ TEST(uds_hub_port_down_publishes_polled_unavailable_once) {
   Hub hub(&tp);
   sensor::Sensor value;
   hub.set_catalog_embedded(blob.data(), blob.size());
-  hub.reserve_bindings(1);
-  hub.reserve_poll_slots(0);
+  hub.use_bindings(1);
+  hub.use_polls(0);
   hub.add_sensor_binding("mini", "value", 0, 0, &value);
   hub.setup();
   value.state = 37;
@@ -790,8 +1079,8 @@ TEST(uds_hub_port_down_retains_ondemand_binding_in_polled_group) {
   Hub hub(&tp);
   sensor::Sensor polled, ondemand;
   hub.set_catalog_embedded(blob.data(), blob.size());
-  hub.reserve_bindings(2);
-  hub.reserve_poll_slots(1);
+  hub.use_bindings(2);
+  hub.use_polls(1);
   hub.add_sensor_binding("mini", "value", 0, 1000, &polled);
   hub.add_sensor_binding("mini", "value", 0, UDS_INTERVAL_NEVER, &ondemand);
   hub.setup();
@@ -1082,9 +1371,9 @@ struct MiniRig {
     uds_test_log_levels.clear();
     hub.set_log_name("mini_hub");
     hub.set_catalog_embedded(blob.data(), blob.size());
-    hub.reserve_bindings(24);
-    hub.reserve_text_slots(4);
-    hub.reserve_poll_slots(9);
+    hub.use_bindings(24);
+    hub.use_text_slots(4);
+    hub.use_polls(9);
     hub.add_sensor_binding(VOLTAGE, MAXIMUM, 0, interval, &value);
     hub.add_on_error_callback([this](UdsError e) { errors.push_back(e); });
   }
@@ -1479,7 +1768,9 @@ TEST(uds_hub_partial_counts_once_until_covered_again) {
   r.hub.setup();
   for (unsigned i = 0; i < 2; i++) {
     r.read();
+    const auto wakes = transport_loop_wakes;
     r.answer({0x62, 1, 1, 0x03, 0xE8});
+    CHECK_EQ(transport_loop_wakes, wakes + 1);
     r.tick(i);
     CHECK_EQ(r.hub.partial_responses(), i + 1u);
     CHECK_EQ(r.hub.responses_accepted(), i + 1u);
@@ -1590,7 +1881,9 @@ TEST(uds_hub_publish_budget_and_value_event) {
   for (const auto &s : values)
     CHECK_EQ(s.publishes, 0u);
   for (unsigned want : {8u, 16u, 20u}) {
+    const auto wakes = transport_loop_wakes;
     r.hub.loop();
+    CHECK_EQ(transport_loop_wakes, wakes + (want < 20u ? 1u : 0u));
     CHECK_EQ(callbacks, want);
     unsigned publishes = r.value.publishes;
     for (const auto &s : values)
@@ -1710,7 +2003,7 @@ TEST(uds_hub_crc_mismatch_uses_catalog_and_missing_name_is_nan) {
   CHECK(!r.hub.is_failed());
   CHECK_EQ(uds_level_logs('W', "differs from"), 1u);
   CHECK_EQ(uds_level_logs('W', "unresolved: field 'vanished'"), 1u);
-  CHECK_EQ(uds_level_logs('W', "cannot serve element 1"), 1u);
+  CHECK_EQ(uds_level_logs('W', "array element outside catalog repeat count"), 1u);
   r.tick(0);
   CHECK_EQ(r.tp.attempts, 1u);
   CHECK(std::isnan(vanished.state));
@@ -1942,8 +2235,8 @@ TEST(uds_raw_pending_then_denied_releases_poll) {
   CHECK_EQ(r.tp.sent.size(), 1u);
   const uint8_t denied[]{0x7F, 0x22, 0x33};
   r.hub.on_message({denied, 3});
-  check_error(r.errors, "group unsupported", 0x33);
-  CHECK_EQ(uds_level_logs('W', "group unsupported (NRC 0x33)"), 1u);
+  check_error(r.errors, "raw request: negative response", 0x33);
+  CHECK_EQ(uds_level_logs('W', "raw request answered NRC 0x33"), 1u);
   CHECK(r.hub.warning);
   CHECK_EQ(r.hub.negative_responses(), 2u);
   CHECK_EQ(r.hub.groups_suspended(), 0u);
@@ -2006,10 +2299,9 @@ TEST(uds_binding_and_poll_capacity_refusals) {
   uds_test_logs.clear();
   uds_test_log_levels.clear();
   hub.set_catalog_embedded(blob.data(), blob.size());
-  hub.reserve_bindings(2);
-  hub.reserve_bindings(3);
-  hub.reserve_text_slots(0);
-  hub.reserve_poll_slots(0);
+  hub.use_bindings(2);
+  hub.use_text_slots(0);
+  hub.use_polls(0);
   hub.add_text_binding("mini", "value", 0, 1000, &text);
   hub.add_sensor_binding("absent", "value", 0, 1000, &missing);
   hub.add_sensor_binding("mini", "value", 0, 1000, &valid);
@@ -2163,4 +2455,160 @@ TEST(uds_hub_action_refusals_raise_deferred_on_error) {
     CHECK(std::string(e.what).find("no transmission") != std::string::npos);
   r.tick(1);
   CHECK_EQ(r.errors.size(), 3u);  // reported once
+}
+
+TEST(uds_hub_oversize_raw_retry_is_deferred_to_each_pass) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
+  r.tp.capacity = 8;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  const uint8_t bytes[9] = {0x31};
+  unsigned depth = 0;
+  unsigned calls = 0;
+  r.hub.add_on_error_callback([&](UdsError e) {
+    ++calls;
+    CHECK_EQ(++depth, 1u);
+    CHECK_EQ(std::string(e.what), "raw request exceeds isotp max_message_size; request refused, no transmission");
+    if (depth == 1)
+      CHECK(!r.hub.send_raw(bytes, sizeof(bytes)));
+    --depth;
+  });
+  CHECK(!r.hub.send_raw(bytes, sizeof(bytes)));
+  CHECK_EQ(calls, 0u);
+  CHECK(r.hub.warning);
+  r.tick(1);
+  CHECK_EQ(calls, 1u);
+  r.tick(2);
+  CHECK_EQ(calls, 2u);
+  CHECK_EQ(r.tp.attempts, 0u);
+}
+
+TEST(uds_hub_raw_debug_sequence_and_permanent_nrc) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  const uint8_t request[] = {0x22, 1, 2};
+  CHECK(r.hub.send_raw(request, sizeof(request)));
+  CHECK_EQ(uds_level_logs('D', "raw request #1 queued: 22:01:02"), 1u);
+  r.tick(10);
+  CHECK_EQ(uds_level_logs('D', "raw request #1 sent: 22:01:02"), 1u);
+  // Queue a second raw request before the first answers. A reply still names the first sequence.
+  CHECK(r.hub.send_raw(request, sizeof(request)));
+  r.tp.complete_send();
+  const uint8_t reply[] = {0x62, 1, 2};
+  r.hub.on_message({reply, sizeof(reply)});
+  CHECK_EQ(uds_level_logs('D', "raw response accepted for request #1"), 1u);
+  unsigned sequence = 2;
+  for (uint8_t nrc : {0x31, 0x33, 0x35}) {
+    r.tick(20 + sequence);
+    r.tp.complete_send();
+    const uint8_t negative[] = {0x7F, 0x22, nrc};
+    r.hub.on_message({negative, sizeof(negative)});
+    check_error(r.errors, "raw request: negative response", nrc);
+    r.errors.clear();
+    if (nrc != 0x35)
+      CHECK(r.hub.send_raw(request, sizeof(request)));
+    sequence++;
+  }
+  CHECK_EQ(uds_level_logs('D', "raw request #2 sent: 22:01:02"), 1u);
+  CHECK_EQ(uds_level_logs('W', "raw request answered NRC"), 3u);
+  CHECK_EQ(r.hub.groups_suspended(), 0u);
+}
+
+TEST(uds_raw_action_fixed_and_legacy_payloads) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  UdsRawAction<> action;
+  action.set_parent(&r.hub);
+  action.set_data_static({0x22, 1, 2});
+  action.play();
+  r.tick(0);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(r.tp.sent[0] == std::vector<uint8_t>({0x22, 1, 2}));
+  r.tp.complete_send();
+  const uint8_t reply[] = {0x62, 1, 2};
+  r.hub.on_message({reply, sizeof(reply)});
+  action.set_data_template([]() -> UdsRawPayload { return {0x22, 1, 3}; });
+  action.play();
+  r.tick(1);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+  CHECK(r.tp.sent[1] == std::vector<uint8_t>({0x22, 1, 3}));
+  r.tp.complete_send();
+  const uint8_t second_reply[] = {0x62, 1, 3};
+  r.hub.on_message({second_reply, sizeof(second_reply)});
+  action.set_data_template([]() -> UdsRawPayload { return std::vector<uint8_t>(33, 0x22); });
+  action.play();
+  CHECK(r.errors.empty());
+  r.tick(2);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+  check_error(r.errors, "raw request outside 1..32 bytes; request refused, no transmission");
+}
+
+TEST(uds_hub_group_ranges_isolate_interleaved_bindings) {
+  MiniRig r;
+  text_sensor::TextSensor serial;
+  serial.state = "untouched";
+  sensor::Sensor voltage;
+  r.hub.add_text_binding("DT_Mini_Serial", "PRES_Mini_Hex_2Byte", 0, 0, &serial);
+  r.hub.add_sensor_binding(VOLTAGE, MAXIMUM, 0, 0, &voltage);
+  r.hub.setup();
+  CHECK_EQ(uds_level_logs('W', "unresolved:"), 0u);
+  r.read();
+  r.answer();
+  r.hub.loop();
+  CHECK_EQ(r.value.state, 2.5f);
+  CHECK_EQ(voltage.state, 2.5f);
+  CHECK_EQ(serial.state, "untouched");
+  r.read();
+  r.answer({0x7F, 0x22, 0x31});
+  r.hub.loop();
+  CHECK(std::isnan(r.value.state));
+  CHECK(std::isnan(voltage.state));
+  CHECK_EQ(serial.state, "untouched");
+}
+
+TEST(uds_hub_changed_catalog_refuses_field_kind_and_text_overflow) {
+  udstest::BlobBuilder builder;
+  builder.add_ecu({"MINI", 0x7E7, 0x7EF, 0, 8, 0, 150, 2000, 0, 1});
+  builder.add_group({"mini", {0x22, 1, 1}, GROUP_FLAG_SAFE_READ, 0, 5, 0x0101, 34});
+  builder.add_field({"number", "", 24, 8, 0, 0, 0, 1, 0, 0});
+  builder.add_field({"ascii", "", 24, 8, FIELD_FLAG_ASCII, 0, 0, 1, 0, 0});
+  builder.add_field({"hex", "", 24, 8, FIELD_FLAG_HEXDUMP, 0, 0, 1, 0, 0});
+  builder.add_field({"enum", "", 24, 8, FIELD_FLAG_ENUM, 0, 1, 1, 0, 0});
+  builder.add_field({"long_enum", "", 24, 8, FIELD_FLAG_ENUM, 1, 1, 1, 0, 0});
+  builder.add_scale({0, 0, 0, 0, "off", SCALE_FLAG_TEXT});
+  const std::string too_wide(UDS_TEXT_SLOT_CAP, 'x');
+  builder.add_scale({0, 0, 0, 0, too_wide.c_str(), SCALE_FLAG_TEXT});
+  auto blob = builder.build();
+  isotp::IsoTpProtocol tp;
+  Hub hub(&tp);
+  sensor::Sensor ascii, hex, numeric_enum;
+  text_sensor::TextSensor number, wide;
+  number.state = wide.state = "old";
+  uds_test_logs.clear();
+  uds_test_log_levels.clear();
+  hub.set_catalog_embedded(blob.data(), blob.size());
+  hub.use_bindings(5);
+  hub.use_text_slots(2);
+  hub.use_polls(1);
+  hub.add_sensor_binding("mini", "ascii", 0, 1000, &ascii);
+  hub.add_sensor_binding("mini", "hex", 0, 1000, &hex);
+  hub.add_sensor_binding("mini", "enum", 0, 1000, &numeric_enum);
+  hub.add_text_binding("mini", "number", 0, 1000, &number);
+  hub.add_text_binding("mini", "long_enum", 0, 1000, &wide);
+  hub.setup();
+  hub.loop();
+  hub.loop();
+  CHECK_EQ(uds_level_logs('W', "unresolved:"), 5u);
+  CHECK_EQ(uds_level_logs('W', "catalog field kind does not match"), 4u);
+  CHECK_EQ(uds_level_logs('W', "catalog text exceeds the text slot"), 1u);
+  for (const auto *sensor : {&ascii, &hex, &numeric_enum}) {
+    CHECK_EQ(sensor->publishes, 1u);
+    CHECK(std::isnan(sensor->state));
+  }
+  CHECK(number.state.empty());
+  CHECK(wide.state.empty());
+  CHECK_EQ(hub.poll_count(), 0u);
+  CHECK_EQ(tp.attempts, 0u);
 }

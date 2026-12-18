@@ -1,0 +1,204 @@
+# U13, isolated segA only. Cyan bus0 <-> Yellow can1 at 125 kbit/s.
+packages:
+  base: !include yellow_common.yaml
+
+esphome:
+  name: mr-yellow-uds-p9
+
+globals:
+  - id: step
+    type: uint8_t
+  - id: step_ms
+    type: uint32_t
+  - id: started
+    type: bool
+  - id: busy_sent
+    type: bool
+  - id: response_ms
+    type: uint32_t
+  - id: stimulus
+    type: unsigned
+  - id: flow_controls
+    type: unsigned
+
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      tx_order: priority
+      observe_queue_depth: 64
+      on_frame:
+        - lambda: |-
+            char hex[17]{};
+            for (unsigned i = 0; i < dlc; ++i)
+              snprintf(hex + 2 * i, 3, "%02x", data[i]);
+            const auto now = millis();
+            ESP_LOGI("u13", "U13 SEEN n=%u id=%03x data=%s ide=%u rtr=%u t_ms=%u",
+                     (unsigned) id(step), (unsigned) can_id, hex, extended, rtr, (unsigned) now);
+            if (can_id != 0x7e7 || extended || rtr || dlc == 0)
+              return;
+            if (!id(started) && dlc == 2 && data[0] == 0xf9 && data[1] == 0) {
+              id(started) = true;
+              id(step_ms) = now;
+            }
+            if (dlc >= 3 && data[0] == 0x30 && data[1] == 1 && data[2] == 100)
+              ++id(flow_controls);
+      on_bus_off:
+        - lambda: ESP_LOGE("u13", "U13 FAULT bus_off");
+
+isotp:
+  - id: mini_transport
+    port_id: can1
+    tx_id: 0x7EF
+    rx_id: 0x7E7
+    max_message_size: 28
+    block_size: 3
+    st_min: 100ms
+    on_message:
+      - lambda: |-
+          const auto n = id(step);
+          const auto send = [&](const auto &response) {
+            if (!id(mini_transport).send(response, sizeof(response)))
+              ESP_LOGE("u13", "U13 FAULT response_refused");
+          };
+          static constexpr uint8_t voltage[] = {0x62, 0x01, 0x01, 0x09, 0x60, 0x09, 0x2e};
+          static constexpr uint8_t temperature[] = {0x62, 0x01, 0x02, 0x01, 0xC0, 0x01, 0x40, 0x01, 0x80};
+          static constexpr uint8_t state[] = {0x62, 0xd0, 0x00, 0x02};
+          static constexpr uint8_t vin[] = {0x62, 0xf1, 0x90, 'M', 'I', 'N', 'I'};
+          static constexpr uint8_t serial[] = {0x62, 0xf1, 0x8c, 0x12, 0x34};
+          static constexpr uint8_t routine[] = {0x71, 0x01, 0x03, 0x00, 0x00};
+          static constexpr uint8_t busy[] = {0x7f, 0x22, 0x21};
+          static constexpr uint8_t unsupported[] = {0x7f, 0x22, 0x31};
+          if (n == 6 && x.size == 4 && memcmp(x.data, "\x31\x01\x03\x00", 4) == 0) {
+            send(routine);
+            return;
+          }
+          // The long request in step 11 is reassembled with Yellow's CTS
+          // and 100 ms STmin, then deliberately gets no UDS response.
+          if (x.size != 3 || x.data[0] != 0x22)
+            return;
+          const uint16_t did = (uint16_t(x.data[1]) << 8) | x.data[2];
+          switch (did) {
+            case 0x0101:
+              if (n == 2 && !id(busy_sent)) {
+                id(busy_sent) = true;
+                send(busy);
+              } else if (n == 3 || n == 4) {
+                send(unsupported);
+              } else {
+                send(voltage);
+              }
+              break;
+            case 0xd000:
+              if (n == 4)
+                send(unsupported);
+              else
+                send(state);
+              break;
+            case 0x0102:
+              if (n != 14)
+                send(temperature);
+              break;
+            case 0xf190: send(vin); break;
+            case 0xf18c: send(serial); break;
+            case 0x0208:
+              if ((n == 12 || n == 13) && id(response_ms) == 0)
+                id(response_ms) = millis();
+              break;
+            default:
+              if (n >= 16 && n <= 22 && did == 0xf200 + n - 16) {
+                // In the order of tests/uds/fixtures/mini-64-vectors.csv.
+                static constexpr uint8_t vectors[][8] = {
+                  {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+                  {0x80},
+                  {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+                  {0x80},
+                  {0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+                  {0, 0, 0, 0, 0, 0, 0, 0x80},
+                  {0, 0, 0, 0, 0, 0, 0, 0x80},
+                };
+                uint8_t response[11] = {0x62, 0xf2, x.data[2]};
+                memcpy(response + 3, vectors[n - 16], 8);
+                send(response);
+              }
+          }
+
+interval:
+  - interval: 5ms
+    then:
+      - lambda: |-
+          if (!id(started) || id(step) == 24)
+            return;
+          const auto now = millis();
+          auto send = [&](const uint8_t *bytes, uint8_t size) {
+            const bool ok = id(can1)->inject(0x7ef, false, false, bytes, size);
+            char hex[17]{};
+            for (unsigned i = 0; i < size; ++i)
+              snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+            ESP_LOGI("u13", "U13 INPUT n=%u ok=%u data=%s t_ms=%u",
+                     (unsigned) id(step), ok, hex, (unsigned) now);
+            if (!ok)
+              ESP_LOGE("u13", "U13 FAULT inject_refused");
+          };
+          // Index is the current step. Step 4 retires the remaining poll so
+          // isolated action windows can account for every tester frame.
+          static constexpr uint16_t duration[] = {
+            200, 1900, 2550, 1900, 1000, 750, 750, 750, 750, 450, 900, 1100,
+            1000, 2500, 1000, 850, 600, 600, 600, 600, 600, 600, 850, 850,
+          };
+          if (now - id(step_ms) >= duration[id(step)]) {
+            ++id(step);
+            id(step_ms) = now;
+            id(response_ms) = 0;
+            id(stimulus) = 0;
+            id(flow_controls) = 0;
+            ESP_LOGI("u13", "U13 STEP n=%u t_ms=%u", (unsigned) id(step), (unsigned) now);
+            const uint8_t marker[] = {0xf9, id(step)};
+            send(marker, sizeof(marker));
+            if (id(step) == 24)
+              ESP_LOGI("u13", "U13 DONE drops=%u t_ms=%u",
+                       (unsigned) id(can1)->counters().observe_overflow.load(), (unsigned) millis());
+          }
+          // The slow positive and foreign responses each span three FC blocks.
+          // Offsets exceed the granted STmin. Sending also waits for each CTS.
+          struct Frame {
+            uint16_t at;
+            uint8_t cts;
+            uint8_t size;
+            uint8_t bytes[8];
+          };
+          static constexpr Frame slow[] = {
+            {20, 0, 8, {0x10, 24, 0x62, 0x02, 0x08, 0x0f, 0x00, 0x0f}},
+            {140, 1, 8, {0x21, 0x10, 0x0f, 0x20, 0x0f, 0x30, 0, 0}},
+            {260, 2, 8, {0x22, 0, 0, 0, 0, 0, 0, 0}},
+            {380, 3, 5, {0x23, 0, 0, 0, 0}},
+          };
+          static constexpr Frame pending[] = {
+            {20, 0, 4, {0x03, 0x7f, 0x22, 0x78}},
+            {240, 0, 4, {0x03, 0x7f, 0x22, 0x78}},
+            {300, 0, 8, {0x10, 24, 0x62, 0x02, 0x09, 0, 0, 0}},
+            {420, 1, 8, {0x21, 0, 0, 0, 0, 0, 0, 0}},
+            {540, 2, 8, {0x22, 0, 0, 0, 0, 0, 0, 0}},
+            {660, 3, 5, {0x23, 0, 0, 0, 0}},
+            {1050, 3, 8, {0x10, 11, 0x62, 0x02, 0x08, 0x0f, 0x00, 0x0f}},
+            {1170, 4, 6, {0x21, 0x10, 0x0f, 0x20, 0x0f, 0x30}},
+          };
+          if (id(response_ms) == 0)
+            return;
+          const auto play = [&](const auto &frames) {
+            if (id(stimulus) >= std::size(frames))
+              return;
+            const auto &frame = frames[id(stimulus)];
+            if (now - id(response_ms) >= frame.at && id(flow_controls) >= frame.cts) {
+              send(frame.bytes, frame.size);
+              ++id(stimulus);
+            }
+          };
+          if (id(step) == 12)
+            play(slow);
+          if (id(step) == 13)
+            play(pending);

@@ -94,7 +94,7 @@ LDFLAGS  := $(SAN) $(COVERAGE_FLAGS) -pthread
 $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINARY_SENSOR_FILTER -DUSE_TEXT_SENSOR_FILTER
 
 # Execute the real UdsHub glue against a controlled ESPHome/transport boundary.
-$(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR
+$(BUILD)/test_glue_uds_hub.o: CXXFLAGS += -Iuds_stubs -DUSE_SENSOR -DUSE_TEXT_SENSOR -DESPT_LATENCY -DESPCARS_UDS_LATENCY -DESPCARS_UDS_LATENCY_PUB
 
 .PHONY: all test compile tsan coverage coverage-run bench lockcheck gluecheck clean \
         fuzz-smoke fuzz-smoke-run fuzz fuzz-run fuzz-seeds
