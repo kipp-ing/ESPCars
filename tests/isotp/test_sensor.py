@@ -13,14 +13,20 @@ def test_sensor_requires_at_least_one_counter(set_core_config):
     setup_c6(set_core_config)
     with pytest.raises(
         cv.Invalid,
-        match="Must contain at least one of messages_sent, messages_received, transfers_failed, deliveries_inline, errors_inline, frames_ignored",
+        match="Must contain at least one of messages_sent, messages_received, transfers_failed, sends_refused, deliveries_inline, errors_inline, frames_ignored",
     ):
         CONFIG_SCHEMA({"isotp_id": "transport"})
 
 
 @pytest.mark.parametrize(
     "counter",
-    ["messages_sent", "messages_received", "transfers_failed", "frames_ignored"],
+    [
+        "messages_sent",
+        "messages_received",
+        "transfers_failed",
+        "sends_refused",
+        "frames_ignored",
+    ],
 )
 def test_sensor_counter_defaults_and_metadata(set_core_config, counter):
     from esphome.components.isotp.sensor import CONFIG_SCHEMA
@@ -46,6 +52,7 @@ def test_sensor_codegen_attaches_only_configured_counters(set_core_config):
             "id": "diagnostics",
             "isotp_id": "transport",
             "messages_sent": {"id": "sent", "name": "Sent"},
+            "sends_refused": {"id": "refused", "name": "Refused"},
             "frames_ignored": {"id": "ignored", "name": "Ignored"},
         }
     )
@@ -57,5 +64,6 @@ def test_sensor_codegen_attaches_only_configured_counters(set_core_config):
     assert "diagnostics->set_parent(transport);" in generated
     assert "diagnostics->set_messages_sent_sensor(sent);" in generated
     assert "diagnostics->set_frames_ignored_sensor(ignored);" in generated
+    assert "diagnostics->set_sends_refused_sensor(refused);" in generated
     assert "set_messages_received_sensor" not in generated
     assert "set_transfers_failed_sensor" not in generated

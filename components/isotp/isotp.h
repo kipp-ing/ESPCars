@@ -88,6 +88,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
     this->cfg_.target_address = target_address;
   }
   void set_receive_address(uint8_t address) { this->cfg_.receive_address = address; }
+  void set_max_wait_frames(uint8_t count) { this->tx_.set_max_wait_frames(count); }
   void set_n_bs_timeout(uint32_t ms) { this->cfg_.n_bs_timeout_ms = ms; }
   void set_n_cr_timeout(uint32_t ms) { this->cfg_.n_cr_timeout_ms = ms; }
   void set_tx_stall_timeout(uint32_t ms) { this->cfg_.tx_stall_timeout_ms = ms; }
@@ -97,12 +98,16 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   // -- C++ API for the layer above ---------------------------------------------------------
   void set_consumer(IsoTpConsumer *consumer) { this->consumer_ = consumer; }
 
-  /// Queue a message for transmission. Returns false when a send is already in flight (ISO-TP
-  /// has no multiplexing, so the caller serialises requests) or the message exceeds capacity.
+  /// Queue a message for transmission. Returns false if the port cannot transmit, another send
+  /// is in flight, or the payload is invalid. Each false return increments sends_refused().
   bool send(const uint8_t *data, size_t size);
   uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
-  can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
+  /// Send availability for clients such as UDS. Passive receive uses the port's own tx_state().
+  can_gateway::PortHealth port_health() const {
+    const auto state = this->port_->tx_state();
+    return can_gateway::tx_state(state, !this->port_->is_listen_only());
+  }
   bool is_busy() const { return this->tx_.is_busy(); }
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
@@ -128,6 +133,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t messages_sent() const { return this->messages_sent_; }
   uint32_t messages_received() const { return this->messages_received_; }
   uint32_t transfers_failed() const { return this->transfers_failed_; }
+  uint32_t sends_refused() const { return this->sends_refused_; }
   uint32_t deliveries_inline() const { return this->deliveries_inline_; }
   uint32_t errors_inline() const { return this->errors_inline_; }
   uint32_t frames_ignored() const { return this->rx_.ignored(); }
@@ -145,7 +151,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   void deliver_message_();
   void dispatch_next_(bool inline_fallback);
   void dispatch_message_();
-  void report_error_(IsoTpError error, bool from_drain = false);
+  void report_error_(IsoTpError error, bool from_drain = false, bool wait_limit_exceeded = false);
   void dispatch_error_();
 
   can_gateway::GatewayPort *port_;
@@ -154,6 +160,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   bool extended_;
   can_gateway::HealthWatch health_watch_;
   uint32_t pending_refusals_{0};
+  bool listen_only_warned_{false};
 
   /// Defaults to the component name so an instance whose codegen predates set_log_name() still
   /// logs something sensible rather than an empty prefix.
@@ -190,6 +197,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   uint32_t messages_sent_{0};
   uint32_t messages_received_{0};
   uint32_t transfers_failed_{0};
+  uint32_t sends_refused_{0};
   uint32_t deliveries_inline_{0};
   uint32_t errors_inline_{0};
 
@@ -220,6 +228,7 @@ class IsoTpDiagnostics final : public PollingComponent, public Parented<IsoTpPro
   void set_messages_sent_sensor(sensor::Sensor *s) { this->messages_sent_sensor_ = s; }
   void set_messages_received_sensor(sensor::Sensor *s) { this->messages_received_sensor_ = s; }
   void set_transfers_failed_sensor(sensor::Sensor *s) { this->transfers_failed_sensor_ = s; }
+  void set_sends_refused_sensor(sensor::Sensor *s) { this->sends_refused_sensor_ = s; }
   void set_deliveries_inline_sensor(sensor::Sensor *s) { this->deliveries_inline_sensor_ = s; }
   void set_errors_inline_sensor(sensor::Sensor *s) { this->errors_inline_sensor_ = s; }
   void set_frames_ignored_sensor(sensor::Sensor *s) { this->frames_ignored_sensor_ = s; }
@@ -232,6 +241,7 @@ class IsoTpDiagnostics final : public PollingComponent, public Parented<IsoTpPro
   sensor::Sensor *messages_sent_sensor_{nullptr};
   sensor::Sensor *messages_received_sensor_{nullptr};
   sensor::Sensor *transfers_failed_sensor_{nullptr};
+  sensor::Sensor *sends_refused_sensor_{nullptr};
   sensor::Sensor *deliveries_inline_sensor_{nullptr};
   sensor::Sensor *errors_inline_sensor_{nullptr};
   sensor::Sensor *frames_ignored_sensor_{nullptr};
@@ -239,6 +249,7 @@ class IsoTpDiagnostics final : public PollingComponent, public Parented<IsoTpPro
   uint32_t last_messages_sent_{UINT32_MAX};
   uint32_t last_messages_received_{UINT32_MAX};
   uint32_t last_transfers_failed_{UINT32_MAX};
+  uint32_t last_sends_refused_{UINT32_MAX};
   uint32_t last_deliveries_inline_{UINT32_MAX};
   uint32_t last_errors_inline_{UINT32_MAX};
   uint32_t last_frames_ignored_{UINT32_MAX};

@@ -34,6 +34,7 @@
 | CTS / WAIT / OVFLW | FC flow status 0, 1, 2 (`FlowStatus::CONTINUE`, `WAIT`, `BUFFER_OVERFLOW`, `isotp/isotp_core.h:45-50`) |
 | BS, STmin | block size and minimum CF separation carried in an FC; STmin raw `0x00`–`0x7F` ms, `0xF1`–`0xF9` 100–900 µs, rest reserved |
 | N_Bs | sender: wait for an FC after an FF or an exhausted block, `n_bs_timeout` (default 1000 ms) |
+| WAIT budget | sender: consecutive peer WAIT frames accepted per FC phase, `max_wait_frames` (0–255, default 3) |
 | N_Cr | receiver: wait for the next CF, `n_cr_timeout` (default 1000 ms) |
 | stall | sender: how long the CAN layer has refused the same offered frame, `tx_stall_timeout` (default 1000 ms). There is no N_As, N_Ar, N_Br or N_Cs timer; a frame counts as sent when `inject()` accepts it, not when it is ACKed (ARCHITECTURE row (n)) |
 | TX machine / RX machine | `TxTransfer` / `RxTransfer` in `isotp/isotp_core.h`; neither transmits nor allocates, the glue in `isotp/isotp.cpp` does |
@@ -110,16 +111,26 @@ an FC is DLC 3 unpadded, 8 padded; with `target_address: 0x13` byte 0 of every e
 
 **ITP-TX-5** After its FF is accepted the TX machine shall wait for an FC up to N_Bs; CTS shall start
 CFs with the peer's BS (0 = no further FC) and STmin. Only a CTS that releases the TX machine
-shall request a main-loop wake, once per accepted CTS. WAIT shall restart N_Bs and keep waiting.
+shall request a main-loop wake, once per accepted CTS. Each WAIT within `max_wait_frames` shall
+restart N_Bs. The next WAIT shall fail the transfer with `TIMEOUT_FC`, so 0 fails on the first WAIT.
+The count resets on each accepted CTS and when a new outgoing transfer starts.
+
 OVFLW shall fail the transfer with `OVERFLOW_REMOTE`. If no FC arrives within N_Bs, the transfer
 shall fail with `TIMEOUT_FC`. After BS CFs (if BS ≠ 0) the machine shall wait for the next FC with
 N_Bs restarted. An FC that
 arrives in any other state shall be ignored and not counted. A failure shall be reported from the
 next `loop()` unless a down edge supersedes the parked outcome with `PORT_DOWN` (ITP-HLT-3).
+ISO 15765-2:2016 §9.7 N_WFTmax defines a system-configured limit on consecutive WAIT frames sent
+by the receiver. ESPCars applies the same consecutive counting rule on the sender side. Its default
+of 3 allows brief peer backpressure and caps the extra delay from WAIT at three N_Bs intervals per
+FC phase. Each CTS grants at least one CF or releases all remaining CFs, so message size bounds the
+number of FC phases. A WAIT-limit failure logs `WAIT limit (N) exceeded` and reports `TIMEOUT_FC`.
+
 *Acceptance:* with a lost second FC the sender fails `TIMEOUT_FC`; after an OVFLW FC the next poll
 returns FAILED with `OVERFLOW_REMOTE`; a WAIT FC at 900 ms defers `TIMEOUT_FC` to 1900 ms; peer BS 0
 lets every CF go without another FC. The wake counter increments once when CTS releases the TX
-machine.
+machine. With the default, three WAITs followed by CTS leave a fresh budget of three at the next
+FC phase. A fourth consecutive WAIT fails. The next transfer starts with a fresh budget.
 *Source:* `isotp/isotp_core.h:362-367`, `:409-430`, `:438-457`, `:463-478`; `isotp/isotp.cpp:82-95`, `:168-180`, `:248-250`.
 
 **ITP-TX-6** A CF shall be offered to `inject` no sooner than the peer's STmin after the estimated
@@ -226,7 +237,7 @@ Cross-check against [ARCHITECTURE.md §TX gate matrix](ARCHITECTURE.md#can), row
 | (f) | automatic FC | ITP-TX-1, -9, -10; ITP-HLT-1, -2, -3, -6, -7 | agrees. Every cite holds: `isotp/isotp_core.h:581`, `:594`, `:626`; `isotp/isotp.cpp:69-80`, `:107-139`, `:166-190`, `:193-219`, `:284-286`. On a `listen_only` port the FC reaches `inject` and is refused there (D6) |
 | (g) | `isotp.send` / `send()` | ITP-TX-1…-8; ITP-HLT-4…-6; ITP-V13 | agrees: `isotp/__init__.py:264-289`, `isotp/isotp.cpp:255-263`, `:184-188`, `:264-282`, `:222-251`, `:284-286` |
 | (h)–(j) | uds → `isotp_->send` | as (g) | the isotp gates of (g) apply below uds's own gates |
-| (l) | lambdas | ITP-TX-2, ITP-HLT-4…-7 | agrees: config gates V12/V13 are skipped; on a `listen_only` port `send()` is accepted (tx_state is health), every frame is refused by `inject` and the transfer fails `TX_STALLED` |
+| (l) | lambdas | ITP-TX-2, ITP-HLT-4…-7 | agrees: lambdas bypass V12/V13; `send()` on a `listen_only` port returns false before offering a frame (ITP-HLT-4) |
 | (n) | queued frames retried until ACK | ITP-TX-8 | agrees: `on_sent` means "accepted by `inject`" |
 
 ## 4. Receive and frame handling (ITP-RX)
@@ -355,13 +366,17 @@ transfer in flight or a parked DONE/FAILED gives one `PORT_DOWN`; a reassembly g
 errors; a fresh send is accepted after recovery, even before the first UP pass.
 *Source:* `isotp/isotp.cpp:166-180`, `:302-313`; `isotp/isotp_core.h:328-336`, `:547-553`.
 
-**ITP-HLT-4** `send()` while tx_state is not `UP` shall return false without touching the TX
-machine, log one DEBUG line, count one `transfers_failed` and queue one `PORT_DOWN` that is delivered
-to consumer and automations at the start of the next `loop()` pass; a refusal raised from inside that
-delivery shall be delivered on the pass after.
+**ITP-HLT-4** `send()` on a `listen_only` port or while tx_state is other than `UP` shall return
+false without touching the TX machine, count one `sends_refused` and queue one
+`PORT_DOWN` for the consumer and automations at the start of the next `loop()` pass. A refusal
+raised during that delivery shall be reported on the following pass. Refusals log at DEBUG except
+the first listen-only refusal per instance, which logs at WARN. The public ISO-TP `port_health()`
+reports a healthy listen-only port as `TX_OFF` to send clients such as UDS, which can refuse a
+request before queueing it. Passive ISO-TP receive continues to use the gateway port's `tx_state()`.
 *Acceptance:* five refused calls before one `loop()` give five errors in that pass, one per refusal,
-and zero `inject` calls; an `on_error` automation that re-sends while down recurses to depth 1 only.
-Its first send after recovery is offered once, including from the refusal callback with a live
+and zero `inject` calls. A listen-only send is refused with one deferred `PORT_DOWN` and no
+frame offer. An `on_error` automation that retries once per refusal gets one refusal notification
+per loop pass. Its first send after recovery is offered once, including from the refusal callback with a live
 `millis()` later than the loop-start snapshot, with no inherited stall timer or `TX_STALLED`.
 *Source:* `isotp/isotp.cpp:163-165`, `:184-188`, `:255-263`.
 
@@ -387,13 +402,13 @@ refuses them, and still reassemble a message whose CFs another node's FC release
 
 ## 6. Counters, sensors and logs (ITP-STAT)
 
-**ITP-STAT-1** The four counters shall be monotonic lifetime totals: `messages_sent` +1 per
-completed send (ITP-TX-8); `messages_received` +1 per delivered message (ITP-RX-8);
-`transfers_failed` +1 per reported transfer error and per port refusal of `send()` (ITP-HLT-4), not
-for size or busy rejections; `frames_ignored` +1 per frame of ITP-RX-2, ITP-RX-3 and a stray CF
-(ITP-RX-6), not for frames dropped by port state (§5) and not for FCs outside `WAIT_FC`.
+**ITP-STAT-1** `messages_sent` counts completed sends (ITP-TX-8) and `messages_received` counts
+delivered messages (ITP-RX-8). `transfers_failed` counts reported transfer errors. `sends_refused`
+counts every `send()` returning false, including port, payload and busy refusals. `frames_ignored`
+counts the ignored frames in ITP-RX-2 and ITP-RX-3 and stray CFs (ITP-RX-6). These counts are lifetime
+totals.
 *Acceptance:* nine PCI-only CFs raise `frames_ignored` by 9; one overflow raises `transfers_failed`
-by 1; a TX abort plus 21 refusals raise it by 22.
+by 1. A TX abort followed by 21 refusals increments `transfers_failed` by 1 and `sends_refused` by 21.
 *Source:* `isotp/isotp.cpp:245`, `:260`, `:289`, `:303`; `isotp/isotp.h:125-128`; `isotp/isotp_core.h:545`, `:599-602`, `:637-640`.
 
 **ITP-STAT-2** The `isotp` sensor platform shall create one polling component per entry (default
@@ -404,7 +419,7 @@ first update.
 *Source:* `isotp/sensor.py:40-72`; `isotp/isotp.cpp:334-347`; `isotp/isotp.h:190-214`.
 
 **ITP-STAT-3** Every log line shall name the instance by its YAML id; transfer failures shall log
-WARN, except `PORT_DOWN`, `RX_SUPERSEDED` and port refusals at DEBUG, so a down port costs one
+WARN, except `PORT_DOWN` and `RX_SUPERSEDED` at DEBUG. Port refusals follow ITP-HLT-4, so a down port costs one
 WARN per transition.
 *Acceptance:* two instances generate `set_log_name("<id>")` each; 20 refused sends while down add 20
 DEBUG lines and no WARN beyond the transition's one.
@@ -527,7 +542,7 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ITP-TX-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_payload_action_rejects_before_narrowing`, `isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight`, `isotp_healthy_no_health_lines`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_wakes_only_on_acceptance` | covered |
 | ITP-TX-3 | `tests/host/test_isotp_core.cpp: isotp_core_single_frame_roundtrip`, `isotp_core_exactly_one_full_block_62_bytes`, `isotp_core_eight_flow_controls_430_bytes` (sequence wrap, byte-exact); `tests/host/test_glue_transport_runtime.cpp: isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight` (FF bytes), `isotp_resumes_after_recovery` (SF bytes); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wire_bytes_address_padding_and_flags` | covered |
 | ITP-TX-4 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wire_bytes_address_padding_and_flags` | covered |
-| ITP-TX-5 | `tests/host/test_isotp_core.cpp: isotp_core_second_block_begins_at_63_bytes`, `isotp_core_block_size_1_paces_every_frame`, `isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`, `tx_abort_with_error_replaces_failed_cause` (down edge supersedes parked OVFLW); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (peer BS 0), `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (FC releases a CF); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_cts_wakes_only_when_it_releases_tx` | covered |
+| ITP-TX-5 | `tests/host/test_isotp_core.cpp: isotp_core_second_block_begins_at_63_bytes`, `isotp_core_block_size_1_paces_every_frame`, `isotp_core_a_lost_second_fc_is_TIMEOUT_FC_then_TIMEOUT_CF`, `tx_abort_with_error_replaces_failed_cause` (down edge supersedes parked OVFLW); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (peer BS 0), `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc` (FC releases a CF); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wait_restarts_n_bs_and_remote_overflow_is_deferred`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_cts_wakes_only_when_it_releases_tx`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_default_wait_budget_resets_on_cts_and_new_transfer`, `tests/host/test_glue_isotp_spec.cpp: isotp_spec_wait_limit_accepts_zero_and_does_not_wrap_at_255` | covered |
 | ITP-TX-6 | `tests/host/test_isotp_core.cpp: isotp_core_eight_flow_controls_430_bytes` (≥ 53 × 20 ms); `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (20 ms steps through the glue); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stmin_never_early_and_eight_frame_cap` (µs pacing from the accept plus the worst-case wire time at 125 and 500 kbit/s, tick boundaries, a late loop pass, reserved STmin, the eight-frame cap at STmin 0), `isotp_spec_first_cf_after_each_cts_is_unpaced` (block 2 and a second transfer), `isotp_spec_stmin_timer_arms_once_per_hold_and_leaves_sending_to_loop`, `isotp_spec_stmin_timer_stops_on_abort` | partial. **GAP (bench)**: end of CF n to start of CF n+1 on the wire against the requested STmin, idle and with competing TX on the port (#183, #142). |
 | ITP-TX-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame` (FF refused twice, then completes); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_refused_cf_retries_identically_and_stall_deadline`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_long_wait_without_refusal_is_not_stalled`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stale_pending_recovery_callback_offers_new_frame`; `tests/host/test_isotp_core.cpp: tx_abort_discards_unconfirmed_frame`, `tx_begin_resets_pending_before_first_offer`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_wakes_only_on_acceptance` | covered |
 | ITP-TX-8 | `tests/host/test_glue_transport_runtime.cpp: isotp_runtime_reports_sent_only_after_final_frame`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_eighth_frame_completion_same_pass`, `isotp_spec_eighth_frame_completion_callback_resend_obeys_budget`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge` | covered |
@@ -547,11 +562,11 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ITP-HLT-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames` (bus-off and not-running, both switch positions), `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_frames_leave_machines_counters_and_port_untouched` | covered |
 | ITP-HLT-2 | `tests/host/test_glue_transport_runtime.cpp: isotp_switch_off_delivers_single_frames`, `isotp_ff_while_switch_off_no_fc_after_on`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_switch_off_fc_cannot_release_waiting_sender` | covered |
 | ITP-HLT-3 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_port_down_aborts_rx_reassembly_with_port_down`, `isotp_switch_off_aborts_and_refuses_no_replay`, `isotp_switch_off_aborts_rx`, `isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery`; `tests/host/test_isotp_core.cpp: tx_abort_with_error_only_when_busy`, `rx_abort_with_error_only_when_receiving`, `tx_abort_with_error_discards_done`, `tx_abort_with_error_replaces_failed_cause`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_edge_parks_both_before_callbacks_as_is`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_parked_outcome_aborted_at_down_edge` | covered |
-| ITP-HLT-4 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_refused_send_reports_once_per_request`, `isotp_port_down_reentrant_refusal_is_deferred_and_recovers`, `isotp_switch_off_reentrant_refusal_is_deferred_and_recovers`, `isotp_port_down_aborts_tx_once_and_refuses_send`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_port_down_refusal_burst`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stale_pending_recovery_callback_offers_new_frame` | covered |
+| ITP-HLT-4 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_refused_send_reports_once_per_request`, `isotp_port_down_reentrant_refusal_is_deferred_and_recovers`, `isotp_switch_off_reentrant_refusal_is_deferred_and_recovers`, `isotp_port_down_aborts_tx_once_and_refuses_send`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_port_down_refusal_burst`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_stale_pending_recovery_callback_offers_new_frame`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_listen_only_refuses_send_without_frame_offer` | covered |
 | ITP-HLT-5 | `tests/host/test_glue_transport_runtime.cpp: isotp_resumes_after_recovery`, `isotp_switch_off_aborts_and_refuses_no_replay`, `isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition`, `isotp_healthy_no_health_lines` | covered |
 | ITP-HLT-6 | `tests/host/test_glue_transport_runtime.cpp: isotp_inject_frame_gate_catches_switch_off_mid_loop`, `isotp_inject_frame_refuses_down_port` | covered |
 | ITP-HLT-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_listen_only_port_unaffected_by_switch_as_is` | partial. **GAP (bench)**: passive multi-frame reassembly beside another tester (#142). |
-| ITP-STAT-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_empty_cf_cannot_extend_n_cr` (`frames_ignored` 9), `isotp_port_down_aborts_tx_once_and_refuses_send` (22), `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_runtime_reports_sent_only_after_final_frame` (`messages_sent`), `isotp_switch_off_delivers_single_frames` (`messages_received`); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_frames_leave_machines_counters_and_port_untouched` | covered |
+| ITP-STAT-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_empty_cf_cannot_extend_n_cr` (`frames_ignored` 9), `isotp_port_down_aborts_tx_once_and_refuses_send` (1 failure, 21 refusals), `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_runtime_reports_sent_only_after_final_frame` (`messages_sent`), `isotp_switch_off_delivers_single_frames` (`messages_received`); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_frames_leave_machines_counters_and_port_untouched` | covered |
 | ITP-STAT-2 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_diagnostics_first_zero_then_changed_only`; `tests/isotp/test_sensor.py::test_sensor_counter_defaults_and_metadata`, `::test_sensor_codegen_attaches_only_configured_counters` | covered |
 | ITP-STAT-3 | `tests/isotp/test_codegen.py::test_codegen_names_each_instance`; `tests/host/test_glue_transport_runtime.cpp: isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition` (one WARN, 20 DEBUG per cycle); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_transfer_warn_names_instance_and_reason`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_inflight_port_down_logs_one_warn_and_debug_failure` | covered |
 | ITP-V1 | `tests/isotp/test_addressing.py::test_v1_normal_rejects_equal_identifiers`, `::test_v1_extended_rejects_equal_identifiers`, `::test_v1_normal_fixed_rejects_equal_source_and_target` | covered |

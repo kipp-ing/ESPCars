@@ -199,6 +199,7 @@ class GatewayPort {
   PortHealth health() const { return this->health_value; }
   bool tx_enabled{true};
   bool listen_only{false};
+  bool is_listen_only() const { return this->listen_only; }
   // The hook fires after the read, so a test can flip health between a gate and its use.
   PortHealth tx_state() const {
     const PortHealth state = can_gateway::port_tx_state(this->health(), this->listen_only, this->tx_enabled);

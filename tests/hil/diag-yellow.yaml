@@ -123,5 +123,5 @@ interval:
           const auto *tp = id(diag_transport);
           ESP_LOGI("diag", "DIAG role=ecu messages=%u errors=%u bytes=%u tx_messages=%u tx_bytes_queued=%u",
                    (unsigned) tp->messages_received(),
-                   (unsigned) (tp->transfers_failed() + id(diag_busy_requests)),
+                   (unsigned) (tp->transfers_failed() + tp->sends_refused() + id(diag_busy_requests)),
                    (unsigned) id(diag_bytes), (unsigned) tp->messages_sent(), (unsigned) id(diag_tx_bytes));

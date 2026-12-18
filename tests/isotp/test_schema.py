@@ -152,6 +152,7 @@ def test_defaults(set_core_config) -> None:
     validated = validate(isotp())
     assert validated["max_message_size"] == 256
     assert validated["block_size"] == 8
+    assert validated["max_wait_frames"] == 3
     assert validated["st_min"] == 0
     assert validated["use_extended_id"] is False
 
@@ -511,3 +512,16 @@ def test_nested_oversized_send_keeps_path_and_precedes_listen_only_error(
         "isotp.send",
         "data",
     ]
+
+
+@pytest.mark.parametrize("count", [0, 1, 255])
+def test_max_wait_frames_accepts_configured_limit(set_core_config, count: int) -> None:
+    setup_c6(set_core_config)
+    assert validate(isotp(max_wait_frames=count))["max_wait_frames"] == count
+
+
+@pytest.mark.parametrize("count", [-1, 256, 1.5])
+def test_max_wait_frames_rejects_invalid_limit(set_core_config, count: float) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="max_wait_frames"):
+        validate(isotp(max_wait_frames=count))

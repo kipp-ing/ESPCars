@@ -55,14 +55,14 @@ inline uint32_t elapsed_ms(uint32_t now, uint32_t start) { return now - start; }
 
 enum class IsoTpError : uint8_t {
   NONE = 0,
-  TIMEOUT_FC,       ///< N_Bs: no flow control after a first frame or a completed block
+  TIMEOUT_FC,       ///< N_Bs expired or the consecutive FC WAIT limit was exceeded
   TIMEOUT_CF,       ///< N_Cr: no next consecutive frame
   WRONG_SEQUENCE,   ///< a consecutive frame arrived out of order
   OVERFLOW_LOCAL,   ///< their message is larger than our reassembly buffer
   OVERFLOW_REMOTE,  ///< their flow control reported overflow
   TX_STALLED,       ///< the CAN layer refused our frame for too long
   ABORTED,          ///< never reported: IsoTpProtocol offers no cancel, so nothing ends a transfer this way
-  PORT_DOWN,        ///< port not UP: controller stopped, bus-off, or the can_gateway transmit switch off
+  PORT_DOWN,        ///< controller stopped, bus-off, transmit switch off, or send on a listen-only port
   RX_SUPERSEDED,    ///< a new single or first frame interrupted an incomplete reception
 };
 
@@ -318,6 +318,8 @@ class TxTransfer {
     this->sent_ = 0;
     this->sequence_ = 0;
     this->block_remaining_ = 0;
+    this->wait_frames_ = 0;
+    this->wait_limit_exceeded_ = false;
     this->pending_ = Pending::PENDING_NONE;
     this->error_ = IsoTpError::NONE;
     this->state_ = State::STATE_SEND_FIRST;
@@ -440,6 +442,10 @@ class TxTransfer {
     this->pending_ = Pending::PENDING_NONE;
   }
 
+  void set_max_wait_frames(uint8_t count) { this->max_wait_frames_ = count; }
+  uint8_t max_wait_frames() const { return this->max_wait_frames_; }
+  bool wait_limit_exceeded() const { return this->wait_limit_exceeded_; }
+
   bool waiting_for_flow_control() const { return this->state_ == State::STATE_WAIT_FC; }
 
   /// Feed a received flow control frame. Frames of other types are not this machine's business.
@@ -451,11 +457,18 @@ class TxTransfer {
         // block_size 0 from the peer means "send everything without further flow control", which
         // is legal for us as sender: we pace every CF at STmin, at most TX_FRAMES_PER_LOOP a pass.
         this->block_remaining_ = info.block_size;
+        this->wait_frames_ = 0;
         this->st_min_us_ = st_min_to_us(info.st_min_raw);
         this->cf_paced_ = false;  // first frame of a block need not wait
         this->state_ = State::STATE_SEND_CF;
         break;
       case FlowStatus::FLOW_STATUS_WAIT:
+        if (this->wait_frames_ >= this->max_wait_frames_) {
+          this->wait_limit_exceeded_ = true;
+          this->fail_(IsoTpError::TIMEOUT_FC);
+          break;
+        }
+        ++this->wait_frames_;
         this->timer_start_ = now_ms;  // restart N_Bs, keep waiting
         break;
       case FlowStatus::FLOW_STATUS_BUFFER_OVERFLOW:
@@ -520,7 +533,10 @@ class TxTransfer {
   uint8_t sequence_{0};
   uint8_t pending_sequence_{0};  ///< sequence of the frame currently offered, not yet committed
   uint8_t block_remaining_{0};
+  uint8_t max_wait_frames_{3};  ///< consecutive peer FC WAIT frames accepted
+  uint8_t wait_frames_{0};
   uint8_t pending_take_{0};
+  bool wait_limit_exceeded_{false};
 };
 
 // -------------------------------------------------------------------------------------------

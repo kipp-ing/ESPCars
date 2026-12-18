@@ -93,7 +93,7 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
     return;
 
   if (info.type == PciType::PCI_TYPE_FLOW_CONTROL) {
-    // Belongs to the send machine. Its failure (a peer overflow) parks in the machine and is
+    // Belongs to the send machine. Its failure (peer overflow or too many WAITs) is parked and
     // reported from the next loop(), which is why on_flow_control() returns nothing.
     const bool accepted_cts = this->tx_.waiting_for_flow_control() && info.status == FlowStatus::FLOW_STATUS_CONTINUE;
     this->tx_.on_flow_control(info, millis());
@@ -178,7 +178,7 @@ void IsoTpProtocol::loop() {
   this->pending_refusals_ = 0;
   while (this->delivery_size_ != 0 || this->error_count_ != 0)
     this->dispatch_next_(false);
-  const auto health = this->port_health();
+  const auto health = this->port_->tx_state();
   const auto edge = this->health_watch_.update(health);
   if (edge == can_gateway::HealthWatch::WENT_DOWN) {
     ESP_LOGW(TAG, "%s: CAN port %s", this->log_name_, can_gateway::port_health_str(health));
@@ -274,7 +274,7 @@ void IsoTpProtocol::loop() {
       if (this->consumer_ != nullptr)
         this->consumer_->on_sent();
     } else if (action == TxAction::TX_ACTION_FAILED) {
-      this->report_error_(this->tx_.error());
+      this->report_error_(this->tx_.error(), false, this->tx_.wait_limit_exceeded());
     }
     break;  // TX_ACTION_NOTHING, TX_ACTION_COMPLETE and TX_ACTION_FAILED all end this loop's transmit work.
   }
@@ -290,19 +290,27 @@ void IsoTpProtocol::stop_pacing_timer_() {
 
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
   const auto state = this->port_->tx_state();
-  if (state != can_gateway::PortHealth::UP) {
-    ESP_LOGD(TAG, "%s: send refused: CAN port %s; no transmission", this->log_name_,
-             can_gateway::port_health_str(state));
-    this->transfers_failed_++;
+  const bool listen_only = this->port_->is_listen_only();
+  if (state != can_gateway::PortHealth::UP || listen_only) {
+    if (listen_only && !this->listen_only_warned_) {
+      this->listen_only_warned_ = true;
+      ESP_LOGW(TAG, "%s: send refused: CAN port listen-only; no transmission", this->log_name_);
+    } else {
+      ESP_LOGD(TAG, "%s: send refused: CAN port %s; no transmission", this->log_name_,
+               listen_only ? LOG_STR_LITERAL("listen-only") : can_gateway::port_health_str(state));
+    }
+    this->sends_refused_++;
     this->pending_refusals_++;
     return false;
   }
   if (data == nullptr || size == 0 || size > this->cfg_.max_message_size) {
+    this->sends_refused_++;
     ESP_LOGW(TAG, "%s: send rejected: message must contain 1-%u bytes (max_message_size)", this->log_name_,
              this->cfg_.max_message_size);
     return false;
   }
   if (!this->tx_.begin(data, static_cast<uint16_t>(size), millis())) {
+    this->sends_refused_++;
     ESP_LOGW(TAG, "%s: send rejected: %s", this->log_name_,
              this->tx_.is_busy() ? LOG_STR_LITERAL("a transfer is already in flight")
                                  : LOG_STR_LITERAL("message exceeds max_message_size"));
@@ -380,11 +388,13 @@ void IsoTpProtocol::dispatch_message_() {
   this->message_callback_.call(msg);
 }
 
-void IsoTpProtocol::report_error_(IsoTpError error, bool from_drain) {
+void IsoTpProtocol::report_error_(IsoTpError error, bool from_drain, bool wait_limit_exceeded) {
   this->transfers_failed_++;
   // Both can repeat for benign reasons (an outage, a peer repeating its FF or two responders), so DEBUG.
   if (error == IsoTpError::PORT_DOWN || error == IsoTpError::RX_SUPERSEDED) {
     ESP_LOGD(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
+  } else if (wait_limit_exceeded) {
+    ESP_LOGW(TAG, "%s: transfer failed: WAIT limit (%u) exceeded", this->log_name_, this->tx_.max_wait_frames());
   } else {
     ESP_LOGW(TAG, "%s: transfer failed: %s", this->log_name_, error_to_string(error));
   }
@@ -427,6 +437,8 @@ void IsoTpProtocol::dump_config() {
   } else {
     ESP_LOGCONFIG(TAG, "  Padding: disabled");
   }
+  ESP_LOGCONFIG(TAG, "  Max consecutive peer WAIT frames: %u", this->tx_.max_wait_frames());
+  ESP_LOGCONFIG(TAG, "  Sends refused: %" PRIu32, this->sends_refused_);
   ESP_LOGCONFIG(TAG, "  Timeouts: N_Bs %" PRIu32 " ms, N_Cr %" PRIu32 " ms, tx stall %" PRIu32 " ms",
                 this->cfg_.n_bs_timeout_ms, this->cfg_.n_cr_timeout_ms, this->cfg_.tx_stall_timeout_ms);
 }
@@ -444,6 +456,7 @@ void IsoTpDiagnostics::update() {
   publish_changed(this->messages_sent_sensor_, p->messages_sent(), this->last_messages_sent_);
   publish_changed(this->messages_received_sensor_, p->messages_received(), this->last_messages_received_);
   publish_changed(this->transfers_failed_sensor_, p->transfers_failed(), this->last_transfers_failed_);
+  publish_changed(this->sends_refused_sensor_, p->sends_refused(), this->last_sends_refused_);
   publish_changed(this->deliveries_inline_sensor_, p->deliveries_inline(), this->last_deliveries_inline_);
   publish_changed(this->errors_inline_sensor_, p->errors_inline(), this->last_errors_inline_);
   publish_changed(this->frames_ignored_sensor_, p->frames_ignored(), this->last_frames_ignored_);
@@ -455,6 +468,7 @@ void IsoTpDiagnostics::dump_config() {
   LOG_SENSOR("  ", "Messages sent", this->messages_sent_sensor_);
   LOG_SENSOR("  ", "Messages received", this->messages_received_sensor_);
   LOG_SENSOR("  ", "Transfers failed", this->transfers_failed_sensor_);
+  LOG_SENSOR("  ", "Sends refused", this->sends_refused_sensor_);
   LOG_SENSOR("  ", "Inline message deliveries", this->deliveries_inline_sensor_);
   LOG_SENSOR("  ", "Inline error deliveries", this->errors_inline_sensor_);
   LOG_SENSOR("  ", "Frames ignored", this->frames_ignored_sensor_);

@@ -856,7 +856,8 @@ TEST(isotp_port_down_aborts_tx_once_and_refuses_send) {
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
-  CHECK_EQ(tp.transfers_failed(), 22u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(tp.sends_refused(), 21u);
   CHECK_EQ(port.sent.size(), sent);
 }
 TEST(isotp_port_down_drops_pending_fc_no_replay_after_recovery) {
@@ -1220,7 +1221,8 @@ TEST(isotp_port_down_refused_send_reports_once_per_request) {
     CHECK(!tp.send(data, sizeof(data)));
     CHECK_EQ(errors, i - 1);
     CHECK_EQ(consumer.errors, i - 1);
-    CHECK_EQ(tp.transfers_failed(), i);
+    CHECK_EQ(tp.transfers_failed(), 0u);
+    CHECK_EQ(tp.sends_refused(), i);
     CHECK(!tp.is_busy());
     tp.loop();
     CHECK_EQ(errors, i);
@@ -1305,6 +1307,8 @@ TEST(isotp_port_down_reentrant_refusal_is_deferred_and_recovers) {
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, 0u);
     }
+    CHECK_EQ(tp.transfers_failed(), abort_in_flight ? 1u : 0u);
+    CHECK_EQ(tp.sends_refused(), abort_in_flight ? 20u : 21u);
     port.health_value = PortHealth::UP;
     tp.loop();  // The pending error's automation issues a new request after UP.
     CHECK_EQ(errors, 21u);
@@ -1444,7 +1448,8 @@ TEST(isotp_switch_off_aborts_and_refuses_no_replay) {
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
-  CHECK_EQ(tp.transfers_failed(), 22u);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(tp.sends_refused(), 21u);
   CHECK_EQ(port.sent.size(), sent);
   port.tx_enabled = true;
   tp.loop();

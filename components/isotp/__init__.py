@@ -60,6 +60,7 @@ CONF_MAX_MESSAGE_SIZE = "max_message_size"
 CONF_BLOCK_SIZE = "block_size"
 CONF_ST_MIN = "st_min"
 CONF_PADDING = "padding"
+CONF_MAX_WAIT_FRAMES = "max_wait_frames"
 CONF_N_BS_TIMEOUT = "n_bs_timeout"
 CONF_N_CR_TIMEOUT = "n_cr_timeout"
 CONF_TX_STALL_TIMEOUT = "tx_stall_timeout"
@@ -232,6 +233,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_BLOCK_SIZE, default=8): cv.int_range(min=1, max=255),
             cv.Optional(CONF_ST_MIN, default="0ms"): _validate_st_min,
             cv.Optional(CONF_PADDING): cv.hex_uint8_t,
+            cv.Optional(CONF_MAX_WAIT_FRAMES, default=3): cv.int_range(min=0, max=255),
             cv.Optional(CONF_N_BS_TIMEOUT, default="1000ms"): _validate_timeout(
                 CONF_N_BS_TIMEOUT
             ),
@@ -383,6 +385,7 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_max_message_size(config[CONF_MAX_MESSAGE_SIZE]))
     cg.add(var.set_block_size(config[CONF_BLOCK_SIZE]))
     cg.add(var.set_st_min_raw(config[CONF_ST_MIN]))
+    cg.add(var.set_max_wait_frames(config[CONF_MAX_WAIT_FRAMES]))
     cg.add(var.set_n_bs_timeout(config[CONF_N_BS_TIMEOUT]))
     cg.add(var.set_n_cr_timeout(config[CONF_N_CR_TIMEOUT]))
     cg.add(var.set_tx_stall_timeout(config[CONF_TX_STALL_TIMEOUT]))

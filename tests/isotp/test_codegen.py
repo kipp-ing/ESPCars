@@ -33,13 +33,17 @@ def _generate(*configs) -> str:
 def test_codegen_names_each_instance(set_core_config) -> None:
     setup_c6(set_core_config)
     bms = validate(isotp(id="bms_isotp"))
-    charger = validate(isotp(id="charger_isotp", tx_id=0x7E1, rx_id=0x7E9))
+    charger = validate(
+        isotp(id="charger_isotp", tx_id=0x7E1, rx_id=0x7E9, max_wait_frames=0)
+    )
     # Stand in for the port variable the can_gateway block would have registered;
     # one port serves both instances, as on the bench tester.
     CORE.register_variable(bms["port_id"], cg.MockObj(PORT_ID, "->"))
     generated = _generate(bms, charger)
     assert 'bms_isotp->set_log_name("bms_isotp");' in generated
     assert 'charger_isotp->set_log_name("charger_isotp");' in generated
+    assert "bms_isotp->set_max_wait_frames(3);" in generated
+    assert "charger_isotp->set_max_wait_frames(0);" in generated
 
 
 def test_codegen_configures_distinct_extended_receive_address(set_core_config) -> None:

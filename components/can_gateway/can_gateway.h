@@ -315,6 +315,7 @@ class GatewayPort {
   PortHealth health() const {
     return port_health(this->running_.load(std::memory_order_relaxed) != 0, this->is_bus_off());
   }
+  bool is_listen_only() const { return this->listen_only_; }
   bool operational() const { return this->health() == PortHealth::UP; }
   /// Loop-only: TX availability includes the gateway transmit switch. A listen-only port
   /// never transmits, so the switch does not pause its passive consumers: it reports health().

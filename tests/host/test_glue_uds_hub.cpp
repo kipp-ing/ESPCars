@@ -944,6 +944,21 @@ TEST(uds_hub_switch_off_in_flight_abort_names_cause) {
   CHECK_EQ(uds_level_logs('D', "CAN port transmit switched off; in-flight request aborted"), 1u);
   CHECK_EQ(uds_level_logs('D', "CAN port down; in-flight request aborted"), 0u);
 }
+TEST(uds_hub_listen_only_read_refuses_once_without_retry) {
+  Rig r;
+  r.tp.listen_only = true;
+  r.hub.setup();
+  CHECK(!r.hub.request_read("mini"));
+  CHECK(r.errors.empty());
+  for (uint32_t t = 0; t <= 5000; t += 50) {
+    r.tick(t);
+    CHECK_EQ(r.hub.queued(), 0u);
+    CHECK_EQ(r.tp.attempts, 0u);
+    CHECK_EQ(r.tp.sends_refused(), 0u);
+  }
+  check_error(r.errors, "CAN port down; request refused, no transmission");
+}
+
 TEST(uds_hub_switch_off_suppresses_polls_and_resumes) {
   Rig r;
   r.hub.setup();

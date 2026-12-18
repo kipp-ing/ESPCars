@@ -24,11 +24,16 @@ sensor:
 
 At least one counter is required. All counters are monotonic totals.
 
+**Changed** — refusals moved from `transfers_failed` to `sends_refused`. The new counter includes
+every C++ `send()` call that returns false.
+
 - **id** (*Optional*, [ID](/guides/configuration-types/#id)): Generated diagnostics polling component ID.
 - **isotp_id** (*Optional*, [ID](/guides/configuration-types/#id)): Transport instance; inferred when unambiguous.
 - **messages_sent** (*Optional*, sensor): Completed messages sent.
 - **messages_received** (*Optional*, sensor): Completed messages received.
-- **transfers_failed** (*Optional*, sensor): Failed transfers, including requests refused while the CAN port is down.
+- **transfers_failed** (*Optional*, sensor): Transfers that failed after starting.
+- **sends_refused** (*Optional*, sensor) counts `send()` calls that return false before a transfer starts, including an
+  unavailable port, a busy sender, or an invalid payload.
 - **frames_ignored** (*Optional*, sensor): Frames ignored by the transport.
 - **deliveries_inline** (*Optional*, sensor): `on_message` automations that ran inside the CAN drain because a
   previous message was still waiting for delivery. Normally 0.

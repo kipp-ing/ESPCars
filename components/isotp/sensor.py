@@ -27,6 +27,7 @@ CONF_ISOTP_ID = "isotp_id"
 CONF_MESSAGES_SENT = "messages_sent"
 CONF_MESSAGES_RECEIVED = "messages_received"
 CONF_TRANSFERS_FAILED = "transfers_failed"
+CONF_SENDS_REFUSED = "sends_refused"
 CONF_DELIVERIES_INLINE = "deliveries_inline"
 CONF_ERRORS_INLINE = "errors_inline"
 CONF_FRAMES_IGNORED = "frames_ignored"
@@ -35,6 +36,7 @@ COUNTERS = (
     CONF_MESSAGES_SENT,
     CONF_MESSAGES_RECEIVED,
     CONF_TRANSFERS_FAILED,
+    CONF_SENDS_REFUSED,
     CONF_DELIVERIES_INLINE,
     CONF_ERRORS_INLINE,
     CONF_FRAMES_IGNORED,
@@ -73,6 +75,7 @@ async def to_code(config: ConfigType) -> None:
     await sensors(CONF_MESSAGES_SENT, var.set_messages_sent_sensor)
     await sensors(CONF_MESSAGES_RECEIVED, var.set_messages_received_sensor)
     await sensors(CONF_TRANSFERS_FAILED, var.set_transfers_failed_sensor)
+    await sensors(CONF_SENDS_REFUSED, var.set_sends_refused_sensor)
     await sensors(CONF_DELIVERIES_INLINE, var.set_deliveries_inline_sensor)
     await sensors(CONF_ERRORS_INLINE, var.set_errors_inline_sensor)
     await sensors(CONF_FRAMES_IGNORED, var.set_frames_ignored_sensor)

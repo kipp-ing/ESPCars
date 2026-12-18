@@ -336,6 +336,7 @@ TEST(isotp_spec_send_rejections_preserve_copy_and_counters) {
   CHECK_EQ(tp.frames_ignored(), 0u);
   CHECK_EQ(tp.messages_sent(), 0u);
   CHECK_EQ(tp.messages_received(), 0u);
+  CHECK_EQ(tp.sends_refused(), 5u);
   receive(tp, {0x30, 0, 0});
   tp.loop();
   CHECK_EQ(consumer.sent, 1u);
@@ -1076,31 +1077,33 @@ TEST(isotp_spec_diagnostics_first_zero_then_changed_only) {
   tp.add_on_message_callback([](MessageView) {});
   tp.add_on_error_callback([](IsoTpError) {});
   tp.setup();
-  sensor::Sensor sent, received, failed, ignored, deliveries_inline, errors_inline;
+  sensor::Sensor sent, received, failed, refused, ignored, deliveries_inline, errors_inline;
   IsoTpDiagnostics diag;
   diag.set_parent(&tp);
   diag.set_messages_sent_sensor(&sent);
   diag.set_messages_received_sensor(&received);
   diag.set_transfers_failed_sensor(&failed);
+  diag.set_sends_refused_sensor(&refused);
   diag.set_frames_ignored_sensor(&ignored);
   diag.set_deliveries_inline_sensor(&deliveries_inline);
   diag.set_errors_inline_sensor(&errors_inline);
   diag.update();
   diag.update();
-  for (auto *s : {&sent, &received, &failed, &ignored, &deliveries_inline, &errors_inline}) {
+  for (auto *s : {&sent, &received, &failed, &refused, &ignored, &deliveries_inline, &errors_inline}) {
     CHECK_EQ(s->samples.size(), 1u);
     if (!s->samples.empty())
       CHECK_EQ(s->samples[0], 0.0f);
   }
   const uint8_t data[]{42};
   CHECK(tp.send(data, 1));
+  CHECK(!tp.send(data, 1));
   tp.loop();
   receive(tp, {1, 42});
   receive(tp, {0x21, 42});
   receive(tp, {0x10, 9, 1, 2, 3, 4, 5, 6});
   diag.update();
   diag.update();
-  for (auto *s : {&sent, &received, &failed, &ignored}) {
+  for (auto *s : {&sent, &received, &failed, &refused, &ignored}) {
     CHECK_EQ(s->samples.size(), 2u);
     if (!s->samples.empty())
       CHECK_EQ(s->samples.back(), 1.0f);
@@ -1110,7 +1113,7 @@ TEST(isotp_spec_diagnostics_first_zero_then_changed_only) {
   diag.update();
   CHECK_EQ(received.samples.size(), 3u);
   CHECK_EQ(received.samples.back(), 2.0f);
-  for (auto *s : {&sent, &failed, &ignored})
+  for (auto *s : {&sent, &failed, &refused, &ignored})
     CHECK_EQ(s->samples.size(), 2u);
   CHECK((deliveries_inline.samples == std::vector<float>{0, 1}));
   CHECK((errors_inline.samples == std::vector<float>{0}));
@@ -1431,7 +1434,8 @@ TEST(isotp_spec_port_down_refusal_burst) {
     CHECK(!tp.send(data, sizeof(data)));
   CHECK_EQ(errors, 0u);
   CHECK_EQ(consumer.errors, 0u);
-  CHECK_EQ(tp.transfers_failed(), 5u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+  CHECK_EQ(tp.sends_refused(), 5u);
   tp.loop();
   CHECK_EQ(errors, 5u);
   CHECK_EQ(consumer.errors, 5u);
@@ -1723,7 +1727,8 @@ TEST(isotp_spec_stale_pending_recovery_callback_offers_new_frame) {
         CHECK_EQ(error, IsoTpError::PORT_DOWN);
       CHECK_EQ(consumer.errors, stale ? 2u : 1u);
       CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
-      CHECK_EQ(tp.transfers_failed(), stale ? 2u : 1u);
+      CHECK_EQ(tp.transfers_failed(), stale ? 1u : 0u);
+      CHECK_EQ(tp.sends_refused(), 1u);
       if (!port.sent.empty()) {
         if (size == 2) {
           const uint8_t sf[]{2, 0x3E, 0};
@@ -1774,6 +1779,7 @@ TEST(isotp_repeated_wait_then_silence_releases_sender_across_wrap) {
   Consumer consumer;
   tp.set_consumer(&consumer);
   tp.set_n_bs_timeout(20);
+  tp.set_max_wait_frames(5);
   tp.setup();
   uint8_t data[8]{};
   CHECK(tp.send(data, 8));
@@ -1800,4 +1806,112 @@ TEST(isotp_repeated_wait_then_silence_releases_sender_across_wrap) {
   tp.loop();
   CHECK_EQ(consumer.sent, 1u);
   CHECK_EQ(port.sent.size(), 2u);
+}
+
+TEST(isotp_spec_default_wait_budget_resets_on_cts_and_new_transfer) {
+  transport_now = 0;
+  clear_logs();
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  uint8_t data[20]{};
+  const auto accept_three_waits = [&]() {
+    for (int i = 0; i < 3; ++i) {
+      transport_now += 900;
+      receive(tp, {0x31, 0, 0});
+      tp.loop();
+      CHECK_EQ(consumer.errors, 0u);
+    }
+  };
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  accept_three_waits();
+  receive(tp, {0x30, 1, 0});
+  tp.loop();
+  CHECK_EQ(port.sent.size(), 2u);
+  accept_three_waits();
+  receive(tp, {0x31, 0, 0});
+  receive(tp, {0x30, 0, 0});
+  CHECK_EQ(consumer.errors, 0u);
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_FC);
+  CHECK_EQ(tp.transfers_failed(), 1u);
+  CHECK_EQ(port.sent.size(), 2u);
+  CHECK_EQ(logs('W', "WAIT limit (3) exceeded"), 1u);
+  CHECK_EQ(logs('W', "flow control timeout (N_Bs)"), 0u);
+  CHECK(tp.send(data, sizeof(data)));
+  tp.loop();
+  receive(tp, {0x31, 0, 0});
+  transport_now += 1000;
+  tp.loop();
+  CHECK_EQ(consumer.errors, 2u);
+  CHECK_EQ(logs('W', "WAIT limit (3) exceeded"), 1u);
+  CHECK_EQ(logs('W', "flow control timeout (N_Bs)"), 1u);
+}
+
+TEST(isotp_spec_listen_only_refuses_send_without_frame_offer) {
+  transport_now = 0;
+  clear_logs();
+  can_gateway::GatewayPort port;
+  port.listen_only = true;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  unsigned errors = 0;
+  tp.add_on_error_callback([&](IsoTpError error) {
+    CHECK_EQ(error, IsoTpError::PORT_DOWN);
+    ++errors;
+  });
+  tp.setup();
+  CHECK_EQ(tp.port_health(), can_gateway::PortHealth::TX_OFF);
+  const uint8_t data[]{42};
+  CHECK(!tp.send(data, sizeof(data)));
+  CHECK(!tp.is_busy());
+  CHECK_EQ(consumer.errors, 0u);
+  tp.loop();
+  CHECK_EQ(consumer.errors, 1u);
+  CHECK_EQ(consumer.error, IsoTpError::PORT_DOWN);
+  CHECK_EQ(errors, 1u);
+  CHECK_EQ(port.inject_calls, 0u);
+  CHECK_EQ(tp.transfers_failed(), 0u);
+  CHECK_EQ(tp.sends_refused(), 1u);
+  tp.loop();
+  CHECK_EQ(errors, 1u);
+  CHECK(!tp.send(data, sizeof(data)));
+  tp.loop();
+  CHECK_EQ(errors, 2u);
+  CHECK_EQ(tp.sends_refused(), 2u);
+  CHECK_EQ(logs('W', "send refused: CAN port listen-only"), 1u);
+  CHECK_EQ(logs('D', "send refused: CAN port listen-only"), 1u);
+  CHECK_EQ(port.inject_calls, 0u);
+}
+
+TEST(isotp_spec_wait_limit_accepts_zero_and_does_not_wrap_at_255) {
+  for (uint8_t limit : {0, 255}) {
+    transport_now = 0;
+    can_gateway::GatewayPort port;
+    IsoTpProtocol tp(&port, 0x700, 0x708, false);
+    Consumer consumer;
+    tp.set_consumer(&consumer);
+    tp.set_max_wait_frames(limit);
+    tp.setup();
+    uint8_t data[8]{};
+    CHECK(tp.send(data, sizeof(data)));
+    tp.loop();
+    for (unsigned i = 0; i < limit; ++i) {
+      receive(tp, {0x31, 0, 0});
+      tp.loop();
+      CHECK_EQ(consumer.errors, 0u);
+    }
+    receive(tp, {0x31, 0, 0});
+    tp.loop();
+    CHECK_EQ(consumer.errors, 1u);
+    CHECK_EQ(consumer.error, IsoTpError::TIMEOUT_FC);
+    CHECK_EQ(tp.transfers_failed(), 1u);
+    CHECK_EQ(tp.sends_refused(), 0u);
+    CHECK_EQ(port.sent.size(), 1u);
+  }
 }
