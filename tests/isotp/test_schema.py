@@ -10,9 +10,12 @@ FINAL_VALIDATE_SCHEMA and needs a full-config fixture; it is covered elsewhere.
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import pytest
 
 from esphome import config_validation as cv
+from esphome.core import Lambda
 
 from .common import isotp, setup_c6, validate
 
@@ -380,3 +383,131 @@ def test_latency_flags_conflict_with_linbus(
             assert _final_validate(config) is config
     finally:
         fv.full_config.reset(token)
+
+
+def test_v10_st_min_keeps_its_type_for_the_language_schema():
+    from esphome.components.isotp import CONFIG_SCHEMA
+
+    schema = next(v for v in CONFIG_SCHEMA.validators if isinstance(v, cv.Schema))
+    validator = next(v for k, v in schema.schema.items() if str(k) == "st_min")
+    assert validator.validators[0] is cv.positive_time_period_microseconds
+
+
+@pytest.mark.parametrize("value", ["-1us", "invalid"])
+def test_v10_st_min_preserves_base_validator_errors(set_core_config, value):
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid) as base_error:
+        cv.positive_time_period_microseconds(value)
+    with pytest.raises(cv.Invalid) as schema_error:
+        validate(isotp(st_min=value))
+    assert schema_error.value.msg == base_error.value.msg
+    assert schema_error.value.path == ["st_min"]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"delay": "1ms"},
+        {"wait_until": {"condition": {"lambda": Lambda("return true;")}}},
+    ],
+)
+def test_on_message_warns_for_nested_deferred_actions(set_core_config, caplog, action):
+    setup_c6(set_core_config)
+    trigger = {
+        "then": [
+            {
+                "if": {
+                    "condition": {"lambda": Lambda("return true;")},
+                    "else": [{"repeat": {"count": 2, "then": [action]}}],
+                }
+            }
+        ]
+    }
+    validated = validate(isotp(id="transport", on_message=trigger))
+    assert "on_message" in validated
+    warnings = [
+        record.message
+        for record in caplog.records
+        if record.name == "esphome.components.isotp" and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    assert "isotp transport: on_message" in warnings[0]
+    assert "script parameter or global" in warnings[0]
+
+
+def test_sync_on_message_and_unrelated_delay_do_not_warn(set_core_config, caplog):
+    setup_c6(set_core_config)
+    validate(
+        isotp(
+            on_message={"then": [{"lambda": Lambda("(void) x.size;")}]},
+            on_error={"then": [{"delay": "1ms"}]},
+        )
+    )
+    assert "x.data" not in caplog.text
+
+
+def test_on_message_can_copy_values_into_script_parameters_without_warning(
+    set_core_config, caplog
+):
+    import_module("esphome.components.script")  # Registers script.execute.
+
+    setup_c6(set_core_config)
+    validate(
+        isotp(
+            on_message={
+                "then": [
+                    {
+                        "script.execute": {
+                            "id": "synthetic_script",
+                            "message_size": Lambda("return x.size;"),
+                        }
+                    }
+                ]
+            }
+        )
+    )
+    assert "x.data" not in caplog.text
+
+
+def test_final_validate_requires_instance_id(set_core_config):
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport"))
+    del config["id"]
+    with pytest.raises(KeyError, match="id"):
+        _run_listen_only_final(config)
+
+
+def test_nested_oversized_send_keeps_path_and_precedes_listen_only_error(
+    set_core_config,
+):
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    config = validate(isotp(id="transport", max_message_size=8))
+    actions = [
+        {"isotp.send": SEND_ACTION_SCHEMA({"id": "transport", "data": [1]})},
+        {
+            "if": {
+                "else": [
+                    {
+                        "isotp.send": SEND_ACTION_SCHEMA(
+                            {"id": "transport", "data": [1] * 9}
+                        )
+                    }
+                ]
+            }
+        },
+    ]
+    with pytest.raises(cv.Invalid, match="max_message_size.*8") as err:
+        _run_listen_only_final(config, actions)
+    assert err.value.path == [
+        "script",
+        0,
+        "then",
+        1,
+        "if",
+        "else",
+        0,
+        "isotp.send",
+        "data",
+    ]

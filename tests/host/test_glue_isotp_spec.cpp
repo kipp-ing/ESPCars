@@ -1170,7 +1170,8 @@ TEST(isotp_spec_zero_n_cr_below_config_floor_needs_all_cfs_before_loop) {
 }
 
 TEST(isotp_spec_parked_outcome_aborted_at_down_edge) {
-  // D12: exercise parked DONE directly; D11 prevents the glue from leaving it after frame 8.
+  // D12: park DONE by driving the TX machine directly, since the normal loop reports
+  // completion in the pass that accepts the eighth CF. An overflow FC parks FAILED.
   struct Protocol : IsoTpProtocol {
     using IsoTpProtocol::IsoTpProtocol;
     using IsoTpProtocol::tx_;

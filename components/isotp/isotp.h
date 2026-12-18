@@ -187,7 +187,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 ///
 /// One polling component serves every counter rather than one per sensor: the counters are read
 /// together, and four PollingComponents per ECU adds up quickly once a config talks to several.
-class IsoTpDiagnostics : public PollingComponent, public Parented<IsoTpProtocol> {
+class IsoTpDiagnostics final : public PollingComponent, public Parented<IsoTpProtocol> {
  public:
   void update() override;
   void dump_config() override;
@@ -225,8 +225,8 @@ template<typename... Ts> class SendAction : public Action<Ts...>, public Parente
     this->data_func_ = std::move(func);
     this->is_static_ = false;
   }
-  void set_data_static(const std::vector<uint8_t> &data) {
-    this->data_static_ = data;
+  void set_data_static(std::vector<uint8_t> data) {
+    this->data_static_ = std::move(data);
     this->is_static_ = true;
   }
 

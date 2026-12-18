@@ -1946,13 +1946,24 @@ def walk_actions(node: Any, names: tuple[str, ...]) -> Iterator[tuple[str, Confi
     *hub* they point at — which is only reachable from the full config. So the hub's final
     validation looks for them instead of the other way round.
     """
+    for name, action, _path in walk_action_paths(node, names):
+        yield name, action
+
+
+def walk_action_paths(
+    node: Any, names: tuple[str, ...], path: tuple[str | int, ...] = ()
+) -> Iterator[tuple[str, ConfigType, tuple[str | int, ...]]]:
+    """Walk actions with their config paths for validators that flag a specific field."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if key in names:
-                for item in value if isinstance(value, list) else [value]:
+            action_path = (*path, key)
+            if key in names and isinstance(value, dict):
+                yield key, value, action_path
+            elif key in names and isinstance(value, list):
+                for index, item in enumerate(value):
                     if isinstance(item, dict):
-                        yield key, item
-            yield from walk_actions(value, names)
+                        yield key, item, (*action_path, index)
+            yield from walk_action_paths(value, names, action_path)
     elif isinstance(node, list):
-        for item in node:
-            yield from walk_actions(item, names)
+        for index, item in enumerate(node):
+            yield from walk_action_paths(item, names, (*path, index))

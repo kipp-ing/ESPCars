@@ -105,7 +105,7 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
   }
 
   Frame out{};
-  const RxAction action = this->rx_.on_frame(this->cfg_, view.data, view.dlc, millis(), &out);
+  const RxAction action = this->rx_.on_frame(this->cfg_, view.data, info, millis(), &out);
   switch (action) {
     case RxAction::RX_ACTION_SEND_FLOW_CONTROL_FAILED:
     case RxAction::RX_ACTION_SEND_FLOW_CONTROL:
@@ -312,17 +312,14 @@ void IsoTpProtocol::report_error_(IsoTpError error) {
 }
 
 void IsoTpProtocol::dump_config() {
-  ESP_LOGCONFIG(TAG, "ISO-TP '%s':", this->log_name_);
-  ESP_LOGCONFIG(TAG, "  Request ID: 0x%03" PRIX32 " (%s)", this->tx_id_,
-                this->extended_ ? LOG_STR_LITERAL("29-bit") : LOG_STR_LITERAL("11-bit"));
-  ESP_LOGCONFIG(TAG, "  Response ID: 0x%03" PRIX32, this->rx_id_);
+  ESP_LOGCONFIG(TAG, "ISO-TP '%s': request 0x%03" PRIX32 ", response 0x%03" PRIX32 " (%s)", this->log_name_,
+                this->tx_id_, this->rx_id_, this->extended_ ? LOG_STR_LITERAL("29-bit") : LOG_STR_LITERAL("11-bit"));
   if (this->cfg_.address_extension_len != 0) {
     ESP_LOGCONFIG(TAG, "  Extended addressing, target 0x%02X", this->cfg_.target_address);
   }
-  ESP_LOGCONFIG(TAG, "  Max message size: %u bytes", this->cfg_.max_message_size);
-  ESP_LOGCONFIG(TAG, "  Block size granted: %u frames", this->cfg_.block_size);
-  ESP_LOGCONFIG(TAG, "  STmin requested: %" PRIu32 " us (raw 0x%02X)", st_min_to_us(this->cfg_.st_min_raw),
-                this->cfg_.st_min_raw);
+  ESP_LOGCONFIG(
+      TAG, "  Max message size: %u bytes, block size granted: %u, STmin requested: %" PRIu32 " us (raw 0x%02X)",
+      this->cfg_.max_message_size, this->cfg_.block_size, st_min_to_us(this->cfg_.st_min_raw), this->cfg_.st_min_raw);
   if (this->cfg_.padding_enabled) {
     ESP_LOGCONFIG(TAG, "  Padding: 0x%02X", this->cfg_.padding_byte);
   } else {

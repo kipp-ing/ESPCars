@@ -561,7 +561,11 @@ class RxTransfer {
 
   /// Feed one received frame. Returns what the caller should do about it.
   RxAction on_frame(const IsoTpConfig &cfg, const uint8_t *data, uint8_t dlc, uint32_t now_ms, Frame *out) {
-    const PciInfo info = decode_pci(cfg, data, dlc);
+    return this->on_frame(cfg, data, decode_pci(cfg, data, dlc), now_ms, out);
+  }
+
+  /// Feed a frame whose PCI was already decoded from the same config and payload.
+  RxAction on_frame(const IsoTpConfig &cfg, const uint8_t *data, const PciInfo &info, uint32_t now_ms, Frame *out) {
     switch (info.type) {
       case PciType::PCI_TYPE_SINGLE:
         // A single frame is self-contained, so it is delivered whatever else was in progress.

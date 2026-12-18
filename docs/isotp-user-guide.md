@@ -14,6 +14,13 @@ flow control and reports `OVERFLOW_LOCAL` once through `on_error`, registered
 consumers and `transfers_failed`, even if the CAN port refuses the flow control.
 The next valid transfer starts with a cleared receive error.
 
+In an `on_message` automation, `x.data` is valid only until the automation
+returns for the first time. Finish using `x` before any `delay:`, `wait_until:`
+or other deferred action. To keep data for later, copy bytes to a global or pass
+an owning value derived from `x` as a script parameter. `script.execute` evaluates
+its parameters immediately, so the script can use those values after it yields.
+Config validation warns about deferred actions, including in nested branches.
+
 `isotp.send` accepts 1–4095 bytes, further bounded by the instance's
 `max_message_size`. Static lists and UTF-8 strings are checked during configuration;
 lambda payloads are checked at their full length at runtime before any transmission.

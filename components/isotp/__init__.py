@@ -7,6 +7,7 @@ V7 are unassigned); the numbering is kept stable so test names and error message
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 import re
 from typing import Any
 
@@ -17,7 +18,7 @@ from esphome.components.can_gateway import (
     CONF_OBSERVE_QUEUE_DEPTH,
     GatewayPort,
     find_port_config,
-    walk_actions,
+    walk_action_paths,
 )
 import esphome.config_validation as cv
 from esphome.const import (
@@ -30,9 +31,12 @@ from esphome.const import (
     CONF_PLATFORMIO_OPTIONS,
     CONF_SOURCE,
     CONF_TARGET,
+    CONF_THEN,
 )
 import esphome.final_validate as fv
-from esphome.types import ConfigFragmentType, ConfigType, TemplateArgsType
+from esphome.types import ConfigType, TemplateArgsType
+
+_LOGGER = logging.getLogger(__name__)
 
 CODEOWNERS = ["@swifty99"]
 DEPENDENCIES = ["can_gateway"]
@@ -104,13 +108,12 @@ def _validate_timeout(key: str) -> Callable[[Any], core.TimePeriodMilliseconds]:
     return cv.All(cv.positive_time_period_milliseconds, check)
 
 
-def _validate_st_min(value: Any) -> int:
+def _encode_st_min(period: core.TimePeriodMicroseconds) -> int:
     """Encode an STmin duration into its raw ISO byte (V10).
 
     0x00-0x7F are whole milliseconds. 0xF1-0xF9 are 100-900 microseconds. Nothing else is
     expressible, and reserved encodings are never emitted.
     """
-    period = cv.positive_time_period_microseconds(value)
     microseconds = period.total_microseconds
     if microseconds % 1000 == 0 and microseconds // 1000 <= 0x7F:
         return microseconds // 1000
@@ -120,6 +123,9 @@ def _validate_st_min(value: Any) -> int:
         f"st_min must be a whole number of milliseconds up to 127ms, or 100-900us in 100us "
         f"steps; got {microseconds}us"
     )
+
+
+_validate_st_min = cv.All(cv.positive_time_period_microseconds, _encode_st_min)
 
 
 def _validate_addressing(config: ConfigType) -> ConfigType:
@@ -188,6 +194,19 @@ def _validate_addressing(config: ConfigType) -> ConfigType:
     return config
 
 
+def _warn_deferred_on_message(config: ConfigType) -> ConfigType:
+    for trigger in config.get(CONF_ON_MESSAGE, []):
+        actions = trigger[CONF_THEN]
+        if automation.has_non_synchronous_actions(actions):
+            _LOGGER.warning(
+                "isotp %s: on_message contains a deferred action. "
+                "x.data is valid only until the automation first returns. "
+                "Copy what you need into a script parameter or global before deferring.",
+                config[CONF_ID],
+            )
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
@@ -227,6 +246,7 @@ CONFIG_SCHEMA = cv.All(
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_addressing,
+    _warn_deferred_on_message,
 )
 
 
@@ -242,28 +262,31 @@ def _send_data(value: Any) -> str | list[int]:
 
 
 def _validate_send_actions(
-    node: ConfigFragmentType, config: ConfigType, path: tuple[str | int, ...] = ()
+    full_config: ConfigType, config: ConfigType, *, listen_only: bool
 ) -> None:
-    """Actions have no final-validation hook; check static sizes against their parent here."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            action_path = (*path, key)
-            if (
-                key == "isotp.send"
-                and isinstance(value, dict)
-                and str(value.get(CONF_ID)) == str(config[CONF_ID])
-                and not isinstance(value[CONF_DATA], core.Lambda)
-                and _payload_size(value[CONF_DATA]) > config[CONF_MAX_MESSAGE_SIZE]
-            ):
-                raise cv.Invalid(
-                    f"isotp.send data exceeds max_message_size limit "
-                    f"{config[CONF_MAX_MESSAGE_SIZE]} bytes for {config[CONF_ID]}",
-                    path=[*action_path, CONF_DATA],
-                )
-            _validate_send_actions(value, config, action_path)
-    elif isinstance(node, list):
-        for index, item in enumerate(node):
-            _validate_send_actions(item, config, (*path, index))
+    """Actions have no final-validation hook; check their parent and static sizes here."""
+    hub_id = config[CONF_ID]
+    has_send = False
+    for _name, action, path in walk_action_paths(full_config, ("isotp.send",)):
+        if str(action.get(CONF_ID)) != str(hub_id):
+            continue
+        has_send = True
+        data = action[CONF_DATA]
+        if (
+            not isinstance(data, core.Lambda)
+            and _payload_size(data) > config[CONF_MAX_MESSAGE_SIZE]
+        ):
+            raise cv.Invalid(
+                f"isotp.send data exceeds max_message_size limit "
+                f"{config[CONF_MAX_MESSAGE_SIZE]} bytes for {hub_id}",
+                path=[*path, CONF_DATA],
+            )
+    if listen_only and has_send:
+        raise cv.Invalid(
+            f"isotp {hub_id} on port {config[CONF_PORT_ID]}: "
+            "isotp.send transmits and could never send on a listen_only port. "
+            "Remove the action or use a port that is meant to transmit."
+        )
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
@@ -275,25 +298,21 @@ def _final_validate(config: ConfigType) -> ConfigType:
     """
     full_config = fv.full_config.get()
     _validate_latency_endpoints(full_config)
-    _validate_send_actions(full_config, config)
     port = find_port_config(full_config, config[CONF_PORT_ID])
+    _validate_send_actions(
+        full_config,
+        config,
+        listen_only=port is not None and port.get(CONF_LISTEN_ONLY, False),
+    )
     if port is None:
         # The port id resolved at schema time, so a miss here means an unexpected config shape
         # rather than a user error; leave it to can_gateway's own validation to report.
         return config
-    if port.get(CONF_LISTEN_ONLY):
-        for _name, action in walk_actions(fv.full_config.get(), ("isotp.send",)):
-            if action.get(CONF_ID) == config[CONF_ID]:
-                raise cv.Invalid(
-                    f"isotp {config[CONF_ID]} on port {config[CONF_PORT_ID]}: "
-                    "isotp.send transmits and could never send on a listen_only port. "
-                    "Remove the action or use a port that is meant to transmit."
-                )
     depth = port[CONF_OBSERVE_QUEUE_DEPTH]
     # V5: every isotp instance on this port, in config order.
     sharing = [
         other
-        for other in fv.full_config.get().get(DOMAIN, [])
+        for other in full_config.get(DOMAIN, [])
         if str(other.get(CONF_PORT_ID)) == str(config[CONF_PORT_ID])
     ]
     # Match by id, not identity: an equal copy of this config must not count twice.

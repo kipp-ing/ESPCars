@@ -33,3 +33,29 @@ def test_sensor_counter_defaults_and_metadata(set_core_config, counter):
     assert config[counter]["accuracy_decimals"] == 0
     assert config[counter]["state_class"] == "total_increasing"
     assert config[counter]["entity_category"] == "diagnostic"
+
+
+def test_sensor_codegen_attaches_only_configured_counters(set_core_config):
+    import esphome.codegen as cg
+    from esphome.components.isotp.sensor import CONFIG_SCHEMA, to_code
+    from esphome.core import CORE
+
+    setup_c6(set_core_config)
+    config = CONFIG_SCHEMA(
+        {
+            "id": "diagnostics",
+            "isotp_id": "transport",
+            "messages_sent": {"id": "sent", "name": "Sent"},
+            "frames_ignored": {"id": "ignored", "name": "Ignored"},
+        }
+    )
+    CORE.register_variable(config["isotp_id"], cg.MockObj("transport", "->"))
+    CORE.component_ids.add("diagnostics")
+    CORE.add_job(to_code, config)
+    CORE.flush_tasks()
+    generated = "\n".join(str(statement) for statement in CORE.main_statements)
+    assert "diagnostics->set_parent(transport);" in generated
+    assert "diagnostics->set_messages_sent_sensor(sent);" in generated
+    assert "diagnostics->set_frames_ignored_sensor(ignored);" in generated
+    assert "set_messages_received_sensor" not in generated
+    assert "set_transfers_failed_sensor" not in generated

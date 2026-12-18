@@ -791,14 +791,15 @@ ccp apply the same refusal (A3) through CG-V45.
 **CG-V45** *(new ID, uncited in code)* — can_gateway shall export two helpers to the components
 layered on it: `find_port_config(full_config, port_id)` returns the port block declared under that
 id (or `None`), whatever shape the gateway config has, and `walk_actions(node, names)` yields
-every named action at any nesting depth. isotp, uds and ccp shall use them to reject transmitting
-constructs on a `listen_only` port (A3).
+every named action at any nesting depth. isotp uses the path-aware form of the same walker.
+isotp, uds and ccp shall use these helpers to reject transmitting constructs on a `listen_only`
+port (A3).
 *Acceptance:* `isotp.send`, polled uds bindings or uds request actions, and ccp TX actions that
 target a listen-only port are rejected. Passive instances and actions for another instance are
 accepted.
 *TX:* this is the config-time half of TX gate matrix rows (g)–(k) for `listen_only`.
 Automatic flow control in row (f) has no config-time gate.
-*Source:* `components/can_gateway/__init__.py:1842-1871`; users `components/isotp/__init__.py:239-251`,
+*Source:* `components/can_gateway/__init__.py:1929-1969`; users `components/isotp/__init__.py:264-289`, `:299-306`,
 `components/uds/__init__.py:570-610`, `components/ccp/__init__.py:152-166`
 
 **CG-V46** *(new ID, uncited in code)* — Scalar options shall take these ranges and defaults.
@@ -834,7 +835,7 @@ key from decode, isotp or ccp → error at `ports[i]` naming the port, the count
 IDs with their owners (entity, isotp instance, ccp hub). 128 keys on each of two ports validate.
 A port with `on_frame` validates past 128.
 *Source:* `components/can_gateway/__init__.py:221`, `:1272`, `:1278-1359`;
-`components/can_gateway/can_gateway.cpp:568-576`, `:866`; `components/isotp/__init__.py:303-305`;
+`components/can_gateway/can_gateway.cpp:568-576`, `:866`; `components/isotp/__init__.py:395-399`;
 `components/ccp/__init__.py:183-185`, `:498-500`
 
 ## 6. Entities, decode, triggers, statistics

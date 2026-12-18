@@ -65,7 +65,8 @@ async def to_code(config: ConfigType) -> None:
     await cg.register_component(var, config)
     await cg.register_parented(var, config[CONF_ISOTP_ID])
 
-    for counter in COUNTERS:
-        if (conf := config.get(counter)) is not None:
-            sens = await sensor.new_sensor(conf)
-            cg.add(getattr(var, f"set_{counter}_sensor")(sens))
+    sensors = sensor.sub_sensors(config)
+    await sensors(CONF_MESSAGES_SENT, var.set_messages_sent_sensor)
+    await sensors(CONF_MESSAGES_RECEIVED, var.set_messages_received_sensor)
+    await sensors(CONF_TRANSFERS_FAILED, var.set_transfers_failed_sensor)
+    await sensors(CONF_FRAMES_IGNORED, var.set_frames_ignored_sensor)
