@@ -29,6 +29,7 @@ from esphome.components.esp32.const import (
     VARIANT_ESP32C3,
     VARIANT_ESP32C5,
     VARIANT_ESP32C6,
+    VARIANT_ESP32C61,
     VARIANT_ESP32H2,
     VARIANT_ESP32P4,
     VARIANT_ESP32S2,
@@ -51,6 +52,8 @@ from esphome.const import (
     CONF_TRIGGER_ID,
     CONF_TX_PIN,
     CONF_VALUE,
+    KEY_CORE,
+    KEY_FRAMEWORK_VERSION,
 )
 from esphome.core import CORE, ID, Lambda
 from esphome.types import ConfigType, TemplateArgsType
@@ -409,6 +412,16 @@ TWAI_CONTROLLERS = {
     VARIANT_ESP32C5: 2,
     VARIANT_ESP32C6: 2,
     VARIANT_ESP32P4: 3,
+}
+
+# Keep the optimization on single-core chips supported by the gateway (#243).
+IDLE_NOTIFY_VARIANTS = TWAI_CONTROLLERS.keys() & {
+    VARIANT_ESP32C3,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+    VARIANT_ESP32C61,
+    VARIANT_ESP32H2,
+    VARIANT_ESP32S2,
 }
 
 # C5 remains unverified on silicon under IDF 5.5.6. The temporary, explicit
@@ -1513,7 +1526,29 @@ def _declared_mask(modify: ConfigType | None) -> int:
     return declared
 
 
+def idle_notify_build_flags() -> tuple[str, ...]:
+    """Wrap the TWAI idle notification ABI on single-core ESP-IDF 5.5 targets."""
+    if (
+        CORE.target_framework != "esp-idf"
+        or get_esp32_variant() not in IDLE_NOTIFY_VARIANTS
+    ):
+        return ()
+    version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
+    if not cv.Version(5, 5, 0) <= version < cv.Version(5, 6, 0):
+        return ()
+    # Explicit undefined references keep the wrappers when linked from an archive.
+    return (
+        "-DUSE_CAN_GATEWAY_IDLE_NOTIFY",
+        "-Wl,--wrap=xEventGroupCreateWithCaps",
+        "-Wl,--wrap=xTimerPendFunctionCallFromISR",
+        "-Wl,-u,__wrap_xEventGroupCreateWithCaps",
+        "-Wl,-u,__wrap_xTimerPendFunctionCallFromISR",
+    )
+
+
 async def to_code(config: ConfigType) -> None:
+    for flag in idle_notify_build_flags():
+        cg.add_build_flag(flag)
     if config[CONF_ALLOW_UNVERIFIED_HAL]:
         cg.add_define("USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL")
     # The modern node-based TWAI driver lives in its own IDF component.

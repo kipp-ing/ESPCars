@@ -1,4 +1,5 @@
 #include "can_gateway.h"
+#include "idle_notify.h"
 
 #ifdef USE_ESP32
 
@@ -233,10 +234,30 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *ga
   // Note: flags.enable_loopback deliberately NOT exposed — the ESP32-C6
   // TWAI core has no loopback mode bit (twai_ll_set_mode ignores it).
 
-  if (twai_new_node_onchip(&config, &this->node_) != ESP_OK) {
+  // These nodes live for the firmware lifetime. Never wait for the driver's TX-idle
+  // event. If node teardown is added, unpublish its group before deleting the node.
+#ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
+  if (!idle_notify_begin(this->index_)) {
+    ESP_LOGE(TAG, "Port %u: could not start TX-idle event capture", this->index_);
+    return false;
+  }
+#endif
+  const auto allocation = twai_new_node_onchip(&config, &this->node_);
+#ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
+  const bool captured_idle_group = idle_notify_end(allocation == ESP_OK);
+#endif
+  if (allocation != ESP_OK) {
     ESP_LOGE(TAG, "Port %u: controller allocation failed", this->index_);
     return false;
   }
+#ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
+  if (!captured_idle_group) {
+    ESP_LOGW(TAG,
+             "Port %u: TX-idle suppression off on ESP-IDF %d.%d.%d (captured %u groups, expected one non-null group)",
+             this->index_, ESP_IDF_VERSION_MAJOR, ESP_IDF_VERSION_MINOR, ESP_IDF_VERSION_PATCH,
+             idle_notify_captured(this->index_));
+  }
+#endif
 
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("cg_node_created");
@@ -667,9 +688,17 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
 #define TX_SWITCH_DROP_FORMAT
 #define TX_SWITCH_DROP_ARG
 #endif
+#ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
+  const uint32_t idle_skips = idle_notify_suppressed(this->index_);
+#define TX_IDLE_FORMAT ", idle_skip %" PRIu32
+#define TX_IDLE_ARG , idle_skips
+#else
+#define TX_IDLE_FORMAT
+#define TX_IDLE_ARG
+#endif
 #define TX_OWNERSHIP_FORMAT \
   "TX ownership: untracked_completions %" PRIu32 ", double_release_refusals %" PRIu32 \
-  ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32 TX_SWITCH_DROP_FORMAT
+  ", outstanding %u, inject_pool_used %u, inject_isr_refusals %" PRIu32 TX_SWITCH_DROP_FORMAT TX_IDLE_FORMAT
   // Seed the load window on the first sample, excluding idle boot time.
   if (this->log_seeded_ && elapsed_ms > 0) {
     const uint32_t rx_delta = rx - this->last_log_rx_bits_;
@@ -686,12 +715,14 @@ void GatewayPort::log_statistics_(uint32_t now_ms) {
              this->index_, rx_load + tx_load, rx_load, tx_load, this->counters_.bus_err.load(std::memory_order_relaxed),
              this->counters_.err_events.load(std::memory_order_relaxed),
              this->counters_.tx_fail.load(std::memory_order_relaxed), tec, rec, untracked, double_release, tracked,
-             inject_used, inject_refusals TX_SWITCH_DROP_ARG);
+             inject_used, inject_refusals TX_SWITCH_DROP_ARG TX_IDLE_ARG);
   } else {
     ESP_LOGI(TAG, "Port %u stats: " TX_OWNERSHIP_FORMAT, this->index_, untracked, double_release, tracked, inject_used,
-             inject_refusals TX_SWITCH_DROP_ARG);
+             inject_refusals TX_SWITCH_DROP_ARG TX_IDLE_ARG);
   }
 #undef TX_OWNERSHIP_FORMAT
+#undef TX_IDLE_FORMAT
+#undef TX_IDLE_ARG
 #undef TX_SWITCH_DROP_FORMAT
 #undef TX_SWITCH_DROP_ARG
   this->log_seeded_ = true;
@@ -1285,6 +1316,13 @@ void CanGateway::dump_config() {
                   "    Hardware filter offload: %s",
                   port->index_, port->index_, port->tx_pin_, port->rx_pin_, port->bit_rate_, port->tx_queue_depth_,
                   YESNO(port->hw_filter_engaged_));
+#ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
+    if (idle_notify_enabled(port->index_)) {
+      ESP_LOGCONFIG(TAG, "    TX-idle suppression: on, %" PRIu32 " skipped", idle_notify_suppressed(port->index_));
+    } else {
+      ESP_LOGCONFIG(TAG, "    TX-idle suppression: off (captured %u groups)", idle_notify_captured(port->index_));
+    }
+#endif
     if (port->listen_only_) {
       ESP_LOGCONFIG(TAG, "    Listen only: YES");
     }
