@@ -1,5 +1,9 @@
 #include "uds.h"
 
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) || defined(ESPT_MEMORY_GAUGE)
+#include "esphome/components/loop_metrics/loop_metrics.h"
+#endif
+
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
@@ -11,6 +15,12 @@
 namespace esphome::uds {
 
 ESPHOME_LOG_TAG(TAG, "uds");
+
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+// Names come from the esp_timing configuration. All hooks run on the loop task.
+static constexpr uint8_t RTT_LATENCY_ENDPOINT = 2;       // uds_rtt
+static constexpr uint8_t FOLLOWUP_LATENCY_ENDPOINT = 3;  // uds_gap / uds_pub
+#endif
 
 // -------------------------------------------------------------------------------------------
 // Allocation — all of it, once, from codegen statements that run ahead of App.setup()
@@ -81,6 +91,13 @@ void UdsHub::add_text_binding(const char *group, const char *field, uint16_t ele
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::setup() {
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("uds_setup_begin");
+#endif
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  static uint32_t next_hub = 0;
+  this->latency_hub_key_ = next_hub++ << 16;
+#endif
   this->sched_.init(this->poll_entries_.get(), this->poll_capacity_, this->max_failures_);
 
   if (!this->open_catalog_() || !this->resolve_ecu_()) {
@@ -120,6 +137,9 @@ void UdsHub::setup() {
   this->build_poll_table_();
   this->isotp_->set_consumer(this);
   this->log_report_();
+#ifdef ESPT_MEMORY_GAUGE
+  loop_metrics::memory_mark("uds_ready");
+#endif
 }
 
 bool UdsHub::open_catalog_() {
@@ -502,7 +522,19 @@ UdsHub::SendResult UdsHub::send_request_(const uint8_t *data, uint8_t len, uint1
     this->report_group_error_(group_index, reason, 0);
     return SendResult::SEND_RESULT_UNSENDABLE;
   }
-  return this->isotp_->send(data, len) ? SendResult::SEND_RESULT_SENT : SendResult::SEND_RESULT_BUSY;
+  if (!this->isotp_->send(data, len))
+    return SendResult::SEND_RESULT_BUSY;
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  if (this->latency_gap_pending_) {
+    loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF));
+    this->latency_gap_pending_ = false;
+  }
+#endif
+  // The caller increments requests_sent_ after this successful admission.
+  loop_metrics::latency_start(RTT_LATENCY_ENDPOINT, this->latency_hub_key_ | ((this->requests_sent_ + 1) & 0xFFFF));
+#endif
+  return SendResult::SEND_RESULT_SENT;
 }
 
 UdsHub::SendResult UdsHub::send_group_(uint16_t group_index, bool allow_active) {
@@ -600,6 +632,15 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
     case RespVerdict::RESP_VERDICT_ACCEPT:
       break;
   }
+
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  const uint32_t key = this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF);
+  loop_metrics::latency_end(RTT_LATENCY_ENDPOINT, key);
+  loop_metrics::latency_start(FOLLOWUP_LATENCY_ENDPOINT, key);
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  this->latency_gap_pending_ = true;
+#endif
+#endif
 
   // RESP_VERDICT_PARTIAL is a success. An ECU answering with fewer array elements than its database declares is
   // ordinary — a real factory database can model more elements than a particular unit has wired —
@@ -752,7 +793,15 @@ void UdsHub::decode_group_(uint16_t group_index, const uint8_t *resp, size_t res
       continue;
     // `resp_min_len` is the fast-path hint: at or above it every field of the group is covered, so
     // only a short response needs the per-field coverage question asked at all (format §4).
-    if (partial && !field_covered(f, resp_len, b.element)) {
+    const bool uncovered = partial && !field_covered(f, resp_len, b.element);
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    if (!uncovered || !b.uncovered) {
+      this->abandon_publish_latency_(b);
+      b.latency_publish_key = this->latency_hub_key_ | (this->requests_sent_ & 0xFFFF);
+      b.latency_publish_pending = true;
+    }
+#endif
+    if (uncovered) {
       this->note_uncovered_(b);
       continue;
     }
@@ -804,6 +853,27 @@ void UdsHub::decode_text_(UdsBinding &b, const FieldView &f, const uint8_t *resp
     this->decode_unmatched_++;
 }
 
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+void UdsHub::abandon_publish_latency_(const UdsBinding &binding) {
+  if (!binding.latency_publish_pending)
+    return;
+  for (uint16_t i = 0; i < this->binding_count_; ++i) {
+    auto &b = this->bindings_[i];
+    if (b.latency_publish_pending && b.latency_publish_key == binding.latency_publish_key)
+      b.latency_publish_pending = false;
+  }
+}
+
+bool UdsHub::has_pending_publish_(uint32_t key) const {
+  for (uint16_t i = 0; i < this->binding_count_; ++i) {
+    const auto &b = this->bindings_[i];
+    if (b.latency_publish_pending && b.latency_publish_key == key)
+      return true;
+  }
+  return false;
+}
+#endif
+
 void UdsHub::publish_dirty_() {
   if (this->binding_count_ == 0)
     return;
@@ -830,6 +900,13 @@ void UdsHub::publish_dirty_() {
     if (b.text == nullptr && b.sensor != nullptr)
       b.sensor->publish_state(b.valid ? b.value : NAN);
 #endif
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    if (b.latency_publish_pending) {
+      b.latency_publish_pending = false;
+      if (!this->has_pending_publish_(b.latency_publish_key))
+        loop_metrics::latency_end(FOLLOWUP_LATENCY_ENDPOINT, b.latency_publish_key);
+    }
+#endif
     if (this->value_callback_.empty())
       continue;
     const UdsValue v{b.field_name, have_field ? f.unit : "", b.text != nullptr ? b.text : "", b.valid ? b.value : NAN,
@@ -843,6 +920,9 @@ void UdsHub::publish_group_unavailable_(uint16_t group_index, bool polled_only) 
     UdsBinding &b = this->bindings_[i];
     if (!b.resolved || b.group_index != group_index || (polled_only && b.interval_ms == UDS_INTERVAL_NEVER))
       continue;
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+    this->abandon_publish_latency_(b);
+#endif
     b.valid = false;
     b.dirty = true;
   }

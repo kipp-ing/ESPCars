@@ -48,6 +48,13 @@
 #include <utility>
 #include <vector>
 
+#if defined(ESPCARS_UDS_LATENCY) && (defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX))
+#error "UDS and ISO-TP latency profiling both use esp_timing slots 2 and 3"
+#endif
+#if defined(ESPT_LATENCY) && defined(ESPCARS_UDS_LATENCY)
+#define ESPCARS_UDS_LATENCY_ACTIVE
+#endif
+
 namespace esphome::uds {
 
 /// §4.1: at most this many entity states leave per loop iteration.
@@ -135,6 +142,10 @@ struct UdsBinding {
   /// one line each is a report while one line each per poll is a flood.
   bool uncovered : 1;
   bool uncovered_logged : 1;
+#if defined(ESPCARS_UDS_LATENCY_ACTIVE) && defined(ESPCARS_UDS_LATENCY_PUB)
+  bool latency_publish_pending{false};
+  uint32_t latency_publish_key{0};
+#endif
 };
 
 /// One diagnostic client: a catalog, an ISO-TP address pair, a poll table and a set of entities.
@@ -375,6 +386,16 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   uint8_t ondemand_count_{0};
   uint8_t raw_pending_[UDS_MAX_REQUEST]{};
   uint8_t raw_pending_len_{0};
+
+#ifdef ESPCARS_UDS_LATENCY_ACTIVE
+  uint32_t latency_hub_key_{0};
+#ifndef ESPCARS_UDS_LATENCY_PUB
+  bool latency_gap_pending_{false};
+#else
+  void abandon_publish_latency_(const UdsBinding &binding);
+  bool has_pending_publish_(uint32_t key) const;
+#endif
+#endif
 
   // -- knobs and counters ----------------------------------------------------------------
   uint8_t max_failures_{3};

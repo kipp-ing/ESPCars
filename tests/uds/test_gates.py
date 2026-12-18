@@ -360,3 +360,37 @@ def test_shared_partition_with_two_sizes_rejected(set_core_config) -> None:
             _final_validate(first)
     finally:
         fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"esphome": {"build_flags": ["-DESPCARS_UDS_LATENCY"]}, "linbus": [{}]},
+        {
+            "esphome": {
+                "build_flags": ["-DESPCARS_UDS_LATENCY"],
+                "platformio_options": {"build_flags": "-D ESPCARS_ISOTP_LATENCY_RX=1"},
+            }
+        },
+        {
+            "esphome": {
+                "build_flags": ["-DESPCARS_ISOTP_LATENCY_TX", "-DESPCARS_UDS_LATENCY=1"]
+            }
+        },
+    ],
+)
+def test_latency_slots_reject_conflicts(set_core_config, extra) -> None:
+    setup_c6(set_core_config)
+    config = validate(hub(catalog=catalog(MINI)))
+    with pytest.raises(cv.Invalid, match="esp_timing endpoints 2 and 3"):
+        run_hub_final_validate(config, extra=extra)
+
+
+@pytest.mark.parametrize("flag", ["-DESPCARS_UDS_LATENCY", "-DESPCARS_UDS_LATENCY_PUB"])
+def test_latency_flags_without_conflict(set_core_config, flag) -> None:
+    setup_c6(set_core_config)
+    config = validate(hub(catalog=catalog(MINI)))
+    assert (
+        run_hub_final_validate(config, extra={"esphome": {"build_flags": [flag]}})
+        is config
+    )

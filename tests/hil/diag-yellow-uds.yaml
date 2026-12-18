@@ -1,0 +1,77 @@
+# Isolated HIL rig only. Fictional mini ECU on Yellow can1, segA at 125 kbit/s.
+packages:
+  base: !include yellow_common.yaml
+
+esphome:
+  name: mr-yellow-uds
+
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      tx_order: priority
+      observe_queue_depth: 64
+
+globals:
+  - id: uds_positive
+    type: uint32_t
+    initial_value: '0'
+  - id: uds_negative
+    type: uint32_t
+    initial_value: '0'
+
+isotp:
+  - id: mini_transport
+    port_id: can1
+    tx_id: 0x7EF
+    rx_id: 0x7E7
+    max_message_size: 11
+    on_message:
+      - lambda: |-
+          if (x.size != 3 || x.data[0] != 0x22)
+            return;
+          // Layouts from mini-source.json. Values are fictional encoded bytes.
+          static constexpr uint8_t voltage[] = {0x62, 0x01, 0x01, 0x09, 0x60, 0x09, 0x2E};
+          static constexpr uint8_t temperature[] = {0x62, 0x01, 0x02, 0x07, 0x00, 0x05, 0x00, 0x06, 0x00};
+          static constexpr uint8_t state[] = {0x62, 0xD0, 0x00, 0x02};
+          static constexpr uint8_t vin[] = {0x62, 0xF1, 0x90, 'M', 'I', 'N', 'I'};
+          static constexpr uint8_t serial[] = {0x62, 0xF1, 0x8C, 0x12, 0x34};
+          static constexpr uint8_t guarded[] = {0x62, 0x03, 0x18, 0x09, 0x40};
+          static constexpr uint8_t cells[] = {0x62, 0x02, 0x08, 0x0F, 0x00, 0x0F, 0x10,
+                                              0x0F, 0x20, 0x0F, 0x30};
+          static constexpr uint8_t dual[] = {0x62, 0xF1, 0xAA, 0x12, 0x34, 0x56, 0x78};
+          static constexpr uint8_t unknown[] = {0x7F, 0x22, 0x31};
+          const uint16_t did = (uint16_t(x.data[1]) << 8) | x.data[2];
+          const auto send = [&](const auto &response) {
+            if (id(mini_transport).send(response, sizeof(response))) {
+              if (response[0] == 0x62)
+                ++id(uds_positive);
+              else
+                ++id(uds_negative);
+            }
+          };
+          switch (did) {
+            case 0x0101: send(voltage); break;
+            case 0x0102: send(temperature); break;
+            case 0xD000: send(state); break;
+            case 0xF190: send(vin); break;
+            case 0xF18C: send(serial); break;
+            case 0x0318: send(guarded); break;
+            case 0x0208: send(cells); break;
+            case 0xF1AA: send(dual); break;
+            default: send(unknown); break;
+          }
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &tp = *id(mini_transport);
+          ESP_LOGI("uds_bench", "UDS role=ecu ok=%u nrc31=%u err=%u rx=%u tx=%u",
+                   (unsigned) id(uds_positive), (unsigned) id(uds_negative),
+                   (unsigned) (tp.sends_refused() + tp.transfers_failed()),
+                   (unsigned) tp.messages_received(), (unsigned) tp.messages_sent());

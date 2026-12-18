@@ -390,3 +390,33 @@ A reset during SD writes can wedge a card; retention can delete chunks on a
 timer. No SD stress/retention/format procedure is part of R1, and no retired
 Orange SD config is silently mapped to Yellow. See `P9-RUNBOOK.md` for current
 supported roles and deferred evidence.
+
+## UDS timing on segA
+
+Use the isolated Cyan–Yellow pair at 125 kbit/s. Build and flash Yellow's
+`diag-yellow-uds.yaml` before profiling Cyan's `diag-cyan-uds.yaml`. The two
+images use the fictional MINI address pair (request `0x7E7`, response `0x7EF`)
+and have separate build directories from the ISO-TP diagnostic images.
+Hold both boards in one existing bench session for flash and capture.
+
+From the ESPCars worktree, inside that session and with `esp_timing` on PATH:
+
+```bash
+.venv/bin/python script/hil/hil_flash.py yellow tests/hil/diag-yellow-uds.yaml
+esp_timing profile tests/hil/diag-cyan-uds.yaml --board A0:F2:62:45:E0:C0 \
+  --esphome .venv/bin/esphome --untraced --seconds 30 \
+  --latency cg_fwd cg_obs uds_rtt uds_gap --memory-tasks loopTask
+```
+
+For publish latency, replace `uds_gap` with `uds_pub` and pass
+`--esphome '.venv/bin/esphome -s uds_followup_flag -DESPCARS_UDS_LATENCY_PUB'`
+using `-DESPCARS_UDS_LATENCY_PUB` as the build flag value. The ESPHome interval
+substitution is `uds_interval` (default `1ms`).
+
+Cyan waits for the measured 12 V rail before starting CAN. Its 10 s
+`UDS role=tester` lines show cumulative accepted responses, error callbacks
+(including timeouts), timeouts, and valid publications from one reference
+binding per DID. DID `0x0318` requires session and security access and stays
+bound on demand. Yellow's `UDS role=ecu` lines show admitted positive and
+NRC `0x31` replies, transport errors, and completed RX/TX messages. Compare
+deltas between summaries after startup.

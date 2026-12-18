@@ -57,12 +57,15 @@ from esphome.components.isotp import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BUILD_FLAGS,
     CONF_DATA,
+    CONF_ESPHOME,
     CONF_FILE,
     CONF_ID,
     CONF_ON_ERROR,
     CONF_ON_VALUE,
     CONF_PLATFORM,
+    CONF_PLATFORMIO_OPTIONS,
     CONF_SERVICE,
     CONF_SIZE,
     CONF_UPDATE_INTERVAL,
@@ -579,7 +582,26 @@ def _check_siblings(config: ConfigType) -> None:
             )
 
 
+def _validate_latency_endpoints(full_config: ConfigType) -> None:
+    esphome_config = full_config.get(CONF_ESPHOME, {})
+    platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(
+        CONF_BUILD_FLAGS, []
+    )
+    if isinstance(platformio_flags, str):
+        platformio_flags = [platformio_flags]
+    flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if re.search(r"(?:^|\s)-D\s*ESPCARS_UDS_LATENCY(?=$|[\s=])", flags) and (
+        "linbus" in full_config
+        or re.search(r"(?:^|\s)-D\s*ESPCARS_ISOTP_LATENCY_(?:RX|TX)(?=$|[\s=])", flags)
+    ):
+        raise cv.Invalid(
+            "UDS latency profiling conflicts with linbus and ISO-TP latency profiling: "
+            "they share esp_timing endpoints 2 and 3."
+        )
+
+
 def _final_validate(config: ConfigType) -> ConfigType:
+    _validate_latency_endpoints(fv.full_config.get())
     _cat, ecu = catalog_of(config)
     groups: dict[str, dcat.Group] = {}
     polled: set[str] = set()
