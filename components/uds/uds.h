@@ -43,8 +43,11 @@
 #include "uds_proto.h"
 #include "uds_sched.h"
 
+#include <esp_timer.h>
+
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -272,7 +275,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void build_poll_table_();
   void log_report_();
 
-  void issue_next_(uint32_t now);
+  bool issue_next_(uint32_t now);  // True if ISO-TP refused the send as busy.
   SendResult send_group_(uint16_t group_index, bool allow_active = false);
   SendResult send_request_(const uint8_t *data, uint8_t len, uint16_t group_index, bool allow_active);
   bool check_ready_();
@@ -281,7 +284,10 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   const char *timeout_reason_(const char *plain) const;
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
-  void abort_port_down_();
+  bool abort_port_down_();
+  void update_wake_timer_(bool send_busy);
+  void wake_after_callback_();
+  void stop_wake_timer_();
   bool check_port_();
   void suspend_in_flight_(uint8_t nrc);
 
@@ -363,6 +369,9 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   std::unique_ptr<PollEntry[]> poll_entries_;
   uint8_t poll_capacity_{0};
   GroupScheduler sched_;
+  esp_timer_handle_t wake_timer_{nullptr};  ///< Setup-owned, firmware lifetime.
+  std::optional<uint32_t> wake_target_ms_;  ///< Last armed target, owned by the loop task.
+  bool wake_timer_failed_{false};
 
   // -- in flight -------------------------------------------------------------------------
   uint8_t req_[UDS_MAX_REQUEST]{};

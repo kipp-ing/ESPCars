@@ -349,6 +349,30 @@ change no failure count, backoff or due time.
 *Acceptance:* one group that never answers does not stop another from completing.
 *Source:* `uds/uds.cpp` (`UdsHub::loop`); `uds/uds_sched.h` (`GroupScheduler::poll`).
 
+**UDS-SCHED-11** A hub with scheduled bindings shall create a one-shot loop wake timer in setup.
+At the end of each pass, an enabled hub with a ready catalog and an up port shall use the earliest
+non-suspended poll due time when idle and able to transmit, or the active P2/P2* deadline while
+waiting for a response. An unchanged future target shall keep its existing arm. A due target
+shall request a wake directly unless the send attempt in that pass returned ISO-TP BUSY.
+Disabling the hub, losing the port, or an unavailable catalog shall leave the timer stopped.
+The timer callback shall only request a loop wake. A create or arm failure shall log one WARN
+and fall back to normal loop polling.
+
+An enabled hub shall request one loop wake after each ISO-TP callback that accepts a full or
+partial response, handles a matching negative response (including a P2* extension), arms P2
+after a send, or finishes an in-flight request after a transport error or port loss.
+A port-down abort handled by the hub's own loop shall issue no callback wake.
+The hub shall work independently of component loop order. In the pinned ESPHome 2026.11.0,
+`esphome/core/application.cpp:433–443` (`Application::disable_component_loop_()`) swaps
+the disabled component with the last active one, so the gateway drain can run after the hub.
+
+*Acceptance:* a 1 ms poll interval and an active P2 deadline can wake the loop before its next
+periodic pass. A response delivered after the hub loops requests another pass. A due poll
+under ISO-TP backpressure issues no immediate retry wake. An in-flight request on a disabled hub
+still completes or times out in the normal loop.
+*Source:* `uds/uds.cpp` (`UdsHub::setup`, `UdsHub::update_wake_timer_`, `UdsHub::stop_wake_timer_`, `UdsHub::on_message`, `UdsHub::on_sent`, `UdsHub::on_error`);
+`uds/uds_sched.h` (`GroupScheduler::next_due`).
+
 ## 6. Catalog loader (UDS-CAT)
 
 The format document is normative; each ID below is one reader MUST of it that code enforces, plus
@@ -709,6 +733,7 @@ the GAP line names the rest), **GAP (host|compile|bench)**. The compile fixtures
 | UDS-SCHED-8 | `tests/host/test_uds_sched.cpp: uds_sched_suspend_stops_polling_permanently`, `uds_sched_success_and_suspend_abandon_the_deadline` | covered |
 | UDS-SCHED-9 | `tests/host/test_uds_sched.cpp: uds_sched_cancel_in_flight_is_not_a_failure`, `uds_sched_cancel_with_nothing_in_flight_is_harmless`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_in_flight_reports_once_without_backoff` | covered |
 | UDS-SCHED-10 | `tests/host/test_uds_sched.cpp: uds_sched_one_silent_group_does_not_stop_the_others` | covered |
+| UDS-SCHED-11 | `tests/host/test_glue_uds_hub.cpp: uds_hub_wake_timer_idle_due_and_unchanged_target`, `uds_hub_wake_timer_p2_and_p2_star`, `uds_hub_wake_timer_due_now_wakes_without_arming`, `uds_hub_wake_timer_stops_on_port_down_and_disable`, `uds_hub_wake_timer_failure_falls_back_to_polling`, `uds_hub_wake_timer_requires_resolved_poll_table`, `uds_hub_inline_reply_after_loop_wakes_next_pass`, `uds_hub_callback_errors_wake_once_when_enabled`, `uds_hub_disabled_sent_and_accepted_reply_do_not_wake`, `uds_hub_port_abort_wakes_only_from_callback_when_enabled`, `uds_hub_busy_due_poll_does_not_wake_each_pass` | host covered, wake timing bench-pending |
 | UDS-CAT-1 | `tests/host/test_uds_catalog.cpp: uds_catalog_rejects_bad_magic`, `uds_catalog_rejects_unknown_version`; `tests/uds/test_validation.py::test_bad_magic`, `::test_wrong_version` | covered |
 | UDS-CAT-2 | `tests/host/test_uds_catalog.cpp: uds_catalog_rejects_bad_total_size`, `uds_catalog_oversized_mapping_is_fine`; `tests/uds/test_validation.py::test_total_size_too_small`, `::test_total_size_beyond_region`; `tests/uds/test_roundtrip.py::test_mapped_region_may_exceed_total_size` | covered |
 | UDS-CAT-3 | `tests/host/test_uds_catalog.cpp: uds_catalog_rejects_each_table_offset_out_of_bounds`, `uds_catalog_rejects_misaligned_table`; `tests/uds/test_validation.py::test_table_out_of_bounds`, `::test_table_misaligned`, `::test_vacuous_table_offset_is_not_checked` | covered |

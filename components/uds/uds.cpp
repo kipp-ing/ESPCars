@@ -11,6 +11,7 @@
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/wake.h"
 
 namespace esphome::uds {
 
@@ -135,6 +136,19 @@ void UdsHub::setup() {
   }
 
   this->build_poll_table_();
+  if (this->sched_.size() != 0) {
+    const esp_timer_create_args_t timer_args{
+        .callback = [](void *) { wake_loop_threadsafe(); },
+        .arg = nullptr,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "uds_wake",
+        .skip_unhandled_events = false,
+    };
+    if (esp_timer_create(&timer_args, &this->wake_timer_) != ESP_OK) {
+      this->wake_timer_ = nullptr;
+      ESP_LOGW(TAG, "%s: could not create UDS wake timer; using normal loop polling", this->log_name_);
+    }
+  }
   this->isotp_->set_consumer(this);
   this->log_report_();
 #ifdef ESPT_MEMORY_GAUGE
@@ -356,6 +370,7 @@ void UdsHub::loop() {
     for (uint32_t i = 0; i < action_refusals[why]; i++)
       this->error_callback_.call(UdsError{ACTION_REFUSAL_WHAT[why], 0});
   }
+  bool send_busy = false;
   if (health == can_gateway::PortHealth::UP && this->catalog_ready()) {
     const uint32_t now = App.get_loop_component_start_time();
     // P2 bounds the START of the response, not its completion (ISO 14229). Once the transport
@@ -397,22 +412,70 @@ void UdsHub::loop() {
     }
 
     if (this->in_flight_ == InFlight::IN_FLIGHT_NONE && this->enabled_ && this->isotp_->can_transmit())
-      this->issue_next_(now);
+      send_busy = this->issue_next_(now);
   }
   // Runs even for an inert hub: that is how the entities of a catalog that failed to open, or of a
   // binding that failed to resolve, reach Home Assistant as unavailable rather than as nothing.
   this->publish_dirty_();
+  this->update_wake_timer_(send_busy);
 }
 
-void UdsHub::issue_next_(uint32_t now) {
+void UdsHub::update_wake_timer_(bool send_busy) {
+  if (this->wake_timer_ == nullptr || this->wake_timer_failed_)
+    return;
+
+  // Use fresh time after processing and publishing. The loop timestamp used to select a
+  // request can predate its next due time even when that time has already arrived.
+  const uint32_t now = millis();
+  std::optional<uint32_t> target;
+  if (this->enabled_ && this->catalog_ready() && this->isotp_->port_health() == can_gateway::PortHealth::UP) {
+    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE) {
+      if (this->isotp_->can_transmit())
+        target = this->sched_.next_due(now);
+    } else if (this->response_waiting_) {
+      target = this->in_flight_ == InFlight::IN_FLIGHT_POLLED ? this->sched_.deadline_ms() : this->own_deadline_ms_;
+    }
+  }
+
+  if (target && sched_time_reached(now, *target)) {
+    this->stop_wake_timer_();
+    // Let ISO-TP make progress before retrying a due request it could not admit.
+    if (!send_busy)
+      wake_loop_threadsafe();
+    return;
+  }
+  if (target == this->wake_target_ms_)
+    return;
+
+  this->stop_wake_timer_();
+  if (target) {
+    const uint64_t delay_us = static_cast<uint64_t>(*target - now) * 1000;
+    if (esp_timer_start_once(this->wake_timer_, delay_us) == ESP_OK) {
+      this->wake_target_ms_ = target;
+    } else {
+      this->wake_timer_failed_ = true;
+      ESP_LOGW(TAG, "%s: could not arm UDS wake timer; using normal loop polling", this->log_name_);
+    }
+  }
+}
+
+void UdsHub::stop_wake_timer_() {
+  if (this->wake_target_ms_) {
+    // A one-shot may have already expired. Only the loop task tracks its target.
+    esp_timer_stop(this->wake_timer_);
+    this->wake_target_ms_.reset();
+  }
+}
+
+bool UdsHub::issue_next_(uint32_t now) {
   // An operator's explicit action outranks the poller. Retry only transient backpressure.
   if (this->raw_pending_len_ != 0) {
     const SendResult result = this->send_request_(this->raw_pending_, this->raw_pending_len_, 0xFFFF, true);
     if (result == SendResult::SEND_RESULT_BUSY)
-      return;
+      return true;
     if (result == SendResult::SEND_RESULT_UNSENDABLE) {
       this->raw_pending_len_ = 0;
-      return;
+      return false;
     }
     std::memcpy(this->req_, this->raw_pending_, this->raw_pending_len_);
     this->req_len_ = this->raw_pending_len_;
@@ -422,7 +485,7 @@ void UdsHub::issue_next_(uint32_t now) {
     this->in_flight_resp_min_ = 0;
     this->response_waiting_ = false;
     this->requests_sent_++;
-    return;
+    return false;
   }
 
   if (this->ondemand_count_ != 0) {
@@ -437,18 +500,18 @@ void UdsHub::issue_next_(uint32_t now) {
       // BUSY has no callback: put the identical request back at the head.
       this->ondemand_head_ = head;
       this->ondemand_count_++;
-      return;
+      return true;
     }
     if (result == SendResult::SEND_RESULT_UNSENDABLE)
-      return;  // dropped: retrying would log once per loop and never succeed
+      return false;  // dropped: retrying would log once per loop and never succeed
     this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
     this->response_waiting_ = false;
-    return;
+    return false;
   }
 
   const int16_t slot = this->sched_.next(now, this->p2_ms_);
   if (slot == SCHED_NONE)
-    return;
+    return false;
   const uint16_t gi = this->sched_.entry(static_cast<uint8_t>(slot)).group_index;
   const SendResult result = this->send_group_(gi);
   if (result == SendResult::SEND_RESULT_BUSY) {
@@ -456,7 +519,7 @@ void UdsHub::issue_next_(uint32_t now) {
     // that is backpressure, not an answer the ECU failed to give. on_failure() here would apply a
     // doubling backoff and an unavailability count to a request that was never asked.
     this->sched_.cancel_in_flight();
-    return;
+    return true;
   }
   if (result == SendResult::SEND_RESULT_UNSENDABLE) {
     // Suspend rather than back off: the request bytes will not become assemblable, so this is the
@@ -464,11 +527,12 @@ void UdsHub::issue_next_(uint32_t now) {
     this->sched_.suspend(static_cast<uint8_t>(slot));
     this->groups_suspended_++;
     this->publish_group_unavailable_(gi);
-    return;
+    return false;
   }
   this->response_waiting_ = false;
   this->in_flight_ = InFlight::IN_FLIGHT_POLLED;
   this->in_flight_slot_ = static_cast<uint8_t>(slot);
+  return false;
 }
 
 bool UdsHub::check_ready_() {
@@ -575,6 +639,13 @@ void UdsHub::on_sent() {
   } else {
     this->own_deadline_ms_ = now + this->p2_ms_;
   }
+  this->wake_after_callback_();
+}
+
+void UdsHub::wake_after_callback_() {
+  // The ISO-TP callback may run after this hub's loop in the current pass.
+  if (this->enabled_)
+    wake_loop_threadsafe();
 }
 
 void UdsHub::finish_in_flight_() {
@@ -627,6 +698,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
       this->negative_responses_++;
       this->last_nrc_ = rc.nrc;
       this->handle_negative_(rc, now);
+      this->wake_after_callback_();
       return;
     case RespVerdict::RESP_VERDICT_PARTIAL:
     case RespVerdict::RESP_VERDICT_ACCEPT:
@@ -662,6 +734,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
     this->sched_.on_ondemand_success(this->in_flight_group_);
   }
   this->finish_in_flight_();
+  this->wake_after_callback_();
 }
 
 void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
@@ -719,9 +792,10 @@ void UdsHub::suspend_in_flight_(uint8_t nrc) {
   this->report_group_error_(gi, "group unsupported", nrc);
 }
 
-void UdsHub::abort_port_down_() {
+bool UdsHub::abort_port_down_() {
+  this->stop_wake_timer_();
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
-    return;
+    return false;
   if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED)
     this->sched_.cancel_in_flight();
   this->finish_in_flight_();
@@ -730,6 +804,7 @@ void UdsHub::abort_port_down_() {
   ESP_LOGD(TAG, "%s: CAN port %s; in-flight request aborted", this->log_name_,
            health == can_gateway::PortHealth::UP ? LOG_STR_LITERAL("down") : can_gateway::port_health_str(health));
   this->error_callback_.call(UdsError{"CAN port down", 0});
+  return true;
 }
 
 bool UdsHub::check_port_() {
@@ -752,7 +827,8 @@ void UdsHub::on_error(isotp::IsoTpError error) {
   if (error == isotp::IsoTpError::RX_SUPERSEDED)
     return;
   if (error == isotp::IsoTpError::PORT_DOWN) {
-    this->abort_port_down_();
+    if (this->abort_port_down_())
+      this->wake_after_callback_();
     return;
   }
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
@@ -777,6 +853,7 @@ void UdsHub::on_error(isotp::IsoTpError error) {
     return;
   }
   this->fail_in_flight_(millis(), "transport error", 0);
+  this->wake_after_callback_();
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1065,6 +1142,7 @@ void UdsHub::set_enabled(bool enabled) {
     return;
   this->enabled_ = enabled;
   if (!enabled) {
+    this->stop_wake_timer_();
     // Dropped actions raise no on_error (UDS-TX-10); the WARN is the only trace.
     const unsigned dropped = this->ondemand_count_ + (this->raw_pending_len_ != 0 ? 1u : 0u);
     this->ondemand_count_ = 0;

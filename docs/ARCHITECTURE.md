@@ -42,7 +42,7 @@ components it names. esphome's loader returns nothing for any other component
 | L0 Platform | ESP-IDF drivers: TWAI, UART, SPI, ADC, httpd, FreeRTOS |
 | L1 Cores | Freestanding headers: no ESPHome, no IDF; host-testable |
 | L2 Bus adapters | ISR and task code that owns a bus or a device |
-| L3 Protocols | isotp, uds, ccp: protocol state in loop context. The ISO-TP pacing timer can request a loop wake from the ESP Timer task. |
+| L3 Protocols | isotp, uds, ccp: protocol state in loop context. The ISO-TP pacing timer and UDS deadline timer can request a loop wake from the ESP Timer task. |
 | L4 ESPHome glue | Entities, actions, triggers, codegen, final validation |
 
 Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`, isotp and uds at HEAD):
@@ -70,7 +70,7 @@ As-is violations, one line each:
 |---|---|---|---|
 | TWAI ISRs | YAML `interrupt_priority` (1–3, default 2) | `handle_rx_isr`, `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`: forwarding, taps, TX completion. The RX ISR wakes `loopTask` after staging an observation, coalesced per port | `can_gateway/can_gateway.h:365-375`; `can_gateway/can_gateway.cpp:855-890` |
 | TWAI TX-idle pend wrapper (single-core variants, ESP-IDF 5.5.x) | TWAI ISR | Drops BIT0 set callbacks for gateway-owned groups and increments the port’s counter in internal DRAM. Other pends go to FreeRTOS with the original arguments. On the dual-core ESP32 it added ~180 µs to the receive-to-echo path on the bench (mechanism not identified, #243). | `can_gateway/idle_notify.cpp`, `can_gateway/idle_notify_state.h` |
-| ESP Timer task | ESP-IDF timer task priority | The ISO-TP STmin one-shot callback only calls `wake_loop_threadsafe()`. | `isotp/isotp.cpp` (`IsoTpProtocol::setup`), [ESPHome 2026.11.0 FreeRTOS wake implementation](https://github.com/esphome/esphome/blob/2026.11.0/esphome/core/wake/wake_freertos.h#L37-L42) |
+| ESP Timer task | ESP-IDF timer task priority | The ISO-TP STmin and UDS poll/P2 one-shot callbacks only call `wake_loop_threadsafe()`. | `isotp/isotp.cpp` (`IsoTpProtocol::setup`), `uds/uds.cpp` (`UdsHub::setup`), [ESPHome 2026.11.0 FreeRTOS wake implementation](https://github.com/esphome/esphome/blob/2026.11.0/esphome/core/wake/wake_freertos.h#L37-L42) |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
@@ -78,6 +78,7 @@ As-is violations, one line each:
 | collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:319` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | scheduler timeouts, every `loop()`, the bounded observe drain, all automations. The drain requests another pass if records remain and no wake is pending | ESPHome `core/application.h:735`, `components/esp32/core.cpp:24-45`; `can_gateway/can_gateway.cpp:599-620` |
+| ISO-TP consumer callbacks (ESPHome main loop) | 1 | ISO-TP delivers UDS responses inline from the gateway drain and delivers send completion and transport errors. An enabled UDS hub requests one main-loop wake per callback that changes its scheduling or leaves work for its loop, including a port-down abort. Component loop order can change when ESPHome swaps a disabled component with the last active one. | `uds/uds.cpp` (`UdsHub::on_message`, `UdsHub::on_sent`, `UdsHub::on_error`), ESPHome 2026.11.0 `esphome/core/application.cpp:433–443` |
 
 ### Context tags
 
@@ -160,6 +161,7 @@ rule (target); the line below it is the as-is state.
 | ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
 | STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. Cost: in an image that uses no other `esp_timer` API (no Wi-Fi, which arms its timers through `esp_timer`), the first `esp_timer_create` links ESP-IDF's esp_timer task and ISR (`components/esp_timer/src/esp_timer.c`, `esp_timer_init_os`): measured 5.2 kB heap and 0.7 kB static on C6 and C5 (2026-12-18). The ESPHome scheduler as the wake source avoided that but rounds to the tick: 180 B at STmin 1 ms took 73.2 ms instead of 54.5 ms, so the timer stays. |
+| UDS poll/P2 one-shot ESP Timer | One per `UdsHub` with resolved scheduled bindings, firmware lifetime | `esp_timer_create` in `UdsHub::setup`, after catalog validation and poll-table construction | The loop arms the next eligible poll or active P2/P2* deadline. The callback only wakes the loop. Port down and disable stop the timer. A create or arm failure leaves the hub on periodic loop polling. |
 | Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
 
 ## TX gate matrix

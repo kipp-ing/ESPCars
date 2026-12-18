@@ -31,7 +31,9 @@ class Hub : public UdsHub {
   using UdsHub::UdsHub;
   using UdsHub::report_group_error_;
   using UdsHub::send_group_;
+  using UdsHub::update_wake_timer_;
   const PollEntry &poll_entry() const { return this->sched_.entry(0); }
+  TransportTimer *wake_timer() const { return this->wake_timer_.get(); }
   unsigned poll_count() const { return this->sched_.size(); }
   const PollEntry &entry(unsigned i) const { return this->sched_.entry(i); }
   unsigned queued() const { return this->ondemand_count_ + (this->raw_pending_len_ ? 1 : 0); }
@@ -632,6 +634,236 @@ size_t uds_level_logs(char level, const char *text) {
   return n;
 }
 }  // namespace
+TEST(uds_hub_wake_timer_idle_due_and_unchanged_target) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, 10);
+  r.hub.setup();
+  auto *timer = r.hub.wake_timer();
+  CHECK(timer != nullptr);
+  if (timer == nullptr)
+    return;
+
+  r.tick(0);
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.hub.on_message({answer, sizeof(answer)});
+  r.tick(1);
+  CHECK(timer->active);
+  CHECK_EQ(timer->delay_us, 9000u);
+  r.tick(2);
+  CHECK_EQ(timer->start_once_calls, 1u);
+  const auto wakes = transport_loop_wakes;
+  timer->expire();
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tick(10);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+}
+
+TEST(uds_hub_wake_timer_p2_and_p2_star) {
+  for (bool polled : {true, false}) {
+    Rig r;
+    r.hub.setup();
+    auto *timer = r.hub.wake_timer();
+    CHECK(timer != nullptr);
+    if (timer == nullptr)
+      return;
+    if (!polled)
+      CHECK(r.hub.request_read("mini"));
+    r.tick(1);
+    CHECK(!timer->active);  // ISO-TP still owns the request's transmit wait.
+    r.tp.complete_send();
+    r.tick(2);
+    CHECK(timer->active);
+    CHECK_EQ(timer->delay_us, 149000u);
+    r.tick(3);
+    CHECK_EQ(timer->start_once_calls, 1u);
+    const uint8_t pending[] = {0x7f, 0x22, 0x78};
+    const auto wakes = transport_loop_wakes;
+    r.hub.on_message({pending, sizeof(pending)});
+    CHECK_EQ(transport_loop_wakes, wakes + 1);
+    r.tick(4);
+    CHECK(timer->active);
+    CHECK_EQ(timer->delay_us, 1999000u);
+    CHECK_EQ(timer->start_once_calls, 2u);
+    r.tick(151);
+    CHECK_EQ(r.hub.timeouts(), 0u);
+    timer->expire();
+    r.tick(2003);
+    CHECK_EQ(r.hub.timeouts(), 1u);
+  }
+}
+
+TEST(uds_hub_inline_reply_after_loop_wakes_next_pass) {
+  Rig r(GROUP_FLAG_SAFE_READ, 3, 1);
+  r.hub.setup();
+  r.tick(0);
+  const auto before_sent = transport_loop_wakes;
+  r.tp.complete_send();
+  CHECK_EQ(transport_loop_wakes, before_sent + 1);
+  CHECK(!r.hub.wake_timer()->active);
+
+  // The hub runs before the gateway drain in this pass and arms P2.
+  r.tick(1);
+  CHECK(r.hub.wake_timer()->active);
+  const auto before_reply = transport_loop_wakes;
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.tp.consumer->on_message({answer, sizeof(answer)});
+  CHECK_EQ(transport_loop_wakes, before_reply + 1);
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  r.tick(2);
+  CHECK_EQ(transport_loop_wakes, before_reply + 1);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+}
+
+TEST(uds_hub_callback_errors_wake_once_when_enabled) {
+  for (bool enabled : {false, true}) {
+    for (bool negative : {false, true}) {
+      Rig r;
+      r.hub.setup();
+      r.tick(0);
+      r.hub.set_enabled(enabled);
+      const auto wakes = transport_loop_wakes;
+      if (negative) {
+        const uint8_t denied[] = {0x7f, 0x22, 0x31};
+        r.tp.consumer->on_message({denied, sizeof(denied)});
+      } else {
+        r.tp.consumer->on_error(isotp::IsoTpError::TIMEOUT_FC);
+      }
+      CHECK_EQ(r.errors.size(), 1u);
+      CHECK_EQ(transport_loop_wakes, wakes + (enabled ? 1u : 0u));
+    }
+  }
+}
+
+TEST(uds_hub_disabled_sent_and_accepted_reply_do_not_wake) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.hub.set_enabled(false);
+  const auto wakes = transport_loop_wakes;
+  r.tp.complete_send();
+  const uint8_t answer[] = {0x62, 0, 0, 42};
+  r.tp.consumer->on_message({answer, sizeof(answer)});
+  r.tick(1);
+  CHECK_EQ(r.hub.responses_accepted(), 1u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+}
+
+TEST(uds_hub_port_abort_wakes_only_from_callback_when_enabled) {
+  for (bool enabled : {false, true}) {
+    for (bool from_callback : {false, true}) {
+      Rig r;
+      r.hub.setup();
+      r.tick(0);
+      r.tp.complete_send();
+      r.tick(1);
+      r.hub.set_enabled(enabled);
+      const auto wakes = transport_loop_wakes;
+      r.tp.health = PortHealth::BUS_OFF;
+      if (from_callback)
+        r.tp.consumer->on_error(isotp::IsoTpError::PORT_DOWN);
+      r.tick(2);
+      r.tp.consumer->on_error(isotp::IsoTpError::PORT_DOWN);
+      check_error(r.errors, "CAN port down");
+      CHECK_EQ(transport_loop_wakes, wakes + (enabled && from_callback ? 1u : 0u));
+    }
+  }
+}
+
+TEST(uds_hub_wake_timer_due_now_wakes_without_arming) {
+  Rig r;
+  r.hub.setup();
+  const auto wakes = transport_loop_wakes;
+  const auto arms = transport_timer_arm_attempts;
+  r.hub.update_wake_timer_(false);
+  CHECK_EQ(transport_loop_wakes, wakes + 1);
+  CHECK_EQ(transport_timer_arm_attempts, arms);
+}
+
+TEST(uds_hub_busy_due_poll_does_not_wake_each_pass) {
+  Rig r;
+  r.hub.setup();
+  r.tp.busy = true;
+  const auto wakes = transport_loop_wakes;
+  const auto arms = transport_timer_arm_attempts;
+  r.tick(0);
+  r.tick(1);
+  CHECK_EQ(r.tp.attempts, 2u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+  CHECK_EQ(transport_timer_arm_attempts, arms);
+  r.tp.busy = false;
+  r.tick(2);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+}
+
+TEST(uds_hub_wake_timer_stops_on_port_down_and_disable) {
+  for (bool disable : {false, true}) {
+    Rig r;
+    r.hub.setup();
+    auto *timer = r.hub.wake_timer();
+    CHECK(timer != nullptr);
+    if (timer == nullptr)
+      return;
+    r.tick(0);
+    r.tp.complete_send();
+    r.tick(1);
+    CHECK(timer->active);
+    if (disable) {
+      r.hub.set_enabled(false);
+      CHECK(!timer->active);
+    } else {
+      r.tp.health = PortHealth::BUS_OFF;
+    }
+    r.tick(2);
+    CHECK(!timer->active);
+    CHECK_EQ(timer->start_once_calls, 1u);
+    if (disable) {
+      r.tick(150);
+      CHECK_EQ(r.hub.timeouts(), 1u);
+    }
+  }
+}
+
+TEST(uds_hub_wake_timer_failure_falls_back_to_polling) {
+  for (bool create_failure : {false, true}) {
+    Rig r(GROUP_FLAG_SAFE_READ, 3, 1);
+    reject_create = create_failure;
+    r.hub.setup();
+    reject_create = false;
+    auto *timer = r.hub.wake_timer();
+    CHECK_EQ(timer == nullptr, create_failure);
+    if (timer != nullptr)
+      timer->reject_start = true;
+    const auto wakes = transport_loop_wakes;
+    const auto arms = transport_timer_arm_attempts;
+    r.tick(0);
+    r.tp.complete_send();
+    r.tick(0);
+    const uint8_t answer[] = {0x62, 0, 0, 42};
+    r.hub.on_message({answer, sizeof(answer)});
+    r.tick(16);
+    r.tp.complete_send();
+    r.tick(17);
+    CHECK_EQ(r.tp.sent.size(), 2u);
+    CHECK_EQ(uds_level_logs('W', "using normal loop polling"), 1u);
+    CHECK_EQ(transport_loop_wakes, wakes + 3);  // Two sends completed and one response accepted.
+    CHECK_EQ(transport_timer_arm_attempts, arms + (create_failure ? 0u : 1u));
+  }
+}
+
+TEST(uds_hub_wake_timer_requires_resolved_poll_table) {
+  Rig never(GROUP_FLAG_SAFE_READ, 3, UDS_INTERVAL_NEVER);
+  never.hub.setup();
+  CHECK(never.hub.wake_timer() == nullptr);
+
+  Rig bad_catalog;
+  bad_catalog.blob[0] ^= 0xff;
+  bad_catalog.hub.setup();
+  bad_catalog.tick(1);
+  CHECK(bad_catalog.hub.wake_timer() == nullptr);
+}
+
 TEST(uds_hub_port_down_suppresses_polls_and_resumes) {
   Rig r;
   r.hub.setup();
@@ -1479,7 +1711,9 @@ TEST(uds_hub_partial_counts_once_until_covered_again) {
   r.hub.setup();
   for (unsigned i = 0; i < 2; i++) {
     r.read();
+    const auto wakes = transport_loop_wakes;
     r.answer({0x62, 1, 1, 0x03, 0xE8});
+    CHECK_EQ(transport_loop_wakes, wakes + 1);
     r.tick(i);
     CHECK_EQ(r.hub.partial_responses(), i + 1u);
     CHECK_EQ(r.hub.responses_accepted(), i + 1u);
