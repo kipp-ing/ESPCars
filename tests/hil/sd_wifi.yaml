@@ -1,7 +1,6 @@
 # Isolated bench network only.
 substitutions:
   wifi_power_save: !env_var ESPCARS_WIFI_POWER_SAVE light
-  wifi_buffer_caps: !env_var ESPCARS_WIFI_BUFFER_CAPS default
   lwip_core_locking: !env_var ESPCARS_LWIP_CORE_LOCKING default
   sd_ntp_server: !env_var ESPCARS_SD_NTP_SERVER 0.pool.ntp.org
 
@@ -11,11 +10,6 @@ esp32:
     # IDF/ESPHome defaults in place. Override locking with y or n.
     sdkconfig_options: |
       {
-      <% if wifi_buffer_caps == 'capped' %>
-        'CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM': '18',
-        'CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM': '12',
-        'CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM': '6',
-      <% endif %>
       <% if lwip_core_locking != 'default' %>
         'CONFIG_LWIP_TCPIP_CORE_LOCKING': '${lwip_core_locking}',
       <% endif %>

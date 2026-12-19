@@ -409,11 +409,12 @@ and successful format messages on the console before resolving Yellow by MAC
 and pulsing EN. The first file after that reset is the H1 sample. The run
 refuses to proceed if the console cannot confirm the format.
 
-For A/B runs, export any subset of `ESPCARS_WIFI_POWER_SAVE=none`,
-`ESPCARS_WIFI_BUFFER_CAPS=capped` (TX 18, dynamic RX 12, static RX 6), and
-`ESPCARS_LWIP_CORE_LOCKING=n` (or `y`) before flashing. Keep that environment
-for the check's OTA. Defaults are ESPHome light power save and no sdkconfig
-overrides. If the bench uses a local NTP source, set `ESPCARS_SD_NTP_SERVER`
+The image always caps the WiFi buffers (TX 18, dynamic RX 12, static RX 6)
+and keeps WiFi/lwIP out of IRAM: the C5 needs that heap to serve under load
+(`docs/sdlog-collection-design.md` §9 item 5). For A/B runs, export
+`ESPCARS_WIFI_POWER_SAVE=none` and/or `ESPCARS_LWIP_CORE_LOCKING=n` (or `y`)
+before flashing. Keep that environment for the check's OTA. The default is
+ESPHome light power save. If the bench uses a local NTP source, set `ESPCARS_SD_NTP_SERVER`
 before flashing. H3 requires a real SNTP clock step after the warm boot.
 Optionally pass `--ref-heap SETUP_FREE SETUP_LARGEST LOAD_FREE LOAD_LARGEST`
 with the radio-off measurements in bytes from the same heap pool.
@@ -429,8 +430,9 @@ with the radio-off measurements in bytes from the same heap pool.
 - F2c pulses EN while the writer is receiving ring records, checks recovery
   and zero drops, and compares the recovered bytes after another reboot. OTA
   checks the previous file's close marker and captures teardown diagnostics.
-- P9-10 checks the chunk transfer and measures parallel status latency. A
-  transfer of 2.5 seconds or less leaves this measurement incomplete. P9-11
+- P9-10 checks the chunk transfer and measures parallel status latency. The
+  status request that is answered must start before the transfer ends;
+  otherwise the run refuses (nothing was measured). P9-11
   samples SPI trace clears during writes, then reboots with the freeze switch
   on and checks the restored switch state and writer progress.
 - P9-16 reports free heap and largest block. The native API is used for format,

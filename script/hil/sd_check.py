@@ -792,14 +792,16 @@ def measure_transfer(base, out, chunk, read_status):
         begin = time.monotonic()
         errors = []
         while time.monotonic() - begin < 60:
+            sent = time.monotonic()
             try:
                 read_status()
             except IO_ERRORS as err:
                 errors.append(str(err))
                 time.sleep(0.25)
             else:
-                return begin, (time.monotonic() - begin) * 1000, errors
-        return begin, None, errors
+                # The answered request, not the first try, must start inside the pull.
+                return sent, (time.monotonic() - begin) * 1000, errors
+        return None, None, errors
 
     path = error = None
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -845,7 +847,6 @@ class Campaign:
                 key: os.getenv("ESPCARS_" + key.upper(), default)
                 for key, default in (
                     ("wifi_power_save", "light"),
-                    ("wifi_buffer_caps", "default"),
                     ("lwip_core_locking", "default"),
                     ("sd_ntp_server", "0.pool.ntp.org"),
                 )

@@ -389,6 +389,51 @@ def test_transfer_polls_after_response_starts(tmp_path, monkeypatch):
     assert evidence["records_after"] > evidence["records_before"]
 
 
+def test_transfer_status_retry_after_pull_is_no_overlap(monkeypatch, tmp_path):
+    # A status try that fails during the pull, answered only after it, measured nothing.
+    transfer = SD["measure_transfer"]
+    served = tmp_path / "L0000001.LOG"
+    served.write_bytes(b"test bytes")
+    from threading import Event
+
+    failed = Event()
+    fetched = Event()
+    reads = []
+
+    class FakeCollector:
+        finished = None
+        seconds = 2.8
+
+        def __init__(self, _base, _dest, started):
+            self.started = started
+
+        def fetch(self, _chunk):
+            self.started.set()
+            assert failed.wait(2)
+            self.finished = SD["time"].monotonic()
+            fetched.set()
+            return served
+
+    def status():
+        reads.append(len(reads))
+        if len(reads) == 2:
+            failed.set()
+            raise OSError("timed out")
+        return {"records": 100 + len(reads)}
+
+    monkeypatch.setitem(transfer.__globals__, "TimedCollector", FakeCollector)
+    # The retry backoff outlasts the pull.
+    monkeypatch.setattr(SD["time"], "sleep", lambda _s: fetched.wait(2))
+    _path, evidence = transfer(
+        "http://fake-yellow",
+        tmp_path,
+        SimpleNamespace(name=served.name, size=served.stat().st_size),
+        status,
+    )
+    assert evidence["status_errors"] == ["timed out"]
+    assert not evidence["overlap"]
+
+
 @pytest.mark.parametrize("kept_line", [True, False])
 def test_h3_c12_kept_basis_without_sync_line(capture, kept_line):
     # An SNTP sync within the C12 tolerance leaves the warm file utc/warm for its whole life.
