@@ -74,8 +74,8 @@ As-is violations, one line each:
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
 | `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:674` |
 | `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:642-643` |
-| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:619`, again `:1513` |
-| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:319` |
+| `sdlog_wr` | 1 | card writer | `sd_logger/sd_logger.cpp` (`start_writer_`) |
+| collection httpd | 1 | sd_logger chunk server | `sd_logger/collection_server.cpp` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | scheduler timeouts, every `loop()`, the bounded observe drain, all automations. The drain requests another pass if records remain and no wake is pending | ESPHome `core/application.h:735`, `components/esp32/core.cpp:24-45`; `can_gateway/can_gateway.cpp:599-620` |
 | ISO-TP consumer callbacks (ESPHome main loop) | 1 | ISO-TP delivers UDS responses inline from the gateway drain and delivers send completion and transport errors. An enabled UDS hub requests one main-loop wake per callback that changes its scheduling or leaves work for its loop, including a port-down abort. Component loop order can change when ESPHome swaps a disabled component with the last active one. | `uds/uds.cpp` (`UdsHub::on_message`, `UdsHub::on_sent`, `UdsHub::on_error`), ESPHome 2026.11.0 `esphome/core/application.cpp:433–443` |
@@ -241,13 +241,13 @@ bus.
 |---|---|---|
 | `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:100-103`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
 | `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:674` |
-| `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:642` |
-| `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:619`, `:1513` |
-| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:317-319` |
+| `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp` (`setup`) |
+| `sdlog_wr` | `SD_WRITER_PRIORITY` = 1 (same as `loopTask`) | `sd_logger/sd_logger.cpp` (`start_writer_`) |
+| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 1 (explicit IDF default override) | `sd_logger/collection_server.cpp` |
 | portal / `web_server_base` httpd | IDF default, not set by us | — |
 | ESPHome `loopTask` | `ESPHOME_LOOP_TASK_PRIORITY` = 1 (mirrors esphome, not set by us) | esphome `components/esp32/core.cpp:42` |
 
-The relation LIN > VCC > tap > writer > httpd > loop is held by `static_assert`s in
+The relation LIN > VCC > tap > writer = loop, with httpd ≤ writer, is held by `static_assert`s in
 `linbus/espcars_task_priorities.h` and `sd_logger/espcars_task_priorities.h`. The two copies are identical except
 for the namespace, so either component works alone in an explicit `external_components` list;
 `tests/ci_custom/test_task_priorities.py` guards the copies and that every task creation uses a constant.

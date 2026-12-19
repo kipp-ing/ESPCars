@@ -297,17 +297,10 @@ bool CollectionServer::start(uint16_t port) {
   // The handler reads the card and formats JSON on this stack. The 8 KiB budget is independently
   // measured by the completed-response high-water mark below; the staging block has static storage.
   config.stack_size = SD_LOG_HTTPD_STACK_SIZE;
-  // SD_COLLECTION_HTTPD_PRIORITY is below SD_WRITER_PRIORITY, far below LIN_UART_EVT_PRIORITY and WiFi. Serving must
-  // never preempt logging or bus timing — §6's whole rule is that logging wins.
-  //
-  // **Set, not assumed.** This is the same value as the IDF default (`tskIDLE_PRIORITY + 5`), and
-  // asserting that in a comment is what the previous version did — which leaves the one relationship
-  // this component actually depends on, `httpd < writer`, resting on a constant in someone else's
-  // header. An IDF bump that raised the default above SD_WRITER_PRIORITY would silently invert it, and the symptom
-  // would be a collection run that steals SPI time from the writer under load: dropped records on a
-  // board nobody was collecting from at the time the ring filled.
-  static_assert(tskIDLE_PRIORITY + 5 == SD_COLLECTION_HTTPD_PRIORITY,
-                "SD collection httpd priority must equal the pre-A2 tskIDLE_PRIORITY + 5 expression");
+  // Override HTTPD_DEFAULT_CONFIG: the IDF default outranks the writer. Explicitly cap serving
+  // at the writer priority so it cannot preempt logging by priority.
+  static_assert(SD_COLLECTION_HTTPD_PRIORITY <= SD_WRITER_PRIORITY,
+                "SD collection httpd must not outrank logging even if the IDF default does");
   config.task_priority = SD_COLLECTION_HTTPD_PRIORITY;
   config.uri_match_fn = httpd_uri_match_wildcard;
 

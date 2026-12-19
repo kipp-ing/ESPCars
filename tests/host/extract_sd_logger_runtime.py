@@ -42,6 +42,9 @@ parts = [
         "int SdLogger::sync_fd_()",
         "void SdLogger::sync_file_()",
         "bool SdLogger::flush_block_(",
+        "void SdLogger::flush_batch_if_due_()",
+        "uint32_t SdLogger::get_tap_high_water() const",
+        "uint32_t SdLogger::get_tap_dropped_records() const",
         "bool SdLogger::ensure_room_(",
         "void SdLogger::commit_line_(",
         "void SdLogger::write_record_(",
@@ -78,6 +81,10 @@ parts = [
         "void SdLogger::report_tap_health_()",
     )
 ]
+# The primary stats line. The hardware-specific warning lines are outside this fixture.
+begin = SOURCE.index("void SdLogger::log_stats_()")
+end = SOURCE.index("\n#endif", begin) + len("\n#endif")
+parts.append(SOURCE[begin:end] + "\n}\n")
 # The size check after open(), up to the header write, and the mount-time fill read.
 begin = SOURCE.index("  const off_t pos = lseek(this->fd_, 0, SEEK_END);")
 end = SOURCE.index("  // Settled at the top", begin)
@@ -184,6 +191,7 @@ for source, names in (
         SOURCE,
         (
             "WRITER_POLL_MS",
+            "BLOCK_BATCH_MAX_AGE_US",
             "MONITOR_POLL_MS",
             "VCC_TRIP_SAMPLES",
             "VCC_READ_FAIL_LIMIT",
@@ -242,7 +250,30 @@ begin = HEADER.index("  uint32_t get_write_failures()")
 end = HEADER.index("  // Retention's lifetime losses", begin)
 getters = HEADER[begin:end]
 facts = HEADER[HEADER.index("  struct LastWriteFailure {") : begin]
-write_mapped(BUILD / "sd_logger_getters.inc", facts + "\n" + getters + "\n" + ring_fill)
+block_constants = HEADER[
+    HEADER.index("  static constexpr size_t BLOCK_BATCH_SIZE") : HEADER.index(
+        ";", HEADER.index("  static constexpr size_t BLOCK_BUF_SIZE")
+    )
+    + 1
+]
+write_mapped(
+    BUILD / "sd_logger_getters.inc",
+    facts
+    + "\n"
+    + getters
+    + "\n"
+    + ring_fill
+    + "\n"
+    + block_constants
+    + "\n"
+    + function("uint32_t get_ring_high_water()", HEADER),
+)
+gateway_header = MappedText.read(ROOT / "components/can_gateway/can_gateway.h")
+write_mapped(
+    BUILD / "sd_logger_tap_port.inc",
+    function("void sample_log_tap_fill()", gateway_header)
+    + function("uint32_t log_tap_high_water()", gateway_header),
+)
 write_mapped(
     BUILD / "sd_logger_runtime.inc",
     '#include "espcars_task_priorities.h"\n'

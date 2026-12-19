@@ -162,7 +162,9 @@ class IndexLock final {
 
 class SdLogger final : public Component {
  public:
-  static constexpr size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
+  static constexpr size_t BLOCK_BATCH_SIZE = 8 * SD_LOG_SECTOR;
+  // A line crossing the batch boundary is formatted in place, with its suffix carried forward.
+  static constexpr size_t BLOCK_BUF_SIZE = BLOCK_BATCH_SIZE + SD_LOG_MAX_LINE;
   static constexpr float SETUP_PRIORITY = setup_priority::DATA;
 
   // ESPHome lifecycle
@@ -301,6 +303,7 @@ class SdLogger final : public Component {
   // two counters name different bottlenecks (ISR->ring vs producer->ring), and
   // telling them apart is the whole diagnostic value when a run falls behind.
   uint32_t get_tap_dropped_records() const;
+  uint32_t get_tap_high_water() const;
 #endif
 
   // Trigger a best-effort close from outside the VCC monitor (e.g. a button).
@@ -446,6 +449,9 @@ class SdLogger final : public Component {
   // sits inside an `IndexLock` scope, and handing a second task a raw reference to the policy is how
   // that stops being true.
   const std::string &mount_point() const { return this->mount_point_; }
+
+  /// Maximum record occupancy since boot, sampled under the record-ring lock on each push.
+  uint32_t get_ring_high_water() const { return this->ring_high_water_.load(std::memory_order_relaxed); }
 
   // Ring occupancy, for §6's backpressure: above ~50 % a transfer in flight sleeps before its next
   // card read, because a collection run must never be able to turn into `dropped_records`.
@@ -629,6 +635,7 @@ class SdLogger final : public Component {
   // Push whole sectors to the card. `all` also writes the sub-sector remainder,
   // which is only ever correct as the last write of a file.
   bool flush_block_(bool all);
+  void flush_batch_if_due_();
   int sync_fd_();
   void sync_file_();
   // Header block: #sdlog, #ident, one #src per declared source, #types, #flags, #pad.
@@ -648,7 +655,7 @@ class SdLogger final : public Component {
   // F2c for one `.LOG` the boot read classified: seal it if torn, count and say so if that failed.
   void seal_torn_file_(uint32_t seq, const char *path, const TornTailScanner &tail);
   // `#drop` markers, emitted only when a counter actually moves (spec D4/F1d).
-  void write_drop_markers_(uint64_t now64);
+  void write_drop_markers_(uint64_t now64, bool closing = false);
 
   // --- the `#gap` window between "retention deleted it" and "the card says so" (design §7/§7a) ---
   // A window leaves CollectionPolicy once and never goes back, so from `take_pending_discards()`
@@ -695,6 +702,7 @@ class SdLogger final : public Component {
   // This is not a per-record residence-time limit; continuously streaming queues never expire.
   static constexpr uint64_t QUEUE_MAX_AGE_US = 600000000ULL;
   uint64_t ring_observed_us_{0};
+  std::atomic<uint32_t> ring_high_water_{0};
   uint64_t record_sample_us_{0};
 
   // Text ring (source S4, spec D9). Its own ring because a log line is
@@ -719,6 +727,7 @@ class SdLogger final : public Component {
 #endif
   PendingDrops pending_drops_;
   char *block_storage_{nullptr};
+  int64_t first_full_sector_us_{0};  // writer-only, valid while a whole sector is pending
   std::atomic<uint32_t> seq_{0};
   uint32_t max_file_size_{16u * 1024 * 1024};
   uint32_t max_file_seconds_{0};  // 0 = unbounded, i.e. rotation on size alone

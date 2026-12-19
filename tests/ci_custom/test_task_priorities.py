@@ -34,7 +34,7 @@ def test_priority_header_copies_identical():
         "SD_COLLECTION_HTTPD_PRIORITY",
         "ESPHOME_LOOP_TASK_PRIORITY",
     }
-    assert set(re.findall(r"inline constexpr uint8_t (\w+) = \d+;", source)) == names
+    assert set(re.findall(r"inline constexpr uint8_t (\w+) = \w+;", source)) == names
 
 
 def task_arguments(source, opening):

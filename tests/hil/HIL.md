@@ -367,7 +367,7 @@ ring's lap rate to this topology
 
 Use [ring-yellow-sd.yaml](ring-yellow-sd.yaml) on Yellow. The card uses
 GPIO6 (CLK), GPIO7 (MOSI), GPIO5 (MISO), and GPIO23 (CS) at a configured
-10 MHz. Yellow's shared AWAKE line is GPIO9. The image records CAN RX on
+20 MHz (the Yellow PCB limit). Yellow's shared AWAKE line is GPIO9. The image records CAN RX on
 both ports and reports the working SPI frequency at mount.
 
 For SD stress on the isolated bench, use [stress-cyan.yaml](stress-cyan.yaml)

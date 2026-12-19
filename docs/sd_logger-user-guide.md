@@ -166,7 +166,7 @@ line is the thing to watch on a bench:
 
 ```
 [I][sd_logger:XXX]: records=41823 dropped=0 tap_dropped=0 text_dropped=0 card_dropped=0
-                     bytes=1738562 file=L0000012 index_refused=0 mounted=1
+                     bytes=1738562 file=L0000012 index_refused=0 mounted=1 capacity=healthy tap_hw=38 ring_hw=207
 ```
 
 The four drop counters name **different bottlenecks and different fixes** —
@@ -179,7 +179,9 @@ there was no writable file at all — the card is gone, not merely slow, and
 `mounted=0` is why. `index_refused` is not a drop: it counts chunks the
 collection index couldn't track even after trying to reclaim a confirmed
 chunk (§3.5), which is a `collection.max_chunks` / collection cadence
-question, never a throughput one.
+question, never a throughput one. `tap_hw` is the highest combined RX and TX
+tap occupancy observed on any one port since boot. `ring_hw` is the highest
+record-ring occupancy since boot. Both are counts of records.
 
 ### 3.4 Read the file back
 

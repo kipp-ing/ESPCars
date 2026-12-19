@@ -96,6 +96,7 @@ void report_index_lock_stall() { ESP_LOGW(TAG, "chunk index lock stalled for at 
 // Writer task cadence: it wakes at least this often to flush/rotate even when
 // the ring trickles. The ring absorbs bursts between wakes (spec D5).
 static constexpr uint32_t WRITER_POLL_MS = 20;
+static constexpr int64_t BLOCK_BATCH_MAX_AGE_US = 100000;
 // VCC monitor sampling period. The 12 V rail sags slowly behind its bulk cap,
 // so a few ms of latency here still leaves the hold-up budget intact (spec §7).
 static constexpr uint32_t MONITOR_POLL_MS = 5;
@@ -110,9 +111,8 @@ static constexpr uint32_t COLLECTION_RETRY_FIRST_MS = 5000;
 static constexpr uint32_t COLLECTION_RETRY_MAX_MS = 300000;
 // The writer's own output buffer (spec D6). Lines are formatted directly into
 // it at the write cursor and it hands write() whole 512 B sectors, so FATFS
-// never does a read-modify-write on a partial one. Eight sectors: big enough
-// that a full drain pass rarely flushes twice, small enough to stay off the
-// heap's back.
+// never does a read-modify-write on a partial one. Batch eight sectors, with
+// one line of headroom to reach the batch boundary without splitting formatting.
 // UnflushedRecordTracker keeps line ends in 15 bits and uses bit 15 for the line kind.
 static_assert(SdLogger::BLOCK_BUF_SIZE <= UnflushedRecordTracker::MAX_LINE_END,
               "UnflushedRecordTracker line ends need 15 bits");
@@ -128,8 +128,8 @@ static constexpr uint32_t CARD_POWER_SETTLE_MS = 10;
 static constexpr int CARD_RESET_CLOCK_HZ = 400000;
 // Bytes clocked between yields during the reset. At 400 kHz a byte is 20 µs, so this is ~2.5 ms of
 // uninterrupted polling: long enough that the busy poll is not mostly context switches, short
-// enough that a ten-second wait does not starve the idle task into a watchdog reset. The writer
-// task runs at SD_WRITER_PRIORITY, above the main loop, so nothing else would get in.
+// enough that a ten-second wait does not starve the idle task into a watchdog reset. The loop task
+// shares the writer's priority, while the idle task still needs explicit delays.
 static constexpr uint32_t CARD_RESET_YIELD_BYTES = 128;
 // How often the writer asks the card how full it is. Not every pass: card fill only moves at
 // rotation speed (a chunk every few seconds at best), while esp_vfs_fat_info() is a FATFS call on
@@ -670,6 +670,7 @@ void SdLogger::setup() {
 #endif
 }
 
+// Match loopTask so sdspi busy polling cannot starve loop-side observation.
 // A format operation parks this task and resumes it on the same static stack. Only
 // final shutdown deletes it: a self-deleted task's stack remains owned until idle reaps it.
 bool SdLogger::start_writer_() {
@@ -688,7 +689,7 @@ bool SdLogger::start_writer_() {
     return false;
   }
   portENTER_CRITICAL(&this->writer_mux_);
-  // A higher-priority task may already have completed before xTaskCreateStatic returns.
+  // The new writer may already have run to completion before its handle is published.
   if (!this->writer_stopped_.load(std::memory_order_acquire))
     this->writer_task_.store(writer_task, std::memory_order_relaxed);
   portEXIT_CRITICAL(&this->writer_mux_);
@@ -2557,6 +2558,8 @@ void SdLogger::rotate_file_() {
   // `#rotate` names the successor, so a reader walking a card knows the stream
   // continues and where — then `#close` ends this file (spec F1d).
   const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
+  if (this->pending_drops_.full())
+    this->write_drop_markers_(now, /*closing=*/true);
   if (this->ensure_room_(SD_LOG_MAX_LINE))
     this->commit_line_(format_rotate(this->block_.cursor(), this->block_.room(), now, this->seq_ + 1));
   if (!this->close_file_("rotate")) {
@@ -2595,6 +2598,9 @@ bool SdLogger::push_record(const LogRecord &rec) {
     this->ring_observed_us_ = static_cast<uint64_t>(esp_timer_get_time());
   this->ring_[this->head_] = rec;
   this->head_ = next;
+  const uint32_t fill = (next - this->tail_) & this->ring_mask_;
+  if (fill > this->get_ring_high_water())
+    this->ring_high_water_.store(fill, std::memory_order_relaxed);
   taskEXIT_CRITICAL(&this->ring_mux_);
   return true;
 }
@@ -2836,24 +2842,30 @@ bool SdLogger::flush_block_(bool all) {
   return true;
 }
 
+void SdLogger::flush_batch_if_due_() {
+  const size_t full = this->block_.flush_len();
+  if (full >= BLOCK_BATCH_SIZE ||
+      (full != 0 && esp_timer_get_time() - this->first_full_sector_us_ > BLOCK_BATCH_MAX_AGE_US))
+    this->flush_block_(/*all=*/false);
+}
+
 bool SdLogger::ensure_room_(size_t need) {
   if (this->fd_ < 0)
     return false;
-  if (this->block_.room() >= need)
+  if (this->block_.pending() < BLOCK_BATCH_SIZE && this->block_.room() >= need)
     return true;
   if (!this->flush_block_(/*all=*/false))
     return false;
-  // A sub-sector remainder can still leave less room than a worst-case line
-  // needs. Writing it out would break the alignment invariant, so grow nothing
-  // and let the caller skip: BLOCK_BUF_SIZE is 8 sectors against a 512 B line
-  // cap, so this is unreachable rather than a silent cap.
   return this->block_.room() >= need;
 }
 
 void SdLogger::commit_line_(size_t len) {
   if (len == 0)
     return;
+  const size_t pending = this->block_.pending();
   this->block_.commit(len);
+  if (pending < SD_LOG_SECTOR && this->block_.pending() >= SD_LOG_SECTOR)
+    this->first_full_sector_us_ = esp_timer_get_time();
   // Counted, never lseek()'d: at production load this runs ~3600 times a second
   // and the file offset is knowable without asking the VFS.
   this->file_bytes_ += static_cast<uint32_t>(len);
@@ -2908,7 +2920,7 @@ void SdLogger::write_text_(const TextRecord &rec, uint64_t now64) {
   this->maybe_rotate_(now64);
 }
 
-void SdLogger::write_drop_markers_(uint64_t now64) {
+void SdLogger::write_drop_markers_(uint64_t now64, bool closing) {
   // D4's overflow marker, and the half of D4 that M1 specified and never built:
   // today a dropped burst is indistinguishable from a quiet bus once the console
   // scrollback is gone. Emitted only on a counter *change*, so a healthy run
@@ -2927,7 +2939,8 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
     uint32_t delta;
     if (!drop_marker_due(total, baseline, &delta))
       return;
-    if (this->pending_drops_.full() && !this->flush_block_(false))
+    // In a normal pass, leave the delta owed until a batch or sync makes undo-log space.
+    if (this->pending_drops_.full() && (!closing || !this->flush_block_(false)))
       return;
     if (!this->ensure_room_(SD_LOG_MAX_LINE))
       return;
@@ -3083,6 +3096,13 @@ void SdLogger::add_can_tap(can_gateway::GatewayPort *port, uint8_t source, const
   this->add_source(source, KIND_CAN, label);
 }
 
+uint32_t SdLogger::get_tap_high_water() const {
+  uint32_t fill = 0;
+  for (uint8_t i = 0; i < this->can_tap_count_; i++)
+    fill = std::max(fill, this->can_taps_[i].port->log_tap_high_water());
+  return fill;
+}
+
 uint32_t SdLogger::get_tap_dropped_records() const {
   uint32_t total = 0;
   for (uint8_t i = 0; i < this->can_tap_count_; i++)
@@ -3153,6 +3173,7 @@ void SdLogger::tap_drain_loop_() {
     // existing card-loss marker.
     const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
     for (uint8_t i = 0; i < this->can_tap_count_; i++) {
+      this->can_taps_[i].port->sample_log_tap_fill();
       auto expire = [&](auto *ring, uint64_t &observed) {
         if (ring == nullptr)
           return;
@@ -4018,10 +4039,11 @@ void SdLogger::writer_loop_() {
       // The action may cancel while close_file_() is still in progress.
       if (!this->dying_.load(std::memory_order_acquire) && this->mounted_ && !this->file_ok_()) {
         this->seq_.fetch_add(1, std::memory_order_relaxed);
-        if (!this->open_next_file_())
+        if (!this->open_next_file_()) {
           this->enter_failed_("confine-format cancelled");
-        else
+        } else {
           this->last_sync_ms_ = millis();
+        }
       }
       continue;
     }
@@ -4105,9 +4127,7 @@ void SdLogger::writer_loop_() {
         this->sync_file_();
         this->last_sync_ms_ = now;
       } else {
-        // Push whole sectors out as they accumulate even between syncs, so the
-        // block buffer stays a latency absorber rather than a second ring.
-        this->flush_block_(/*all=*/false);
+        this->flush_batch_if_due_();
       }
     } else if (!this->dying_.load(std::memory_order_acquire) && this->recovery_.due(now)) {
       // No file, and the ladder says it is time to try again. Nothing is drained in this state:
@@ -4265,7 +4285,7 @@ void SdLogger::emergency_close_() {
   if (this->file_ok_()) {
     // Markers before the close line: a run that ended while shedding should say
     // so in the file it ended in, not in the next one.
-    this->write_drop_markers_(now64);
+    this->write_drop_markers_(now64, /*closing=*/true);
     this->close_file_(reason);
   }
   this->unmount_card_();
@@ -4415,19 +4435,20 @@ void SdLogger::log_stats_() {
   ESP_LOGI(TAG,
            "records=%" PRIu32 " dropped=%" PRIu32 " tap_dropped=%" PRIu32 " text_dropped=%" PRIu32
            " card_dropped=%" PRIu32 " bytes=%" PRIu32 " file=L%07" PRIu32 " index_refused=%" PRIu32
-           " mounted=%d capacity=%s",
+           " mounted=%d capacity=%s tap_hw=%" PRIu32 " ring_hw=%" PRIu32,
            this->records_written_.load(std::memory_order_relaxed), this->dropped_records_.load(),
            this->get_tap_dropped_records(), this->text_dropped_.load(), this->card_dropped_.load(),
            this->bytes_written_.load(std::memory_order_relaxed), this->seq_.load(std::memory_order_relaxed),
-           this->index_refused_.load(std::memory_order_relaxed), this->mounted_ ? 1 : 0, this->capacity_status());
+           this->index_refused_.load(std::memory_order_relaxed), this->mounted_ ? 1 : 0, this->capacity_status(),
+           this->get_tap_high_water(), this->get_ring_high_water());
 #else
   ESP_LOGI(TAG,
            "records=%" PRIu32 " dropped=%" PRIu32 " text_dropped=%" PRIu32 " card_dropped=%" PRIu32 " bytes=%" PRIu32
-           " file=L%07" PRIu32 " index_refused=%" PRIu32 " mounted=%d capacity=%s",
+           " file=L%07" PRIu32 " index_refused=%" PRIu32 " mounted=%d capacity=%s tap_hw=0 ring_hw=%" PRIu32,
            this->records_written_.load(std::memory_order_relaxed), this->dropped_records_.load(),
            this->text_dropped_.load(), this->card_dropped_.load(), this->bytes_written_.load(std::memory_order_relaxed),
            this->seq_.load(std::memory_order_relaxed), this->index_refused_.load(std::memory_order_relaxed),
-           this->mounted_ ? 1 : 0, this->capacity_status());
+           this->mounted_ ? 1 : 0, this->capacity_status(), this->get_ring_high_water());
 #endif
   // Its own line, and only when it is true, so the counters above stay the shape every reader
   // already parses. A latched card that is being written through the masked idle bit is working,

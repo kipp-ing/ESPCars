@@ -13,7 +13,7 @@ the C6. So this is built from scratch, SPI-mode, on our own architecture.
 
 **Implementation status (2026-07-22):** M1 landed — `components/sd_logger/`
 (SDSPI mount with the H2 settle delay, lock-guarded RAM ring, writer task at
-prio 6, batched `fsync`/rotation, the `sd_logger.log` action, and the VCC ADC
+prio 1, batched `fsync`/rotation, the `sd_logger.log` action, and the VCC ADC
 monitor → emergency close of §7 Layer B). Schema tests (`tests/sd_logger/`,
 V1-V6/V8) and a build yaml (`tests/components/sd_logger/`) are green; the standalone
 image and the Orange integration image both compile on the C6.
@@ -293,7 +293,7 @@ not change.
 ## 5. Data path & buffering (the core design)
 
 ```
- producers (ISR / LIN task / lambda)     writer task (prio ~6, no-affinity)
+ producers (ISR / LIN task / lambda)     writer task (prio 1, no-affinity)
  ────────────────────────────────────    ──────────────────────────────────
  push fixed record ──▶ [ RAM ring ] ──▶  drain ▶ 512B-aligned batch ▶ FAT
                           (SPSC/MPSC,     f_sync every sync_interval
@@ -329,22 +329,20 @@ not change.
   reads the card. The marker half was specified in M1 and never built: today a
   dropped burst is indistinguishable from a quiet bus once the console scrollback
   is gone. Emit it on counter *change*, so a healthy run costs nothing.
-- **D5 — Writer task:** `xTaskCreatePinnedToCore(..., prio ≈ 6, tskNO_AFFINITY)`
-  — **below** LIN (18) and the TWAI ISR so those always preempt, **above** the
-  esphome main loop (prio 1) so draining is steady. It **blocks on the ring**
-  (task notification / semaphore) and only runs when a batch exists, so it is
-  bursty and cannot busy-starve the main loop; during a real SD write it yields
-  on SPI-DMA waits. Document this priority tradeoff in the code.
+- **D5 — Writer task:** `sdlog_wr` runs at ESPHome's `loopTask` priority (1).
+  Equal priority lets loop-side CAN observation run while SDSPI busy-polls.
+  The tap drain (7) can preempt the writer, and collection httpd (1) cannot
+  preempt logging by priority. The writer polls every 20 ms and can be notified.
 - **D6 — Batching, and the formatter (v1 makes this concrete):** the writer owns
-  a ~4 KB buffer and **formats records directly into it at the write cursor** —
+  a 4 KiB batch plus one line of headroom and **formats records directly into it at the write cursor** —
   no intermediate line buffer, no per-line `memcpy`, no stdio lock, and no
   `char line[80]` cap. It flushes `floor(pos / 512) * 512` bytes and `memmove`s
   the sub-sector remainder to the front, so **every write is a whole number of
-  sectors** and FATFS never does a read-modify-write on a partial one; the
+  sectors** during steady logging and FATFS never does a read-modify-write on a partial one; the
   `#pad` header line (F1d) puts the stream on a sector boundary at file open so
   the invariant holds from the first write. Drop stdio for
   `open()/write()/fsync()/close()` — `FILE*`/`setvbuf` buy nothing once the
-  writer owns its buffer.
+  writer owns its buffer. See SDL-W-2 for the batch and age thresholds.
 
   > **No `snprintf` in the writer.** Today it costs ~9 format-string parses per
   > record (one for the header fields, one *per payload byte*), which at the
@@ -1424,8 +1422,10 @@ with "distinct".
 
 **SDL-V2** — `clock` shall be a frequency in [400 kHz, 20 MHz] (default 20 MHz) and a value outside
 shall be rejected naming the `SDMMC_FREQ_DEFAULT` ceiling, never clamped.
+The Yellow SD ring bench image uses 20 MHz, the Yellow PCB limit.
 *Acceptance:* 25 MHz, 40 MHz and 100 kHz are rejected; 20 MHz and 400 kHz validate to Hz.
-*Source:* `sd_logger/__init__.py:172-188`.
+The Yellow SD ring bench config sets 20 MHz.
+*Source:* `sd_logger/__init__.py:172-188`; `tests/hil/ring-yellow-sd.yaml`.
 
 **SDL-V3** — `vcc_monitor.adc_pin` shall be a GPIO number in 1–6 on the C5 or 0–6 on the C6; `threshold` (a
 voltage) and `divider` (a positive float) shall be required; `adc_full_scale` shall be 1000–3300 mV,
@@ -1612,12 +1612,18 @@ sector-aligned end to end.
 buffer, `#pad`).
 
 **SDL-W-2** — The writer shall `fsync()` the open file when `sync_interval` has elapsed since the
-last sync, checked once per writer pass (poll ≤ 20 ms), and between syncs flush only whole sectors;
+last sync, checked once per writer pass (poll ≤ 20 ms). Between syncs, steady logging flushes
+whole sectors when eight (4 KiB) are pending or, at the end of a pass, when the oldest pending full
+sector is older than 100 ms. Time spent filling the first sector does not count towards its age.
+A line may cross the eight-sector boundary and leave a partial sector buffered. A full drop-marker
+undo table defers new deltas until a flush frees space. Periodic sync still flushes every pending
+whole sector before fsync. Rotation and emergency close use SDL-W-4 and SDL-W-19.
 `sync_interval: 0s` syncs on every pass. sd_logger shall not enable `CONFIG_FATFS_IMMEDIATE_FSYNC`;
 a user's `sdkconfig_options` that enables it is accepted without an error or a warning.
 *Acceptance:* over a run of N × `sync_interval` with a steady producer, the writer issues N fsyncs
 (± 1); a hard cut loses at most the records committed since the last fsync.
-*Source:* `:92-94`, `:3963-3980`, `:4094-4101`; `sd_logger/__init__.py` sets no
+*Source:* `commit_line_`, `ensure_room_`, `flush_batch_if_due_`, `sync_file_`, and `writer_loop_`;
+`sd_logger/__init__.py` sets no
 `CONFIG_FATFS_IMMEDIATE_FSYNC` option.
 
 **SDL-W-3** — The mount shall request `allocation_unit_size` 16 KB, which applies only when
@@ -1775,6 +1781,17 @@ main loop, and `teardown()` shall return true only once the writer has stopped.
 reports stopped.
 *Source:* `:4154-4158`.
 
+**SDL-W-22** — The tap drain samples combined RX and TX occupancy per port before consuming
+either ring. The record ring samples occupancy after each successful push. The getters expose
+the highest observed counts since boot. The periodic statistics line (10 s on the Yellow SD
+bench image) appends
+`tap_hw=<max over ports> ring_hw=<records>` after the existing fields. With no tap, `tap_hw=0`.
+*Source:* `GatewayPort::sample_log_tap_fill`, `tap_drain_loop_`, `push_record`, and `log_stats_`.
+
+**SDL-W-23** — The tap drain shall outrank the writer, the writer shall share the ESPHome loop
+priority (1), and collection httpd shall explicitly use priority 1, at most the writer priority.
+*Source:* `espcars_task_priorities.h`, `start_writer_`, and `collection_server.cpp`.
+
 ### 14.4 Collection contract (SDL-COL)
 
 The M6 contract is designed in [sdlog-collection-design.md](sdlog-collection-design.md) (§2 invariant,
@@ -1875,7 +1892,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | ID | Test(s) | Status |
 |---|---|---|
 | SDL-V1 | `tests/sd_logger/test_schema.py::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
-| SDL-V2 | `tests/sd_logger/test_schema.py::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults` | covered |
+| SDL-V2 | `tests/sd_logger/test_schema.py::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults`; `tests/hil/test_rig_v2.py::test_board_configs_keep_binding_power_pins_and_probe_order` | covered |
 | SDL-V3 | `tests/sd_logger/test_schema.py::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`; `tests/sd_logger/test_schema.py::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
 | SDL-V5 | `tests/sd_logger/test_schema.py::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_defaults` | covered |
 | SDL-V6 | `tests/sd_logger/test_schema.py::test_v6_sync_interval_overridable`, `::test_defaults`; `tests/sd_logger/test_schema.py::test_v6_negative_sync_interval_rejected`, `::test_v6_zero_and_long_interval_without_warning_as_is` (pins the documented behaviour, #194) | covered |
@@ -1907,7 +1924,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-V33 | `tests/sd_logger/test_schema.py::test_max_file_size_units`, `::test_max_file_size_too_small_rejected`, `::test_size_nonfinite_is_invalid`, `::test_recovery_max_attempts_accepted`, `::test_recovery_max_attempts_out_of_range_rejected`, `::test_can_ports_empty_list_rejected`, `::test_sources_empty_list_rejected`, `::test_unknown_key_rejected`; `tests/sd_logger/test_schema.py::test_v33_max_file_size_ceiling` | covered |
 | SDL-V34 | `tests/sd_logger/test_schema.py::test_action_source_accepts_a_declared_label`, `::test_action_source_rejects_an_undeclared_label` | covered |
 | SDL-W-1 | `tests/host/test_log_format.cpp: the_block_buffer_only_ever_offers_whole_sectors`, `consuming_a_flush_keeps_the_sub_sector_remainder`, `a_full_pass_of_records_stays_sector_aligned_end_to_end`, `the_pad_line_puts_the_stream_on_a_sector_boundary`; `tests/sd_logger/test_collection_server.py::test_sdl_w1_only_closing_flush_can_write_partial_sectors`; `tests/host/test_glue_sd_logger.cpp: sdl_w1_open_append_and_sector_writes`, `sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary` | covered |
-| SDL-W-2 | `tests/host/test_glue_sd_logger.cpp: sdl_w2_writer_sync_cadence`; `tests/sd_logger/test_collection_server.py::test_sdl_w2_codegen_does_not_enable_immediate_fsync`; `tests/sd_logger/test_schema.py::test_v10_immediate_fsync_validates_as_is` (pins the documented behaviour, #194) | partial. **GAP (bench)**: a hard cut mid-run loses at most the records committed since the last fsync (FATFS power-loss behaviour; no host fake can show it). |
+| SDL-W-2 | `tests/host/test_glue_sd_logger.cpp: sdl_w2_writer_sync_cadence`, `sdl_w2_batch_waits_for_eight_sectors_and_carries_line_suffix`, `sdl_w2_batch_ages_from_first_full_sector`, `sdl_w2_sync_flushes_a_young_sector_and_keeps_partial_tail`; `tests/sd_logger/test_collection_server.py::test_sdl_w2_codegen_does_not_enable_immediate_fsync`; `tests/sd_logger/test_schema.py::test_v10_immediate_fsync_validates_as_is` (pins the documented behaviour, #194) | partial. **GAP (bench)**: a hard cut mid-run loses at most the records committed since the last fsync (FATFS power-loss behaviour; no host fake can show it). |
 | SDL-W-3 | `tests/host/test_glue_sd_logger.cpp: sdl_w3_mount_allocation_unit_is_16k`; `tests/sd_logger/test_collection_server.py::test_sdl_w3_no_preallocation_as_is` (pins the documented behaviour, #194) | covered |
 | SDL-W-4 | `tests/sd_logger/test_collection_server.py::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `tests/sd_logger/test_sdlog_reader.py::test_each_close_reason_is_read_back` (reader side); `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals`, `sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (rotation driven through `maybe_rotate_()` past the size and the time bound) | covered |
 | SDL-W-5 | `tests/host/test_torn_seal.cpp: torn_seal_R1_R2_a_clean_close_is_never_written`, `torn_seal_R1_a_power_cut_between_lines_gets_a_close`, `torn_seal_R1_a_torn_last_line_is_dropped`, `torn_seal_R1_a_nul_padded_tail_is_dropped`, `torn_seal_R1_a_torn_close_line_is_replaced`, `torn_seal_R1_no_timed_line_seals_at_zero`, `torn_seal_R2_idempotent_a_second_boot_changes_nothing`, `torn_seal_R3_a_read_error_writes_nothing`, `torn_seal_R3_each_failing_step_is_named_and_the_next_boot_recovers` | partial. **GAP (bench)**: power-cut while logging, reboot, the fetched chunk ends `close recovered` (F2c R1 HIL). |
@@ -1920,13 +1937,15 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-W-12 | `tests/host/test_card_reset.cpp: card_reset_crc7_matches_the_spec_vectors`, `card_reset_clean_card_reaches_idle`, `card_reset_waits_out_a_busy_card`, `card_reset_needs_two_nonzero_bytes_to_call_a_card_ready`, `card_reset_ends_an_open_multi_block_write`, `card_reset_open_write_that_is_also_busy`, `card_reset_reports_still_busy_rather_than_dead`, `card_reset_absent_card_is_mute_not_busy`, `card_reset_card_that_answers_but_never_idles`, `card_reset_reports_the_status_byte`, `card_reset_aborts_mid_busy_wait` (each clause asserted at the `card_reset()` core with a fake `aborted()`) | partial. **GAP (compile/bench)**: the production adapter's `dying_` → `aborted()` wiring (`sd_logger.cpp:2347`) and the 400 kHz raw device with CS driven by hand. |
 | SDL-W-13 | `tests/host/test_recovery_policy.cpp: recovery_second_attempt_resets_at_the_configured_budget`, `recovery_busy_budget_doubles_then_clamps`, `recovery_busy_budget_clamp_does_not_overflow`, `recovery_success_rearms_the_reset_ladder`, `recovery_exhausted_budget_stops_the_reset_ladder_too`, `recovery_final_attempt_gets_its_full_busy_budget` | covered |
 | SDL-W-14 | `tests/host/test_card_reset.cpp: card_probe_ready_accepts_a_latched_but_working_card`, `card_probe_ready_refuses_a_card_still_powering_up`, `card_probe_ready_refuses_an_absent_card`, `card_probe_ready_refuses_a_card_that_answers_but_will_not_read`, `card_probe_ready_accepts_a_card_whose_sector_zero_is_not_a_boot_record`, `card_probe_ready_does_not_need_cmd8_to_recover_a_v1_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w14_idle_override_preserves_every_other_response_bit`, `sdl_w14_latched_idle_retry_only_after_a_usable_probe` (the retry decision, with a scripted init) | partial. **GAP (bench)**: a latched card mounts and logs again. |
-| SDL-W-15 | `tests/host/test_glue_sd_logger.cpp: sdc11_rotation_preserves_text_loss`; `tests/sd_logger/test_collection_server.py::test_outage_marker_baselines_are_not_reset_by_a_new_file_header`; `tests/host/test_log_format.cpp: drop_marker_baseline_survives_a_simulated_outage`; `tests/host/test_glue_sd_logger.cpp: sdl_w15_all_loss_baselines_survive_header_as_is` (pins the documented behaviour, #194) | covered |
+| SDL-W-15 | `tests/host/test_glue_sd_logger.cpp: sdc11_rotation_preserves_text_loss`, `sdl_w15_full_pending_drop_table_waits_for_sync`; `tests/sd_logger/test_collection_server.py::test_outage_marker_baselines_are_not_reset_by_a_new_file_header`; `tests/host/test_log_format.cpp: drop_marker_baseline_survives_a_simulated_outage`; `tests/host/test_glue_sd_logger.cpp: sdl_w15_all_loss_baselines_survive_header_as_is` (pins the documented behaviour, #194) | covered |
 | SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_failed_read_breaks_the_low_streak_and_is_counted`, `sdl_w16_monitor_blind_after_failed_reads_warns_logs_once_and_recovers` (D14, fixed) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
 | SDL-W-17 | `tests/host/test_glue_sd_logger.cpp: sdc12_monitor_task_creation_failure_visible`, `sdc12_monitor_warning_survives_healthy_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w17_adc_initialization_failures_disable_monitor_visibly` | covered |
 | SDL-W-18 | `tests/host/test_glue_sd_logger.cpp: sdc5_emergency_notifies_frozen_writer`, `sdc3_task_retirement_cannot_overlap_notification`; `tests/host/test_glue_sd_logger.cpp: sdl_w18_request_only_notifies_without_card_access` | covered |
 | SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_clean_close_drains_the_whole_ring_without_the_budget`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain` | partial. **GAP (bench)**: sag test with hold-up (#86). |
 | SDL-W-20 | `tests/host/test_glue_sd_logger.cpp: sdl_w20_dying_blocks_rotation_retention_and_recovery`, `sdl_w20_dying_refuses_latched_idle_probe` | covered |
 | SDL-W-21 | `tests/host/test_glue_sd_logger.cpp: sdc3_teardown_waits_for_close`; `tests/host/test_glue_sd_logger.cpp: sdl_w21_shutdown_requests_clean_without_blocking` | covered |
+| SDL-W-22 | `tests/host/test_glue_sd_logger.cpp: sdl_stats_report_port_and_record_high_water_after_drain` | covered |
+| SDL-W-23 | `tests/host/test_glue_sd_logger.cpp: sdl_writer_runs_at_loop_priority`; `tests/ci_custom/test_task_priorities.py` | covered for priority wiring |
 | SDL-COL-1 | `tests/host/test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `tests/host/test_glue_sd_logger.cpp: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |
 | SDL-COL-2 | `tests/host/test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
 | SDL-COL-3 | `tests/host/test_glue_sd_logger.cpp: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `tests/host/test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |

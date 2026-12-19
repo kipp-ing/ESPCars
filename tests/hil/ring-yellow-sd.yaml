@@ -22,7 +22,7 @@ sd_logger:
   mosi_pin: GPIO7
   miso_pin: GPIO5
   cs_pin: GPIO23
-  clock: 10MHz
+  clock: 20MHz  # Yellow PCB limit
   # AWAKE (GPIO9) is shared. yellow_common.yaml drives it high at priority 900
   # and waits 10 ms before the logger sets up at DATA priority.
   can_ports:

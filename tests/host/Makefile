@@ -352,7 +352,7 @@ clean:
 
 -include $(DEPS)
 
-$(BUILD)/sd_logger_runtime.stamp: extract_sd_logger_runtime.py coverage_mapping.py $(LOGGER_DIR)/sd_logger.cpp $(LOGGER_DIR)/sd_logger.h $(LOGGER_DIR)/collection_server.cpp $(LOGGER_DIR)/collection_server.h | $(BUILD)
+$(BUILD)/sd_logger_runtime.stamp: extract_sd_logger_runtime.py coverage_mapping.py $(LOGGER_DIR)/sd_logger.cpp $(LOGGER_DIR)/sd_logger.h $(LOGGER_DIR)/collection_server.cpp $(LOGGER_DIR)/collection_server.h $(CORE_DIR)/can_gateway.h | $(BUILD)
 	python3 extract_sd_logger_runtime.py "$(BUILD)"
 	@touch $@
 

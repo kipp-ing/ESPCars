@@ -1,5 +1,6 @@
 // Isolated boundary fakes; the generated includes are production method bodies.
 #include "harness.h"
+#include "espcars_task_priorities.h"
 #include "collection_policy.h"
 #include "log_record.h"
 #include "log_format.h"
@@ -375,9 +376,12 @@ struct TapPort {
   uint32_t lost = 0;
   uint32_t log_tap_dropped() const { return lost; }
   can_gateway::ObserveRing<8, can_gateway::TapRecord> rx, tx;
+  decltype(rx) *log_tap_ring_ = &rx, *log_tap_tx_ring_ = &tx;
+  std::atomic<uint16_t> log_tap_high_water_{0};
+#include "sd_logger_tap_port.inc"
   bool enabled = true;
-  auto *log_tap_ring() { return enabled ? &rx : nullptr; }
-  auto *log_tap_tx_ring() { return enabled ? &tx : nullptr; }
+  auto *log_tap_ring() { return enabled ? log_tap_ring_ : nullptr; }
+  auto *log_tap_tx_ring() { return enabled ? log_tap_tx_ring_ : nullptr; }
 };
 class SdLogger {
  public:
@@ -385,6 +389,7 @@ class SdLogger {
 #include "sd_logger_getters.inc"
   void open_log(const char *);
   bool flush_block_(bool);
+  void flush_batch_if_due_();
   bool ensure_room_(size_t);
   void commit_line_(size_t);
   int sync_fd_();
@@ -405,7 +410,7 @@ class SdLogger {
   void writer_loop_();
   void write_record_(const LogRecord &, uint64_t);
   void write_text_(const TextRecord &, uint64_t);
-  void write_drop_markers_(uint64_t);
+  void write_drop_markers_(uint64_t, bool closing = false);
   void owe_gap_(const DiscardStats &);
   void retire_gap_if_durable_();
   bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *, bool * = nullptr);
@@ -496,7 +501,7 @@ class SdLogger {
     uint32_t marked_dropped = 0, marked_shutdown_lost = 0;
   };
   TapPort port;
-  Tap can_taps_[1]{{&port}};
+  Tap can_taps_[2]{{&port}};
   uint8_t can_tap_count_ = 1;
   TaskHandle_t tap_drain_task_ = nullptr;
   uint32_t mount_generation_ = 0;
@@ -530,13 +535,15 @@ class SdLogger {
   void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
   void drop_unflushed_gap_();
   void setup_stats();
-  void log_stats_() { ++stats_lines; }
+  void log_stats_();
+  uint32_t get_tap_high_water() const;
+  uint32_t get_tap_dropped_records() const;
   void set_interval(uint32_t interval, std::function<void()> callback) {
     scheduled_ms = interval;
     stats_callback = std::move(callback);
   }
   std::function<void()> stats_callback;
-  uint32_t stats_log_interval_ms_ = 0, scheduled_ms = 0, stats_lines = 0;
+  uint32_t stats_log_interval_ms_ = 0, scheduled_ms = 0;
   bool start_writer_();
   static void writer_trampoline(void *) {}
   static void monitor_trampoline(void *) {}
@@ -559,7 +566,8 @@ class SdLogger {
   sdmmc_card_t card;
   sdmmc_card_t *card_ = &card;
   std::string mount_point_{"sdlog-host-missing"};
-  char block_storage[4096]{};
+  char block_storage[BLOCK_BUF_SIZE]{};
+  int64_t first_full_sector_us_ = 0;
   BlockBuffer block_;
   bool last_unmount_skipped_ = false, spi_bus_ok_ = true, degraded_identification_ = false;
   int32_t last_unmount_err_ = 0;
@@ -603,7 +611,7 @@ class SdLogger {
   uint16_t collection_port_ = 0;
   LogRecord records[4];
   LogRecord *ring_ = records;
-  std::atomic<uint32_t> head_{0}, tail_{0};
+  std::atomic<uint32_t> head_{0}, tail_{0}, ring_high_water_{0};
   uint32_t ring_mask_ = 3, buffer_depth_ = 4;
   TextRecord texts[4];
   TextRecord *text_ring_ = texts;
@@ -1216,6 +1224,105 @@ TEST(sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary) {
   CHECK_EQ(written_bytes.size() % 512, 0u);
   CHECK_EQ(log.block_.pending(), 76u);
   CHECK(log.mounted_);
+}
+
+TEST(sdl_writer_runs_at_loop_priority) {
+  reset_fakes();
+  create_result = pdPASS;
+  SdLogger log;
+  CHECK(log.start_writer_());
+  CHECK_EQ(created_priority, 1);
+  CHECK_EQ(esphome::sd_logger::SD_COLLECTION_HTTPD_PRIORITY, 1);
+}
+
+TEST(sdl_w2_batch_waits_for_eight_sectors_and_carries_line_suffix) {
+  reset_fakes();
+  SdLogger log;
+  constexpr size_t batch = SdLogger::BLOCK_BATCH_SIZE;
+  log.commit_line_(batch - 1);
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  CHECK(log.ensure_room_(SD_LOG_MAX_LINE));
+  CHECK(write_lengths.empty());
+  log.commit_line_(17);
+  log.flush_batch_if_due_();
+  CHECK(write_lengths == std::vector<size_t>{batch});
+  CHECK_EQ(log.block_.pending(), 16u);
+
+  log.commit_line_(batch);
+  CHECK(log.ensure_room_(SD_LOG_MAX_LINE));
+  CHECK(write_lengths == std::vector<size_t>({batch, batch}));
+  CHECK_EQ(log.block_.pending(), 16u);
+}
+
+TEST(sdl_w2_batch_ages_from_first_full_sector) {
+  reset_fakes();
+  SdLogger log;
+  log.commit_line_(SD_LOG_SECTOR - 1);
+  timer_us += 200000;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  log.commit_line_(1);
+  timer_us += 50000;
+  log.commit_line_(SD_LOG_SECTOR + 11);
+  timer_us += 50000;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  ++timer_us;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths == std::vector<size_t>{2 * SD_LOG_SECTOR});
+  CHECK_EQ(log.block_.pending(), 11u);
+
+  timer_us += 200000;
+  log.commit_line_(SD_LOG_SECTOR - 11);
+  log.flush_batch_if_due_();
+  CHECK_EQ(write_lengths.size(), 1u);
+}
+
+TEST(sdl_w2_sync_flushes_a_young_sector_and_keeps_partial_tail) {
+  reset_fakes();
+  SdLogger log;
+  log.commit_line_(SD_LOG_SECTOR + 13);
+  log.flush_batch_if_due_();
+  CHECK(events.empty());
+  log.sync_file_();
+  CHECK(events == std::vector<std::string>({"write", "fsync"}));
+  CHECK(write_lengths == std::vector<size_t>{SD_LOG_SECTOR});
+  CHECK_EQ(log.block_.pending(), 13u);
+}
+
+TEST(sdl_stats_report_port_and_record_high_water_after_drain) {
+  reset_fakes();
+  SdLogger log;
+  TapPort second_port;
+  second_port.log_tap_tx_ring_ = nullptr;
+  log.can_taps_[1].port = &second_port;
+  log.can_tap_count_ = 2;
+  for (int i = 0; i < 2; ++i)
+    CHECK(log.port.rx.push({}));
+  for (int i = 0; i < 3; ++i)
+    CHECK(log.port.tx.push({}));
+  CHECK(second_port.rx.push({}));
+  CHECK_EQ(log.get_tap_high_water(), 0u);
+
+  unsigned passes = 0;
+  delay_hook = [&] {
+    LogRecord rec{};
+    while (log.pop_record_(rec)) {
+    }
+    if (++passes == 2)
+      log.dying_ = true;
+  };
+  std::thread drain([&] { log.tap_drain_loop_(); });
+  drain.join();
+  CHECK_EQ(log.port.log_tap_high_water(), 5u);
+  CHECK_EQ(second_port.log_tap_high_water(), 1u);
+  CHECK_EQ(log.get_tap_high_water(), 5u);
+  CHECK_EQ(log.get_ring_high_water(), 3u);
+  log.log_stats_();
+  const std::string suffix = "capacity=healthy tap_hw=5 ring_hw=3";
+  CHECK(logs.back().size() >= suffix.size());
+  CHECK_EQ(logs.back().substr(logs.back().size() - suffix.size()), suffix);
 }
 
 TEST(sdl_w2_writer_sync_cadence) {
@@ -2324,13 +2431,16 @@ TEST(sdl_confirm_longest_chunk_path) {
   CHECK_EQ(rename_to, log.mount_point_ + "/L0000007.UPL");
 }
 
-TEST(sdl_w15_pending_drop_capacity_flushes_whole_sectors) {
+TEST(sdl_w15_full_pending_drop_table_waits_for_sync) {
   reset_fakes();
   SdLogger log;
   for (uint32_t total = 1; total <= 100; ++total) {
     log.card_dropped_ = total;
     log.write_drop_markers_(total);
   }
+  CHECK(written_bytes.empty());
+  CHECK(log.pending_drops_.full());
+  log.sync_file_();
   CHECK(!written_bytes.empty());
   CHECK_EQ(written_bytes.size() % SD_LOG_SECTOR, 0u);
   const auto complete = std::count(written_bytes.begin(), written_bytes.end(), '\n');
@@ -2359,7 +2469,7 @@ TEST(sd_write_failure) {
     SdLogger log;
     log.recovery_.configure(1000, 30000, 0);
     log.write_record_(LogRecord{}, 0);
-    log.commit_line_(log.block_.room());
+    log.commit_line_(SdLogger::BLOCK_BATCH_SIZE - log.block_.pending());
     write_result = result;
     spi_commands = result < 0 ? 1 : 0;
     log.write_record_(LogRecord{}, 1);
@@ -2714,9 +2824,9 @@ TEST(sd_stats_registers_only_a_nonzero_interval) {
   CHECK(static_cast<bool>(log.stats_callback));
   if (log.stats_callback)
     log.stats_callback();
-  CHECK_EQ(log.stats_lines, 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("records="), 1u);
   log.loop();
-  CHECK_EQ(log.stats_lines, 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("records="), 1u);
 }
 
 TEST(sd_stall_warning_reports_suppressed_events_after_one_second) {
@@ -2863,10 +2973,11 @@ TEST(sd_drop_flush_failure) {
   reset_fakes();
   SdLogger log;
   write_result = -1;
-  for (unsigned i = 1; i <= 100 && log.mounted_; i++) {
+  for (unsigned i = 1; i <= 100; i++) {
     log.card_dropped_ = i;
     log.write_drop_markers_(i);
   }
+  log.sync_file_();
   CHECK(!log.mounted_);
   CHECK_EQ(log.marked_card_dropped_, 0u);
   CHECK_EQ(log.marked_write_lost_, 0u);

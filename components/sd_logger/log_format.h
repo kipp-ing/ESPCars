@@ -1074,7 +1074,7 @@ class PendingDrops {
 /// `write_lost`, text lines into `write_lost_text`.
 class UnflushedRecordTracker {
  public:
-  static constexpr size_t MAX_RECORDS = 512;  // 4096-byte writer block / 9-byte shortest record.
+  static constexpr size_t MAX_RECORDS = 512;  // 4608-byte writer storage / 9-byte shortest record.
   /// Largest line end (block offset) the tracker can hold; the writer block is static_asserted
   /// against it (sd_logger.cpp), and commit refuses anything larger rather than masking it.
   static constexpr size_t MAX_LINE_END = 0x7FFF;

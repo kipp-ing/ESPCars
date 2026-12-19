@@ -499,6 +499,7 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
     assert "GPIO_NUM_9" in awake["then"][0]["lambda"]
     assert "10000" in awake["then"][0]["lambda"]
     purple = read("selftest-purple.yaml")
+    assert read("ring-yellow-sd.yaml")["sd_logger"]["clock"] == "20MHz"
     # Raw SPI probe must run BEFORE SPI bus setup (1000), not just MCP setup (800).
     assert purple["esphome"]["on_boot"][0]["priority"] > 1000
     assert "light" not in read("purple_common.yaml")
