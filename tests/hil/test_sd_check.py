@@ -398,7 +398,9 @@ def test_h3_c12_kept_basis_without_sync_line(capture, kept_line):
         anchor(SYNC_US, SYNC_UTC) + clock(SYNC_US + 1, SYNC_UTC + 1, "utc,sync"),
         "",
     )
-    capture["boots"]["sw"].append("[D][sntp:099]: Synchronized time: 2026-12-19 19:29:43")
+    capture["boots"]["sw"].append(
+        "[D][sntp:099]: Synchronized time: 2026-12-19 19:29:43"
+    )
     if kept_line:
         capture["boots"]["sw"].append(
             "[I][sd_logger:1870]: clock: a time-sync callback left the clock where it was"

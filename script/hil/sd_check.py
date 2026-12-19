@@ -39,10 +39,14 @@ ESPHOME = REPO / ".venv/bin/esphome"
 BOOTS = ("initial", "sw", "en", "recheck", "ota", "unfreeze")
 DROP_KEYS = ("dropped", "tap_dropped", "card_dropped")
 BOOT = re.compile(r"\[sd_check:\d+\]: boot reset=(\d+) build=(\d+)$")
-IDENT = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?:\s+ident: mac=(\S+) elf=(\S+) cfg=\S+$")
+IDENT = re.compile(
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?:\s+ident: mac=(\S+) elf=(\S+) cfg=\S+$"
+)
 WIFI_MAC = re.compile(r"Local MAC: (\S+)")
 OPEN = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: logging to \S*/(L\d{7}\.LOG)$")
-FORMAT_REMOUNT = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format: remounting$")
+FORMAT_REMOUNT = re.compile(
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format: remounting$"
+)
 FORMAT_COMPLETE = re.compile(
     r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format complete: \d+ B volume; self-test passed$"
 )
@@ -53,7 +57,9 @@ CLOCK_STATE = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: files state (
 CLOCK_REJECTED = re.compile(
     r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: system clock after a .* is not plausible"
 )
-CARD_FLOOR = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: .*card floor from (L\d{7}) ")
+CARD_FLOOR = re.compile(
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: .*card floor from (L\d{7}) "
+)
 EN_REASONS = (1, 2, 11, 12)
 STATS = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: records=")
 HEAP = re.compile(r"\[sd_check:\d+\]: heap (setup|load)=(\d+)/(\d+)$")
