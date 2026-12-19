@@ -387,3 +387,28 @@ def test_transfer_polls_after_response_starts(tmp_path, monkeypatch):
     )
     assert path == served and evidence["overlap"] and evidence["status_ms"] is not None
     assert evidence["records_after"] > evidence["records_before"]
+
+
+@pytest.mark.parametrize("kept_line", [True, False])
+def test_h3_c12_kept_basis_without_sync_line(capture, kept_line):
+    # An SNTP sync within the C12 tolerance leaves the warm file utc/warm for its whole life.
+    update_file(
+        capture,
+        "warm",
+        anchor(SYNC_US, SYNC_UTC) + clock(SYNC_US + 1, SYNC_UTC + 1, "utc,sync"),
+        "",
+    )
+    capture["boots"]["sw"].append("[D][sntp:099]: Synchronized time: 2026-12-19 19:29:43")
+    if kept_line:
+        capture["boots"]["sw"].append(
+            "[I][sd_logger:1870]: clock: a time-sync callback left the clock where it was"
+            " — not a sync, the basis stands"
+        )
+    row = SD["grade"](capture)["H3"]
+    assert row["result"] == ("PASS" if kept_line else "FAIL")
+    assert row["evidence"]["c12_confirmed"] is kept_line
+
+
+def test_open_line_with_task_tag():
+    line = "[I][sd_logger:1668][sdlog_wr]: logging to /sdcard/L0000004.LOG"
+    assert SD["OPEN"].search(line).group(1) == "L0000004.LOG"

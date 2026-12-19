@@ -39,23 +39,23 @@ ESPHOME = REPO / ".venv/bin/esphome"
 BOOTS = ("initial", "sw", "en", "recheck", "ota", "unfreeze")
 DROP_KEYS = ("dropped", "tap_dropped", "card_dropped")
 BOOT = re.compile(r"\[sd_check:\d+\]: boot reset=(\d+) build=(\d+)$")
-IDENT = re.compile(r"\[sd_logger:\d+\]:\s+ident: mac=(\S+) elf=(\S+) cfg=\S+$")
+IDENT = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?:\s+ident: mac=(\S+) elf=(\S+) cfg=\S+$")
 WIFI_MAC = re.compile(r"Local MAC: (\S+)")
-OPEN = re.compile(r"\[sd_logger:\d+\]: logging to \S*/(L\d{7}\.LOG)$")
-FORMAT_REMOUNT = re.compile(r"\[sd_logger:\d+\]: confine format: remounting$")
+OPEN = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: logging to \S*/(L\d{7}\.LOG)$")
+FORMAT_REMOUNT = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format: remounting$")
 FORMAT_COMPLETE = re.compile(
-    r"\[sd_logger:\d+\]: confine format complete: \d+ B volume; self-test passed$"
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format complete: \d+ B volume; self-test passed$"
 )
 FORMAT_ERROR = re.compile(
-    r"\[sd_logger:\d+\]: confine format (?:failed|refused|stopped)"
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?: confine format (?:failed|refused|stopped)"
 )
-CLOCK_STATE = re.compile(r"\[sd_logger:\d+\]: clock: files state (\S+)$")
+CLOCK_STATE = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: files state (\S+)$")
 CLOCK_REJECTED = re.compile(
-    r"\[sd_logger:\d+\]: clock: system clock after a .* is not plausible"
+    r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: system clock after a .* is not plausible"
 )
-CARD_FLOOR = re.compile(r"\[sd_logger:\d+\]: clock: .*card floor from (L\d{7}) ")
+CARD_FLOOR = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: clock: .*card floor from (L\d{7}) ")
 EN_REASONS = (1, 2, 11, 12)
-STATS = re.compile(r"\[sd_logger:\d+\]: records=")
+STATS = re.compile(r"\[sd_logger:\d+\](?:\[[^]]+\])?: records=")
 HEAP = re.compile(r"\[sd_check:\d+\]: heap (setup|load)=(\d+)/(\d+)$")
 IP = re.compile(r"IP Address: (\d+\.\d+\.\d+\.\d+)")
 WATCHDOG = re.compile(
@@ -387,22 +387,40 @@ def grade(capture):
     following = sync([warm], previous=warm_header) if warm_header else None
     correction = following[2] - warm_header.resolve(following[1]) if following else None
     early_sync = any(p.label == "utc/sync" and p.t_us < 1_000_000 for p in warm_clocks)
+    # C12: an SNTP sync that finds the warm clock within 2 ms + 100 ppm is not a sync, so a file can
+    # stay utc/warm for its whole life. That is the H3 bound met with room to spare, provided SNTP
+    # did sync during the boot and the logger said it kept the basis.
+    sntp_synced = any("Synchronized time:" in line for line in boots["sw"])
+    c12_kept = any("left the clock where it was" in line for line in boots["sw"])
+    c12_confirmed = bool(
+        following is None
+        and warm_clocks
+        and all(p.label == "utc/warm" for p in warm_clocks)
+        and sntp_synced
+        and c12_kept
+    )
     record(
         "H3",
         bool(
             cold_sync
             and warm_header
             and warm_header.label == "utc/warm"
-            and following
-            and following[1] >= 1_000_000
             and not early_sync
-            and abs(correction) <= 1_000_000
+            and (
+                c12_confirmed
+                or (
+                    following
+                    and following[1] >= 1_000_000
+                    and abs(correction) <= 1_000_000
+                )
+            )
         ),
         {
             "header": vars(warm_header) if warm_header else None,
             "sync_boot_us": following[1] if following else None,
             "early_sync": early_sync,
             "correction_us": correction,
+            "c12_confirmed": c12_confirmed,
         },
     )
     en = logs.get("en_first")
