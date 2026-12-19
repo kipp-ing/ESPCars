@@ -311,7 +311,7 @@ def test_refuse_incomplete_capture(capture, reason):
     elif reason == "truncated stats":
         capture["boots"]["en"].append(STATS.split("card_dropped", maxsplit=1)[0])
     else:
-        capture["transfer"]["seconds"] = 2.5
+        capture["transfer"]["overlap"] = False
     with pytest.raises(SD["Refused"]):
         SD["grade"](capture)
 

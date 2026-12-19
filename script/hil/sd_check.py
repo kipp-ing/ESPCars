@@ -503,13 +503,10 @@ def grade(capture):
     )
 
     transfer = capture["transfer"]
-    if (
-        transfer["seconds"] is not None
-        and transfer["seconds"] <= 2.5
-        and transfer["error"] is None
-    ):
+    # The status probe must land inside the pull; a fast pull without that overlap measured nothing.
+    if transfer["error"] is None and not transfer["overlap"]:
         raise Refused(
-            f"P9-10 transfer lasted only {transfer['seconds']:.3f}s (needs >2.5s)"
+            f"P9-10 status probe did not overlap the {transfer['seconds']}s transfer"
         )
     record(
         "P9-10",
