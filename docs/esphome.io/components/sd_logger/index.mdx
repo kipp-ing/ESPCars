@@ -39,6 +39,8 @@ sd_logger:
 - **card_power_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Card supply switch pin number, distinct from
   all other logger pins.
 - **buffer_depth** (*Optional*, int): RAM record slots, a power of two from 256–16384. Defaults to `2048`.
+- **spi_trace_depth** (*Optional*, int): SDSPI command trace slots, a power of two from 16–512. Defaults to
+  `16`, including when the collection server is enabled.
 - **sync_interval** (*Optional*, [Time](/guides/configuration-types/#time)): File sync cadence. Defaults to `2s`.
 - **max_file_size** (*Optional*, int or size string): Rotation threshold, 64 KB–1 GB. Defaults to `16MB`.
   `KB` and `MB` use powers of 1024.

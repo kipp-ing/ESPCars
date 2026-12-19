@@ -392,6 +392,7 @@ compiles on every change.
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
 | `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Raise it on a config that taps a busy bus — the burst it must absorb is one SD latency spike |
+| `spi_trace_depth` | SDSPI command trace entries, default 16 in every image. Must be a power of two from 16 to 512 (V35) |
 | `sync_interval` | default `2s`; bounded `f_sync` cadence — the maximum data loss on a hard cut is one batch, this is the knob |
 | `max_file_size` | default `16MB`; rotation threshold, 64KB–1GB. 1–4MB is the collection sweet spot (§3.5) |
 | `max_file_seconds` | no default (rotation is size-only until set); 1–3600s, whole seconds only. A quiet bus otherwise traps its newest records in a chunk that is never SEALED and so never servable |
@@ -404,6 +405,13 @@ compiles on every change.
 | `collection` | chunk lifecycle + optional serving over WiFi — see below |
 | `statistics.log_interval` | default `60s`; periodic `records=… dropped=…` line (§3.3) |
 | `time_id` | optional; one ESPHome `time:` id or a list (e.g. an RTC chip and SNTP). Each sync moves the files' `#clock` to `utc/sync`. Without it files still get `#clock`, but only `warm`/`drift`/`est` |
+
+**Flash FAT compatibility.** The logger defaults ESP-IDF to 512-byte wear-levelling
+sectors to reduce FatFs heap use. If the image uses a wear-levelled FAT partition
+on internal flash, explicitly select 4096-byte sectors with
+`esp32.framework.sdkconfig_options.CONFIG_WL_SECTOR_SIZE_4096: y`.
+Naming any of `CONFIG_WL_SECTOR_SIZE`, `CONFIG_WL_SECTOR_SIZE_512` or
+`CONFIG_WL_SECTOR_SIZE_4096` gives the image full control of the sector size.
 
 ### `can_ports:` (native CAN tap, S2)
 
@@ -490,10 +498,11 @@ The diagnostic `/sdlog/spitrace?clear=1` clears the displayed trace window and
 drop count after serving it; command sequence numbers continue across clears
 (wrapping at 32 bits). Trace reads retry at most three times for a coherent
 slot; an unavailable row has a mismatching sequence so consumers can detect
-loss. Write-failure summaries inspect at most the retained slots (512 with the
-collection server; 16 without it, where no endpoint reads the trace and the
-short tail only feeds the failure line's `worst_err`) and count older or
-unavailable entries as missing. The CSV columns are unchanged.
+loss. The trace retains `spi_trace_depth` commands, with a default of 16 even
+when the collection server is enabled. A depth of 512 uses about 28 KiB of RAM
+and provides a longer window for debugging with this endpoint. Write-failure
+summaries use the retained slots for `worst_err` and count older or unavailable
+entries as missing. Failure classification uses the command counter.
 
 ### Action: `sd_logger.log`
 

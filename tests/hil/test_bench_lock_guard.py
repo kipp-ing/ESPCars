@@ -24,6 +24,7 @@ ports = __import__("ports")
 selftest = __import__("selftest")
 topology = __import__("topology")
 verify = __import__("verify")
+sd_check = __import__("sd_check")
 
 spec = importlib.util.spec_from_file_location(
     "bench_topo_watch", SCRIPTS / "topo-watch.py"
@@ -49,7 +50,7 @@ def inventory():
 
 
 def fake_inventory(monkeypatch):
-    for module in (ports, selftest, verify, topology, watch, measure):
+    for module in (ports, selftest, verify, topology, watch, measure, sd_check):
         monkeypatch.setattr(module, "enumerate_boards", inventory)
 
 
@@ -105,6 +106,9 @@ ENTRY_POINTS = [
     "p9_measure.capture",
     "hil_flash.main",
     "hil_flash.flash",
+    "sd_check.main",
+    "sd_check.read",
+    "sd_check.upload",
 ]
 
 
@@ -148,6 +152,17 @@ def entry_call(entry, monkeypatch, tmp_path):
         "hil_flash.main": (
             hil_flash.main,
             ["hil_flash.py", "cyan", "tests/hil/ring-cyan.yaml"],
+        ),
+        "sd_check.main": (
+            sd_check.main,
+            ["sd_check.py", "--out", str(tmp_path / "out")],
+        ),
+        "sd_check.read": (sd_check.Console(tmp_path / "console.log").read, []),
+        "sd_check.upload": (
+            sd_check.Campaign(
+                SimpleNamespace(out=tmp_path, host=None, ref_heap=None), None
+            ).upload,
+            [],
         ),
         "hil_flash.flash": (
             lambda: hil_flash.flash("cyan", "tests/hil/ring-cyan.yaml"),
@@ -214,12 +229,15 @@ def test_lock_refuses_before_hardware(entry, state, monkeypatch, tmp_path, capsy
         "topology.main",
         "topo-watch.main",
         "hil_flash.main",
+        "sd_check.main",
+        "sd_check.read",
+        "sd_check.upload",
     ],
 )
 def test_named_refusal_precedes_usb_enumeration(entry, monkeypatch, tmp_path):
     function = entry_call(entry, monkeypatch, tmp_path)
     enumerate_spy = Mock(side_effect=AssertionError("refuse before USB enumeration"))
-    for module in (ports, selftest, verify, topology, watch):
+    for module in (ports, selftest, verify, topology, watch, sd_check):
         monkeypatch.setattr(module, "enumerate_boards", enumerate_spy)
     try:
         result = function()
@@ -238,6 +256,7 @@ def test_named_refusal_precedes_usb_enumeration(entry, monkeypatch, tmp_path):
         "selftest.main",
         "selftest.reset_all",
         "p9_measure.measure",
+        "sd_check.main",
     ],
 )
 def test_partial_hold_opens_nothing(entry, held, monkeypatch, tmp_path):
@@ -302,6 +321,8 @@ def test_every_hardware_call_site_is_lock_covered():
         "topology.capture",
         "topo-watch.reader",
         "p9_measure.flash_image",
+        "sd_check.read",
+        "sd_check.upload",
     }
     assert found == pinned
     assert found <= set(ENTRY_POINTS)

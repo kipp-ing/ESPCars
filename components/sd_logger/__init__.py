@@ -32,6 +32,7 @@ from esphome.components.esp32 import (
     include_builtin_idf_component,
     only_on_variant,
     require_vfs_dir,
+    set_idf_sdkconfig_default,
 )
 from esphome.components.esp32.const import VARIANT_ESP32C5, VARIANT_ESP32C6
 from esphome.components.logger import (
@@ -99,6 +100,7 @@ CONF_CLOCK = "clock"
 CONF_MOUNT_POINT = "mount_point"
 CONF_CARD_POWER_PIN = "card_power_pin"
 CONF_BUFFER_DEPTH = "buffer_depth"
+CONF_SPI_TRACE_DEPTH = "spi_trace_depth"
 CONF_SYNC_INTERVAL = "sync_interval"
 CONF_MAX_FILE_SIZE = "max_file_size"
 CONF_FORMAT_IF_MOUNT_FAILED = "format_if_mount_failed"
@@ -344,6 +346,13 @@ def _validate_buffer_depth(value: Any) -> int:
         raise cv.Invalid("buffer_depth must be between 256 and 16384 records")
     if depth & (depth - 1):
         raise cv.Invalid(f"buffer_depth must be a power of two (got {depth})")
+    return depth
+
+
+def _validate_spi_trace_depth(depth: int) -> int:
+    """V35: the SDSPI command trace depth must be a power of two in [16, 512]."""
+    if depth & (depth - 1):
+        raise cv.Invalid(f"spi_trace_depth must be a power of two (got {depth})")
     return depth
 
 
@@ -772,6 +781,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MOUNT_POINT, default="/sdcard"): cv.string_strict,
             cv.Optional(CONF_CARD_POWER_PIN): pins.internal_gpio_output_pin_number,
             cv.Optional(CONF_BUFFER_DEPTH, default=2048): _validate_buffer_depth,
+            cv.Optional(CONF_SPI_TRACE_DEPTH, default=16): cv.All(
+                cv.int_range(min=16, max=512), _validate_spi_trace_depth
+            ),
             cv.Optional(
                 CONF_SYNC_INTERVAL, default="2s"
             ): cv.positive_time_period_milliseconds,
@@ -1041,31 +1053,26 @@ def _sdkconfig_truthy(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "y", "yes", "true", "on"}
 
 
-def _warn_wl_sector_size(full_config: ConfigType) -> None:
-    """Warn when the image is likely to build FF_MAX_SS at 4096.
-
-    This stays a warning, not a hard failure and not an automatic sdkconfig write: an image may
-    legitimately carry a wear-levelling FAT partition on internal flash that needs 4096-byte
-    sectors, and silently forcing 512 would corrupt that filesystem. ESPHome does not expose the
-    fully resolved IDF sdkconfig to an external component during final validation, so the reliable
-    input here is only what the YAML explicitly states. Absence is warned because IDF's default
-    `CONFIG_WL_SECTOR_SIZE` is 4096, which raises `FF_MAX_SS`, inflates every `FIL`, and is exactly
-    the measured sd_logger mount failure.
-    """
+def _wl_sector_options(full_config: ConfigType) -> dict:
     esp32_config = full_config.get("esp32") or {}
     framework = esp32_config.get(CONF_FRAMEWORK) or {}
-    options = framework.get(CONF_SDKCONFIG_OPTIONS) or {}
+    return framework.get(CONF_SDKCONFIG_OPTIONS) or {}
+
+
+def _warn_wl_sector_size(full_config: ConfigType) -> None:
+    """Warn about the FAT heap cost when YAML explicitly selects 4096 bytes.
+
+    Codegen defaults to 512 to protect the heap. Images with wear-levelled FAT
+    on internal flash must explicitly select 4096 in sdkconfig_options.
+    """
+    options = _wl_sector_options(full_config)
     numeric = str(options.get("CONFIG_WL_SECTOR_SIZE", "")).strip()
-    explicit_512 = numeric == "512" or _sdkconfig_truthy(
-        options.get("CONFIG_WL_SECTOR_SIZE_512")
-    )
-    explicit_4096 = numeric == "4096" or _sdkconfig_truthy(
+    if numeric != "4096" and not _sdkconfig_truthy(
         options.get("CONFIG_WL_SECTOR_SIZE_4096")
-    )
-    if explicit_512 and not explicit_4096:
+    ):
         return
     _LOGGER.warning(
-        "sd_logger: CONFIG_WL_SECTOR_SIZE is not explicitly 512, so IDF may build "
+        "sd_logger: CONFIG_WL_SECTOR_SIZE explicitly selects 4096, so IDF may build "
         "FF_MAX_SS as 4096 and make each FAT FIL about 4 KiB; sd_logger mounts then "
         "need one large contiguous MALLOC_CAP_DEFAULT allocation. If this image does "
         "not need a 4096-byte wear-levelled FAT partition on flash, add "
@@ -1198,6 +1205,15 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_SD_LOGGER")
+    cg.add_define("SD_LOGGER_SPI_TRACE_DEPTH", config[CONF_SPI_TRACE_DEPTH])
+    # Check YAML by key presence so the user's choice wins regardless of codegen order.
+    if {
+        "CONFIG_WL_SECTOR_SIZE",
+        "CONFIG_WL_SECTOR_SIZE_512",
+        "CONFIG_WL_SECTOR_SIZE_4096",
+    }.isdisjoint(_wl_sector_options(core.CORE.config)):
+        set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_512", True)
+        set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_4096", False)
     # IDF components the SD-over-SPI + FAT + ADC path needs; not all are pulled
     # into an ESPHome build by default, so name them explicitly (idempotent).
     for component in (

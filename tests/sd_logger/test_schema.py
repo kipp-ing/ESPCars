@@ -30,15 +30,17 @@ V25  collection.port must not collide with web_server's (final validate).
 V26  collection.max_chunks is in [16, 2048], defaulting to 256.
 V29  confine_bytes is a whole-sector, small FAT volume size.
 
-V32  warn when CONFIG_WL_SECTOR_SIZE is absent or explicitly 4096, because then
-     FF_MAX_SS can make every FAT FIL carry a 4 KiB per-file cache.
+V32  default FAT sectors to 512 bytes and warn on an explicit 4096-byte choice.
+V35  spi_trace_depth is a power of two in range.
 
 V10 is still deferred.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -195,14 +197,7 @@ def test_v6_zero_and_long_interval_without_warning_as_is(
     result = validate(sd_logger(sync_interval=interval))
     assert result["sync_interval"].total_milliseconds == int(interval[:-1]) * 1000
     assert not caplog.records
-    # The final validators too: a fix that warns there must turn this pin red. The 512-byte
-    # sector size keeps SDL-V32's unrelated warning out of the records.
-    assert (
-        _run_final_validate(
-            result, sdkconfig_options={"CONFIG_WL_SECTOR_SIZE_512": "y"}
-        )
-        is result
-    )
+    assert _run_final_validate(result) is result
     assert not caplog.records
 
 
@@ -233,6 +228,7 @@ def test_defaults(set_core_config) -> None:
     assert validated["clock"] == 20_000_000
     assert validated["mount_point"] == "/sdcard"
     assert validated["buffer_depth"] == 2048
+    assert validated["spi_trace_depth"] == 16
     assert validated["sync_interval"].total_milliseconds == 2000
     assert validated["max_file_size"] == 16 * 1024 * 1024
     assert validated["format_if_mount_failed"] is False
@@ -740,39 +736,100 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
 # ------------------------------------------------------------ FATFS sdkconfig
 
 
-def test_wl_sector_size_absent_warns_about_ff_max_ss_4096(
-    set_core_config, caplog
+@pytest.mark.parametrize(
+    "sdkconfig_options",
+    [
+        {},
+        {"CONFIG_WL_SECTOR_SIZE": "512"},
+        {"CONFIG_WL_SECTOR_SIZE_512": "n"},
+        {"CONFIG_WL_SECTOR_SIZE_4096": "y"},
+        {"CONFIG_WL_SECTOR_SIZE_4096": "n"},
+        {"CONFIG_FATFS_IMMEDIATE_FSYNC": "y"},
+    ],
+)
+@pytest.mark.parametrize(("serve", "depth"), [(False, None), (True, None), (True, 512)])
+def test_wl_sector_size_and_spi_trace_codegen(
+    set_core_config, monkeypatch, sdkconfig_options, serve, depth
 ) -> None:
+    from esphome.components import sd_logger as module
+    from esphome.components.esp32.const import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
+    from esphome.core import CORE
+
     setup_c6(set_core_config)
-    config = validate(sd_logger())
-    _run_final_validate(config)
-    assert "CONFIG_WL_SECTOR_SIZE" in caplog.text
-    assert "CONFIG_WL_SECTOR_SIZE_512" in caplog.text
+    config = validate(
+        sd_logger(collection={"serve": True} if serve else None, spi_trace_depth=depth)
+    )
+    monkeypatch.setattr(
+        CORE, "config", _gateway_full_config(sdkconfig_options=sdkconfig_options)
+    )
+    generated_options = {}
+    CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS] = generated_options
+    monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
+    monkeypatch.setattr(module.cg, "new_Pvariable", MagicMock())
+    monkeypatch.setattr(module.cg, "register_component", AsyncMock())
+    monkeypatch.setattr(module.cg, "static_buffer", MagicMock())
+    monkeypatch.setattr(module.cg, "add", MagicMock())
+
+    asyncio.run(module.to_code(config))
+
+    expected_options = {}
+    if not sdkconfig_options or "CONFIG_FATFS_IMMEDIATE_FSYNC" in sdkconfig_options:
+        expected_options = {
+            "CONFIG_WL_SECTOR_SIZE_512": True,
+            "CONFIG_WL_SECTOR_SIZE_4096": False,
+        }
+    assert generated_options == expected_options
+    assert any(
+        define.as_macro == f"#define SD_LOGGER_SPI_TRACE_DEPTH {depth or 16}"
+        for define in CORE.defines
+    )
 
 
+@pytest.mark.parametrize(
+    "sdkconfig_options",
+    [{"CONFIG_WL_SECTOR_SIZE_4096": "y"}, {"CONFIG_WL_SECTOR_SIZE": "4096"}],
+)
 def test_wl_sector_size_4096_warns_about_ff_max_ss_4096(
-    set_core_config, caplog
+    set_core_config, caplog, sdkconfig_options
 ) -> None:
     setup_c6(set_core_config)
     config = validate(sd_logger())
-    _run_final_validate(config, sdkconfig_options={"CONFIG_WL_SECTOR_SIZE_4096": "y"})
+    _run_final_validate(config, sdkconfig_options=sdkconfig_options)
     assert "FF_MAX_SS as 4096" in caplog.text
 
 
 @pytest.mark.parametrize(
     "sdkconfig_options",
     [
+        {},
         {"CONFIG_WL_SECTOR_SIZE_512": "y"},
         {"CONFIG_WL_SECTOR_SIZE": "512"},
+        {"CONFIG_WL_SECTOR_SIZE_4096": "n"},
     ],
 )
-def test_wl_sector_size_512_is_quiet(
+def test_wl_sector_size_without_explicit_4096_is_quiet(
     set_core_config, caplog, sdkconfig_options
 ) -> None:
     setup_c6(set_core_config)
     config = validate(sd_logger())
     _run_final_validate(config, sdkconfig_options=sdkconfig_options)
     assert "CONFIG_WL_SECTOR_SIZE" not in caplog.text
+
+
+@pytest.mark.parametrize("depth", [16, 64, 512])
+def test_v35_spi_trace_depth_accepted(set_core_config, depth: int) -> None:
+    setup_c6(set_core_config)
+    assert validate(sd_logger(spi_trace_depth=depth))["spi_trace_depth"] == depth
+
+
+@pytest.mark.parametrize(
+    ("depth", "error"),
+    [(8, "at least 16"), (1024, "at most 512"), (24, "power of two")],
+)
+def test_v35_spi_trace_depth_rejected(set_core_config, depth: int, error: str) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match=error):
+        validate(sd_logger(spi_trace_depth=depth))
 
 
 # ------------------------------------------------------------------------- V13

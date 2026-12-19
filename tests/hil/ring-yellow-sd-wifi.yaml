@@ -1,0 +1,51 @@
+packages:
+  ring_sd: !include ring-yellow-sd.yaml
+  sd_wifi: !include sd_wifi.yaml
+
+esphome:
+  name: mr-yellow-sd-wifi
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            ESP_LOGI("sd_check", "boot reset=%d build=%lld", static_cast<int>(esp_reset_reason()),
+                     static_cast<long long>(App.get_build_time()));
+            ESP_LOGI("sd_check", "heap setup=%zu/%zu", heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+                     heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          ESP_LOGI("sd_check", "heap load=%zu/%zu", heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+                   heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+
+sd_logger:
+  confine_bytes: 400MB
+  # Gives the normal ring time to build a sizeable chunk for the transfer test.
+  max_file_seconds: 120s
+  collection:
+    enabled: true
+    serve: true
+    port: 8080
+
+api:
+  reboot_timeout: 0s
+
+switch:
+  - platform: sd_logger
+    name: SD Bench Freeze
+    sd_logger_id: sd_log
+    restore_mode: ALWAYS_OFF
+
+button:
+  - platform: restart
+    name: SD Bench Restart
+  - platform: template
+    name: SD Bench Format
+    on_press:
+      # Give the short-lived API client time to disconnect before formatting.
+      - delay: 1s
+      - sd_logger.confine_format:
+          id: sd_log
+          confirmation: "ERASE"

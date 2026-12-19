@@ -1171,6 +1171,9 @@ New with chunk collection ([sdlog-collection-design.md](sdlog-collection-design.
 - **V29** `confine_bytes`, when present, is greater than zero, a multiple of 512
   and in [1 MiB, 0xFFFFFFFF × 512].
 
+- **V35** `spi_trace_depth` power-of-two within [16, 512], default 16 in every
+  image. Codegen sets the SDSPI command trace capacity.
+
 Rules the code enforces without a number in its comments (§14.2 numbers them
 SDL-V30–V34; V33, the schema-shape rules, and V34, the action's `source` label,
 are listed only there):
@@ -1179,10 +1182,9 @@ are listed only there):
   itself (final validate); `interface: software` stays valid.
 - **V31** with `vcc_monitor` configured, no `sensor:` of platform `adc` may be
   present, because sd_logger claims `ADC_UNIT_1` (final validate).
-- **V32** *warn* unless `esp32.framework.sdkconfig_options` sets
-  `CONFIG_WL_SECTOR_SIZE: 512` or `CONFIG_WL_SECTOR_SIZE_512: y` explicitly and
-  not 4096 as well: with 4096, both or nothing, `FF_MAX_SS` can give every FAT
-  file a 4 KiB cache.
+- **V32** Default to 512-byte wear-levelling sectors at codegen unless the user
+  names a sector-size option. *Warn* on an explicit 4096-byte choice because
+  `FF_MAX_SS` can give every FAT file a 4 KiB cache.
 
 **Honest status:** V4 and V10 are listed above and **not implemented**
 (`components/sd_logger/__init__.py` names V10 as deferred). V9 is enforced:
@@ -1576,12 +1578,14 @@ MBR limit are accepted.
 *Acceptance:* an ADC sensor with `vcc_monitor` is rejected; either one alone is accepted.
 *Source:* `sd_logger/__init__.py:1140-1153`.
 
-**SDL-V32** *(new ID, uncited in code)* — A warning shall be logged unless
-`esp32.framework.sdkconfig_options` sets `CONFIG_WL_SECTOR_SIZE` to 512 explicitly
-(`CONFIG_WL_SECTOR_SIZE: 512` or `CONFIG_WL_SECTOR_SIZE_512: y`) and not 4096 as well; both set
-still warns.
-*Acceptance:* absent or 4096 warns about `FF_MAX_SS`; an explicit 512, in either spelling, is quiet.
-*Source:* `sd_logger/__init__.py:1041-1071`.
+**SDL-V32** *(new ID, uncited in code)* — Codegen shall default
+`CONFIG_WL_SECTOR_SIZE_512` to `y` and `CONFIG_WL_SECTOR_SIZE_4096` to `n` if
+`esp32.framework.sdkconfig_options` names none of `CONFIG_WL_SECTOR_SIZE`,
+`CONFIG_WL_SECTOR_SIZE_512` and `CONFIG_WL_SECTOR_SIZE_4096`. An explicit 4096-byte
+choice shall warn about the FatFs heap cost.
+*Acceptance:* any of the three keys suppresses both defaults. Selecting 4096
+with either spelling warns about `FF_MAX_SS`.
+*Source:* `sd_logger/__init__.py` (`_warn_wl_sector_size`, `to_code`).
 
 **SDL-V33** *(new ID, uncited in code)* — `max_file_size` shall be in [64 KiB, 1 GiB] (default 16 MB,
 `B`/`KB`/`MB` suffixes, finite); `recovery.max_attempts` shall be 0–1000 (0 = unlimited);
@@ -1594,6 +1598,13 @@ label declared under `sources:` or `can_ports:`, resolved to its tag at codegen;
 label shall be rejected listing the declared ones.
 *Acceptance:* a declared label resolves to its tag; an undeclared one is rejected.
 *Source:* `sd_logger/__init__.py:1155-1168`, `:1370-1417`.
+
+**SDL-V35** — `spi_trace_depth` shall be a power of two in [16, 512], default 16,
+regardless of collection server configuration.
+*Acceptance:* 16, 64 and 512 are accepted; 8 and 1024 are out of range; 24 is
+rejected with "power of two".
+*Source:* `sd_logger/__init__.py` (`_validate_spi_trace_depth`, `to_code`),
+`sd_logger/sd_diagnostics.h`.
 
 ### 14.3 Crash-safe writing, recovery and the emergency close (SDL-W)
 
@@ -1920,9 +1931,10 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-V29 | `tests/sd_logger/test_schema.py::test_v29_confine_bytes_accepts_data_sizes`, `::test_v29_confine_bytes_rejects_zero_negative_and_absurd_sizes`, `::test_v29_confine_bytes_accepts_cards_above_32_gib`, `::test_v29_confine_bytes_must_be_a_sector_multiple`, `::test_size_nonfinite_is_invalid` | covered |
 | SDL-V30 | `tests/sd_logger/test_schema.py::test_hardware_spi_bus_rejected`, `::test_software_spi_bus_accepted` | covered |
 | SDL-V31 | `tests/sd_logger/test_schema.py::test_adc_sensor_with_vcc_monitor_rejected`, `::test_adc_sensor_without_vcc_monitor_accepted`, `::test_vcc_monitor_without_adc_sensor_accepted` | covered |
-| SDL-V32 | `tests/sd_logger/test_schema.py::test_wl_sector_size_absent_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_4096_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_512_is_quiet` | covered |
+| SDL-V32 | `tests/sd_logger/test_schema.py::test_wl_sector_size_and_spi_trace_codegen`, `::test_wl_sector_size_4096_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_without_explicit_4096_is_quiet` | covered |
 | SDL-V33 | `tests/sd_logger/test_schema.py::test_max_file_size_units`, `::test_max_file_size_too_small_rejected`, `::test_size_nonfinite_is_invalid`, `::test_recovery_max_attempts_accepted`, `::test_recovery_max_attempts_out_of_range_rejected`, `::test_can_ports_empty_list_rejected`, `::test_sources_empty_list_rejected`, `::test_unknown_key_rejected`; `tests/sd_logger/test_schema.py::test_v33_max_file_size_ceiling` | covered |
 | SDL-V34 | `tests/sd_logger/test_schema.py::test_action_source_accepts_a_declared_label`, `::test_action_source_rejects_an_undeclared_label` | covered |
+| SDL-V35 | `tests/sd_logger/test_schema.py::test_defaults`, `::test_v35_spi_trace_depth_accepted`, `::test_v35_spi_trace_depth_rejected`, `::test_wl_sector_size_and_spi_trace_codegen` | covered |
 | SDL-W-1 | `tests/host/test_log_format.cpp: the_block_buffer_only_ever_offers_whole_sectors`, `consuming_a_flush_keeps_the_sub_sector_remainder`, `a_full_pass_of_records_stays_sector_aligned_end_to_end`, `the_pad_line_puts_the_stream_on_a_sector_boundary`; `tests/sd_logger/test_collection_server.py::test_sdl_w1_only_closing_flush_can_write_partial_sectors`; `tests/host/test_glue_sd_logger.cpp: sdl_w1_open_append_and_sector_writes`, `sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary` | covered |
 | SDL-W-2 | `tests/host/test_glue_sd_logger.cpp: sdl_w2_writer_sync_cadence`, `sdl_w2_batch_waits_for_eight_sectors_and_carries_line_suffix`, `sdl_w2_batch_ages_from_first_full_sector`, `sdl_w2_sync_flushes_a_young_sector_and_keeps_partial_tail`; `tests/sd_logger/test_collection_server.py::test_sdl_w2_codegen_does_not_enable_immediate_fsync`; `tests/sd_logger/test_schema.py::test_v10_immediate_fsync_validates_as_is` (pins the documented behaviour, #194) | partial. **GAP (bench)**: a hard cut mid-run loses at most the records committed since the last fsync (FATFS power-loss behaviour; no host fake can show it). |
 | SDL-W-3 | `tests/host/test_glue_sd_logger.cpp: sdl_w3_mount_allocation_unit_is_16k`; `tests/sd_logger/test_collection_server.py::test_sdl_w3_no_preallocation_as_is` (pins the documented behaviour, #194) | covered |

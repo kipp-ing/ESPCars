@@ -348,7 +348,11 @@ def main() -> int:
         prefix: all(
             records[bench_lock.board_id(name)].get("image")
             in (
-                (f"tests/hil/{prefix}-{name}.yaml", "tests/hil/ring-yellow-sd.yaml")
+                (
+                    f"tests/hil/{prefix}-{name}.yaml",
+                    "tests/hil/ring-yellow-sd.yaml",
+                    "tests/hil/ring-yellow-sd-wifi.yaml",
+                )
                 if prefix == "ring" and name == "yellow"
                 else (f"tests/hil/{prefix}-{name}.yaml",)
             )

@@ -20,11 +20,10 @@ namespace esphome::sd_logger {
 
 static constexpr uint32_t SD_RAW_READ_MAX_SECTORS = 128;
 static constexpr uint32_t SD_CHAIN_PAGE_MAX_LINKS = 20;
-// The full window is read only through /sdlog/spitrace. Without the collection server the ring
-// only feeds worst_err of a failed write (its classification uses the command counter), so a
-// short tail is enough and 27 KB of RAM stay free.
-#ifdef USE_SD_LOGGER_COLLECTION_SERVER
-static constexpr size_t SD_SPI_TRACE_ENTRIES = 512;
+// A short tail feeds worst_err of a failed write. Classification uses the command counter.
+// Increase spi_trace_depth when /sdlog/spitrace needs a longer diagnostic window.
+#ifdef SD_LOGGER_SPI_TRACE_DEPTH
+static constexpr size_t SD_SPI_TRACE_ENTRIES = SD_LOGGER_SPI_TRACE_DEPTH;
 #else
 static constexpr size_t SD_SPI_TRACE_ENTRIES = 16;
 #endif
