@@ -145,6 +145,17 @@ parts.append(
 )
 server = MappedText.read(ROOT / "components/sd_logger/collection_server.cpp")
 parts.append(function("void CollectionServer::backpressure_()", server))
+parts.append(function("esp_err_t reply_json(", server))
+parts.append(function("esp_err_t CollectionServer::serve_index_(", server))
+server_header = MappedText.read(ROOT / "components/sd_logger/collection_server.h")
+write_mapped(
+    BUILD / "sd_logger_collection_page.inc",
+    server_header[
+        server_header.index("struct CollectionChunk {") : server_header.index(
+            "/// The IDF HTTP"
+        )
+    ],
+)
 # The collection server's untrusted-input parsers (anonymous namespace there) and the URI
 # prefixes they are called with, for fuzz_collection.
 write_mapped(

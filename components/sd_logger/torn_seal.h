@@ -14,6 +14,12 @@
 /// The classifier streams the same bytes the clock scan reads (no second pass), and the seal goes
 /// through a four-call I/O interface so the host can fail each step.
 
+#ifdef SD_LOGGER_HOST_TEST
+#include "sd_logger_host_helpers.h"
+#else
+#include "esphome/core/progmem.h"
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>

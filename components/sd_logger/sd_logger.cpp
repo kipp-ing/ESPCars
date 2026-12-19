@@ -1281,17 +1281,18 @@ void SdLogger::confine_format(const std::string &confirmation) {
   }
 
   // The writer seals and parks before the action pulls the VFS/card stack down.
-  this->format_writer_state_.store(FormatWriterState::REQUESTED, std::memory_order_release);
+  this->format_writer_state_.store(FormatWriterState::FORMAT_WRITER_STATE_REQUESTED, std::memory_order_release);
   this->notify_writer_();
   const auto writer_quiescent = [this]() {
-    return this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::PARKED ||
+    return this->format_writer_state_.load(std::memory_order_acquire) ==
+               FormatWriterState::FORMAT_WRITER_STATE_PARKED ||
            this->writer_stopped_.load(std::memory_order_acquire);
   };
   for (uint32_t waited = 0; !writer_quiescent() && waited < CONFINE_FORMAT_WRITER_STOP_MS / 10; waited++)
     vTaskDelay(pdMS_TO_TICKS(10));
   if (!writer_quiescent() || this->dying_.load(std::memory_order_acquire)) {
     ESP_LOGE(TAG, "confine format stopped: writer did not park or shutdown was requested");
-    this->format_writer_state_.store(FormatWriterState::IDLE, std::memory_order_release);
+    this->format_writer_state_.store(FormatWriterState::FORMAT_WRITER_STATE_IDLE, std::memory_order_release);
     this->notify_writer_();
     this->confine_format_in_progress_.store(false, std::memory_order_release);
     return;
@@ -1488,7 +1489,7 @@ void SdLogger::restart_after_format_(bool success, uint64_t total) {
     this->recovery_.arm(millis());
   }
   this->publish_runtime_status_();
-  this->format_writer_state_.store(FormatWriterState::IDLE, std::memory_order_release);
+  this->format_writer_state_.store(FormatWriterState::FORMAT_WRITER_STATE_IDLE, std::memory_order_release);
   if (this->writer_task_.load(std::memory_order_acquire) != nullptr) {
     this->notify_writer_();
   } else if (!this->dying_.load(std::memory_order_acquire) && !this->start_writer_()) {
@@ -1932,7 +1933,7 @@ void SdLogger::debug_freeze_writer_() {
   this->publish_debug_writer_frozen_(true);
   while (this->debug_writer_freeze_requested_.load(std::memory_order_acquire) &&
          !this->dying_.load(std::memory_order_acquire) &&
-         this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::IDLE) {
+         this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::FORMAT_WRITER_STATE_IDLE) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
   }
   this->publish_debug_writer_frozen_(false);
@@ -1942,7 +1943,8 @@ void SdLogger::debug_freeze_writer_() {
   // a frozen card. The rings deliberately stay live while parked; overflow is
   // counted by their existing dropped/tap_dropped counters.
   if (this->debug_reopen_after_freeze_ && !this->dying_.load(std::memory_order_acquire) &&
-      this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::IDLE && this->mounted_) {
+      this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::FORMAT_WRITER_STATE_IDLE &&
+      this->mounted_) {
     this->debug_reopen_after_freeze_ = false;
     this->seq_.fetch_add(1, std::memory_order_relaxed);
     if (this->open_next_file_()) {
@@ -3600,15 +3602,27 @@ void SdLogger::drain_confirms_() {
 // exactly one index operation and gives it back before the caller touches a socket or the card.
 // ------------------------------------------------------------------------------------------------
 
-bool SdLogger::collection_snapshot(CollectionChunk *chunks, uint16_t *count) const {
+bool SdLogger::collection_snapshot(CollectionIndexCursor &cursor, CollectionIndexPage &page) const {
   IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
   if (!lock)
     return false;
-  *count = 0;
-  for (uint16_t i = 0; i < this->collection_.count(); i++) {
-    const auto *entry = this->collection_.at(i);
+  // The boot scan appends in directory order and erasure shifts entries left. If
+  // the previous boundary moved, reject the listing instead of skipping entries.
+  if (cursor.position == 0) {
+    cursor.limit = this->collection_.count();
+  } else {
+    const auto *previous = this->collection_.at(cursor.position - 1);
+    if (previous == nullptr || previous->seq != cursor.previous_seq)
+      return false;
+  }
+  cursor.limit = std::min(cursor.limit, this->collection_.count());
+  page.count = 0;
+  const uint16_t slots = std::min<uint16_t>(cursor.limit - cursor.position, CollectionIndexPage::CAPACITY);
+  for (uint16_t i = 0; i < slots; i++) {
+    const auto *entry = this->collection_.at(cursor.position++);
+    cursor.previous_seq = entry->seq;
     if (entry->state == ChunkState::CHUNK_STATE_SEALED)
-      chunks[(*count)++] = {entry->seq, entry->bytes};
+      page.chunks[page.count++] = {entry->seq, entry->bytes};
   }
   return true;
 }
@@ -4058,17 +4072,19 @@ void SdLogger::writer_loop_() {
       vTaskDelete(nullptr);
       return;
     }
-    if (this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::REQUESTED) {
+    if (this->format_writer_state_.load(std::memory_order_acquire) ==
+        FormatWriterState::FORMAT_WRITER_STATE_REQUESTED) {
       // No filesystem access until the format action releases this handoff.
       if (this->file_ok_())
         this->close_file_("confine-format");
 #ifdef USE_SWITCH
       this->debug_reopen_after_freeze_ = false;
 #endif
-      auto requested = FormatWriterState::REQUESTED;
-      if (this->format_writer_state_.compare_exchange_strong(requested, FormatWriterState::PARKED,
+      auto requested = FormatWriterState::FORMAT_WRITER_STATE_REQUESTED;
+      if (this->format_writer_state_.compare_exchange_strong(requested, FormatWriterState::FORMAT_WRITER_STATE_PARKED,
                                                              std::memory_order_acq_rel)) {
-        while (this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::PARKED)
+        while (this->format_writer_state_.load(std::memory_order_acquire) ==
+               FormatWriterState::FORMAT_WRITER_STATE_PARKED)
           ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
       }
       this->last_pass_us_ = 0;

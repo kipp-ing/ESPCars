@@ -749,11 +749,9 @@ TEST(sdlog_confirm_intents_survive_a_second_producer) {
 // -------------------------------------------------------------------------------------------------
 
 TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
-  // `serve_index_()` walks the index one entry at a time, re-reading `count()` and taking the index
-  // lock per entry, and gives the lock back to write each line onto the socket. That is deliberate —
-  // the alternative is holding `index_mux_` across a socket write, which stalls the writer task for
-  // as long as the client's TCP window takes — and it means the walk can *skip* an entry when
-  // `discard()` memmoves the array under it. Skips are harmless: the puller polls the index again.
+  // This rig stresses copying one entry under the lock while a writer mutates the
+  // index between copies. The production paged handler and its boundary guard
+  // are exercised directly by the SD logger glue tests.
   //
   // Tears are not, and neither are duplicates: a listing line that pairs one chunk's name with
   // another's length sends the puller to fetch a byte count that does not exist, and it looks like a
@@ -764,7 +762,7 @@ TEST(sdlog_index_walk_stays_coherent_under_concurrent_mutation) {
   //
   // Break it by formatting the listing line field by field off the live entry instead of off the
   // locked copy — `copy.seq = entry->seq; spin(100); copy.bytes = entry->bytes;` with the lock given
-  // back, which is what `serve_index_()` becomes if someone keeps the pointer: 41 027 torn entries
+  // back, which is what happens if a walker keeps the pointer: 41 027 torn entries
   // out of 168 787 listed. Merely moving the whole 12-byte `copy = *entry` outside the lock is *not*
   // enough to see it, which is worth knowing before trusting a green run on a narrower mutation.
   // Re-verified against the paced writer (#201), the live read forced through a `volatile` pointer so

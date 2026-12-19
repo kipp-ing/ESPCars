@@ -11,6 +11,9 @@ static constexpr uint8_t LIN_MAX_ID_RQ_COUNT = 16;
 static constexpr uint8_t LIN_MAX_RESPONSES = 16;
 
 #ifdef ESPT_LATENCY
+#ifdef ESPCARS_SD_LATENCY
+#error "SD and LIN latency profiling share esp_timing slots 2 and 3"
+#endif
 // Indices 0 and 1 belong to can_gateway (cg_fwd and cg_obs).
 inline constexpr uint8_t RESPONSE_LATENCY_ENDPOINT = 2;  // lin_rsp
 inline constexpr uint8_t OBSERVE_LATENCY_ENDPOINT = 3;   // lin_obs

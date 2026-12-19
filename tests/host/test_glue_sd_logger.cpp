@@ -109,16 +109,14 @@ struct Queue {
   bool receive_ok = true;
 };
 using QueueHandle_t = Queue *;
-struct CollectionChunk {
-  uint32_t seq;
-  uint32_t bytes;
-};
+#include "sd_logger_collection_page.inc"
 using SemaphoreHandle_t = std::timed_mutex *;
 static std::atomic<unsigned> semaphore_timeouts{0};
+static bool force_index_timeout = false;
 static int xSemaphoreTake(SemaphoreHandle_t mux, int ticks) {
   CHECK_EQ(ticks, 1000);
   // Cap wall-clock time in the fake while exercising a real contended mutex.
-  if (mux->try_lock_for(std::chrono::milliseconds(2)))
+  if (!force_index_timeout && mux->try_lock_for(std::chrono::milliseconds(2)))
     return pdTRUE;
   ++semaphore_timeouts;
   return 0;
@@ -414,7 +412,7 @@ class SdLogger {
   void owe_gap_(const DiscardStats &);
   void retire_gap_if_durable_();
   bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *, bool * = nullptr);
-  bool collection_snapshot(CollectionChunk *, uint16_t *) const;
+  bool collection_snapshot(CollectionIndexCursor &, CollectionIndexPage &) const;
   bool collection_status(uint32_t *, uint32_t *, uint32_t *, uint64_t *, bool *, uint32_t *) const;
   bool is_mounted() const { return mounted_; }
   void write_clock_line_(uint64_t now) {
@@ -576,8 +574,12 @@ class SdLogger {
   std::atomic<TaskHandle_t> writer_task_{reinterpret_cast<void *>(1)};
   TaskHandle_t monitor_task_ = nullptr;
   std::atomic<bool> dying_{false}, confine_format_in_progress_{false};
-  enum class FormatWriterState : uint8_t { IDLE, REQUESTED, PARKED };
-  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::IDLE};
+  enum class FormatWriterState : uint8_t {
+    FORMAT_WRITER_STATE_IDLE,
+    FORMAT_WRITER_STATE_REQUESTED,
+    FORMAT_WRITER_STATE_PARKED,
+  };
+  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::FORMAT_WRITER_STATE_IDLE};
   std::atomic<bool> debug_writer_freeze_requested_{false}, debug_writer_frozen_{false},
       debug_writer_frozen_pending_{false};
   std::atomic<bool> writer_stopped_{false};
@@ -636,9 +638,38 @@ class SdLogger {
   LastWriteFailure last_write_failure_{};
   WriteFailureSnapshot write_failure_pub_{};
 };
+struct httpd_req_t {
+  std::string status{"200 OK"};
+  std::string body;
+  bool terminated{false};
+  std::function<void()> on_chunk;
+};
+
+static constexpr esp_err_t ESP_FAIL = -1;
+static constexpr int HTTPD_RESP_USE_STRLEN = -1;
+static void httpd_resp_set_status(httpd_req_t *req, const char *status) { req->status = status; }
+static void httpd_resp_set_type(httpd_req_t *, const char *) {}
+static esp_err_t httpd_resp_send(httpd_req_t *req, const char *body, int length) {
+  req->body.assign(body, length == HTTPD_RESP_USE_STRLEN ? std::strlen(body) : length);
+  req->terminated = true;
+  return ESP_OK;
+}
+static esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *body, size_t length) {
+  if (length == 0) {
+    req->terminated = true;
+  } else {
+    req->body.append(body, length);
+    if (req->on_chunk)
+      req->on_chunk();
+  }
+  return ESP_OK;
+}
+
 class CollectionServer {
  public:
   SdLogger *parent_;
+  const char *device_{"host"};
+  esp_err_t serve_index_(httpd_req_t *req);
   void backpressure_();
 };
 enum class ScanFault { NONE, OPEN, READ };
@@ -771,7 +802,7 @@ TEST(sdc5_format_exits_frozen_wait_without_reopen) {
   log.debug_writer_freeze_requested_ = true;
   int waits = 0;
   wait_hook = [&] {
-    log.format_writer_state_ = SdLogger::FormatWriterState::REQUESTED;
+    log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_REQUESTED;
     if (++waits > 1)
       log.dying_ = true;
   };
@@ -2696,7 +2727,7 @@ TEST(sd_failed_format_restarts_recovery) {
     CHECK(!log.mounted_);
     CHECK(log.writer_task_.load() != nullptr);
     CHECK(!log.writer_stopped_);
-    CHECK(log.format_writer_state_ == SdLogger::FormatWriterState::IDLE);
+    CHECK(log.format_writer_state_ == SdLogger::FormatWriterState::FORMAT_WRITER_STATE_IDLE);
     CHECK(!log.confine_format_in_progress_);
     CHECK(log.warning);
     CHECK(log.recovery_.armed());
@@ -2732,14 +2763,14 @@ TEST(sd_format_parks_and_resumes_the_same_static_writer) {
     auto writer = log.writer_task_.load();
     CHECK(writer != nullptr);
     log.confine_format_in_progress_ = true;
-    log.format_writer_state_ = SdLogger::FormatWriterState::REQUESTED;
+    log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_REQUESTED;
     wait_hook = [&] {
-      if (log.format_writer_state_ == SdLogger::FormatWriterState::PARKED) {
+      if (log.format_writer_state_ == SdLogger::FormatWriterState::FORMAT_WRITER_STATE_PARKED) {
         CHECK_EQ(log.writer_task_.load(), writer);
         CHECK(!log.writer_stopped_);
         CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
         if (cancel) {
-          log.format_writer_state_ = SdLogger::FormatWriterState::IDLE;
+          log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_IDLE;
         } else {
           log.mounted_ = false;
           log.unmount_card_();
@@ -2797,12 +2828,12 @@ TEST(sd_collection_snapshot_and_status_share_the_sealed_index) {
   CHECK(log.collection_.add(7, 42, ChunkState::CHUNK_STATE_SEALED));
   CHECK(log.collection_.add(8, 24, ChunkState::CHUNK_STATE_CONFIRMED));
   CHECK(log.collection_.add(9, 73, ChunkState::CHUNK_STATE_OPEN));
-  CollectionChunk chunks[SD_LOG_MAX_CHUNKS];
-  uint16_t count;
-  CHECK(log.collection_snapshot(chunks, &count));
-  CHECK_EQ(count, 1);
-  CHECK_EQ(chunks[0].seq, 7u);
-  CHECK_EQ(chunks[0].bytes, 42u);
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  CHECK(log.collection_snapshot(cursor, page));
+  CHECK_EQ(page.count, 1);
+  CHECK_EQ(page.chunks[0].seq, 7u);
+  CHECK_EQ(page.chunks[0].bytes, 42u);
   uint32_t sealed = 0, confirmed = 0, discarded, oldest;
   uint64_t discarded_bytes;
   bool has_oldest;
@@ -2811,6 +2842,60 @@ TEST(sd_collection_snapshot_and_status_share_the_sealed_index) {
   CHECK_EQ(confirmed, 1u);
   CHECK(has_oldest);
   CHECK_EQ(oldest, 7u);
+}
+
+TEST(sd_serve_index_pages_in_insertion_order_with_sparse_sealed_entries) {
+  reset_fakes();
+  SdLogger log;
+  CollectionServer server{&log};
+  for (uint32_t i = 0; i < CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(99, 123, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.add(40, 456, ChunkState::CHUNK_STATE_SEALED));
+
+  httpd_req_t req;
+  CHECK_EQ(server.serve_index_(&req), ESP_OK);
+  CHECK(req.terminated);
+  CHECK(
+      req.body ==
+      R"({"device":"host","chunks":[{"name":"L0000099.LOG","seq":99,"bytes":123},{"name":"L0000040.LOG","seq":40,"bytes":456}]})");
+}
+
+TEST(sd_serve_index_rejects_first_and_later_page_timeouts) {
+  reset_fakes();
+  SdLogger log;
+  CollectionServer server{&log};
+  for (uint32_t i = 0; i <= CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_SEALED));
+
+  httpd_req_t busy;
+  force_index_timeout = true;
+  CHECK_EQ(server.serve_index_(&busy), ESP_OK);
+  force_index_timeout = false;
+  CHECK(busy.status == "503 Service Unavailable");
+  CHECK(busy.body == R"({"error":"index busy"})");
+
+  httpd_req_t partial;
+  partial.on_chunk = [] { force_index_timeout = true; };
+  CHECK_EQ(server.serve_index_(&partial), ESP_OK);
+  force_index_timeout = false;
+  CHECK(partial.terminated);
+  CHECK(partial.body.find(R"("seq":31)") != std::string::npos);
+  CHECK(partial.body.find(R"("seq":32)") == std::string::npos);
+  CHECK(partial.body.find("]}") == std::string::npos);
+}
+
+TEST(sd_collection_snapshot_rejects_a_shifted_cursor) {
+  reset_fakes();
+  SdLogger log;
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  for (uint32_t i = 0; i <= CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_snapshot(cursor, page));
+  CHECK_EQ(page.count, CollectionIndexPage::CAPACITY);
+  CHECK(log.collection_.remove(0));
+  CHECK(!log.collection_snapshot(cursor, page));
 }
 
 TEST(sd_stats_registers_only_a_nonzero_interval) {

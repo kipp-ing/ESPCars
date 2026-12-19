@@ -417,8 +417,9 @@ void CollectionServer::backpressure_() {
 
 esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
   // Snapshot before sending headers so lock contention can return a retryable status.
-  uint16_t count;
-  if (!this->parent_->collection_snapshot(this->index_snapshot_, &count))
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  if (!this->parent_->collection_snapshot(cursor, page))
     return reply_json(req, "503 Service Unavailable", R"({"error":"index busy"})");
   httpd_resp_set_type(req, "application/json");
   // One small stack buffer, reused per entry. Every write through it is checked for truncation:
@@ -433,30 +434,39 @@ esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
     return ESP_FAIL;
 
   bool first = true;
-  for (uint16_t i = 0; i < count; i++) {
-    const auto &entry = this->index_snapshot_[i];
-    char name[SD_LOG_NAME_LEN];
-    format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_SEALED);
-    // `bytes` earns its place three times over (§2.6): without it the client cannot pre-check a
-    // wrong-length archived copy, cannot catch an over-long partial before the 416, and — the
-    // expensive one — cannot take the "a previous run got every byte and died before the rename"
-    // shortcut, so it re-reads the whole chunk over the air.
-    //
-    // Emitted verbatim, saturation included: a `bytes` of 4294967295 can only come from the boot
-    // scan `stat()`ing a foreign 4 GiB+ file that happens to be named like a chunk, and
-    // over-reporting a stranger's size is the deliberate direction (see `ChunkEntry`).
-    //
-    // No `first_t_us`/`last_t_us`: `ChunkEntry` has no timestamp to report and reading each file's
-    // `#sdlog` header at index time would put card I/O on the httpd path for a display nicety
-    // (§11.1, option 1). The keys are optional — the client's `_opt_int(None)` accepts their
-    // absence and only `sdlog_collect.py index` notices, printing `span=-`.
-    n = snprintf(buf, sizeof(buf), R"(%s{"name":"%s","seq":%)" PRIu32 R"(,"bytes":%)" PRIu32 "}", first ? "" : ",",
-                 name, entry.seq, entry.bytes);
-    if (n < 0 || static_cast<size_t>(n) >= sizeof(buf))
-      return ESP_FAIL;
-    if (httpd_resp_send_chunk(req, buf, n) != ESP_OK)
-      return ESP_FAIL;
-    first = false;
+  while (true) {
+    for (uint16_t i = 0; i < page.count; i++) {
+      const auto &entry = page.chunks[i];
+      char name[SD_LOG_NAME_LEN];
+      format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_SEALED);
+      // `bytes` earns its place three times over (§2.6): without it the client cannot pre-check a
+      // wrong-length archived copy, cannot catch an over-long partial before the 416, and — the
+      // expensive one — cannot take the "a previous run got every byte and died before the rename"
+      // shortcut, so it re-reads the whole chunk over the air.
+      //
+      // Emitted verbatim, saturation included: a `bytes` of 4294967295 can only come from the boot
+      // scan `stat()`ing a foreign 4 GiB+ file that happens to be named like a chunk, and
+      // over-reporting a stranger's size is the deliberate direction (see `ChunkEntry`).
+      //
+      // No `first_t_us`/`last_t_us`: `ChunkEntry` has no timestamp to report and reading each file's
+      // `#sdlog` header at index time would put card I/O on the httpd path for a display nicety
+      // (§11.1, option 1). The keys are optional — the client's `_opt_int(None)` accepts their
+      // absence and only `sdlog_collect.py index` notices, printing `span=-`.
+      n = snprintf(buf, sizeof(buf), R"(%s{"name":"%s","seq":%)" PRIu32 R"(,"bytes":%)" PRIu32 "}", first ? "" : ",",
+                   name, entry.seq, entry.bytes);
+      if (n < 0 || static_cast<size_t>(n) >= sizeof(buf))
+        return ESP_FAIL;
+      if (httpd_resp_send_chunk(req, buf, n) != ESP_OK)
+        return ESP_FAIL;
+      first = false;
+    }
+    if (cursor.position == cursor.limit)
+      break;
+    if (!this->parent_->collection_snapshot(cursor, page)) {
+      // Finish HTTP framing with the JSON array still open. The collector's JSON
+      // parser rejects this response, even if some entries already reached it.
+      return httpd_resp_send_chunk(req, nullptr, 0) == ESP_OK ? ESP_OK : ESP_FAIL;
+    }
   }
 
   if (httpd_resp_send_chunk(req, "]}", 2) != ESP_OK)

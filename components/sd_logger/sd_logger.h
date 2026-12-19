@@ -491,7 +491,7 @@ class SdLogger final : public Component {
     RAW_READ_RESULT_UNAVAILABLE,
   };
 
-  bool collection_snapshot(CollectionChunk *chunks, uint16_t *count) const;
+  bool collection_snapshot(CollectionIndexCursor &cursor, CollectionIndexPage &page) const;
   bool collection_status(uint32_t *sealed, uint32_t *confirmed, uint32_t *discarded_chunks, uint64_t *discarded_bytes,
                          bool *has_oldest, uint32_t *oldest) const;
   uint32_t get_index_lock_stalls() const { return this->index_lock_stalls_.load(std::memory_order_relaxed); }
@@ -980,8 +980,12 @@ class SdLogger final : public Component {
   };
   std::atomic<CapacityState> capacity_state_{CapacityState::CAPACITY_STATE_HEALTHY};
   // A single state prevents a new request from observing an old park acknowledgement.
-  enum class FormatWriterState : uint8_t { IDLE, REQUESTED, PARKED };
-  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::IDLE};
+  enum class FormatWriterState : uint8_t {
+    FORMAT_WRITER_STATE_IDLE,
+    FORMAT_WRITER_STATE_REQUESTED,
+    FORMAT_WRITER_STATE_PARKED,
+  };
+  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::FORMAT_WRITER_STATE_IDLE};
   std::atomic<bool> confine_format_in_progress_{false};
 
   // Stats logging

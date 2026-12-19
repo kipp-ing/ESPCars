@@ -653,7 +653,8 @@ def _validate_retention_percent(value: Any) -> int:
 # because `count_` is a uint16_t, and 65535 entries would be 768 KB on a chip with
 # ~100-200 KB free.
 #
-# 12 B an entry (see `ChunkEntry`), so 2048 entries is 24 KB — the largest index
+# 12 B of static RAM per entry (see `ChunkEntry`), so 2048 entries is 24 KB (the
+# server lists it through a fixed 32-entry stack page) — the largest index
 # this component is willing to spend without the config saying something else has
 # to give, and ~14 hours of coverage at the bench's ~25 s per chunk. The floor is
 # 16 rather than 1 because the boot scan reserves one slot for the file the boot

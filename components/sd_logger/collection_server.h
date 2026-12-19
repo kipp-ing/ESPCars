@@ -65,6 +65,18 @@ struct CollectionChunk {
   uint32_t bytes;
 };
 
+struct CollectionIndexCursor {
+  uint16_t position{0};
+  uint16_t limit{0};
+  uint32_t previous_seq{0};
+};
+
+struct CollectionIndexPage {
+  static constexpr uint16_t CAPACITY = 32;
+  CollectionChunk chunks[CAPACITY];
+  uint16_t count;
+};
+
 /// The IDF HTTP server task has 8 KiB of independent headroom. The committed high-water-mark
 /// instrumentation reports 2752 B used after multi-megabyte responses, so stack overflow is not a
 /// cause of transfer corruption. Keep the 4 KiB card/socket buffer off the task stack and re-measure if
@@ -145,7 +157,6 @@ class CollectionServer {
   /// there. `httpd_handle_t` is a `void *`, so this is a lock-free word on every target.
   std::atomic<httpd_handle_t> handle_{nullptr};
   alignas(4) char block_[SD_LOG_SERVE_BLOCK];
-  CollectionChunk index_snapshot_[SD_LOG_MAX_CHUNKS];
   uint16_t port_{0};
   /// Half the collector's dedup key (§2.4), so it has to be stable across reboots and DHCP leases.
   /// Rendered once at start() rather than per request: it never changes, and JSON-escaping it on
