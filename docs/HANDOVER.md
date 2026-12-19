@@ -65,7 +65,7 @@ list and fix what breaks. Record what changed here and in `tests/hil/HIL.md`.
 
 **Driver:** `can_gateway`. It is the hot path of every lap, and isotp, uds, ccp and the
 sd_logger tap all ride on it. The order after it stays: `linbus`, `isotp`, `ccp`,
-`uds`, `portal`, `sd_logger` last (no SD-capable board on the rig). The next driver
+`uds`, `portal`, `sd_logger` last (on Yellow's card since 2026-12-19). The next driver
 starts only after the previous one merges. **ESPCars optimizes drivers, not tooling.**
 esp_timing is a black box here: tool friction goes to its session as an exact error
 message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
@@ -140,6 +140,16 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   on listen-only ports, `sends_refused`. The esp_timer costs 5.2 kB heap in an image without Wi-Fi; the
   scheduler alternative was 34 % slower (ARCHITECTURE). `script/hil/isotp_p9.py` covers #142's isotp rows (19/19).
   Found on the way: #298 (a port stays mute after a bus-off that recovers during setup).
+- **2026-12-19 (sd_logger round, branch `sd/optimize`):** on Yellow (C5) with a card; endpoints `sd_rec` (sampled
+  from the tap ISR) and `sd_wr`. The writer runs at loop priority and writes ≥ 8 sectors or 100 ms per batch:
+  ring load `sd_wr` max 148 → 14.8 ms, `cg_obs` max 137 → 1.6 ms, writes 6128 → 2216 per 5 min, 0 drops at
+  1116 rec/s under stress. Stats line gains `tap_hw`/`ring_hw`. C5 RAM: SDSPI trace 16 slots by default (−28 KB
+  with the server), FAT sectors 512 B by default. WiFi collection on the C5 stalled on heap (~22 KB free under
+  load); capped WiFi buffers plus WiFi/lwIP out of IRAM give +18 KB with no throughput loss, so the WiFi bench
+  image keeps the default ring (chunk pull ~560 KB/s; C6 same setup 124 KB free). Boot recovery now removes a
+  headerless `.LOG` instead of sealing it. `script/hil/sd_check.py` runs F2c/OTA/clock/collection end to end (two
+  clean campaigns). Measurements in `sdlog-collection-design.md` §9 item 5. Next lever: tap rings and record ring
+  hold the same frames (46 + 40 KB): one ring instead of two.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
@@ -273,9 +283,11 @@ multiple agents; Codex implements and Claude orchestrates, reviews and runs the 
 - **The C5 is still rejected by default.** Yellow builds only with the
   bench-only `allow_unverified_hal: true`; the silicon gate C2 and the enable
   step C3 are [#70](https://github.com/kipp-ing/ESPCars/issues/70).
-- **No SD-capable board is on the rig.** Cyan's GPIO0/21/22 belong to its
-  USB-PD sink, so every `sd_logger` bench item waits for one (issues labelled
-  `sd_logger` + `bench-pending`).
+- **Yellow (C5) carries the bench SD card** (SCK 6, MOSI 7, MISO 5, CS 23, 20 MHz):
+  `ring-yellow-sd.yaml` is the gate image, `ring-yellow-sd-wifi.yaml` +
+  `script/hil/sd_check.py` the WiFi/collection campaign (HIL.md). Cyan also takes a
+  card on GPIO21/22/20/15, which are its USB-PD pins: comparison runs only, without
+  `cyan_power`, then reflash `ring-cyan`.
 - `verify.py` refuses unless this held session flashed all three matching
   `ring-*.yaml` or all three matching `ring-perf-*.yaml` images. Nobody restores
   images on handback: the shared lock's `left` map reports what the previous holder

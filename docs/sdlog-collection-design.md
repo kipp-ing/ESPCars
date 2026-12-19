@@ -434,6 +434,31 @@ arguments:
    periodic stats line (`index_refused=`) rather than costing one warning that
    scrolls past.
 
+5. **MEASURED 2026-12-19 on the ESP32-C5 (Yellow, `ring-yellow-sd-wifi`, both CAN
+   ports tapped under ring load, #84/#85).**
+   - **Heap is what decides serving, not the card or the radio.** With the stock
+     WiFi config and `buffer_depth: 2048` the C5 keeps ~22 KB free under load, and
+     a chunk body stalls after its first segment: headers and bodies up to ~1.5 KB
+     arrive, anything larger sees TCP retransmit backoff (0 B in 30 s). Ruled out on
+     the bench: the router (same stall on one subnet), AMPDU TX, the writer (frozen,
+     same stall) and task priorities. The same board at depth 512 (~53 KB free)
+     pulls 335 KB in 0.56 s. The C6 (Cyan, identical components) keeps ~124 KB free
+     and pulls 1.2 MB at 462 KB/s.
+   - **Levers, A/B at depth 1024** (load heap, chunk rate, drops): stock 42.5 KB,
+     ~540 KB/s; buffer caps 6/12/18 49.3 KB, ~650 KB/s; WiFi/WiFi-RX/lwIP IRAM
+     optimizations off 54.0 KB (IRAM 102.7 -> 91.4 KB), ~560 KB/s; both 60.9 KB,
+     ~565 KB/s; 0 drops in every variant. The bench image takes both and keeps the
+     default ring: load heap >= 36 KB, 1.23 MB in ~2.2 s, ring gate green with the
+     WiFi image (RTT mean 3132 us, p99 5860 us, 0 lost).
+   - **Status during a pull** (item 2 of #84): `/sdlog/status` answers after
+     ~1.7-2.0 s while a 1.2 MB chunk is served, because one httpd task serves both.
+     A second server task would cost another 8 KB stack, the scarce resource on the
+     C5; recorded, not built.
+   - `power_save_mode: none` fixes ping RTT (86-1580 ms -> 2-7 ms) but did not change
+     the stall; lwIP core locking was not measured.
+   - SD bus: S3 runs the card at 20 MHz; the SDSPI trace defaults to 16 slots
+     (28.7 KB -> 0.9 KB with the server) and FAT sectors default to 512 B.
+
 Estimates flagged as such: the 148 KB/s and 373 KB/s figures are **measured**
 (handover §2), and rotation is now measured too. Card read throughput, WiFi
 throughput and heap costs above are **estimates** and none has been measured on
