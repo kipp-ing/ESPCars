@@ -2146,6 +2146,42 @@ void SdLogger::seal_torn_file_(uint32_t seq, const char *path, const TornTailSca
     result = seal_torn_tail(io, tail);
     err = io.err();
   }  // closed before the stat below reads the directory entry
+  if (result == SealResult::SEAL_RESULT_EMPTY) {
+    // The collection server can already be live if the first mount succeeded during recovery.
+    // Reserve the entry as retention does, leaving the index lock free during card I/O.
+    bool busy;
+    bool reserved = false;
+    {
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
+      const auto *entry = this->collection_.find(seq);
+      const bool indexed_log = entry != nullptr && entry->state == ChunkState::CHUNK_STATE_SEALED;
+      busy = indexed_log && entry->serving;
+      if (indexed_log && !busy)
+        reserved = this->collection_.mark_serving(seq);
+    }
+    if (busy) {
+      this->torn_unsealed_.fetch_add(1, std::memory_order_relaxed);
+      ESP_LOGW(TAG, "boot: L%07" PRIu32 ".LOG has no complete line and stays unsealed (transfer in progress)", seq);
+      return;
+    }
+    if (unlink(path) != 0) {
+      const int unlink_err = errno;
+      if (reserved) {
+        IndexLock lock(this->index_mux_, this->index_lock_stalls_);
+        this->collection_.clear_serving(seq);
+      }
+      this->torn_unsealed_.fetch_add(1, std::memory_order_relaxed);
+      ESP_LOGW(TAG, "boot: L%07" PRIu32 ".LOG has no complete line and stays unsealed (unlink failed, errno %d)", seq,
+               unlink_err);
+      return;
+    }
+    {
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
+      this->collection_.remove(seq);
+    }
+    ESP_LOGI(TAG, "boot: L%07" PRIu32 ".LOG held no complete line (reset before its first flush) — removed", seq);
+    return;
+  }
   if (result == SealResult::SEAL_RESULT_SEALED) {
     ESP_LOGI(TAG,
              "boot: L%07" PRIu32 ".LOG had no #close (power cut) — sealed: %" PRIu64

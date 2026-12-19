@@ -716,6 +716,28 @@ TEST(collection_seal_refuses_anything_but_the_open_chunk) {
   CHECK_EQ(policy.count(), 2u);
 }
 
+TEST(collection_remove_headerless_chunk_preserves_order_without_a_gap) {
+  for (bool enabled : {false, true}) {
+    CollectionPolicy policy;
+    if (enabled)
+      policy.configure(90);
+    CHECK(policy.add(4, 100, ChunkState::CHUNK_STATE_SEALED));
+    CHECK(policy.add(5, 12, ChunkState::CHUNK_STATE_SEALED));
+    CHECK(policy.add(6, 100, ChunkState::CHUNK_STATE_CONFIRMED));
+
+    CHECK(policy.remove(5));
+    CHECK(!policy.remove(5));
+    CHECK(!policy.remove(6));  // A .UPL may already own the seq in the index.
+    CHECK(policy.find(5) == nullptr);
+    CHECK_EQ(policy.count(), 2u);
+    CHECK_EQ(policy.at(0)->seq, 4u);
+    CHECK_EQ(policy.at(1)->seq, 6u);
+    CHECK_EQ(policy.discarded_chunks(), 0u);
+    CHECK_EQ(policy.discarded_bytes(), 0u);
+    CHECK(!policy.has_pending_discards());
+  }
+}
+
 TEST(collection_restate_sealed_bytes_after_a_boot_seal) {
   // F2c: the boot cut a torn chunk back and appended `#close,…,recovered`, so the size the scan
   // stat()ed is stale. Only a SEALED chunk nobody is reading may take a new size.

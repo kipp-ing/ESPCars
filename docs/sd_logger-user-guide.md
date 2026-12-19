@@ -215,13 +215,13 @@ returning garbage; one torn trailing line after a cut is expected and
 harmless.
 
 Since F2c (spec §6) the device does this itself on the **next boot**: each of
-the three newest `.LOG` files that ends without `#close` is cut back to its
+the three newest `.LOG` files that ends without `#close` and has a complete line is cut back to its
 last complete line and sealed with `#close,@<t>,recovered`, before the first
 new file opens. `check` reports that as `close recovered (power cut)`, and the
-collector and decoder take it like any other close. A file the boot could not
-seal (a failed write, a read-only card, or a torn file older than the three
-newest) keeps reading as MISSING and is counted as `torn_unsealed` — in a
-second stats line and in `/sdlog/status`.
+collector and decoder take it like any other close. The boot removes an empty
+file or one containing only a partial header. A failed repair or a read-only
+card leaves the file as MISSING and increments `torn_unsealed` in the stats
+and in `/sdlog/status`. Files older than the three newest fall outside the scan.
 
 Every stream line is `grep`-able directly, because type, tag and flags all
 sit in the self-delimiting leading token:
@@ -562,7 +562,8 @@ precedence over the reason.
 | `confirm_rename_failed` (stats line when nonzero, `/sdlog/status`) | a confirmed chunk the card could not rename to `.UPL`. With retention on it stays confirmed and retention reclaims the `.LOG`; with retention off it goes back to SEALED and is listed again, so the collector's next confirm retries the rename |
 | `collection server not running — retrying in <n> s` | the collection server failed to start (heap or sockets — the `E` line before it says which). It is retried with a doubling backoff up to 5 min, and the component warning stays up until it runs; `/sdlog/status` cannot say this, because that server serves it |
 | `index_refused` climbing (or nonzero) | the in-RAM index filled and had no confirmed, non-serving chunk to reclaim for at least one rotation — raise `collection.max_chunks`, collect more often, or shorten the unconfirmed stretch. Refused chunks are not listed, served or reclaimed until a remount can see them |
-| a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c), so on a running device only the open file and a `torn_unsealed` one lack it. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
+| a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c) if it has a complete line, or removes it if it has none. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
+| `boot: Lxxxxxxx.LOG held no complete line (reset before its first flush) — removed` | the reset left no complete header or records, and boot removed the file from the card and the chunk index |
 | `#close,@<t>,recovered` as the last line | the file was cut by a power loss and sealed by the next boot (F2c): complete up to its last whole line, and collected like any other chunk |
 | `torn_unsealed=<n>` stats line, `"torn_unsealed"` in `/sdlog/status` | a torn file the boot could not seal — the `W` line at boot names it and the step that failed. The collector takes it on its own after two equal full fetches: archived unchanged with a `.torn` sidecar, confirmed, reported as `TORN` — a warning, not an alarm (`sdlog-fleet-spec.md` C11–C13) |
 | `script/sdlog.py check` reports a malformed line mid-file | a real defect — a formatter bug, or the card returned garbage; not the torn-trailing-line case above |

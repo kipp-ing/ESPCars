@@ -879,10 +879,10 @@ eras apart on a card that holds both, without sniffing.
 
   | ID | requirement | test |
   |---|---|---|
-  | R1 | Before the first file of this boot opens, every `.LOG` among the boot read's files (C5: the 3 newest, the same single read, no second pass) whose last line is not `#close` is sealed: truncate it to just after its last `\n` (drops the torn line, F1e), append `#close,@<t>,recovered\n` and fsync. `t` = the newest `@`-timed line kept (C4's projection), `@0` if there is none. Only then is the file served: the boot scan's index entry is restated to the sealed size, and at setup the collection server has not started yet. | host: tail classifier + seal line — clean close, power-cut tail, torn line, NUL tail, no timed line; HIL: power-cut the board while logging, reboot, `sdlog.py check` on the fetched chunk shows `close recovered` and the fleet pass is `ok` |
+  | R1 | Before the first file of this boot opens, every `.LOG` among the boot read's files (C5: the 3 newest, the same single read, no second pass) whose last line is not `#close` and that has at least one complete line is sealed: truncate it to just after its last `\n` (drops the torn line, F1e), append `#close,@<t>,recovered\n` and fsync. `t` = the newest `@`-timed line kept (C4's projection), `@0` if there is none. Only then is the file served: the boot scan's index entry is restated to the sealed size, and at setup the collection server has not started yet. | host: tail classifier + seal line — clean close, power-cut tail, torn line, NUL tail, no timed line; HIL: power-cut the board while logging, reboot, `sdlog.py check` on the fetched chunk shows `close recovered` and the fleet pass is `ok` |
   | R2 | A file whose last line is `#close` is never written; a `.UPL` never. Running the boot twice changes nothing (the second boot finds `#close`). | host: idempotence |
-  | R3 | A failure (read, truncate, write, fsync) never stops logging: the file is indexed as it is, one `W` line, and `torn_unsealed` counts it in the stats line. The collector keeps refusing it, so it stays visible. | host: fault injection on each step |
-  | R4 | Bounded like C5: at most 3 files, one truncate + one ≤ 64 B append each, before the writer starts. A torn file older than the 3 newest (written by firmware before F2c) is left as it is; a card erase clears it. | review; HIL H5 `dropped=0` across boot |
+  | R3 | A failure (read, open, truncate, write, fsync, unlink) never stops logging: the file is indexed as it is, one `W` line, and `torn_unsealed` counts it in the stats line. The collector keeps refusing it, so it stays visible. | host: seal I/O fault injection |
+  | R4 | Bounded like C5: at most 3 files, one truncate + one ≤ 64 B append or one unlink each, before the writer starts. A torn file older than the 3 newest (written by firmware before F2c) is left as it is; a card erase clears it. | review; HIL H5 `dropped=0` across boot |
   | R5 | Readers: `recovered` is a valid reason. `sdlog.py check` reports it as `close recovered (power cut)`; collector and decoder treat it like `clean`. | `tests/sd_logger/test_sdlog_reader.py`, collector and decoder tests |
   | R6 | The deep-sleep path (`on_shutdown`) keeps writing `#close,…,clean`; F2c is only the fallback for a power cut. | review |
 
@@ -892,8 +892,9 @@ eras apart on a card that holds both, without sniffing.
   window only when that probe does not end in `#close`. `t` counts meta lines only, never record
   anchors, so a sealed file projects exactly as it did torn and the next boot's card floor does not
   move. A window that starts mid-file and holds no `\n` (64 KiB of NUL) has no known cut point and
-  is left as it is (R3). A file with no complete line at all is cut to 0 and holds only the
-  `#close` line: the collector still refuses it, as headerless. The `W` line names the failed step;
+  is left as it is (R3). A file with no complete line has no header or records, so the boot
+  unlinks it and removes its index entry after a successful unlink. If a transfer already holds the
+  file during first-mount recovery, it stays indexed and counts as `torn_unsealed`. The `W` line names the failed step;
   `torn_unsealed` is a second stats line and a key of `GET /sdlog/status`.
 
 - **F3 — Partition:** one card-spanning FAT32 partition. **Small partitions are
@@ -1651,8 +1652,8 @@ chunk SEALED; an `fsync()` failure on that path or on a cadence sync shall go th
 *Source:* `:2264-2305`, `:2589-2610`, `:4162-4277`.
 
 **SDL-W-5** — Before the first file of a boot opens, the boot shall seal each of the three newest
-`.LOG` files that lacks a `#close`, exactly as §6 F2c R1–R4 specify (truncate after the last `\n`,
-append `#close,@<t>,recovered`, fsync; a failing step logs one warning and logging continues).
+`.LOG` files that lacks a `#close` and has a complete line, as §6 F2c R1–R4 specify. A file with no
+complete line is removed. A failing step logs one warning and logging continues.
 *Acceptance:* the F2c host criteria: clean close untouched, power-cut tail sealed, torn line and NUL
 tail dropped, idempotent on a second boot, each failing step named.
 *Source:* `:2069-2160`; `sd_logger/torn_seal.h`.

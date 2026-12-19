@@ -601,12 +601,16 @@ class CollectionPolicy {
       this->discarded_chunks_++;
       this->discarded_bytes_ += entry->bytes;
     }
-    // Close the hole rather than swapping the last entry in: `at()` promises insertion order, and
-    // the boot scan's order is the only clue a dump gives about how the card was found.
-    const uint16_t index = static_cast<uint16_t>(entry - this->chunks_);
-    for (uint16_t i = index; i + 1 < this->count_; i++)
-      this->chunks_[i] = this->chunks_[i + 1];
-    this->count_--;
+    this->erase_(entry);
+    return true;
+  }
+
+  /// Drop a .LOG already removed during boot repair, without recording a #gap.
+  bool remove(uint32_t seq) {
+    ChunkEntry *entry = this->find_mut_(seq);
+    if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_SEALED)
+      return false;
+    this->erase_(entry);
     return true;
   }
 
@@ -668,6 +672,13 @@ class CollectionPolicy {
         return &this->chunks_[i];
     }
     return nullptr;
+  }
+
+  /// Close the hole rather than swapping the last entry in: `at()` promises insertion order, and
+  /// the boot scan's order is the only clue a dump gives about how the card was found.
+  void erase_(ChunkEntry *entry) {
+    std::move(entry + 1, this->chunks_ + this->count_, entry);
+    this->count_--;
   }
 
   /// Oldest entry in `state` by `seq_before()` — the one fold both retention tiers and
