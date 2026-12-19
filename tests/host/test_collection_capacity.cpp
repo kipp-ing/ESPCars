@@ -25,6 +25,7 @@
 
 #include "harness.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
