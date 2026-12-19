@@ -490,8 +490,10 @@ The diagnostic `/sdlog/spitrace?clear=1` clears the displayed trace window and
 drop count after serving it; command sequence numbers continue across clears
 (wrapping at 32 bits). Trace reads retry at most three times for a coherent
 slot; an unavailable row has a mismatching sequence so consumers can detect
-loss. Write-failure summaries inspect at most the 512 retained slots and
-count older or unavailable entries as missing. The CSV columns are unchanged.
+loss. Write-failure summaries inspect at most the retained slots (512 with the
+collection server; 16 without it, where no endpoint reads the trace and the
+short tail only feeds the failure line's `worst_err`) and count older or
+unavailable entries as missing. The CSV columns are unchanged.
 
 ### Action: `sd_logger.log`
 

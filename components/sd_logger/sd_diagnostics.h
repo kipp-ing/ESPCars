@@ -6,6 +6,7 @@
 #ifdef SD_LOGGER_HOST_TEST
 #include "sd_logger_host_helpers.h"
 #else
+#include "esphome/core/defines.h"
 #include "esphome/core/progmem.h"
 #endif
 
@@ -19,7 +20,14 @@ namespace esphome::sd_logger {
 
 static constexpr uint32_t SD_RAW_READ_MAX_SECTORS = 128;
 static constexpr uint32_t SD_CHAIN_PAGE_MAX_LINKS = 20;
+// The full window is read only through /sdlog/spitrace. Without the collection server the ring
+// only feeds worst_err of a failed write (its classification uses the command counter), so a
+// short tail is enough and 27 KB of RAM stay free.
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
 static constexpr size_t SD_SPI_TRACE_ENTRIES = 512;
+#else
+static constexpr size_t SD_SPI_TRACE_ENTRIES = 16;
+#endif
 // SDMMC/SDSPI raw-sector commands always address these physical 512-byte blocks. FAT may expose
 // larger logical sectors, but its BPB itself still resides in the first physical block.
 static constexpr size_t SD_LOGGER_CARD_SECTOR_BYTES = 512;
