@@ -21,6 +21,9 @@ interval:
                    heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
 
 sd_logger:
+  # C5 heap: at the default 2048 the free heap under load is ~22 KB and chunk transfers stall
+  # (lwIP/WiFi cannot allocate segments). 1024 frees ~20 KB; see the user guide.
+  buffer_depth: 1024
   confine_bytes: 400MB
   # Gives the normal ring time to build a sizeable chunk for the transfer test.
   max_file_seconds: 120s

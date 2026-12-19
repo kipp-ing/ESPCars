@@ -485,6 +485,14 @@ rings fully.
 `wifi:` block (V22) — otherwise the server binds an interface that never
 exists and the card just fills.
 
+**ESP32-C5 with WiFi serving needs heap headroom.** The C5 has 128 KB less SRAM
+than the C6, and lwIP/WiFi allocate a buffer per TCP segment in flight. Below
+about 25 KB free heap a chunk transfer stalls after the first segment (no error,
+just TCP retransmit backoff). Measured on the bench with two tapped CAN ports at
+the default `buffer_depth: 2048`: C5 about 22 KB free under load, C6 about
+124 KB. On a C5 that serves chunks, lower `buffer_depth` (each record is 20 B;
+1024 frees about 20 KB) and check the free heap during a transfer.
+
 ### Collection server endpoints (Phase B, private `esp_http_server`)
 
 | route | purpose |
