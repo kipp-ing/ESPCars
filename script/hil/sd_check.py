@@ -1102,8 +1102,14 @@ class Campaign:
         self.fetch("warm", warm, wait=True)
 
         target, records = self.writing()
-        self.evidence.update(en_target=target, en_writing=records)
+        sw_begin = self.begin
         recovery_diagnostics = self.transition("sw", self.en_reset)
+        # A rotation can land between writing() and the reset: the torn file is the last one the
+        # sw boot opened, up to where the en boot's setup lines start.
+        final_opens = matches(OPEN, self.console.lines[sw_begin : self.begin])
+        if final_opens:
+            target = final_opens[-1][1]
+        self.evidence.update(en_target=target, en_writing=records)
         en_first = self.boot("en")
         self.evidence["en_recovery_console"] = recovery_diagnostics
         self.evidence["torn_status"] = self.status()
