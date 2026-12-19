@@ -175,26 +175,11 @@ enum class SealResult : uint8_t {
   SEAL_RESULT_SYNC_FAILED,   ///< fsync failed — the line may or may not be on the card
 };
 
+PROGMEM_STRING_TABLE(SealResultStrings, "closed", "sealed", "no line boundary in the tail window", "read failed",
+                     "open for write failed", "truncate failed", "write failed", "fsync failed", "?");
+
 inline const char *seal_result_str(SealResult r) {
-  switch (r) {
-    case SealResult::SEAL_RESULT_CLOSED:
-      return "closed";
-    case SealResult::SEAL_RESULT_SEALED:
-      return "sealed";
-    case SealResult::SEAL_RESULT_NO_CUT:
-      return "no line boundary in the tail window";
-    case SealResult::SEAL_RESULT_READ_FAILED:
-      return "read failed";
-    case SealResult::SEAL_RESULT_OPEN_FAILED:
-      return "open for write failed";
-    case SealResult::SEAL_RESULT_TRUNC_FAILED:
-      return "truncate failed";
-    case SealResult::SEAL_RESULT_WRITE_FAILED:
-      return "write failed";
-    case SealResult::SEAL_RESULT_SYNC_FAILED:
-      return "fsync failed";
-  }
-  return "?";
+  return SealResultStrings::get_progmem_str(static_cast<uint8_t>(r), SealResultStrings::LAST_INDEX);
 }
 
 /// Seals the file `tail` describes, if it is torn. `Io` provides four calls, each `true` on success:

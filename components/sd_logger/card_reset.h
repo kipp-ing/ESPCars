@@ -27,6 +27,13 @@
 /// one-line bugs that present on hardware as "the card never came back", days apart, with no
 /// evidence left. IO is injected for exactly that reason.
 
+#ifdef SD_LOGGER_HOST_TEST
+#include "sd_logger_host_helpers.h"
+#else
+#include "esphome/core/progmem.h"
+#include "esphome/core/helpers.h"
+#endif
+
 #include <cstdint>
 
 namespace esphome::sd_logger {
@@ -104,19 +111,7 @@ struct CardResetIo {
 /// CRC7 of a command frame, already shifted into its transmitted position (`<<1 | 1`).
 /// Only CMD0 and CMD8 need a correct CRC in SPI mode, but computing it for every frame costs
 /// nothing and removes one way for a recovery attempt to fail for a reason of its own making.
-inline uint8_t sd_crc7(const uint8_t *data, uint8_t len) {
-  uint8_t crc = 0;
-  for (uint8_t i = 0; i < len; i++) {
-    uint8_t byte = data[i];
-    for (uint8_t bit = 0; bit < 8; bit++) {
-      crc <<= 1;
-      if ((byte ^ crc) & 0x80)
-        crc ^= 0x09;
-      byte <<= 1;
-    }
-  }
-  return static_cast<uint8_t>((crc << 1) | 1);
-}
+inline uint8_t sd_crc7(const uint8_t *data, uint8_t len) { return crc8(data, len, 0, 0x12, true) | 1; }
 
 /// Clock idle bytes until the card releases DO, or the budget runs out.
 ///
@@ -158,10 +153,7 @@ inline bool sd_wait_not_busy(CardResetIo &io, uint32_t timeout_ms, uint32_t *ela
 inline uint8_t sd_send_command(CardResetIo &io, uint8_t index, uint32_t arg) {
   uint8_t frame[5];
   frame[0] = static_cast<uint8_t>(0x40 | (index & 0x3F));
-  frame[1] = static_cast<uint8_t>(arg >> 24);
-  frame[2] = static_cast<uint8_t>(arg >> 16);
-  frame[3] = static_cast<uint8_t>(arg >> 8);
-  frame[4] = static_cast<uint8_t>(arg);
+  put_be32(frame + 1, arg);
   for (uint8_t byte : frame)
     io.xfer(byte);
   io.xfer(sd_crc7(frame, 5));
@@ -405,40 +397,17 @@ inline bool card_probe_ready(CardResetIo &io, CardReadyResult *out) {
 }
 
 /// For the one log line that has to say what happened.
+PROGMEM_STRING_TABLE(CardResetOutcomeStrings, "idle", "still busy", "mute", "no response", "aborted", "?");
+
 inline const char *card_reset_outcome_str(CardResetOutcome outcome) {
-  switch (outcome) {
-    case CardResetOutcome::CARD_RESET_OUTCOME_IDLE:
-      return "idle";
-    case CardResetOutcome::CARD_RESET_OUTCOME_STILL_BUSY:
-      return "still busy";
-    case CardResetOutcome::CARD_RESET_OUTCOME_MUTE:
-      return "mute";
-    case CardResetOutcome::CARD_RESET_OUTCOME_NO_RESPONSE:
-      return "no response";
-    case CardResetOutcome::CARD_RESET_OUTCOME_ABORTED:
-      return "aborted";
-  }
-  return "?";
+  return CardResetOutcomeStrings::get_progmem_str(static_cast<uint8_t>(outcome), CardResetOutcomeStrings::LAST_INDEX);
 }
 
+PROGMEM_STRING_TABLE(CardResetStepStrings, "none", "busy wait", "clock out", "stop tran", "cmd12", "cmd0", "cmd13",
+                     "?");
+
 inline const char *card_reset_step_str(CardResetStep step) {
-  switch (step) {
-    case CardResetStep::CARD_RESET_STEP_NONE:
-      return "none";
-    case CardResetStep::CARD_RESET_STEP_BUSY_WAIT:
-      return "busy wait";
-    case CardResetStep::CARD_RESET_STEP_CLOCK_OUT:
-      return "clock out";
-    case CardResetStep::CARD_RESET_STEP_STOP_TRAN:
-      return "stop tran";
-    case CardResetStep::CARD_RESET_STEP_STOP_CMD:
-      return "cmd12";
-    case CardResetStep::CARD_RESET_STEP_GO_IDLE:
-      return "cmd0";
-    case CardResetStep::CARD_RESET_STEP_STATUS:
-      return "cmd13";
-  }
-  return "?";
+  return CardResetStepStrings::get_progmem_str(static_cast<uint8_t>(step), CardResetStepStrings::LAST_INDEX);
 }
 
 }  // namespace esphome::sd_logger

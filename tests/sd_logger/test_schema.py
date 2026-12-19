@@ -2273,3 +2273,11 @@ def test_vcc_monitor_without_adc_sensor_accepted(set_core_config):
         )
         is config
     )
+
+
+def test_language_schema_can_port_ref_is_use_id() -> None:
+    """sdr#6: the language schema sees `can_ports` entries as IDs of a can_gateway port."""
+    from esphome.components import sd_logger as component
+    from esphome.schema_extractors import SCHEMA_EXTRACT
+
+    assert component._validate_can_port_ref(SCHEMA_EXTRACT) is component.GatewayPort

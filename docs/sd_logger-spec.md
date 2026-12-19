@@ -860,11 +860,11 @@ eras apart on a card that holds both, without sniffing.
   > 201 693 records lost across a 397-file walk. After: 1 rotation, `dropped ==
   > 0`. An `opendir()` or `readdir()` error now aborts the mount before any
   > append and records `scan_failed`, including on a format remount. A failed
-  > `confine_format` after writer retirement sets `format_failed` only if no reason
-  > is set. A successful scan clears the reason. While unmounted, `recovery_state`
+  > `confine_format` with the writer parked records `format_failed` unless the
+  > format remount already recorded `scan_failed`. Each recovery attempt clears
+  > the previous cause before remounting. While unmounted, `recovery_state`
   > reports the first applicable state in this order — `stopped_no_bus_traffic`,
-  > `exhausted`, the failure reason, `retrying`, `idle`, `off`. Either failure
-  > reason means recovery is retrying when enabled.
+  > `exhausted`, `retrying`, the current failure reason, `idle`, `off`.
 
 - **F2b — sequence exhaustion is not handled.** `L9999999.LOG` is the last
   representable name; the counter is `uint32_t` and `open_next_file_()` would
@@ -1937,6 +1937,14 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-COL-8 | `tests/host/test_glue_sd_logger.cpp: sdl_col8_backpressure_threshold_and_sleep_budget` | partial. **GAP (bench)**: `dropped == 0` during a transfer at production load. |
 | SDL-COL-9 | `tests/host/test_collection_concurrency.cpp: sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down`, `sdlog_no_transfer_is_granted_after_the_unmount_drain`; `tests/host/test_glue_sd_logger.cpp: sdc1_reader_outlives_drain_deadline`, `sdc1_raw_transfer_cancels_before_next_card_read`; `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_col9_production_gate_refuses_after_unmount` | covered |
 | SDL-COL-10 | `tests/host/test_collection_policy.cpp: collection_rotation_is_unbounded_until_configured`, `collection_rotates_exactly_at_the_size_bound`, `collection_rotates_exactly_at_the_time_bound`, `collection_either_bound_rotates`, `collection_a_zero_bound_is_unbounded_not_immediate`, `collection_time_bound_does_not_overflow_thirty_two_bits`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (the per-record wiring: one below each bound nothing happens, at it the file rotates) | covered |
+| S10 | Range GET reads from a 512-byte boundary into the aligned staging block and skips the preceding bytes. `tests/host/test_collection_policy.cpp: collection_odd_range_is_aligned_and_byte_exact` | Host covered. DMA allocation requires a bench check. |
+| S11 | Each writer stall warning emits at most once per second and reports suppressed events on its next emission. `tests/host/test_glue_sd_logger.cpp: sd_stall_warning_reports_suppressed_events_after_one_second` | Host covered. |
+| S12 | VCC sag logs use integer millivolts. `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples` | Host covered. Stack usage on a real sag requires a bench check. |
+| S13 | The HTTP staging block and writer stack use fixed storage. The writer seals and parks during format, then resumes on the same task. `tests/host/test_glue_sd_logger.cpp: sd_format_parks_and_resumes_the_same_static_writer`, `sd_failed_format_restarts_recovery` | Host covered. Format handoff and server retry under memory pressure require a bench check. |
+| S14 | Record and text rings and the write block are sized at code generation. Stats use the component interval scheduler and server retry uses the loop start time. `tests/host/test_glue_sd_logger.cpp: sd_stats_registers_only_a_nonzero_interval`, `sdl_w2_writer_sync_cadence`, `tests/sd_logger/test_schema.py` | Stats scheduling, writer sync and validation covered. Firmware fixtures exercise generated storage and the format action. |
+| S15 | Schema extraction exposes the existing primitive and gateway port types. Protocol bytes and rendered names retain their existing formats. `tests/sd_logger/test_schema.py::test_language_schema_validator_types`, `tests/host/test_card_reset.cpp: card_reset_crc7_matches_the_spec_vectors`, `tests/host/test_clock_basis.cpp`, `tests/host/test_status_json.cpp` | Host and schema validator coverage. |
+| S16 | Index waits are checked every second. Each stalled acquisition increments `index_lock_stalls` and emits one warning. A timed-out HTTP acquisition returns 503 before sending the response. Writer updates and transfer cleanup wait until they acquire the lock. The debug freeze loop checks every writer poll period. `tests/host/test_glue_sd_logger.cpp: sd_index_stall_returns_busy_and_writer_keeps_waiting`, `sd_collection_snapshot_and_status_share_the_sealed_index`, `sd_debug_freeze_polls_for_shutdown_without_notification`, `tests/host/test_status_json.cpp` | Host covered with a contending thread. |
+| S17 | Retry state precedes stale failure causes and each attempt starts with the cause cleared. The route table size is checked at compile time. `tests/host/test_glue_sd_logger.cpp: sd_retrying_clears_previous_scan_failure`, `sd_failed_format_restarts_recovery` | Host covered. |
 
 ### 14.6 Divergences and open questions
 

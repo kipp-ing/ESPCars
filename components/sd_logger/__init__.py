@@ -64,6 +64,7 @@ from esphome.const import (
 )
 from esphome.core import CORE, ID, TimePeriodMilliseconds
 import esphome.final_validate as fv
+from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType, TemplateArgsType
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,7 +94,6 @@ except ImportError:  # pragma: no cover - depends on which components were pulle
 sd_logger_ns = cg.esphome_ns.namespace("sd_logger")
 SdLogger = sd_logger_ns.class_("SdLogger", cg.Component)
 LogAction = sd_logger_ns.class_("LogAction", automation.Action)
-ConfineFormatAction = sd_logger_ns.class_("ConfineFormatAction", automation.Action)
 
 CONF_CLOCK = "clock"
 CONF_MOUNT_POINT = "mount_point"
@@ -347,8 +347,11 @@ def _validate_buffer_depth(value: Any) -> int:
     return depth
 
 
+@schema_extractor("use_id")
 def _validate_can_port_ref(value: Any) -> ID:
     """V7: `can_ports:` needs the can_gateway component to be available at all."""
+    if value is SCHEMA_EXTRACT:
+        return GatewayPort
     if not HAS_CAN_GATEWAY:
         raise cv.Invalid(
             f"'{CONF_CAN_PORTS}' needs the 'can_gateway' component, which is not "
@@ -1220,6 +1223,31 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_clock_hz(config[CONF_CLOCK]))
     cg.add(var.set_mount_point(config[CONF_MOUNT_POINT]))
     cg.add(var.set_buffer_depth(config[CONF_BUFFER_DEPTH]))
+    owner = config[CONF_ID]
+    cg.add(
+        var.set_ring_storage(
+            cg.static_buffer(
+                owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+            )
+        )
+    )
+    # A uint32_t array guarantees the word alignment required by SDSPI DMA.
+    block = cg.static_buffer(
+        owner, cg.uint32, "sd_logger::SdLogger::BLOCK_BUF_SIZE / sizeof(uint32_t)"
+    )
+    cg.add(
+        var.set_block_storage(cg.RawExpression(f"reinterpret_cast<char *>({block})"))
+    )
+    if CONF_ESPHOME_LOGS in config:
+        cg.add(
+            var.set_text_storage(
+                cg.static_buffer(
+                    owner,
+                    sd_logger_ns.struct("TextRecord"),
+                    config[CONF_ESPHOME_LOGS][CONF_BUFFER_DEPTH],
+                )
+            )
+        )
     cg.add(var.set_sync_interval(config[CONF_SYNC_INTERVAL].total_milliseconds))
     cg.add(var.set_max_file_size(config[CONF_MAX_FILE_SIZE]))
     cg.add(var.set_format_if_mount_failed(config[CONF_FORMAT_IF_MOUNT_FAILED]))
@@ -1432,15 +1460,24 @@ async def log_action_to_code(
     return var
 
 
+CONFINE_FORMAT_ACTION = "sd_logger.confine_format"
+CONFINE_FORMAT_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.use_id(SdLogger),
+        cv.Required(CONF_CONFIRMATION): cv.templatable(cv.string),
+    }
+)
+_build_confine_format = automation.apply_action_builder(
+    CONFINE_FORMAT_ACTION,
+    CONFINE_FORMAT_SCHEMA,
+    automation.ApplyField(CONF_CONFIRMATION, "confine_format", cg.std_string),
+)
+
+
 @automation.register_action(
-    "sd_logger.confine_format",
-    ConfineFormatAction,
-    cv.Schema(
-        {
-            cv.GenerateID(): cv.use_id(SdLogger),
-            cv.Required(CONF_CONFIRMATION): cv.templatable(cv.string),
-        }
-    ),
+    CONFINE_FORMAT_ACTION,
+    automation.ApplyAction,
+    CONFINE_FORMAT_SCHEMA,
     synchronous=True,
 )
 async def confine_format_action_to_code(
@@ -1449,8 +1486,5 @@ async def confine_format_action_to_code(
     template_arg: cg.TemplateArguments,
     args: TemplateArgsType,
 ) -> cg.MockObj:
-    parent = await cg.get_variable(config[CONF_ID])
-    var = cg.new_Pvariable(action_id, template_arg, parent)
-    confirmation = await cg.templatable(config[CONF_CONFIRMATION], args, cg.std_string)
-    cg.add(var.set_confirmation(confirmation))
-    return var
+    # Preserve the action's module association for the docs and TX matrix checks.
+    return await _build_confine_format(config, action_id, template_arg, args)

@@ -91,6 +91,8 @@ static uint64_t gettimeofday_us() {
 
 ESPHOME_LOG_TAG(TAG, "sd_logger");
 
+void report_index_lock_stall() { ESP_LOGW(TAG, "chunk index lock stalled for at least 1 s"); }
+
 // Writer task cadence: it wakes at least this often to flush/rotate even when
 // the ring trickles. The ring absorbs bursts between wakes (spec D5).
 static constexpr uint32_t WRITER_POLL_MS = 20;
@@ -111,9 +113,9 @@ static constexpr uint32_t COLLECTION_RETRY_MAX_MS = 300000;
 // never does a read-modify-write on a partial one. Eight sectors: big enough
 // that a full drain pass rarely flushes twice, small enough to stay off the
 // heap's back.
-static constexpr size_t BLOCK_BUF_SIZE = 8 * SD_LOG_SECTOR;
 // UnflushedRecordTracker keeps line ends in 15 bits and uses bit 15 for the line kind.
-static_assert(BLOCK_BUF_SIZE <= UnflushedRecordTracker::MAX_LINE_END, "UnflushedRecordTracker line ends need 15 bits");
+static_assert(SdLogger::BLOCK_BUF_SIZE <= UnflushedRecordTracker::MAX_LINE_END,
+              "UnflushedRecordTracker line ends need 15 bits");
 // How long card power stays off during a recovery power cycle. A wedged card
 // holds its state through a brief dip — this has to be long enough for its
 // internal rail to actually collapse, which is the whole point of the exercise.
@@ -220,19 +222,12 @@ class ScopedTaskWatchdogPause final {
   bool paused_{false};
 };
 
-uint16_t read_le16(const uint8_t *p) { return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8); }
-
-uint32_t read_le32(const uint8_t *p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
-         (static_cast<uint32_t>(p[3]) << 24);
-}
-
 bool fat_bpb_cluster_bytes(const uint8_t *boot, uint32_t *sector_bytes_out, uint32_t *cluster_bytes_out) {
   // A valid BPB is enough here. We do not need to reimplement FatFs's mount parser — only report
   // the geometry it mounted — but the power-of-two checks avoid mistaking an MBR for a BPB.
   if (boot[510] != 0x55 || boot[511] != 0xAA)
     return false;
-  const uint16_t sector_bytes = read_le16(boot + 11);
+  const uint16_t sector_bytes = encode_value_le<uint16_t>(boot + 11);
   const uint8_t sectors_per_cluster = boot[13];
   if ((sector_bytes != 512 && sector_bytes != 1024 && sector_bytes != 2048 && sector_bytes != 4096) ||
       sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) != 0)
@@ -258,7 +253,7 @@ bool mounted_volume_bounds(sdmmc_card_t *card, uint32_t *first_lba_out, uint32_t
     bool found = false;
     for (size_t i = 0; i < FAT_PARTITION_COUNT; i++) {
       const uint8_t *entry = partitions + i * FAT_PARTITION_ENTRY_BYTES;
-      const uint32_t candidate = read_le32(entry + 8);
+      const uint32_t candidate = encode_value_le<uint32_t>(entry + 8);
       if (entry[4] == 0 || candidate == 0 || candidate >= card->csd.capacity)
         continue;
       if (sdmmc_read_sectors(card, boot, candidate, 1) != ESP_OK)
@@ -274,7 +269,8 @@ bool mounted_volume_bounds(sdmmc_card_t *card, uint32_t *first_lba_out, uint32_t
   }
   if (sector_bytes != SD_LOGGER_CARD_SECTOR_BYTES)
     return false;
-  const uint32_t sectors = read_le16(boot + 19) != 0 ? read_le16(boot + 19) : read_le32(boot + 32);
+  const uint32_t sectors = encode_value_le<uint16_t>(boot + 19) != 0 ? encode_value_le<uint16_t>(boot + 19)
+                                                                     : encode_value_le<uint32_t>(boot + 32);
   if (sectors < 3 || static_cast<uint64_t>(first_lba) + sectors > card->csd.capacity)
     return false;
   *first_lba_out = first_lba;
@@ -309,7 +305,7 @@ void log_fat_geometry(sdmmc_card_t *card) {
       const uint8_t *entry = partitions + i * FAT_PARTITION_ENTRY_BYTES;
       if (entry[4] == 0)
         continue;
-      const uint32_t candidate_lba = read_le32(entry + 8);
+      const uint32_t candidate_lba = encode_value_le<uint32_t>(entry + 8);
       if (candidate_lba == 0 || candidate_lba >= card->csd.capacity)
         continue;
       err = sdmmc_read_sectors(card, boot, candidate_lba, 1);
@@ -362,13 +358,13 @@ bool parse_raw_fat32_bpb(const uint8_t *boot, uint32_t volume_lba, RawFat32Geome
     snprintf(error, error_size, "volume LBA %" PRIu32 " has no BPB signature", volume_lba);
     return false;
   }
-  const uint16_t bytes_per_sector = read_le16(boot + 11);
+  const uint16_t bytes_per_sector = encode_value_le<uint16_t>(boot + 11);
   const uint8_t sectors_per_cluster = boot[13];
-  const uint16_t reserved_sectors = read_le16(boot + 14);
+  const uint16_t reserved_sectors = encode_value_le<uint16_t>(boot + 14);
   const uint8_t fat_count = boot[16];
-  const uint16_t root_entries = read_le16(boot + 17);
-  const uint32_t fat_sectors = read_le32(boot + 36);
-  const uint32_t root_cluster = read_le32(boot + 44);
+  const uint16_t root_entries = encode_value_le<uint16_t>(boot + 17);
+  const uint32_t fat_sectors = encode_value_le<uint32_t>(boot + 36);
+  const uint32_t root_cluster = encode_value_le<uint32_t>(boot + 44);
   if (bytes_per_sector != SD_LOGGER_CARD_SECTOR_BYTES || sectors_per_cluster == 0 || reserved_sectors == 0 ||
       fat_count == 0 || fat_sectors == 0 || root_entries != 0 || root_cluster < 2) {
     snprintf(error, error_size, "volume LBA %" PRIu32 " is not a readable FAT32/512 BPB", volume_lba);
@@ -405,7 +401,7 @@ bool load_raw_fat32_geometry(sdmmc_card_t *card, RawFat32Geometry *geometry, cha
   std::memcpy(partitions, boot + FAT_PARTITION_TABLE_OFFSET, sizeof(partitions));
   for (size_t i = 0; i < FAT_PARTITION_COUNT; i++) {
     const uint8_t *entry = partitions + i * FAT_PARTITION_ENTRY_BYTES;
-    const uint32_t volume_lba = read_le32(entry + 8);
+    const uint32_t volume_lba = encode_value_le<uint32_t>(entry + 8);
     if (entry[4] == 0 || volume_lba == 0 || volume_lba >= card->csd.capacity)
       continue;
     if (!raw_read_sector(card, volume_lba, boot, error, error_size))
@@ -427,7 +423,7 @@ bool raw_fat_link(sdmmc_card_t *card, const RawFat32Geometry &geometry, uint32_t
   uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
   if (!raw_read_sector(card, geometry.fat_lba + byte_offset / SD_LOGGER_CARD_SECTOR_BYTES, sector, error, error_size))
     return false;
-  *next = read_le32(sector + byte_offset % SD_LOGGER_CARD_SECTOR_BYTES) & 0x0FFFFFFFu;
+  *next = encode_value_le<uint32_t>(sector + byte_offset % SD_LOGGER_CARD_SECTOR_BYTES) & 0x0FFFFFFFu;
   return true;
 }
 
@@ -467,8 +463,9 @@ RawDirectoryResult raw_find_chunk_directory(sdmmc_card_t *card, const RawFat32Ge
           continue;
         if (std::memcmp(entry, short_name, sizeof(short_name)) != 0)
           continue;
-        *start_cluster = (static_cast<uint32_t>(read_le16(entry + 20)) << 16) | read_le16(entry + 26);
-        *file_size = read_le32(entry + 28);
+        *start_cluster = (static_cast<uint32_t>(encode_value_le<uint16_t>(entry + 20)) << 16) |
+                         encode_value_le<uint16_t>(entry + 26);
+        *file_size = encode_value_le<uint32_t>(entry + 28);
         found = true;
         break;
       }
@@ -505,10 +502,11 @@ bool append_json(char *out, size_t out_size, size_t *used, const char *format, .
 }
 
 void SdLogger::setup() {
+  if (this->stats_log_interval_ms_ != 0)
+    this->set_interval(this->stats_log_interval_ms_, [this]() { this->log_stats_(); });
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("sd_setup_begin");
 #endif
-  ESP_LOGCONFIG(TAG, "Setting up SD logger...");
 
   // The policy is the only rotation authority from here on, and its bounds default to unbounded.
   // Codegen always calls set_max_file_size(), so this is belt and braces — but the failure it
@@ -543,42 +541,10 @@ void SdLogger::setup() {
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 
-  // Allocate the ring up front. Failure here is fatal to the component (no
-  // point running), but not to the rest of the firmware. The ring and both buffers below
-  // retain their firmware lifetime; release transfers ownership to these raw members.
   this->ring_mask_ = this->buffer_depth_ - 1;
-  this->ring_ = RAMAllocator<LogRecord>(RAMAllocator<LogRecord>::PREFER_INTERNAL)
-                    .make_unique_array_for_overwrite(this->buffer_depth_)
-                    .release();
-  if (this->ring_ == nullptr) {
-    ESP_LOGE(TAG, "ring alloc (%" PRIu32 " records) failed", this->buffer_depth_);
-    this->mark_failed();
-    return;
-  }
-
-  // The writer's block buffer. Allocated rather than a member so the component
-  // object stays small and the 4 KB shows up in the heap report where the RAM
-  // budget of spec §9 is actually read.
-  this->block_storage_ =
-      RAMAllocator<char>(RAMAllocator<char>::PREFER_INTERNAL).make_unique_array_for_overwrite(BLOCK_BUF_SIZE).release();
-  if (this->block_storage_ == nullptr) {
-    ESP_LOGE(TAG, "write buffer alloc (%u B) failed", static_cast<unsigned>(BLOCK_BUF_SIZE));
-    this->mark_failed();
-    return;
-  }
   this->block_.attach(this->block_storage_, BLOCK_BUF_SIZE);
-
-  // Text ring for the ESPHome log capture (S4), only when it was configured.
-  if (this->text_depth_ > 0) {
+  if (this->text_depth_ > 0)
     this->text_mask_ = this->text_depth_ - 1;
-    this->text_ring_ = RAMAllocator<TextRecord>(RAMAllocator<TextRecord>::PREFER_INTERNAL)
-                           .make_unique_array_for_overwrite(this->text_depth_)
-                           .release();
-    if (this->text_ring_ == nullptr) {
-      ESP_LOGW(TAG, "text ring alloc (%u slots) failed - esphome log capture disabled", this->text_depth_);
-      this->text_depth_ = 0;
-    }
-  }
 
   // Bring the card up. A failure here is no longer the end of the run: with `recovery:` on (the
   // default) the writer task starts regardless and retries on its own ladder. That is what turns
@@ -608,29 +574,11 @@ void SdLogger::setup() {
     this->recovery_.arm(millis());
   }
 
-  // Writer task at SD_WRITER_PRIORITY: below LIN_UART_EVT_PRIORITY and the TWAI ISR so bus timing always wins,
-  // above ESPHOME_LOOP_TASK_PRIORITY so draining is steady (spec D5). Started even with no card,
-  // because it is also what drives recovery.
   this->publish_runtime_status_();
-  this->writer_task_.store(nullptr, std::memory_order_relaxed);
-  this->writer_stopped_.store(false, std::memory_order_release);
-  TaskHandle_t writer_task = nullptr;
-  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, SD_WRITER_PRIORITY,
-                              &writer_task, tskNO_AFFINITY) != pdPASS) {
-    this->writer_task_ = nullptr;
-    ESP_LOGE(TAG, "writer task could not be created (%" PRIu32 " B stack) — logging is off for this run",
-             static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
-    this->mounted_ = false;
-    this->unmount_card_();
-    this->writer_stopped_.store(true, std::memory_order_release);
+  if (!this->start_writer_()) {
     this->mark_failed(LOG_STR("SD writer task creation failed"));
     return;
   }
-  portENTER_CRITICAL(&this->writer_mux_);
-  // A higher-priority task may already have completed before xTaskCreate returns.
-  if (!this->writer_stopped_.load(std::memory_order_acquire))
-    this->writer_task_.store(writer_task, std::memory_order_relaxed);
-  portEXIT_CRITICAL(&this->writer_mux_);
 
 #ifdef USE_SD_LOGGER_CAN_TAP
   // Tap drain at SD_TAP_DRAIN_PRIORITY: above SD_WRITER_PRIORITY, so a writer stuck inside a card call (sdspi
@@ -720,8 +668,31 @@ void SdLogger::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("sd_ready");
 #endif
-  ESP_LOGCONFIG(TAG, "SD logger up: mount=%s file seq=%" PRIu32, this->mount_point_.c_str(),
-                this->seq_.load(std::memory_order_relaxed));
+}
+
+// A format operation parks this task and resumes it on the same static stack. Only
+// final shutdown deletes it: a self-deleted task's stack remains owned until idle reaps it.
+bool SdLogger::start_writer_() {
+  static StaticTask_t writer_tcb;                          // NOLINT: FreeRTOS owns this storage
+  static StackType_t writer_stack[SD_WRITER_STACK_BYTES];  // NOLINT: FreeRTOS owns this storage
+  static_assert(sizeof(StackType_t) == 1, "ESP-IDF specifies task stack depth in bytes");
+  this->writer_stopped_.store(false, std::memory_order_release);
+  TaskHandle_t writer_task = xTaskCreateStatic(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this,
+                                               SD_WRITER_PRIORITY, writer_stack, &writer_tcb);
+  if (writer_task == nullptr) {
+    ESP_LOGE(TAG, "writer task could not be created (%" PRIu32 " B stack) — logging is off for this run",
+             static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
+    this->mounted_ = false;
+    this->unmount_card_();
+    this->writer_stopped_.store(true, std::memory_order_release);
+    return false;
+  }
+  portENTER_CRITICAL(&this->writer_mux_);
+  // A higher-priority task may already have completed before xTaskCreateStatic returns.
+  if (!this->writer_stopped_.load(std::memory_order_acquire))
+    this->writer_task_.store(writer_task, std::memory_order_relaxed);
+  portEXIT_CRITICAL(&this->writer_mux_);
+  return true;
 }
 
 void SdLogger::init_vcc_calibration_(adc_channel_t channel) {
@@ -950,7 +921,7 @@ void SdLogger::unmount_card_() {
   // fetch is a 500 until the next recovery pass rebuilds them. `clear()` deliberately leaves the
   // `#gap` window alone — that loss still owes a line in the first file that opens afterwards.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->serving_open_ = false;
     this->transfers_cancelled_.store(true, std::memory_order_release);
     // A confirmation is valid only for this mount. Drop it before another card can be scanned.
@@ -1189,7 +1160,7 @@ bool SdLogger::mount_card_(bool allow_format) {
   // this point — the unmount cleared it and the boot/recovery scan has not run yet — so nothing is
   // servable until the scan says so; what this restores is the *permission*, not the content.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->mount_generation_++;
     this->transfers_cancelled_.store(false, std::memory_order_release);
     this->serving_open_ = true;
@@ -1260,8 +1231,8 @@ void SdLogger::publish_runtime_status_() {
   this->recovery_delay_pub_.store(this->recovery_.delay_ms(), std::memory_order_relaxed);
   const char *state = this->write_recovery_stopped_    ? "stopped_no_bus_traffic"
                       : this->recovery_.exhausted()    ? "exhausted"
-                      : this->card_failure_ != nullptr ? this->card_failure_
                       : this->recovery_.armed()        ? "retrying"
+                      : this->card_failure_ != nullptr ? this->card_failure_
                       : this->recovery_.enabled()      ? "idle"
                                                        : "off";
   this->recovery_state_pub_.store(state, std::memory_order_release);
@@ -1283,6 +1254,8 @@ void SdLogger::confine_format(const std::string &confirmation) {
 #ifndef SD_LOG_CONFINE_BYTES
   ESP_LOGE(TAG, "confine format refused: configure sd_logger confine_bytes first");
 #else
+  if (this->dying_.load(std::memory_order_acquire))
+    return;
   if (this->confine_format_in_progress_.exchange(true, std::memory_order_acq_rel)) {
     ESP_LOGW(TAG, "confine format refused: an operation is already in progress");
     return;
@@ -1306,21 +1279,24 @@ void SdLogger::confine_format(const std::string &confirmation) {
     return;
   }
 
-  // The normal writer owns all file work. Ask it to seal and exit before the
-  // action pulls the VFS/card stack down; no asynchronous delete can safely
-  // interrupt a FatFs call.
-  this->confine_format_stop_requested_.store(true, std::memory_order_release);
+  // The writer seals and parks before the action pulls the VFS/card stack down.
+  this->format_writer_state_.store(FormatWriterState::REQUESTED, std::memory_order_release);
   this->notify_writer_();
-  for (uint32_t waited = 0;
-       !this->writer_stopped_.load(std::memory_order_acquire) && waited < CONFINE_FORMAT_WRITER_STOP_MS / 10; waited++)
+  const auto writer_quiescent = [this]() {
+    return this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::PARKED ||
+           this->writer_stopped_.load(std::memory_order_acquire);
+  };
+  for (uint32_t waited = 0; !writer_quiescent() && waited < CONFINE_FORMAT_WRITER_STOP_MS / 10; waited++)
     vTaskDelay(pdMS_TO_TICKS(10));
-  if (!this->writer_stopped_.load(std::memory_order_acquire)) {
-    ESP_LOGE(TAG, "confine format stopped: writer did not exit cleanly");
-    this->confine_format_stop_requested_.store(false, std::memory_order_release);
+  if (!writer_quiescent() || this->dying_.load(std::memory_order_acquire)) {
+    ESP_LOGE(TAG, "confine format stopped: writer did not park or shutdown was requested");
+    this->format_writer_state_.store(FormatWriterState::IDLE, std::memory_order_release);
+    this->notify_writer_();
     this->confine_format_in_progress_.store(false, std::memory_order_release);
     return;
   }
   this->mounted_ = false;
+  this->card_failure_ = nullptr;
   this->unmount_card_();
 
   spi_host_device_t host_slot = static_cast<spi_host_device_t>(SDSPI_DEFAULT_HOST);
@@ -1430,7 +1406,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
   uint8_t mbr[SD_LOGGER_CARD_SECTOR_BYTES];
   const bool mbr_ok = sdmmc_read_sectors(&card, mbr, 0, 1) == ESP_OK && mbr[510] == 0x55 && mbr[511] == 0xAA &&
                       mbr[FAT_PARTITION_TABLE_OFFSET + 4] != 0xEE &&
-                      read_le32(mbr + FAT_PARTITION_TABLE_OFFSET + 12) == sectors;
+                      encode_value_le<uint32_t>(mbr + FAT_PARTITION_TABLE_OFFSET + 12) == sectors;
   if (!mbr_ok) {
     ESP_LOGE(TAG, "confine format failed: f_fdisk did not create the expected MBR partition");
     std::free(workbuf);  // NOLINT(cppcoreguidelines-no-malloc) Pair with malloc.
@@ -1500,7 +1476,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
 
 #ifdef SD_LOG_CONFINE_BYTES
 void SdLogger::restart_after_format_(bool success, uint64_t total) {
-  // The retired writer was also the only task driving recovery. A new format
+  // The parked writer is the only task driving recovery. A new format
   // attempt starts a fresh retry budget even if the previous one was exhausted.
   if (!success) {
     this->mounted_ = false;
@@ -1510,28 +1486,15 @@ void SdLogger::restart_after_format_(bool success, uint64_t total) {
     this->recovery_.reset();
     this->recovery_.arm(millis());
   }
-  this->confine_format_stop_requested_.store(false, std::memory_order_release);
   this->publish_runtime_status_();
-  this->writer_task_.store(nullptr, std::memory_order_relaxed);
-  this->writer_stopped_.store(false, std::memory_order_release);
-  TaskHandle_t writer_task = nullptr;
-  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this, SD_WRITER_PRIORITY,
-                              &writer_task, tskNO_AFFINITY) != pdPASS) {
-    this->writer_task_ = nullptr;
-    ESP_LOGE(TAG, "writer task could not be created (%" PRIu32 " B stack) — logging is off for this run",
-             static_cast<uint32_t>(SD_WRITER_STACK_BYTES));
-    this->mounted_ = false;
-    this->unmount_card_();
-    this->writer_stopped_.store(true, std::memory_order_release);
+  this->format_writer_state_.store(FormatWriterState::IDLE, std::memory_order_release);
+  if (this->writer_task_.load(std::memory_order_acquire) != nullptr) {
+    this->notify_writer_();
+  } else if (!this->dying_.load(std::memory_order_acquire) && !this->start_writer_()) {
     this->status_set_warning();
     this->confine_format_in_progress_.store(false, std::memory_order_release);
     return;
   }
-  portENTER_CRITICAL(&this->writer_mux_);
-  // A higher-priority task may already have completed before xTaskCreate returns.
-  if (!this->writer_stopped_.load(std::memory_order_acquire))
-    this->writer_task_.store(writer_task, std::memory_order_relaxed);
-  portEXIT_CRITICAL(&this->writer_mux_);
   if (success) {
     ESP_LOGI(TAG, "confine format complete: %" PRIu64 " B volume; self-test passed", total);
   }
@@ -1567,7 +1530,7 @@ bool SdLogger::scan_next_seq_() {
   // given back around each individual call rather than held across the walk, because readdir() and
   // stat() below are card I/O and this lock must never be held across any.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.clear();
   }
   // Trailing slash so that what reaches FatFs, once the VFS has stripped the
@@ -1619,7 +1582,7 @@ bool SdLogger::scan_next_seq_() {
     // evicts by design — see the capacity note at the top of collection_policy.h.
     uint16_t tracked;
     {
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       tracked = this->collection_.count();
     }
     if (tracked + 1 >= SD_LOG_MAX_CHUNKS) {
@@ -1636,7 +1599,7 @@ bool SdLogger::scan_next_seq_() {
     snprintf(path, sizeof(path), "%s/%.12s", this->mount_point_.c_str(), ent->d_name);
     const uint64_t bytes = (::stat(path, &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
     {
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       this->collection_.add(chunk_seq, bytes, state);
     }
   }
@@ -1648,7 +1611,7 @@ bool SdLogger::scan_next_seq_() {
   }
   uint16_t indexed;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     indexed = this->collection_.count();
   }
   ESP_LOGI(TAG, "scan: next seq=%" PRIu32 ", %u chunk(s) indexed", next, indexed);
@@ -1667,7 +1630,7 @@ bool SdLogger::open_next_file_() {
 #ifdef USE_SD_LOGGER_COLLECTION
   bool index_full = false;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     index_full = this->collection_.enabled() && this->collection_.full();
   }
   if (index_full)
@@ -1713,14 +1676,14 @@ bool SdLogger::open_next_file_() {
   bool tracked;
   uint16_t held;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_,
                                     ChunkState::CHUNK_STATE_OPEN);
     held = this->collection_.count();
   }
 #ifdef USE_SD_LOGGER_COLLECTION
   if (!tracked && held >= SD_LOG_MAX_CHUNKS && this->reclaim_index_pressure_slot_()) {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     tracked = this->collection_.add(this->seq_.load(std::memory_order_relaxed), this->file_bytes_,
                                     ChunkState::CHUNK_STATE_OPEN);
     held = this->collection_.count();
@@ -1968,10 +1931,8 @@ void SdLogger::debug_freeze_writer_() {
   this->publish_debug_writer_frozen_(true);
   while (this->debug_writer_freeze_requested_.load(std::memory_order_acquire) &&
          !this->dying_.load(std::memory_order_acquire) &&
-         !this->confine_format_stop_requested_.load(std::memory_order_acquire)) {
-    // No timeout: a switch change, format stop, shutdown, or a benign time-sync wake
-    // reaches here. In all cases no filesystem/card function is called.
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+         this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::IDLE) {
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
   }
   this->publish_debug_writer_frozen_(false);
 
@@ -1980,7 +1941,7 @@ void SdLogger::debug_freeze_writer_() {
   // a frozen card. The rings deliberately stay live while parked; overflow is
   // counted by their existing dropped/tap_dropped counters.
   if (this->debug_reopen_after_freeze_ && !this->dying_.load(std::memory_order_acquire) &&
-      !this->confine_format_stop_requested_.load(std::memory_order_acquire) && this->mounted_) {
+      this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::IDLE && this->mounted_) {
     this->debug_reopen_after_freeze_ = false;
     this->seq_.fetch_add(1, std::memory_order_relaxed);
     if (this->open_next_file_()) {
@@ -2203,7 +2164,7 @@ void SdLogger::seal_torn_file_(uint32_t seq, const char *path, const TornTailSca
   // has a new one, and `/sdlog/index` advertises the entry's size as the chunk's `bytes`.
   struct stat st;
   if (::stat(path, &st) == 0 && st.st_size >= 0) {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.restate_sealed_bytes(seq, static_cast<uint64_t>(st.st_size));
   }
 }
@@ -2303,7 +2264,7 @@ bool SdLogger::close_file_(const char *reason) {
   // `GET /sdlog/f/<name>`, so it is also the moment the httpd task can start reading the entry —
   // hence the lock (§8a).
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.seal(this->seq_.load(std::memory_order_relaxed), this->file_bytes_);
   }
   return true;
@@ -2345,7 +2306,7 @@ void SdLogger::enter_failed_(const char *why, WriteFailureAction action) {
   // coordination: the handler's `clear_serving()` tolerates a seq that is no longer tracked, and its
   // next read off the dead card fails, which closes the connection and lets the client retry.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.clear();
   }
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
@@ -2510,6 +2471,7 @@ bool SdLogger::run_card_probe_ready_(CardReadyResult *out) {
 }
 
 bool SdLogger::try_recover_() {
+  this->card_failure_ = nullptr;
   // One bounded attempt. The teardown is unconditional, and what follows it depends on how many
   // attempts have already failed: the first is a plain remount, which is all a transient write
   // error needs; from the second on the card is talked out of whatever an aborted transaction left
@@ -2837,9 +2799,10 @@ bool SdLogger::flush_block_(bool all) {
       });
     }
 #endif
-    if (held_us > STALL_WARN_US) {
-      ESP_LOGW(TAG, "write() held %" PRId64 " ms (%u B) — card internally busy", held_us / 1000,
-               static_cast<unsigned>(len));
+    uint32_t suppressed;
+    if (held_us > STALL_WARN_US && this->write_stall_warning_.allow(t0 + held_us, &suppressed)) {
+      ESP_LOGW(TAG, "write() held %" PRId64 " ms (%u B) — card internally busy (%" PRIu32 " suppressed)",
+               held_us / 1000, static_cast<unsigned>(len), suppressed);
     }
     if (written <= 0) {
       // A failing card must not take the buses down: drop the file, keep the component alive, and
@@ -2996,7 +2959,7 @@ void SdLogger::write_drop_markers_(uint64_t now64) {
   // worth more than the nanoseconds an uncontended take costs once per 20 ms writer pass, because
   // it is the only form of this invariant a reviewer can check by grepping.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     if (this->collection_.has_pending_discards())
       this->owe_gap_(this->collection_.take_pending_discards());
   }
@@ -3283,7 +3246,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     // The reservation goes back first: a chunk left flagged is a chunk `next_victim()` walks past
     // forever *and* one no transfer can ever be granted for — the file would be stranded in both
     // directions by a failure that only means "not this pass".
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.clear_serving(seq);
     ESP_LOGW(TAG, "%s: unlink %s failed (errno %d)", reason, path, unlink_errno);
     return false;
@@ -3313,7 +3276,7 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
   uint64_t discarded_bytes;
   bool dropped;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.clear_serving(seq);
     dropped = this->collection_.discard(seq);
     discarded_chunks = this->collection_.discarded_chunks();
@@ -3356,7 +3319,7 @@ bool SdLogger::reclaim_index_pressure_slot_() {
   uint64_t bytes = 0;
   ChunkState state = ChunkState::CHUNK_STATE_NONE;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     const ChunkEntry *victim = this->collection_.index_pressure_victim();
     if (victim == nullptr)
       return false;
@@ -3434,7 +3397,7 @@ void SdLogger::retention_pass_() {
   uint64_t bytes = 0;
   ChunkState state = ChunkState::CHUNK_STATE_NONE;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     const ChunkEntry *victim = this->collection_.next_victim(fill);
     if (victim == nullptr)
       return;
@@ -3487,7 +3450,7 @@ void SdLogger::drain_confirms_() {
       // (20 ms) in the only case that can reach it: a second puller, or a client that confirmed a
       // chunk it is still reading. The design doc offers exactly this choice — "verify, or defer the
       // rename until `is_serving(seq)` is false" — and this is the half that needs no hardware.
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       if (intent.mount_generation != this->mount_generation_) {
         ConfirmIntent stale{};
         if (xQueueReceive(this->confirm_q_, &stale, 0) != pdTRUE)
@@ -3520,7 +3483,7 @@ void SdLogger::drain_confirms_() {
     ConfirmIntent taken{};
     if (xQueueReceive(this->confirm_q_, &taken, 0) != pdTRUE) {
       if (reserved) {
-        IndexLock lock(this->index_mux_);
+        IndexLock lock(this->index_mux_, this->index_lock_stalls_);
         this->collection_.clear_serving(seq);
       }
       break;
@@ -3543,7 +3506,7 @@ void SdLogger::drain_confirms_() {
     const bool renamed = ::rename(src, dst) == 0;
     const int rename_errno = errno;
     {
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       if (reserved)
         this->collection_.clear_serving(seq);
       // Applied here as well as in the handler, and idempotently, because the two can disagree: a
@@ -3580,19 +3543,32 @@ void SdLogger::drain_confirms_() {
 // exactly one index operation and gives it back before the caller touches a socket or the card.
 // ------------------------------------------------------------------------------------------------
 
-uint16_t SdLogger::collection_count() const {
-  IndexLock lock(this->index_mux_);
-  return this->collection_.count();
+bool SdLogger::collection_snapshot(CollectionChunk *chunks, uint16_t *count) const {
+  IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+  if (!lock)
+    return false;
+  *count = 0;
+  for (uint16_t i = 0; i < this->collection_.count(); i++) {
+    const auto *entry = this->collection_.at(i);
+    if (entry->state == ChunkState::CHUNK_STATE_SEALED)
+      chunks[(*count)++] = {entry->seq, entry->bytes};
+  }
+  return true;
 }
 
-bool SdLogger::collection_entry_at(uint16_t index, ChunkEntry *out) const {
-  IndexLock lock(this->index_mux_);
-  const ChunkEntry *entry = this->collection_.at(index);
-  if (entry == nullptr)
+bool SdLogger::collection_status(uint32_t *sealed, uint32_t *confirmed, uint32_t *discarded_chunks,
+                                 uint64_t *discarded_bytes, bool *has_oldest, uint32_t *oldest) const {
+  IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+  if (!lock)
     return false;
-  // A copy, not the pointer: `discard()` memmoves the array the moment this lock is given back, and
-  // the caller is going to spend a socket write on whatever it holds.
-  *out = *entry;
+  for (uint16_t i = 0; i < this->collection_.count(); i++) {
+    const auto state = this->collection_.at(i)->state;
+    *sealed += state == ChunkState::CHUNK_STATE_SEALED;
+    *confirmed += state == ChunkState::CHUNK_STATE_CONFIRMED;
+  }
+  *discarded_chunks = this->collection_.discarded_chunks();
+  *discarded_bytes = this->collection_.discarded_bytes();
+  *has_oldest = this->collection_.oldest_uncollected(oldest);
   return true;
 }
 
@@ -3611,7 +3587,11 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
     // This is the existing transfer/unmount gate, not a new card lock. Reserving the indexed chunk
     // also prevents retention or a confirm rename from changing its directory entry while raw
     // sectors are sampled. SDSPI serializes each raw command with the writer below this layer.
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+    if (!lock) {
+      snprintf(out, out_size, R"({"error":"index busy"})");
+      return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
+    }
     if (!this->serving_open_ || this->card_ == nullptr) {
       snprintf(out, out_size, R"({"error":"card is unavailable"})");
       return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
@@ -3633,7 +3613,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
   }
   const auto finish = [&](FsDebugResult result) {
     if (reserved) {
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       this->collection_.clear_serving(seq);
       this->transfers_in_flight_.fetch_sub(1, std::memory_order_release);
     }
@@ -3726,7 +3706,11 @@ SdLogger::RawReadResult SdLogger::collection_begin_raw_read(uint32_t lba, uint32
                                                             size_t error_size) {
   if (error == nullptr || error_size == 0)
     return RawReadResult::RAW_READ_RESULT_INVALID;
-  IndexLock lock(this->index_mux_);
+  IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+  if (!lock) {
+    snprintf(error, error_size, "index busy");
+    return RawReadResult::RAW_READ_RESULT_UNAVAILABLE;
+  }
   if (!this->serving_open_ || this->card_ == nullptr) {
     snprintf(error, error_size, "card is unavailable");
     return RawReadResult::RAW_READ_RESULT_UNAVAILABLE;
@@ -3768,7 +3752,11 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
 
   bool reserved = false;
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+    if (!lock) {
+      snprintf(out, out_size, R"({"error":"index busy"})");
+      return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
+    }
     if (!this->serving_open_ || this->card_ == nullptr) {
       snprintf(out, out_size, R"({"error":"card is unavailable"})");
       return FsDebugResult::FS_DEBUG_RESULT_UNAVAILABLE;
@@ -3790,7 +3778,7 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
   }
   const auto finish = [&](FsDebugResult result) {
     if (reserved) {
-      IndexLock lock(this->index_mux_);
+      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       this->collection_.clear_serving(seq);
       this->transfers_in_flight_.fetch_sub(1, std::memory_order_release);
     }
@@ -3860,8 +3848,15 @@ SdLogger::FsDebugResult SdLogger::collection_chain_debug(const char *name, uint3
   return finish(FsDebugResult::FS_DEBUG_RESULT_OK);
 }
 
-bool SdLogger::collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkState *state_out) {
-  IndexLock lock(this->index_mux_);
+bool SdLogger::collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkState *state_out, bool *busy) {
+  if (busy != nullptr)
+    *busy = false;
+  IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+  if (!lock) {
+    if (busy != nullptr)
+      *busy = true;
+    return false;
+  }
   // The serving gate, first and in this same critical section — that adjacency is the whole
   // mechanism. The writer clears `serving_open_` under this lock before it drains
   // `transfers_in_flight_`, so a grant either happens entirely before the clear (and the drain then
@@ -3909,7 +3904,7 @@ bool SdLogger::collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkSt
 
 void SdLogger::collection_end_serve(uint32_t seq) {
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     // Idempotent, and tolerates a seq that is no longer tracked — which is what an enter_failed_()
     // during a transfer leaves behind.
     this->collection_.clear_serving(seq);
@@ -3918,7 +3913,9 @@ void SdLogger::collection_end_serve(uint32_t seq) {
 }
 
 SdLogger::ConfirmResult SdLogger::collection_confirm(uint32_t seq) {
-  IndexLock lock(this->index_mux_);
+  IndexLock lock(this->index_mux_, this->index_lock_stalls_, true);
+  if (!lock)
+    return ConfirmResult::CONFIRM_RESULT_BUSY;
   // The same gate, for the same reason one step further on: an accepted confirm is an intent in a
   // queue that only the writer task drains, and the emergency path (`dying_` -> `emergency_close_()`
   // -> `vTaskDelete`) ends that task. Answering 200 after the gate has closed is the device saying
@@ -3946,20 +3943,6 @@ SdLogger::ConfirmResult SdLogger::collection_confirm(uint32_t seq) {
   return ConfirmResult::CONFIRM_RESULT_CONFIRMED;
 }
 
-bool SdLogger::collection_oldest_uncollected(uint32_t *seq_out) const {
-  IndexLock lock(this->index_mux_);
-  return this->collection_.oldest_uncollected(seq_out);
-}
-
-uint32_t SdLogger::collection_discarded_chunks() const {
-  IndexLock lock(this->index_mux_);
-  return this->collection_.discarded_chunks();
-}
-
-uint64_t SdLogger::collection_discarded_bytes() const {
-  IndexLock lock(this->index_mux_);
-  return this->collection_.discarded_bytes();
-}
 #endif
 
 int SdLogger::sync_fd_() {
@@ -4018,19 +4001,29 @@ void SdLogger::writer_loop_() {
       vTaskDelete(nullptr);
       return;
     }
-    if (this->confine_format_stop_requested_.load(std::memory_order_acquire)) {
-      // The format action waits for this acknowledgement before it unmounts.
-      // Closing here keeps every filesystem call on the writer task, exactly as
-      // ordinary rotation and shutdown do.
+    if (this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::REQUESTED) {
+      // No filesystem access until the format action releases this handoff.
       if (this->file_ok_())
         this->close_file_("confine-format");
-      this->mounted_ = false;
 #ifdef USE_SWITCH
       this->debug_reopen_after_freeze_ = false;
 #endif
-      this->finish_writer_();
-      vTaskDelete(nullptr);
-      return;
+      auto requested = FormatWriterState::REQUESTED;
+      if (this->format_writer_state_.compare_exchange_strong(requested, FormatWriterState::PARKED,
+                                                             std::memory_order_acq_rel)) {
+        while (this->format_writer_state_.load(std::memory_order_acquire) == FormatWriterState::PARKED)
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
+      }
+      this->last_pass_us_ = 0;
+      // The action may cancel while close_file_() is still in progress.
+      if (!this->dying_.load(std::memory_order_acquire) && this->mounted_ && !this->file_ok_()) {
+        this->seq_.fetch_add(1, std::memory_order_relaxed);
+        if (!this->open_next_file_())
+          this->enter_failed_("confine-format cancelled");
+        else
+          this->last_sync_ms_ = millis();
+      }
+      continue;
     }
     // Pass clock for policy/markers. Each FIFO pop also samples time to bound the record's
     // reconstruction even when an earlier card operation stalled this pass (spec D8).
@@ -4044,9 +4037,11 @@ void SdLogger::writer_loop_() {
     // window every ring in the system has to be sized against.
     if (this->last_pass_us_ != 0) {
       const int64_t gap_us = static_cast<int64_t>(now64) - this->last_pass_us_;
-      if (gap_us > static_cast<int64_t>(WRITER_POLL_MS) * 1000 + STALL_WARN_US) {
-        ESP_LOGW(TAG, "writer pass gap %" PRId64 " ms (poll is %" PRIu32 " ms)", gap_us / 1000,
-                 static_cast<uint32_t>(WRITER_POLL_MS));
+      uint32_t suppressed;
+      if (gap_us > static_cast<int64_t>(WRITER_POLL_MS) * 1000 + STALL_WARN_US &&
+          this->pass_gap_warning_.allow(now64, &suppressed)) {
+        ESP_LOGW(TAG, "writer pass gap %" PRId64 " ms (poll is %" PRIu32 " ms; %" PRIu32 " suppressed)", gap_us / 1000,
+                 static_cast<uint32_t>(WRITER_POLL_MS), suppressed);
       }
     }
     this->last_pass_us_ = static_cast<int64_t>(now64);
@@ -4205,7 +4200,7 @@ void SdLogger::emergency_close_() {
   // queue this task is about to stop draining), the reader-release barrier in `unmount_card_()` collects
   // whatever was already in flight, and the blocking part happens once the card is safe.
   {
-    IndexLock lock(this->index_mux_);
+    IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->serving_open_ = false;
     this->transfers_cancelled_.store(true, std::memory_order_release);
   }
@@ -4323,9 +4318,18 @@ void SdLogger::monitor_loop_() {
           // Say what was measured. The trip is one-way by design, so this line is the only
           // evidence of *why* logging stopped — and when the conversion was wrong, its absence is
           // what let a mis-scaled reading masquerade as a dying supply for two sessions.
+          const auto millivolts = [](float volts) -> int32_t {
+            const float mv = volts * 1000.0f;
+            // Keep the conversion defined even for an out-of-scale configuration.
+            if (mv >= static_cast<float>(INT32_MAX))
+              return INT32_MAX;
+            if (mv <= static_cast<float>(INT32_MIN))
+              return INT32_MIN;
+            return static_cast<int32_t>(mv);
+          };
           ESP_LOGW(
-              TAG, "VCC sag: rail %.2f V < threshold %.2f V (raw %d, %s) — closing the log", v_rail,
-              this->vcc_threshold_v_, raw,
+              TAG, "VCC sag: rail %" PRId32 " mV < threshold %" PRId32 " mV (raw %d, %s) — closing the log",
+              millivolts(v_rail), millivolts(this->vcc_threshold_v_), raw,
               this->adc_cali_ != nullptr ? LOG_STR_LITERAL("calibrated") : LOG_STR_LITERAL("UNCALIBRATED estimate"));
           this->request_emergency_close();
           this->monitor_task_ = nullptr;
@@ -4359,7 +4363,7 @@ void SdLogger::loop() {
   // served by the server that did not start. Never once a close was requested — the writer stops the
   // server on that path and must not find a new one behind it.
   if (this->collection_server_pending_ && !this->dying_.load(std::memory_order_acquire)) {
-    const uint32_t now_ms = millis();
+    const uint32_t now_ms = App.get_loop_component_start_time();
     if (this->collection_server_backoff_ms_ == 0 ||
         now_ms - this->collection_server_failed_ms_ >= this->collection_server_backoff_ms_) {
       if (this->collection_server_.start(this->collection_port_)) {
@@ -4391,12 +4395,9 @@ void SdLogger::loop() {
   } else {
     this->status_clear_warning();
   }
-  if (this->stats_log_interval_ms_ == 0)
-    return;
-  const uint32_t now = millis();
-  if (now - this->last_stats_log_ms_ < this->stats_log_interval_ms_)
-    return;
-  this->last_stats_log_ms_ = now;
+}
+
+void SdLogger::log_stats_() {
   // Three drop counters, never summed: `dropped` is a producer that found the
   // logger's own ring full, `tap_dropped` is the gateway's RX ISR that found a
   // tap ring full, `text_dropped` is a log line that found the text ring full.
@@ -4459,6 +4460,10 @@ void SdLogger::loop() {
              this->vcc_read_failures_.load(std::memory_order_relaxed));
   }
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  const uint32_t index_stalls = this->get_index_lock_stalls();
+  if (index_stalls != 0) {
+    ESP_LOGW(TAG, "  index_lock_stalls=%" PRIu32, index_stalls);
+  }
   if (this->confirm_rename_failed_.load(std::memory_order_relaxed) > 0) {
     ESP_LOGW(TAG, "  confirm_rename_failed=%" PRIu32 " — collected chunk(s) the card could not rename to .UPL",
              this->confirm_rename_failed_.load(std::memory_order_relaxed));
@@ -4494,15 +4499,14 @@ void SdLogger::loop() {
 
 void SdLogger::dump_config() {
   ESP_LOGCONFIG(TAG, "SD logger:");
-  ESP_LOGCONFIG(TAG, "  SPI: clk=%d mosi=%d miso=%d cs=%d @ %" PRIu32 " Hz", this->clk_pin_, this->mosi_pin_,
-                this->miso_pin_, this->cs_pin_, this->clock_hz_);
-  ESP_LOGCONFIG(TAG, "  Last successful mount SPI clock: max_freq_khz=%" PRIu32 " real_freq_khz=%d",
+  ESP_LOGCONFIG(TAG, "  SPI: clk=%d mosi=%d miso=%d cs=%d @ %" PRIu32 " Hz; last mount kHz max=%" PRIu32 " actual=%d",
+                this->clk_pin_, this->mosi_pin_, this->miso_pin_, this->cs_pin_, this->clock_hz_,
                 this->card_max_freq_khz_.load(std::memory_order_relaxed),
                 this->card_real_freq_khz_.load(std::memory_order_relaxed));
-  ESP_LOGCONFIG(TAG, "  mount=%s buffer_depth=%" PRIu32 " sync_interval=%" PRIu32 "ms", this->mount_point_.c_str(),
-                this->buffer_depth_, this->sync_interval_ms_);
-  ESP_LOGCONFIG(TAG, "  max_file_size=%" PRIu32 " B  mounted=%s", this->max_file_size_,
-                this->mounted_ ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("NO (logging disabled)"));
+  ESP_LOGCONFIG(
+      TAG, "  mount=%s buffer_depth=%" PRIu32 " sync_interval=%" PRIu32 "ms max_file_size=%" PRIu32 " B mounted=%s",
+      this->mount_point_.c_str(), this->buffer_depth_, this->sync_interval_ms_, this->max_file_size_,
+      this->mounted_ ? LOG_STR_LITERAL("yes") : LOG_STR_LITERAL("NO (logging disabled)"));
   // The same values every file's `#ident` line carries (spec F1j), so a card can be matched to the
   // device it came from without pulling a file first.
   const uint8_t *mac = this->ident_.mac;
@@ -4603,9 +4607,9 @@ void SdLogger::dump_config() {
   const uint32_t largest_default = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
   const uint32_t largest_internal = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   ESP_LOGCONFIG(TAG,
-                "  fatfs: FF_MAX_SS=%" PRIu32 " B sizeof(FIL)=%" PRIu32 " B max_files=%" PRIu32
-                " -> VFS mount malloc >=%" PRIu32 " B (FIL array; plus private IDF ctx)",
-                SD_FATFS_FF_MAX_SS, fil_size, SD_LOGGER_FAT_MAX_FILES, fil_array_bytes);
+                "  fatfs: FF_MAX_SS=%" PRIu32 " B sizeof(FIL)=%" PRIu32 " B max_files=%" PRIu32 " volume_slots=%" PRIu32
+                " VFS mount malloc >=%" PRIu32 " B",
+                SD_FATFS_FF_MAX_SS, fil_size, SD_LOGGER_FAT_MAX_FILES, SD_FATFS_VOLUME_SLOTS, fil_array_bytes);
   ESP_LOGCONFIG(TAG,
                 "  fatfs: largest MALLOC_CAP_DEFAULT block=%" PRIu32
                 " B (mount gate), largest MALLOC_CAP_INTERNAL block=%" PRIu32 " B (context only)",
@@ -4615,8 +4619,6 @@ void SdLogger::dump_config() {
              "  fatfs: mount allocation is large for the DEFAULT heap; set CONFIG_WL_SECTOR_SIZE_512 when this image "
              "does not need a 4096-byte wear-levelled FAT partition");
   }
-  ESP_LOGCONFIG(TAG, "  fatfs: %" PRIu32 " volume slot(s) — a mount can only be registered this many times at once",
-                SD_FATFS_VOLUME_SLOTS);
   if (this->vcc_adc_gpio_ >= 0) {
     if (this->vcc_monitor_unavailable_) {
       ESP_LOGW(TAG, "  vcc_monitor: unavailable — emergency-close protection disabled");

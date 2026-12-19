@@ -14,7 +14,7 @@
 /// hazard this file is written against: those tests stay green whatever the firmware does, so a
 /// deviation here is invisible everywhere except on a board nobody can collect from.
 ///
-///     GET  /sdlog/index      SEALED chunks only, as JSON. Streamed (chunked), never buffered.
+///     GET  /sdlog/index      SEALED chunks only, as JSON. Streamed (chunked) from a compact index snapshot.
 ///     GET  /sdlog/f/<name>   the bytes. `Range` honoured; 409 for the OPEN file; 404 otherwise.
 ///     POST /sdlog/done/<n>   the confirm. **Exactly 200**, answered from the index by seq.
 ///     GET  /sdlog/status     counters. The one route no client reads.
@@ -47,6 +47,8 @@
 
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
 
+#include "collection_policy.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -57,16 +59,15 @@ namespace esphome::sd_logger {
 
 class SdLogger;
 
-/// Card -> socket staging buffer, one heap allocation for the life of the server (§5c/§9.6).
-///
-/// Deliberately not a stack local: the httpd task's stack is a few KB and a 4 KB frame in a handler
-/// that also calls into FATFS is unnecessarily risky. The heap buffer is also the precise boundary
-/// between the filesystem and socket paths, which makes it observable during corruption diagnosis.
-static constexpr size_t SD_LOG_SERVE_BLOCK = 4096;
+/// Compact snapshot entries let the handler release the index mutex before writing to the socket.
+struct CollectionChunk {
+  uint32_t seq;
+  uint32_t bytes;
+};
 
 /// The IDF HTTP server task has 8 KiB of independent headroom. The committed high-water-mark
 /// instrumentation reports 2752 B used after multi-megabyte responses, so stack overflow is not a
-/// cause of transfer corruption. Keep the 4 KiB card/socket buffer on the heap, and re-measure if
+/// cause of transfer corruption. Keep the 4 KiB card/socket buffer off the task stack and re-measure if
 /// this task's call graph changes.
 static constexpr uint32_t SD_LOG_HTTPD_STACK_SIZE = 8192;
 
@@ -97,8 +98,7 @@ class CollectionServer {
  public:
   explicit CollectionServer(SdLogger *parent) : parent_(parent) {}
 
-  /// Bind and start. `false` leaves nothing running and nothing allocated; the caller says so once
-  /// and the component goes on logging, because a card that fills is better than a card that stops.
+  /// Bind and start. On failure logging continues and the main loop retries with backoff.
   bool start(uint16_t port);
   /// Idempotent. Blocks until the httpd task has finished any handler in flight, which is what
   /// makes it safe to call before the writer's own shutdown.
@@ -144,7 +144,8 @@ class CollectionServer {
   /// Atomic because `stop()` can be entered from the main loop and the writer task at once; see
   /// there. `httpd_handle_t` is a `void *`, so this is a lock-free word on every target.
   std::atomic<httpd_handle_t> handle_{nullptr};
-  char *block_{nullptr};
+  alignas(4) char block_[SD_LOG_SERVE_BLOCK];
+  CollectionChunk index_snapshot_[SD_LOG_MAX_CHUNKS];
   uint16_t port_{0};
   /// Half the collector's dedup key (§2.4), so it has to be stable across reboots and DHCP leases.
   /// Rendered once at start() rather than per request: it never changes, and JSON-escaping it on

@@ -24,6 +24,7 @@
 #include "harness.h"
 #include "collection_policy.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -1418,4 +1419,26 @@ TEST(sd_invalid_chunk) {
   char name[16] = "stale";
   format_chunk_name(name, 1, ChunkState::CHUNK_STATE_NONE);
   CHECK_EQ(name[0], '\0');
+}
+
+TEST(collection_odd_range_is_aligned_and_byte_exact) {
+  using namespace esphome::sd_logger;
+  std::array<char, 10000> source;
+  for (size_t i = 0; i < source.size(); i++)
+    source[i] = static_cast<char>((i * 43 + i / 512) % 251);
+  for (uint32_t count : {3u, 4096u, 8001u}) {
+    constexpr uint32_t start = 513;
+    uint32_t offset = aligned_range_offset(start);
+    uint32_t remaining = count;
+    std::string sent;
+    while (remaining > 0) {
+      CHECK_EQ(offset % SD_LOG_SECTOR, 0u);
+      const auto [skip, size] = range_read_window(start, offset, remaining);
+      CHECK(size <= SD_LOG_SERVE_BLOCK);
+      sent.append(source.data() + offset + skip, size - skip);
+      offset += size;
+      remaining -= size - skip;
+    }
+    CHECK(sent == std::string(source.data() + start, count));
+  }
 }

@@ -13,6 +13,7 @@
 #include "tap_translate.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -76,7 +77,7 @@ template<typename... Ts> static void fake_log(char level, const char *, const ch
 #define taskEXIT_CRITICAL(m) (m)->unlock()
 constexpr int ESP_ERR_INVALID_ARG = 0x102;
 constexpr int ESP_ERR_TIMEOUT = 0x107;
-constexpr int ESP_OK = 0, pdTRUE = 1, pdPASS = 1, portMAX_DELAY = -1, tskNO_AFFINITY = 0;
+constexpr int ESP_OK = 0, pdTRUE = 1, pdPASS = 1;
 constexpr uint32_t UNMOUNT_DRAIN_MS = 2500;
 constexpr size_t FAT_PARTITION_COUNT = 4;
 constexpr size_t FAT_PARTITION_TABLE_OFFSET = 446, FAT_PARTITION_ENTRY_BYTES = 16;
@@ -107,14 +108,28 @@ struct Queue {
   bool receive_ok = true;
 };
 using QueueHandle_t = Queue *;
-struct IndexLock {
-  explicit IndexLock(std::mutex *m) : m(m) { m->lock(); }
-  ~IndexLock() { m->unlock(); }
-  std::mutex *m;
+struct CollectionChunk {
+  uint32_t seq;
+  uint32_t bytes;
 };
+using SemaphoreHandle_t = std::timed_mutex *;
+static std::atomic<unsigned> semaphore_timeouts{0};
+static int xSemaphoreTake(SemaphoreHandle_t mux, int ticks) {
+  CHECK_EQ(ticks, 1000);
+  // Cap wall-clock time in the fake while exercising a real contended mutex.
+  if (mux->try_lock_for(std::chrono::milliseconds(2)))
+    return pdTRUE;
+  ++semaphore_timeouts;
+  return 0;
+}
+static void xSemaphoreGive(SemaphoreHandle_t mux) { mux->unlock(); }
+using esphome::encode_value_le;
 static std::atomic<uint64_t> timer_us{0};
 static uint64_t esp_timer_get_time() { return timer_us.load(); }
 static uint32_t millis() { return timer_us / 1000; }
+static struct {
+  uint32_t get_loop_component_start_time() const { return millis(); }
+} App;
 static int pdMS_TO_TICKS(int ms) { return ms; }
 static std::function<void()> delay_hook, wait_hook, trace_hook, notify_hook, create_hook;
 static int create_result = 0;
@@ -132,7 +147,9 @@ static void vTaskDelay(int ms) {
   if (delay_hook)
     delay_hook();
 }
-static void ulTaskNotifyTake(int, int) {
+static int last_notify_wait_ms = 0;
+static void ulTaskNotifyTake(int, int timeout) {
+  last_notify_wait_ms = timeout;
   if (wait_hook)
     wait_hook();
 }
@@ -156,6 +173,7 @@ static int xQueueReset(Queue *q) {
   q->values.clear();
   return pdTRUE;
 }
+constexpr int tskNO_AFFINITY = 0;
 static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, void *, int priority, TaskHandle_t *out,
                                    int) {
   created_priority = priority;
@@ -164,6 +182,20 @@ static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, voi
   if (create_hook)
     create_hook();
   return create_result;
+}
+struct StaticTask_t {};
+using StackType_t = uint8_t;
+static unsigned writer_creations = 0;
+static TaskHandle_t xTaskCreateStatic(void (*)(void *), const char *, uint32_t size, void *, int priority,
+                                      StackType_t *stack, StaticTask_t *tcb) {
+  CHECK_EQ(size, SD_WRITER_STACK_BYTES);
+  CHECK(stack != nullptr);
+  CHECK(tcb != nullptr);
+  ++writer_creations;
+  created_priority = priority;
+  if (create_hook)
+    create_hook();
+  return create_result == pdPASS ? reinterpret_cast<void *>(2) : nullptr;
 }
 static int closed = 0, unmounted = 0, unmount_result = ESP_OK;
 static int failed_lba = -1;
@@ -376,7 +408,9 @@ class SdLogger {
   void write_drop_markers_(uint64_t);
   void owe_gap_(const DiscardStats &);
   void retire_gap_if_durable_();
-  bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *);
+  bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *, bool * = nullptr);
+  bool collection_snapshot(CollectionChunk *, uint16_t *) const;
+  bool collection_status(uint32_t *, uint32_t *, uint32_t *, uint64_t *, bool *, uint32_t *) const;
   bool is_mounted() const { return mounted_; }
   void write_clock_line_(uint64_t now) {
     events.push_back("clock");
@@ -495,15 +529,26 @@ class SdLogger {
   bool open_next_ok = true;
   void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
   void drop_unflushed_gap_();
+  void setup_stats();
+  void log_stats_() { ++stats_lines; }
+  void set_interval(uint32_t interval, std::function<void()> callback) {
+    scheduled_ms = interval;
+    stats_callback = std::move(callback);
+  }
+  std::function<void()> stats_callback;
+  uint32_t stats_log_interval_ms_ = 0, scheduled_ms = 0, stats_lines = 0;
+  bool start_writer_();
   static void writer_trampoline(void *) {}
   static void monitor_trampoline(void *) {}
   void mark_failed(const char *) { failed = true; }
   void status_set_warning() { warning = true; }
   void status_clear_warning() { warning = false; }
   void enable_loop_soon_any_context() {}
-  std::mutex index_mutex, ring_mux_, text_mux_, writer_mux_;
+  std::timed_mutex index_mutex;
+  std::mutex ring_mux_, text_mux_, writer_mux_;
   mutable std::mutex status_mux_;
-  std::mutex *index_mux_ = &index_mutex;
+  SemaphoreHandle_t index_mux_ = &index_mutex;
+  mutable std::atomic<uint32_t> index_lock_stalls_{0};
   CollectionPolicy collection_;
   Queue queue;
   Queue *confirm_q_ = &queue;
@@ -522,10 +567,13 @@ class SdLogger {
   std::atomic<uint32_t> seq_{0};
   std::atomic<TaskHandle_t> writer_task_{reinterpret_cast<void *>(1)};
   TaskHandle_t monitor_task_ = nullptr;
-  std::atomic<bool> dying_{false}, confine_format_stop_requested_{false}, confine_format_in_progress_{false};
+  std::atomic<bool> dying_{false}, confine_format_in_progress_{false};
+  enum class FormatWriterState : uint8_t { IDLE, REQUESTED, PARKED };
+  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::IDLE};
   std::atomic<bool> debug_writer_freeze_requested_{false}, debug_writer_frozen_{false},
       debug_writer_frozen_pending_{false};
   std::atomic<bool> writer_stopped_{false};
+  StallWarning write_stall_warning_, pass_gap_warning_;
   bool debug_reopen_after_freeze_ = false;
   FreezeSwitch sw;
   FreezeSwitch *debug_writer_freeze_switch_ = &sw;
@@ -614,6 +662,7 @@ static dirent *readdir(DIR *dir) {
 }
 static int closedir(DIR *) { return 0; }
 static int esp_vfs_fat_info(const char *, uint64_t *, uint64_t *) { return ESP_OK; }
+void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for at least 1 s"); }
 #include "sd_logger_runtime.inc"
 #undef close
 #undef fsync
@@ -648,6 +697,8 @@ static void reset_fakes() {
   notify_hook = {};
   create_hook = {};
   create_result = 0;
+  writer_creations = 0;
+  semaphore_timeouts = 0;
   timer_us = 0;
   closed = unmounted = 0;
   seek_error = false;
@@ -712,7 +763,7 @@ TEST(sdc5_format_exits_frozen_wait_without_reopen) {
   log.debug_writer_freeze_requested_ = true;
   int waits = 0;
   wait_hook = [&] {
-    log.confine_format_stop_requested_ = true;
+    log.format_writer_state_ = SdLogger::FormatWriterState::REQUESTED;
     if (++waits > 1)
       log.dying_ = true;
   };
@@ -768,6 +819,7 @@ TEST(sdc7_writer_creation_failure_releases_card) {
   CHECK(log.failed);
   SdLogger restart;
   restart.confine_format_in_progress_ = true;
+  restart.writer_task_ = nullptr;
   restart.restart_after_format_(true, 0);
   CHECK(restart.warning);
   CHECK(!restart.confine_format_in_progress_);
@@ -1407,7 +1459,7 @@ TEST(sdl_w16_monitor_requires_two_consecutive_low_samples) {
   CHECK(log.dying_);
   CHECK_EQ(notifications.load(), 1);
   CHECK(log.monitor_task_ == nullptr);
-  CHECK_EQ(sd_glue_test_health::count_logs("VCC sag: rail 3.03 V < threshold 10.50 V"), 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("VCC sag: rail 3028 mV < threshold 10500 mV"), 1u);
   CHECK_EQ(sd_glue_test_health::count_logs("UNCALIBRATED estimate"), 1u);
   CHECK_EQ(closed, 0);
   CHECK_EQ(unmounted, 0);
@@ -2430,6 +2482,17 @@ TEST(sd_retry_limit) {
   }
 }
 
+TEST(sd_debug_freeze_polls_for_shutdown_without_notification) {
+  reset_fakes();
+  SdLogger log;
+  log.debug_writer_freeze_requested_ = true;
+  wait_hook = [&] { log.dying_ = true; };
+  log.debug_freeze_writer_();
+  CHECK_EQ(last_notify_wait_ms, WRITER_POLL_MS);
+  CHECK_EQ(notifications.load(), 0);
+  CHECK(!log.debug_writer_frozen_);
+}
+
 TEST(sd_freeze_failures) {
   for (int mode : {0, 1, 2}) {
     reset_fakes();
@@ -2457,11 +2520,12 @@ TEST(sd_scan_failure_refuses_append) {
     log.recovery_.configure(1000, 30000, 0);
     scan_fault = fault;
     log.setup_mount();
+    log.publish_runtime_status_();
     CHECK_EQ(log.reopens, 0);
     CHECK(!log.mounted_);
     CHECK(log.card_ == nullptr);
     CHECK(log.recovery_.armed());
-    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
     CHECK(!log.try_recover_());
     CHECK_EQ(log.collection_.count(), 0);
     CHECK_EQ(log.reopens, 0);
@@ -2472,7 +2536,7 @@ TEST(sd_scan_failure_refuses_append) {
   }
 }
 
-TEST(sd_scan_reason_survives_retries_until_exhausted) {
+TEST(sd_retrying_clears_previous_scan_failure) {
   reset_fakes();
   SdLogger log;
   log.mounted_ = false;
@@ -2487,7 +2551,8 @@ TEST(sd_scan_reason_survives_retries_until_exhausted) {
   wait_hook = [&] {
     if (++passes == 1) {
       CHECK(log.recovery_.armed());
-      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
+      CHECK(log.card_failure_ == nullptr);
       log.mount_result = true;
       timer_us += 2000000;
     } else {
@@ -2509,8 +2574,9 @@ TEST(sd_failed_format_restarts_recovery) {
     create_result = pdPASS;
     log.recovery_.configure(1000, 30000, 0);
     log.confine_format_in_progress_ = true;
-    log.confine_format_stop_requested_ = true;
-    log.writer_loop_();
+    log.writer_stopped_ = true;
+    log.writer_task_ = nullptr;
+    log.fd_ = -1;
     log.unmount_card_();
     scan_fault = fault;
     log.mount_result = fault != ScanFault::NONE;
@@ -2520,19 +2586,21 @@ TEST(sd_failed_format_restarts_recovery) {
     CHECK(!log.mounted_);
     CHECK(log.writer_task_.load() != nullptr);
     CHECK(!log.writer_stopped_);
-    CHECK(!log.confine_format_stop_requested_);
+    CHECK(log.format_writer_state_ == SdLogger::FormatWriterState::IDLE);
     CHECK(!log.confine_format_in_progress_);
     CHECK(log.warning);
     CHECK(log.recovery_.armed());
     log.publish_runtime_status_();
     const std::string reason = fault == ScanFault::NONE ? "format_failed" : "scan_failed";
-    CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+    CHECK_EQ(std::string(log.card_failure_), reason);
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
     scan_fault = ScanFault::NONE;
     log.mount_result = false;
     timer_us += 1000000;
     wait_hook = [&] {
       if (!log.mount_result) {
-        CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+        CHECK(log.card_failure_ == nullptr);
+        CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
         log.mount_result = true;
         timer_us += 2000000;
       } else {
@@ -2545,23 +2613,121 @@ TEST(sd_failed_format_restarts_recovery) {
   }
 }
 
-TEST(sd_format_stop) {
+TEST(sd_format_parks_and_resumes_the_same_static_writer) {
+  for (bool cancel : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    create_result = pdPASS;
+    log.setup_writer();
+    auto writer = log.writer_task_.load();
+    CHECK(writer != nullptr);
+    log.confine_format_in_progress_ = true;
+    log.format_writer_state_ = SdLogger::FormatWriterState::REQUESTED;
+    wait_hook = [&] {
+      if (log.format_writer_state_ == SdLogger::FormatWriterState::PARKED) {
+        CHECK_EQ(log.writer_task_.load(), writer);
+        CHECK(!log.writer_stopped_);
+        CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
+        if (cancel) {
+          log.format_writer_state_ = SdLogger::FormatWriterState::IDLE;
+        } else {
+          log.mounted_ = false;
+          log.unmount_card_();
+          log.format_remount();
+          CHECK(log.mounted_);
+          CHECK(!log.confine_format_in_progress_);
+        }
+      } else {
+        CHECK_EQ(log.reopens, 1);
+        CHECK_EQ(log.writer_task_.load(), writer);
+        log.dying_ = true;
+      }
+    };
+    log.writer_loop_();
+    CHECK_EQ(writer_creations, 1u);
+    CHECK(log.writer_stopped_);
+  }
+}
+
+TEST(sd_index_stall_returns_busy_and_writer_keeps_waiting) {
   reset_fakes();
   SdLogger log;
-  create_result = pdPASS;
-  log.setup_writer();
-  CHECK(log.writer_task_.load() != nullptr);
-  log.confine_format_stop_requested_ = true;
-  log.writer_loop_();
-  CHECK(log.writer_stopped_);
-  CHECK(!log.writer_task_.load());
-  CHECK(!log.mounted_);
-  CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
-  log.unmount_card_();
-  log.format_remount();
-  CHECK(log.mounted_);
-  CHECK(log.writer_task_.load() != nullptr);
-  CHECK(!log.writer_stopped_);
+  std::atomic<bool> locked{false};
+  std::thread holder([&] {
+    std::lock_guard lock(log.index_mutex);
+    locked = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (semaphore_timeouts.load() < 3 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+  });
+  while (!locked)
+    std::this_thread::yield();
+  uint32_t bytes;
+  bool busy = false;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
+  const bool granted = log.collection_begin_serve(7, &bytes, &state, &busy);
+  // One handler timeout, then at least two writer timeouts in a single episode.
+  {
+    IndexLock lock(log.index_mux_, log.index_lock_stalls_);
+    log.collection_.add(7, 42, ChunkState::CHUNK_STATE_SEALED);
+  }
+  holder.join();
+  CHECK(!granted);
+  CHECK(busy);
+  CHECK_EQ(log.index_lock_stalls_.load(), 2u);
+  CHECK_EQ(logs.size(), 2u);
+  CHECK(log.collection_begin_serve(7, &bytes, &state, &busy));
+  CHECK_EQ(bytes, 42u);
+  CHECK(!busy);
+}
+
+TEST(sd_collection_snapshot_and_status_share_the_sealed_index) {
+  reset_fakes();
+  SdLogger log;
+  CHECK(log.collection_.add(7, 42, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.add(8, 24, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(9, 73, ChunkState::CHUNK_STATE_OPEN));
+  CollectionChunk chunks[SD_LOG_MAX_CHUNKS];
+  uint16_t count;
+  CHECK(log.collection_snapshot(chunks, &count));
+  CHECK_EQ(count, 1);
+  CHECK_EQ(chunks[0].seq, 7u);
+  CHECK_EQ(chunks[0].bytes, 42u);
+  uint32_t sealed = 0, confirmed = 0, discarded, oldest;
+  uint64_t discarded_bytes;
+  bool has_oldest;
+  CHECK(log.collection_status(&sealed, &confirmed, &discarded, &discarded_bytes, &has_oldest, &oldest));
+  CHECK_EQ(sealed, 1u);
+  CHECK_EQ(confirmed, 1u);
+  CHECK(has_oldest);
+  CHECK_EQ(oldest, 7u);
+}
+
+TEST(sd_stats_registers_only_a_nonzero_interval) {
+  reset_fakes();
+  SdLogger log;
+  log.setup_stats();
+  CHECK(!log.stats_callback);
+  log.stats_log_interval_ms_ = 3500;
+  log.setup_stats();
+  CHECK_EQ(log.scheduled_ms, 3500u);
+  CHECK(static_cast<bool>(log.stats_callback));
+  if (log.stats_callback)
+    log.stats_callback();
+  CHECK_EQ(log.stats_lines, 1u);
+  log.loop();
+  CHECK_EQ(log.stats_lines, 1u);
+}
+
+TEST(sd_stall_warning_reports_suppressed_events_after_one_second) {
+  StallWarning warning;
+  uint32_t suppressed = UINT32_MAX;
+  CHECK(warning.allow(100, &suppressed));
+  CHECK_EQ(suppressed, 0u);
+  CHECK(!warning.allow(200, &suppressed));
+  CHECK(!warning.allow(1000099, &suppressed));
+  CHECK(warning.allow(1000100, &suppressed));
+  CHECK_EQ(suppressed, 2u);
 }
 
 TEST(sd_confirm_defer) {
@@ -2746,7 +2912,7 @@ TEST(sd_clock_restate) {
     wait_hook = [&] {
       // Check before close_file_() makes its own final clock statement.
       CHECK_EQ(std::count(events.begin(), events.end(), "clock"), 1);
-      log.confine_format_stop_requested_ = true;
+      log.dying_ = true;
     };
     log.writer_loop_();
     CHECK_EQ(log.records_written_.load(), text ? 0u : 1u);

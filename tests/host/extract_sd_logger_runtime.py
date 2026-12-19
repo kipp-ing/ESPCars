@@ -26,8 +26,9 @@ def function(marker, source=SOURCE):
 parts = [
     function(marker)
     for marker in (
-        "uint16_t read_le16(",
-        "uint32_t read_le32(",
+        "bool SdLogger::start_writer_()",
+        "bool SdLogger::collection_snapshot(",
+        "bool SdLogger::collection_status(",
         "bool fat_bpb_cluster_bytes(",
         "bool mounted_volume_bounds(",
         "void log_fat_geometry(",
@@ -92,12 +93,13 @@ end = SOURCE.index(
 parts.append("void SdLogger::mount_fill() {\n" + SOURCE[begin:end] + "\n}\n")
 # Preserve the setup writer creation branch, including its failure return.
 start = SOURCE.index("void SdLogger::setup()")
-begin = SOURCE.index(
-    "  if (xTaskCreatePinnedToCore(&SdLogger::writer_trampoline", start
+stats_begin = SOURCE.index("  if (this->stats_log_interval_ms_ != 0)", start)
+stats_end = SOURCE.index("\n#ifdef ESPT_MEMORY_GAUGE", stats_begin)
+parts.append(
+    "void SdLogger::setup_stats() {\n" + SOURCE[stats_begin:stats_end] + "\n}\n"
 )
-begin = SOURCE.rfind("  this->publish_runtime_status_();", start, begin)
-closing = "  portEXIT_CRITICAL(&this->writer_mux_);"
-end = SOURCE.index(closing, begin) + len(closing)
+begin = SOURCE.index("  this->publish_runtime_status_();", start)
+end = SOURCE.index("\n#ifdef USE_SD_LOGGER_CAN_TAP", begin)
 parts.append("void SdLogger::setup_writer() {\n" + SOURCE[begin:end] + "\n}\n")
 # Resume the action after the raw FatFs work, including the remount failure exits.
 begin = SOURCE.index('  ESP_LOGI(TAG, "confine format: remounting")')
@@ -110,7 +112,7 @@ begin = SOURCE.index(
     "  if (this->mount_card_(this->format_if_mount_failed_) && this->scan_next_seq_()) {",
     SOURCE.index("void SdLogger::setup()"),
 )
-end = SOURCE.index("\n  // Writer task at SD_WRITER_PRIORITY", begin)
+end = SOURCE.index("\n  this->publish_runtime_status_();", begin)
 parts.append(
     "void SdLogger::setup_mount() {\n" + SOURCE[begin:end] + "\n"
     "  this->reached_writer_start_ = true;\n}\n"
@@ -163,12 +165,13 @@ geometry = SOURCE.index("struct RawFat32Geometry {")
 write_mapped(
     BUILD / "sd_logger_fat_bpb.inc",
     MappedText("\n").join(
-        [SOURCE[geometry : SOURCE.index("\n};\n", geometry) + 3] + "\n"]
+        [
+            "using esphome::encode_value_le;\n",
+            SOURCE[geometry : SOURCE.index("\n};\n", geometry) + 3] + "\n",
+        ]
         + [
             function(marker)
             for marker in (
-                "uint16_t read_le16(",
-                "uint32_t read_le32(",
                 "bool fat_bpb_cluster_bytes(",
                 "bool parse_raw_fat32_bpb(",
             )
@@ -217,9 +220,7 @@ begin = SOURCE.index(
 )
 end = SOURCE.index("\n}", begin)
 parts.append("void SdLogger::header_baselines() {\n" + SOURCE[begin:end] + "\n}\n")
-begin = SOURCE.index("void SdLogger::loop() {") + len("void SdLogger::loop() {")
-end = SOURCE.index("  if (this->stats_log_interval_ms_", begin)
-parts.append("void SdLogger::loop() {\n" + SOURCE[begin:end] + "\n}\n")
+parts.append(function("void SdLogger::loop()"))
 for marker in ("bool SdLogger::teardown()", "void SdLogger::publish_runtime_status_()"):
     if marker in SOURCE:
         parts.append(function(marker))
@@ -247,5 +248,10 @@ write_mapped(
     '#include "espcars_task_priorities.h"\n'
     "using esphome::sd_logger::SD_WRITER_PRIORITY;\n"
     "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;\n"
+    + HEADER[
+        HEADER.index("void report_index_lock_stall();") : HEADER.index(
+            "class SdLogger final"
+        )
+    ]
     + MappedText("\n").join(parts),
 )

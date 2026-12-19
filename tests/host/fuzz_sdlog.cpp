@@ -3,8 +3,8 @@
 //   - ClockTailScanner (clock_basis.h): the C4 clock recovery over a file tail;
 //   - parse_clock_line, parse_utc_line, parse_meta_stamp (clock_basis.h) on every line;
 //   - parse_raw_fat32_bpb and fat_bpb_cluster_bytes: anonymous-namespace helpers of
-//     components/sd_logger/sd_logger.cpp, extracted verbatim (with RawFat32Geometry, read_le16,
-//     read_le32) by extract_sd_logger_runtime.py into $(BUILD)/sd_logger_fat_bpb.inc.
+//     components/sd_logger/sd_logger.cpp, extracted with RawFat32Geometry by
+//     extract_sd_logger_runtime.py into $(BUILD)/sd_logger_fat_bpb.inc.
 //
 // Input layout:
 //   byte 0   bits 0-1 mode: 0/1 raw text, 2 formatted file, 3 boot sector
