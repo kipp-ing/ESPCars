@@ -1077,7 +1077,7 @@ class Campaign:
         asyncio.run(control(self.host, format_card=True))
         wait_for(
             "format confirmation on the console",
-            lambda: confirmed_format(self.lines()[start:]),
+            lambda: confirmed_format(self.lines()[start - self.begin :]),
             seconds=90,
         )
         self.evidence["format_console"] = self.console.lines[start:]

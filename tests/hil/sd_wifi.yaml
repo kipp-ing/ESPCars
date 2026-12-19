@@ -39,3 +39,20 @@ time:
 
 sd_logger:
   time_id: sd_bench_clock
+
+interval:
+  # ESPHome logs the address only in dump_config, before association, and on_connect can fire
+  # before DHCP: sd_check reads the first real IPv4 address per boot from this line.
+  - interval: 2s
+    then:
+      - lambda: |-
+          static bool logged = false;
+          if (logged || !wifi::global_wifi_component->is_connected())
+            return;
+          char buf[network::IP_ADDRESS_BUFFER_SIZE];
+          for (auto &ip : wifi::global_wifi_component->wifi_sta_ip_addresses()) {
+            if (ip.is_ip4() && strcmp(ip.str_to(buf), "0.0.0.0") != 0) {
+              ESP_LOGI("sd_check", "IP Address: %s", buf);
+              logged = true;
+            }
+          }

@@ -29,6 +29,12 @@ sd_logger:
     serve: true
     port: 8080
 
+logger:
+  # The ring images log at INFO, which compiles ESP_LOGCONFIG out (CONFIG sits between INFO and
+  # DEBUG and is not selectable); sd_check reads the boot
+  # dump_config (sd_logger `ident:`, wifi `Local MAC`).
+  level: DEBUG
+
 api:
   reboot_timeout: 0s
 
