@@ -557,8 +557,8 @@ class CollectionPolicy {
   /// for the same reason — it is about to become free, and spending a never-collected chunk while
   /// the free list is one transfer away from refilling is the trade this policy exists to avoid.
   ///
-  /// Never the OPEN chunk: with nothing else left, a full card yields no victim at all and logging
-  /// wins. Never a chunk marked serving.
+  /// Never the OPEN chunk or a chunk marked serving. With no victim on a full card,
+  /// the writer holds the open file until it can write again.
   const ChunkEntry *next_victim(uint8_t fill_percent) const {
     if (!this->enabled_ || fill_percent < this->retention_percent_)
       return nullptr;

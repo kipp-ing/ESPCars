@@ -199,6 +199,7 @@ static TaskHandle_t xTaskCreateStatic(void (*)(void *), const char *, uint32_t s
 static int closed = 0, unmounted = 0, unmount_result = ESP_OK;
 static int failed_lba = -1;
 static std::optional<ssize_t> write_result;
+static int injected_write_errno = EIO;
 static uint32_t spi_commands = 0;
 static std::function<void()> close_hook, unmount_hook;
 static int fake_close(int) {
@@ -273,7 +274,7 @@ static ssize_t fake_write(int, const void *buf, size_t n) {
     write_hook();
   write_lengths.push_back(n);
   if (write_result) {
-    errno = *write_result < 0 ? EIO : 0;
+    errno = *write_result < 0 ? injected_write_errno : 0;
     return *write_result;
   }
   if (write_cap != 0 && write_cap < n) {
@@ -404,7 +405,12 @@ class SdLogger {
   bool probe_usable = true;
   void maybe_rotate_(uint64_t);
   void rotate_file_();
+  void open_rotated_file_();
+  bool writable_pass_() const { return file_ok_() && held_write_len_ == 0; }
+  void finish_card_full_hold_();
   void retention_pass_();
+  void retention_at_mount_();
+  bool discard_retention_victim_(uint8_t);
   void writer_loop_();
   void write_record_(const LogRecord &, uint64_t);
   void write_text_(const TextRecord &, uint64_t);
@@ -450,9 +456,15 @@ class SdLogger {
     *fill = 99;
     return fill_ok;
   }
-  void discard_reserved_chunk_(uint32_t, uint64_t, ChunkState, const char *, uint8_t, bool) {
+  bool discard_reserved_chunk_(uint32_t seq, uint64_t, ChunkState, const char *, uint8_t, bool) {
     events.push_back("discard");
+    if (reclaim_victims) {
+      collection_.clear_serving(seq);
+      return collection_.discard(seq);
+    }
+    return true;
   }
+  bool reclaim_victims = false;
   void init_vcc_calibration_(int) { events.push_back("calibration"); }
   int8_t vcc_adc_gpio_ = 1, card_power_pin_ = -1;
   adc_channel_t vcc_adc_channel_ = 0;
@@ -463,6 +475,10 @@ class SdLogger {
   uint32_t file_bytes_ = 0, clock_bytes_since_ = 0;
   uint64_t file_opened_us_ = 0, clock_last_us_ = 0;
   uint32_t last_retention_ms_ = 0, sync_interval_ms_ = 2000;
+  size_t held_write_len_ = 0;
+  int64_t card_full_since_us_ = 0;
+  bool close_flush_pending_ = false;
+  std::atomic<uint32_t> card_full_holds_{0}, card_full_hold_ms_{0};
   int64_t last_pass_us_ = 0;
   DiscardStats gap_owed_{}, gap_inflight_{};
   uint32_t gap_line_end_ = 0;
@@ -516,7 +532,7 @@ class SdLogger {
     CONFIRM_RESULT_CONFIRMED
   };
   ConfirmResult collection_confirm(uint32_t);
-  bool file_ok_() {
+  bool file_ok_() const {
     if (file_ok_hook)
       file_ok_hook();
     return fd_ >= 0;
@@ -716,6 +732,7 @@ static void reset_fakes() {
   sleeps.clear();
   write_lengths.clear();
   write_result.reset();
+  injected_write_errno = EIO;
   spi_commands = 0;
   failed_lba = -1;
   unmount_result = ESP_OK;
@@ -2525,6 +2542,103 @@ TEST(sd_write_failure) {
     CHECK(written_bytes.empty());
     CHECK_EQ(write_lengths.size(), 1u);
   }
+}
+
+TEST(sdl_mount_discards_before_opening_the_first_log) {
+  reset_fakes();
+  SdLogger log;
+  log.fd_ = -1;
+  log.mounted_ = false;
+  log.collection_.configure(80);
+  log.reclaim_victims = true;
+  log.setup_mount();
+  CHECK(log.reached_writer_start_);
+  const auto discard_at = std::find(events.begin(), events.end(), "discard");
+  const auto open_at = std::find(events.begin(), events.end(), "open_next");
+  const auto clock_at = std::find(events.begin(), events.end(), "learn_clock");
+  CHECK(discard_at < clock_at);
+  CHECK(clock_at < open_at);
+  CHECK(open_at != events.end());
+  CHECK_EQ(log.collection_.count(), 0u);
+  CHECK(log.collection_.has_pending_discards());
+  CHECK(written_bytes.empty());
+}
+
+TEST(sdl_card_full_retries_same_block_after_discard) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.reclaim_victims = true;
+  CHECK(log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED));
+  std::memset(log.block_.cursor(), 'a', 512);
+  log.commit_line_(512);
+  write_result = -1;
+  injected_write_errno = ENOSPC;
+  write_hook = [&] {
+    if (log.collection_.count() == 0)
+      write_result.reset();
+  };
+  CHECK(log.flush_block_(false));
+  CHECK_EQ(log.card_full_holds_.load(), 0u);
+  CHECK_EQ(log.write_lost_.load(), 0u);
+  CHECK(log.mounted_);
+  CHECK_EQ(closed, 0);
+  CHECK(write_lengths == std::vector<size_t>({512, 512}));
+  CHECK(written_bytes == std::string(512, 'a'));
+}
+
+TEST(sdl_card_full_holds_final_rotation_flush_until_retention_cadence) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.reclaim_victims = true;
+  std::memset(log.block_.cursor(), 'a', 512);
+  log.commit_line_(512);
+  write_result = -1;
+  injected_write_errno = ENOSPC;
+  log.rotate_file_();
+  CHECK(log.close_flush_pending_);
+  CHECK(log.held_write_len_ > 512u);
+  CHECK_EQ(log.card_full_holds_.load(), 1u);
+  CHECK_EQ(closed, 0);
+  const std::string held(log.block_.data(), log.block_.pending());
+  CHECK(log.push_record(LogRecord{}));
+  unsigned passes = 0;
+  wait_hook = [&] {
+    if (++passes == 1) {
+      CHECK_EQ(write_lengths.size(), 1u);
+      CHECK_EQ(log.tail_.load(), 0u);
+      CHECK(std::find(events.begin(), events.end(), "fsync") == events.end());
+      CHECK(log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED));
+      write_result.reset();
+      timer_us = 5000000;
+    } else {
+      CHECK_EQ(log.held_write_len_, 0u);
+      CHECK_EQ(log.card_full_hold_ms_.load(), 5000u);
+      CHECK_EQ(log.reopens, 1);
+      CHECK(written_bytes == held);
+      log.fd_ = -1;
+      log.dying_ = true;
+    }
+  };
+  log.writer_loop_();
+  CHECK_EQ(passes, 2u);
+  CHECK_EQ(std::count(events.begin(), events.end(), "discard"), 1);
+}
+
+TEST(sdl_card_full_with_retention_off_stops_without_recovery) {
+  reset_fakes();
+  SdLogger log;
+  log.recovery_.configure(1000, 30000, 0);
+  log.commit_line_(512);
+  write_result = -1;
+  injected_write_errno = ENOSPC;
+  spi_commands = 1;
+  CHECK(!log.flush_block_(false));
+  CHECK(!log.mounted_);
+  CHECK(!log.recovery_.armed());
+  CHECK_EQ(log.card_full_holds_.load(), 0u);
+  CHECK_EQ(sd_glue_test_health::count_logs("card full (retention off)"), 1u);
 }
 
 TEST(sd_failed_flush) {

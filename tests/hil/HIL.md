@@ -480,6 +480,13 @@ Stop both generators before resetting or reflashing Yellow to avoid
 unacknowledged retransmissions. The regular `sd_check.py` campaign uses
 the ring WiFi image for its OTA step.
 
+For the full-card restart check, flash [load-yellow-sd-fill.yaml](load-yellow-sd-fill.yaml)
+on Yellow and run both generators until Yellow logs `card full (retention off)`
+and the writer stops. Stop the generators, then flash
+[load-yellow-sd-wifi.yaml](load-yellow-sd-wifi.yaml) with the same card.
+Expect the `retention: card … full at mount` line. Restart the generators and
+check that logging continues with zero new drops.
+
 After collection, stop both generators by holding them in reset or in the
 bootloader. Restore the standard `ring-*.yaml` gate images with
 `script/hil/flash.sh yellow cyan purple`. `verify.py` refuses the load

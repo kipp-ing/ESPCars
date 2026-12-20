@@ -484,6 +484,7 @@ rings fully.
 `collection.enabled: true` with `serve: true` (the default) requires a
 `wifi:` block (V22) — otherwise the server binds an interface that never
 exists and the card just fills.
+With retention on, a full card is reclaimed at mount or on demand while writing, and the writer waits if no chunk can be reclaimed. With retention off, the card fills and the writer stops for the run.
 
 **ESP32-C5 with WiFi serving needs heap headroom.** The C5 has 128 KB less SRAM
 than the C6, and lwIP/WiFi allocate a buffer per TCP segment in flight. Below
