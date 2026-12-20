@@ -140,6 +140,11 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   on listen-only ports, `sends_refused`. The esp_timer costs 5.2 kB heap in an image without Wi-Fi; the
   scheduler alternative was 34 % slower (ARCHITECTURE). `script/hil/isotp_p9.py` covers #142's isotp rows (19/19).
   Found on the way: #298 (a port stays mute after a bus-off that recovers during setup).
+- **2026-12-18 (uds round, #302):** the fourth driver, on the diag bench. The scheduler went from 57 to 417 DIDs/s,
+  and `uds_gap` from 15 ms to 32 µs. Root cause: ESPHome's `disable_component_loop_()` reorders the looping
+  components, so uds no longer relies on loop order. It wakes the loop from callback-context completions and at
+  the next due time (U1, U2). `script/hil/uds_p9.py` covers #144. A capture with lost console lines (USB-Serial-JTAG)
+  is a rerun, not a firmware fault. Open from the round: #303.
 - **2026-12-19 (sd_logger round, branch `sd/optimize`):** on Yellow (C5) with a card; endpoints `sd_rec` (sampled
   from the tap ISR) and `sd_wr`. The writer runs at loop priority and writes ≥ 8 sectors or 100 ms per batch:
   ring load `sd_wr` max 148 → 14.8 ms, `cg_obs` max 137 → 1.6 ms, writes 6128 → 2216 per 5 min, 0 drops at
