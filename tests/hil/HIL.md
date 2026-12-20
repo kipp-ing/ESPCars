@@ -528,17 +528,21 @@ images use the fictional MINI address pair (request `0x7E7`, response `0x7EF`)
 and have separate build directories from the ISO-TP diagnostic images.
 Hold both boards in one existing bench session for flash and capture.
 
-From the ESPCars worktree, inside that session and with `esp_timing` on PATH:
+From the ESPCars worktree, inside that session. `R` is the read-only esp_timing
+clone; every `profile` run, `--untraced` included, builds through its wrapper
+`$R/scripts/esphome.sh`, because plain ESPHome fails for lack of esp_timing's
+launch index ([#96](https://github.com/kipp-ing/ESPCars/issues/96)):
 
 ```bash
+R=$HOME/.local/state/kipp-bench/esp_timing-ro
 .venv/bin/python script/hil/hil_flash.py yellow tests/hil/diag-yellow-uds.yaml
-esp_timing profile tests/hil/diag-cyan-uds.yaml --board A0:F2:62:45:E0:C0 \
-  --esphome .venv/bin/esphome --untraced --seconds 30 \
+$R/.venv/bin/python $R/scripts/esp_timing.py profile "$PWD/tests/hil/diag-cyan-uds.yaml" \
+  --board A0:F2:62:45:E0:C0 --esphome "sh $R/scripts/esphome.sh" --untraced --seconds 30 \
   --latency cg_fwd cg_obs uds_rtt uds_gap --memory-tasks loopTask
 ```
 
 For publish latency, replace `uds_gap` with `uds_pub` and pass
-`--esphome '.venv/bin/esphome -s uds_followup_flag -DESPCARS_UDS_LATENCY_PUB'`
+`--esphome "sh $R/scripts/esphome.sh -s uds_followup_flag -DESPCARS_UDS_LATENCY_PUB"`
 using `-DESPCARS_UDS_LATENCY_PUB` as the build flag value. The ESPHome interval
 substitution is `uds_interval` (default `1ms`).
 
