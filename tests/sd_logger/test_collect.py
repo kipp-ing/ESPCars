@@ -172,6 +172,7 @@ class Request:
     path: str
     range: str | None = None
     auth: str | None = None  # the Authorization header, as sent
+    client_port: int | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -219,7 +220,15 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         dev = self._dev
         rng = self.headers.get("Range")
-        dev.record(Request("GET", self.path, rng, self.headers.get("Authorization")))
+        dev.record(
+            Request(
+                "GET",
+                self.path,
+                rng,
+                self.headers.get("Authorization"),
+                self.client_address[1],
+            )
+        )
         if self._gatekeeper():
             return
         if self.path == "/sdlog/index":
@@ -263,7 +272,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         start = 0
         end = len(data) - 1
-        honour = rng is not None and not dev.ignore_range
+        honour = rng is not None and not (
+            dev.ignore_range or rng == dev.ignore_range_at
+        )
         if honour:
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
             if match is None:
@@ -392,6 +403,7 @@ class FakeDevice:
         self.index_override: dict | None = None
         self.index_raw: bytes | None = None
         self.ignore_range = False
+        self.ignore_range_at: str | None = None
         self.report_bytes = True
         self.token: str | None = None
         self.refuse_after: int | None = None
@@ -958,6 +970,125 @@ def test_a_device_that_ignores_range_restarts_instead_of_splicing(
     assert outcome.resumed == []  # a restart is not a resume
     assert outcome.confirmed == [name]
     assert stored(dest, "mr-orange") == [name]
+
+
+# ---------------------------------------------------------------- Range slices
+
+
+@pytest.mark.parametrize("shape", ["exact", "tail", "small", "empty"])
+def test_sliced_chunk_boundaries(device: FakeDevice, dest: Path, shape: str) -> None:
+    data = b"" if shape == "empty" else sealed_chunk(431, records=21)
+    name = device.add(431, data)
+    length = len(data)
+    if shape == "exact":
+        assert length % 2 == 0
+        size = length // 2
+        expected = [f"bytes=0-{size - 1}", f"bytes={size}-{length - 1}"]
+    elif shape == "tail":
+        size = length - 1
+        expected = [f"bytes=0-{size - 1}", f"bytes={size}-{size}"]
+    else:
+        size = length + 1
+        expected = [f"bytes=0-{length - 1}"] if length else [None]
+
+    outcome = collector(device, dest, slice_bytes=size).collect()
+
+    requests = device.gets(name)
+    assert [r.range for r in requests] == expected
+    assert len({r.client_port for r in requests}) == 1
+    if data:
+        assert outcome.confirmed == [name]
+        assert outcome.resumed == []
+        assert outcome.bytes_wire == length
+        assert (dest / "mr-orange" / name).read_bytes() == data
+    else:
+        assert outcome.confirmed == []
+        assert [n for n, _ in outcome.failed] == [name]
+        assert stored(dest, "mr-orange") == []
+
+
+def test_sliced_resume_checks_the_seam_once(device: FakeDevice, dest: Path) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    pull = collector(device, dest, slice_bytes=200, retries=1, device=device.device)
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(data[:400])
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        f"bytes=0-{HEAD - 1}",
+        "bytes=144-343",
+        "bytes=344-543",
+        f"bytes=544-{len(data) - 1}",
+    ]
+    assert outcome.resumed == [name]
+    assert outcome.confirmed == [name]
+    assert outcome.bytes_wire == len(data) - 400 + SEAM + HEAD
+    assert pull.archive_path(name).read_bytes() == data
+
+
+def test_range_ignored_mid_slice_replaces_the_partial(
+    device: FakeDevice, dest: Path
+) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    device.ignore_range_at = "bytes=300-599"
+    pull = collector(device, dest, slice_bytes=300)
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-299",
+        "bytes=300-599",
+    ]
+    assert outcome.confirmed == [name]
+    assert outcome.resumed == []
+    assert pull.archive_path(name).read_bytes() == data
+
+
+def test_short_slice_leaves_a_resumable_partial(device: FakeDevice, dest: Path) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    device.cut(name, 300)
+    pull = collector(device, dest, slice_bytes=400, retries=1)
+
+    first = pull.collect()
+
+    assert first.confirmed == []
+    assert pull.partial_path(name).read_bytes() == data[:300]
+    assert device.confirms(name) == []
+
+    second = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-399",
+        f"bytes=0-{HEAD - 1}",
+        "bytes=44-443",
+        f"bytes=444-{len(data) - 1}",
+    ]
+    assert second.resumed == [name]
+    assert second.confirmed == [name]
+    assert pull.archive_path(name).read_bytes() == data
+
+
+@pytest.mark.parametrize("slice_bytes", [None, 0])
+def test_unsliced_request_sequence_is_unchanged(
+    device: FakeDevice, dest: Path, slice_bytes
+) -> None:
+    name = device.add(431)
+    device.cut(name, 400)
+    outcome = collector(device, dest, slice_bytes=slice_bytes).collect()
+
+    assert [(r.method, r.path, r.range) for r in device.requests] == [
+        ("GET", "/sdlog/index", None),
+        ("GET", f"/sdlog/f/{name}", None),
+        ("GET", f"/sdlog/f/{name}", f"bytes=0-{HEAD - 1}"),
+        ("GET", f"/sdlog/f/{name}", f"bytes={400 - SEAM}-"),
+        ("POST", f"/sdlog/done/{name}", None),
+    ]
+    assert outcome.confirmed == [name]
 
 
 # ---------------------------------------------------------------- the open file

@@ -64,6 +64,12 @@ WHAT IS DELIBERATE HERE
                             as a matter of course; restarting a 4 MB chunk each
                             time is how a collection run fails to converge.
 
+    optional Range slices   Issue #304: one httpd task serves both chunk data
+                            and status. Bounded Range requests on one persistent
+                            connection let status run between slices. The head
+                            and seam checks still run only on a retry or resume.
+                            With no slice size, the original GET path is used.
+
     dedup on (device, seq)  A re-served chunk is neither stored twice nor fetched
                             twice — the second cost is the one that matters over
                             WiFi. Only the identity windows above cross the wire
@@ -494,7 +500,11 @@ class Collector:
         backoff: float = DEFAULT_BACKOFF,
         sleeper: Callable[[float], None] = time.sleep,
         token: str | None = None,
+        slice_bytes: int | None = None,
     ) -> None:
+        if slice_bytes is not None and slice_bytes < 0:
+            raise ValueError("slice_bytes must be non-negative")
+        self.slice_bytes = slice_bytes
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._opener = (
@@ -971,64 +981,152 @@ class Collector:
         headers = {}
         if offset:
             headers["Range"] = f"bytes={start}-"
-        with self._open(f"/sdlog/f/{quote(chunk.name)}", headers=headers) as response:
-            promised = response.headers.get("Content-Length")
-            promised = int(promised) if promised is not None else None
-            mode = "ab"
+        path = f"/sdlog/f/{quote(chunk.name)}"
+        if self.slice_bytes and chunk.size > 0:
+            self._download_slices(chunk, partial, path, start, offset, transfer)
+            return
+        with self._open(path, headers=headers) as response:
             if offset and response.status != 206:
-                # The device ignored the Range and is resending the whole chunk.
-                # Splicing that onto the partial would corrupt it silently, so the
-                # partial is abandoned instead — by the truncating 'wb' open,
-                # which still only happens once a first byte has arrived.
-                mode = "wb"
-                overlap = 0
-                start = offset = 0
-            elif offset:
-                transfer.resumed = True
-            expect = _read_at(partial, start, overlap)
-            # Opened lazily so a response that carries no body — a refusal, a cut
-            # before the first byte — never leaves an empty `.part` in the archive
-            # and never truncates one that is already there.
-            handle = None
-            got = 0
-            seen = b""
-            try:
-                while True:
-                    block = response.read(BLOCK)
-                    if not block:
-                        break
-                    transfer.wire += len(block)
-                    got += len(block)
-                    if len(seen) < overlap:
-                        want = overlap - len(seen)
-                        seen += block[:want]
-                        block = block[want:]
-                        if len(seen) == overlap and seen != expect:
-                            raise _Mismatch(
-                                "the bytes under the resume point are not the ones held locally"
-                            )
-                    if not block:
-                        continue
-                    # The disk's errors are not the socket's. Both are OSError,
-                    # and the attempt loop retries OSError as a WiFi stumble.
-                    try:
-                        if handle is None:
-                            handle = partial.open(mode)
-                        handle.write(block)
-                    except OSError as err:
-                        raise _ArchiveError(
-                            f"cannot write {partial.name}: {err}"
-                        ) from err
-                    transfer.stored += len(block)
-            finally:
-                if handle is not None:
-                    try:
-                        handle.close()
-                    except OSError as err:
-                        # A buffered write that only fails at the flush.
-                        raise _ArchiveError(
-                            f"cannot write {partial.name}: {err}"
-                        ) from err
+                # A full response replaces the partial once bytes arrive.
+                self._write_body(response, partial, 0, 0, transfer, mode="wb")
+            else:
+                transfer.resumed |= bool(offset)
+                self._write_body(response, partial, start, overlap, transfer)
+
+    def _download_slices(
+        self,
+        chunk: Chunk,
+        partial: Path,
+        path: str,
+        start: int,
+        offset: int,
+        transfer: _Transfer,
+    ) -> None:
+        """Fetch bounded ranges, comparing only the overlap of a real resume."""
+        url = urlparse(self.base_url)
+        connection_type = (
+            http.client.HTTPSConnection
+            if url.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = connection_type(url.hostname, url.port, timeout=self.timeout)
+        target = url.path + path
+        headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        try:
+            while start < chunk.size:
+                end = min(start + self.slice_bytes, chunk.size) - 1
+                headers["Range"] = f"bytes={start}-{end}"
+                conn.request("GET", target, headers=headers)
+                with conn.getresponse() as response:
+                    status = response.status
+                    if status in _AUTH_STATUS:
+                        raise _Refused(f"GET {path}: HTTP {status} {response.reason}")
+                    if status == 200:
+                        # The server ignored Range. Consume the full file as a
+                        # replacement, even if it honored earlier slices.
+                        if start or offset:
+                            transfer.restarted = True
+                        self._write_body(
+                            response,
+                            partial,
+                            0,
+                            0,
+                            transfer,
+                            mode="wb",
+                            length=chunk.size,
+                        )
+                        return
+                    if status != 206:
+                        raise urllib.error.HTTPError(
+                            self.base_url + path,
+                            status,
+                            response.reason,
+                            response.headers,
+                            None,
+                        )
+                    if (
+                        response.headers.get("Content-Range")
+                        != f"bytes {start}-{end}/{chunk.size}"
+                    ):
+                        raise _Interrupted(
+                            f"unexpected Content-Range for {headers['Range']}"
+                        )
+                    overlap = max(0, min(offset, end + 1) - start)
+                    self._write_body(
+                        response,
+                        partial,
+                        start,
+                        overlap,
+                        transfer,
+                        length=end - start + 1,
+                    )
+                    transfer.resumed |= bool(overlap)
+                start = end + 1
+        finally:
+            conn.close()
+
+    def _write_body(
+        self,
+        response,
+        partial: Path,
+        start: int,
+        overlap: int,
+        transfer: _Transfer,
+        *,
+        mode: str = "ab",
+        length: int | None = None,
+    ) -> None:
+        promised = response.headers.get("Content-Length")
+        if length is None:
+            promised = int(promised) if promised is not None else None
+        else:
+            if promised is not None and promised != str(length):
+                raise _Interrupted(
+                    f"unexpected Content-Length: {promised}, expected {length}"
+                )
+            promised = length
+        expect = _read_at(partial, start, overlap)
+        # Opened lazily so a response that carries no body — a refusal, a cut
+        # before the first byte — never leaves an empty `.part` in the archive
+        # and never truncates one that is already there.
+        handle = None
+        got = 0
+        seen = b""
+        try:
+            while True:
+                block = response.read(BLOCK)
+                if not block:
+                    break
+                transfer.wire += len(block)
+                got += len(block)
+                if length is not None and got > length:
+                    raise _Mismatch(f"body exceeded the requested {length} bytes")
+                if len(seen) < overlap:
+                    want = overlap - len(seen)
+                    seen += block[:want]
+                    block = block[want:]
+                    if len(seen) == overlap and seen != expect:
+                        raise _Mismatch(
+                            "the bytes under the resume point are not the ones held locally"
+                        )
+                if not block:
+                    continue
+                # The disk's errors are not the socket's. Both are OSError,
+                # and the attempt loop retries OSError as a WiFi stumble.
+                try:
+                    if handle is None:
+                        handle = partial.open(mode)
+                    handle.write(block)
+                except OSError as err:
+                    raise _ArchiveError(f"cannot write {partial.name}: {err}") from err
+                transfer.stored += len(block)
+        finally:
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError as err:
+                    # A buffered write that only fails at the flush.
+                    raise _ArchiveError(f"cannot write {partial.name}: {err}") from err
         if overlap and len(seen) < overlap:
             # Cut inside the overlap window: nothing was appended and nothing was
             # proved, which is a failed attempt like any other short body.
@@ -1243,6 +1341,7 @@ def cmd_pull(args) -> int:
         retries=args.retries,
         backoff=args.backoff,
         token=args.token,
+        slice_bytes=args.slice_kb * 1024,
     )
     outcome = pull.collect()
     if outcome.refused is not None:
@@ -1350,6 +1449,12 @@ def main(argv: list[str] | None = None) -> int:
     pull.add_argument(
         "--backoff", type=float, default=DEFAULT_BACKOFF, help="seconds, doubling"
     )
+    pull.add_argument(
+        "--slice-kb",
+        type=int,
+        default=0,
+        help="Range slice size in KiB for direct connections (0: one GET per attempt)",
+    )
     pull.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     pull.add_argument("--token-file", metavar="PATH", help=TOKEN_FILE_HELP)
     pull.set_defaults(func=cmd_pull)
@@ -1364,6 +1469,8 @@ def main(argv: list[str] | None = None) -> int:
     index.set_defaults(func=cmd_index)
 
     args = parser.parse_args(argv)
+    if args.command == "pull" and args.slice_kb < 0:
+        parser.error("--slice-kb must be non-negative")
     args.token = None
     if args.token_file is not None:
         try:

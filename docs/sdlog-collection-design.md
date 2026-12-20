@@ -458,8 +458,9 @@ arguments:
      WiFi image (RTT mean 3132 us, p99 5860 us, 0 lost).
    - **Status during a pull** (item 2 of #84): `/sdlog/status` answers after
      ~1.7-2.0 s while a 1.2 MB chunk is served, because one httpd task serves both.
-     A second server task would cost another 8 KB stack, the scarce resource on the
-     C5; recorded, not built.
+     With client-side Range slicing (#304), status waits for at most one slice
+     of a pull because the server can answer between requests. The bench sweep
+     will measure status latency and pull throughput before a slice size is chosen.
    - `power_save_mode: none` fixes ping RTT (86-1580 ms -> 2-7 ms) but did not change
      the stall; lwIP core locking was not measured.
    - SD bus: S3 runs the card at 20 MHz; the SDSPI trace defaults to 16 slots
