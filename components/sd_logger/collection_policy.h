@@ -559,15 +559,19 @@ class CollectionPolicy {
   ///
   /// Never the OPEN chunk or a chunk marked serving. With no victim on a full card,
   /// the writer holds the open file until it can write again.
-  const ChunkEntry *next_victim(uint8_t fill_percent) const {
+  const ChunkEntry *next_victim(uint8_t fill_percent, const ChunkEntry *after = nullptr,
+                                const uint32_t *keep = nullptr) const {
     if (!this->enabled_ || fill_percent < this->retention_percent_)
       return nullptr;
-    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true);
+    // A failed unlink advances only within its tier. A mount may also protect its clock source.
+    if (after != nullptr)
+      return this->oldest_(after->state, /*skip_serving=*/true, after, keep);
+    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true, nullptr, keep);
     if (victim != nullptr)
       return victim;
     if (this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/false) != nullptr)
-      return nullptr;  // the free list is not empty, only busy — wait for it rather than lose data.
-    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
+      return nullptr;  // Busy or protected confirmed chunks still block the SEALED fallback.
+    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, nullptr, keep);
   }
 
   /// Which chunk may be deleted solely to free an index slot. This is retention pressure, but not
@@ -683,11 +687,13 @@ class CollectionPolicy {
 
   /// Oldest entry in `state` by `seq_before()` — the one fold both retention tiers and
   /// `oldest_uncollected()` are written in terms of, so "oldest" cannot come to mean two things.
-  const ChunkEntry *oldest_(ChunkState state, bool skip_serving) const {
+  const ChunkEntry *oldest_(ChunkState state, bool skip_serving, const ChunkEntry *after = nullptr,
+                            const uint32_t *keep = nullptr) const {
     const ChunkEntry *best = nullptr;
     for (uint16_t i = 0; i < this->count_; i++) {
       const ChunkEntry &entry = this->chunks_[i];
-      if (entry.state != state || (skip_serving && entry.serving))
+      if (entry.state != state || (skip_serving && entry.serving) || (keep != nullptr && entry.seq == *keep) ||
+          (after != nullptr && !seq_before(after->seq, entry.seq)))
         continue;
       if (best == nullptr || seq_before(entry.seq, best->seq))
         best = &entry;

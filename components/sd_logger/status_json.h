@@ -67,9 +67,12 @@ struct StatusFields {
   uint32_t vcc_read_failures;      ///< VCC monitor ADC reads that returned no sample
   uint32_t confirm_rename_failed;  ///< confirm renames that failed (not ENOENT)
   uint32_t index_lock_stalls{0};
+  bool card_full_hold{false};
+  uint32_t card_full_holds{0};
+  uint32_t card_full_hold_ms{0};
 };
 
-/// `GET /sdlog/status` response buffer (collection_server.cpp). The maximum-value object is 1634 B
+/// `GET /sdlog/status` response buffer (collection_server.cpp). The maximum-value object is 1717 B
 /// (tests/host/test_status_json.cpp); the httpd stack has 8 KiB with 2752 B measured in use.
 static constexpr size_t SD_LOG_STATUS_BODY_SIZE = 2048;
 
@@ -153,6 +156,9 @@ inline int format_status_json(char *out, size_t len, const StatusFields &fields)
                      fields.tap_dropped, fields.text_dropped, fields.write_lost_text, fields.vcc_read_failures,
                      fields.confirm_rename_failed);
   append_status_json(out, len, total, ",\"index_lock_stalls\":%" PRIu32, fields.index_lock_stalls);
+  append_status_json(out, len, total,
+                     ",\"card_full_hold\":%s,\"card_full_holds\":%" PRIu32 ",\"card_full_hold_ms\":%" PRIu32,
+                     fields.card_full_hold ? "true" : "false", fields.card_full_holds, fields.card_full_hold_ms);
   append_status_json(out, len, total, ",\"writer_stack_free\":%" PRIu32 "}", fields.writer_stack_free);
   return total;
 }

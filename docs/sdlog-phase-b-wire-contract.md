@@ -586,6 +586,11 @@ Recommended payload: the fake's six keys, plus `"oldest_uncollected": <seq|null>
 (design §5b), plus `"index_refused": <n>` (see §11.5 — without it, an index that
 overflowed is indistinguishable from a device with nothing to give).
 
+The firmware also reports `"card_full_hold"` (boolean, true while the writer
+is holding buffered data on a full card), `"card_full_holds"` (number of hold
+entries since boot), and `"card_full_hold_ms"` (total milliseconds spent in
+holds that have ended since boot).
+
 Sources: `count()`+`at()` folds for `sealed`/`confirmed`, `discarded_chunks()` /
 `discarded_bytes()` for the totals (`discarded_bytes()` returns `uint64_t` on
 purpose — it sums across a whole run, unlike the now-32-bit per-entry

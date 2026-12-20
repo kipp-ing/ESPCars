@@ -468,6 +468,8 @@ class SdLogger final : public Component {
     return static_cast<uint8_t>((used * 100u) / this->buffer_depth_);
   }
 
+  bool get_card_full_hold() const { return this->card_full_hold_.load(std::memory_order_acquire); }
+
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   /// What `POST /sdlog/done/<name>` resolved to. Deliberately not an HTTP status: the mapping to
   /// 200/404/409/503 belongs next to the wire contract in collection_server.cpp, and the decision
@@ -494,6 +496,8 @@ class SdLogger final : public Component {
   bool collection_snapshot(CollectionIndexCursor &cursor, CollectionIndexPage &page) const;
   bool collection_status(uint32_t *sealed, uint32_t *confirmed, uint32_t *discarded_chunks, uint64_t *discarded_bytes,
                          bool *has_oldest, uint32_t *oldest) const;
+  uint32_t get_card_full_holds() const { return this->card_full_holds_.load(std::memory_order_relaxed); }
+  uint32_t get_card_full_hold_ms() const { return this->card_full_hold_ms_.load(std::memory_order_relaxed); }
   uint32_t get_index_lock_stalls() const { return this->index_lock_stalls_.load(std::memory_order_relaxed); }
 
   /// A successful grant requires collection_end_serve(). A timed-out grant reports busy.
@@ -587,7 +591,7 @@ class SdLogger final : public Component {
   // loop() would race the remount that card recovery runs on exactly this card.
   void retention_pass_();
   void retention_at_mount_();
-  bool discard_retention_victim_(uint8_t fill);
+  bool discard_retention_victim_(uint8_t fill, const uint32_t *keep = nullptr);
   bool reclaim_index_pressure_slot_();
   bool discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState state, const char *reason, uint8_t fill_percent,
                                bool have_fill);
@@ -643,6 +647,7 @@ class SdLogger final : public Component {
   void flush_batch_if_due_();
   int sync_fd_();
   void sync_file_();
+  void sync_existing_file_();
   // Header block: #sdlog, #ident, one #src per declared source, #types, #flags, #pad.
   void write_file_header_();
   // `#ident` (spec F1j): node name, MAC, build, ELF digest, config hash, project — once, in setup().
@@ -746,6 +751,7 @@ class SdLogger final : public Component {
   size_t held_write_len_{0};  // Exact unwritten span, including a partial sector at close.
   int64_t card_full_since_us_{0};
   bool close_flush_pending_{false};
+  std::atomic<bool> card_full_hold_{false};
   std::atomic<uint32_t> card_full_holds_{0};
   std::atomic<uint32_t> card_full_hold_ms_{0};
 

@@ -821,6 +821,9 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
       this->parent_->get_vcc_read_failures(),
       this->parent_->get_confirm_rename_failed(),
       this->parent_->get_index_lock_stalls(),
+      this->parent_->get_card_full_hold(),
+      this->parent_->get_card_full_holds(),
+      this->parent_->get_card_full_hold_ms(),
   };
   const int n = format_status_json(body, sizeof(body), fields);
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(body))

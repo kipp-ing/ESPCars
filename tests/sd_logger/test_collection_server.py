@@ -97,6 +97,18 @@ def test_the_status_route_is_served_even_though_no_client_calls_it() -> None:
     )
 
 
+def test_status_route_reads_card_full_hold_state_and_counters() -> None:
+    status = _function_body(
+        _server_source(), "esp_err_t CollectionServer::serve_status_"
+    )
+    for getter in (
+        "get_card_full_hold",
+        "get_card_full_holds",
+        "get_card_full_hold_ms",
+    ):
+        assert f"this->parent_->{getter}()" in status
+
+
 def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records() -> (
     None
 ):
@@ -104,7 +116,10 @@ def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_record
     source = _logger_source()
     sync = _function_body(source, "int SdLogger::sync_fd_")
     assert "fsync(this->fd_)" in sync
-    for signature in ("bool SdLogger::close_file_", "void SdLogger::sync_file_"):
+    for signature in (
+        "bool SdLogger::close_file_",
+        "void SdLogger::sync_existing_file_",
+    ):
         body = _function_body(source, signature)
         assert "if (this->sync_fd_() != 0)" in body
         assert 'this->enter_failed_("fsync")' in body

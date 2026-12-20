@@ -393,6 +393,7 @@ class SdLogger {
   void commit_line_(size_t);
   int sync_fd_();
   void sync_file_();
+  void sync_existing_file_();
   void emergency_close_();
   void monitor_loop_();
   float vcc_rail_volts_(int) const;
@@ -410,7 +411,7 @@ class SdLogger {
   void finish_card_full_hold_();
   void retention_pass_();
   void retention_at_mount_();
-  bool discard_retention_victim_(uint8_t);
+  bool discard_retention_victim_(uint8_t, const uint32_t *keep = nullptr);
   void writer_loop_();
   void write_record_(const LogRecord &, uint64_t);
   void write_text_(const TextRecord &, uint64_t);
@@ -460,11 +461,12 @@ class SdLogger {
     events.push_back("discard");
     if (reclaim_victims) {
       collection_.clear_serving(seq);
-      return collection_.discard(seq);
+      return seq != unlink_failure_seq && collection_.discard(seq);
     }
     return true;
   }
   bool reclaim_victims = false;
+  uint32_t unlink_failure_seq = UINT32_MAX;
   void init_vcc_calibration_(int) { events.push_back("calibration"); }
   int8_t vcc_adc_gpio_ = 1, card_power_pin_ = -1;
   adc_channel_t vcc_adc_channel_ = 0;
@@ -478,6 +480,8 @@ class SdLogger {
   size_t held_write_len_ = 0;
   int64_t card_full_since_us_ = 0;
   bool close_flush_pending_ = false;
+  std::atomic<bool> card_full_hold_{false};
+  bool get_card_full_hold() const { return this->card_full_hold_.load(std::memory_order_acquire); }
   std::atomic<uint32_t> card_full_holds_{0}, card_full_hold_ms_{0};
   int64_t last_pass_us_ = 0;
   DiscardStats gap_owed_{}, gap_inflight_{};
@@ -690,15 +694,16 @@ class CollectionServer {
 };
 enum class ScanFault { NONE, OPEN, READ };
 static ScanFault scan_fault;
+static bool scan_extra_chunk;
 struct DIR {
-  bool read;
+  unsigned entries_read;
 };
 struct dirent {
   char d_name[13];
 };
 static DIR *opendir(const char *) {
   static DIR dir;
-  dir.read = false;
+  dir.entries_read = 0;
   if (scan_fault == ScanFault::OPEN) {
     errno = EIO;
     return nullptr;
@@ -707,10 +712,12 @@ static DIR *opendir(const char *) {
 }
 static dirent *readdir(DIR *dir) {
   static dirent entry{"L0000041.LOG"};
-  if (!dir->read) {
-    dir->read = true;
+  static dirent older{"L0000040.LOG"};
+  if (dir->entries_read++ == 0) {
     return &entry;
   }
+  if (scan_extra_chunk && dir->entries_read == 2)
+    return &older;
   if (scan_fault == ScanFault::READ)
     errno = EIO;
   return nullptr;
@@ -728,6 +735,7 @@ void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for
 
 static void reset_fakes() {
   scan_fault = ScanFault::NONE;
+  scan_extra_chunk = false;
   events.clear();
   sleeps.clear();
   write_lengths.clear();
@@ -2546,6 +2554,7 @@ TEST(sd_write_failure) {
 
 TEST(sdl_mount_discards_before_opening_the_first_log) {
   reset_fakes();
+  scan_extra_chunk = true;
   SdLogger log;
   log.fd_ = -1;
   log.mounted_ = false;
@@ -2559,9 +2568,87 @@ TEST(sdl_mount_discards_before_opening_the_first_log) {
   CHECK(discard_at < clock_at);
   CHECK(clock_at < open_at);
   CHECK(open_at != events.end());
-  CHECK_EQ(log.collection_.count(), 0u);
+  CHECK_EQ(log.collection_.count(), 1u);
   CHECK(log.collection_.has_pending_discards());
   CHECK(written_bytes.empty());
+}
+
+TEST(sdl_mount_retention_keeps_newest_indexed_chunk) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.reclaim_victims = true;
+  CHECK(log.collection_.add(9, 512, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(8, 512, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED));
+  log.retention_at_mount_();
+  CHECK_EQ(log.collection_.count(), 2u);
+  CHECK(log.collection_.find(9) != nullptr);
+  CHECK(log.collection_.find(7) != nullptr);
+  CHECK_EQ(std::count(events.begin(), events.end(), "discard"), 1);
+}
+
+TEST(sdl_retention_skips_failed_unlink_within_tier) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.reclaim_victims = true;
+  log.unlink_failure_seq = 7;
+  CHECK(log.collection_.add(6, 512, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.add(7, 512, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(8, 512, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.discard_retention_victim_(100));
+  CHECK(log.collection_.find(8) == nullptr);
+  CHECK(!log.discard_retention_victim_(100));
+  CHECK(log.collection_.find(6) != nullptr);
+  CHECK(log.collection_.find(7) != nullptr);
+  CHECK(!log.collection_.find(7)->serving);
+  CHECK_EQ(std::count(events.begin(), events.end(), "discard"), 3);
+}
+
+TEST(sdl_card_full_syncs_at_entry_on_cadence_and_at_emergency_close) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.commit_line_(512);
+  write_result = -1;
+  injected_write_errno = ENOSPC;
+  CHECK(!log.flush_block_(false));
+  CHECK(events == std::vector<std::string>({"write", "fsync"}));
+  unsigned passes = 0;
+  wait_hook = [&] {
+    if (++passes == 1) {
+      timer_us = 2000000;
+    } else {
+      CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 2);
+      CHECK_EQ(log.block_.pending(), 512u);
+      log.dying_ = true;
+    }
+  };
+  log.writer_loop_();
+  CHECK_EQ(passes, 2u);
+  CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 3);
+  CHECK_EQ(write_lengths.size(), 1u);
+}
+
+TEST(sdl_card_full_hold_updates_status_and_warning) {
+  reset_fakes();
+  SdLogger log;
+  log.collection_.configure(80);
+  log.commit_line_(512);
+  write_result = -1;
+  injected_write_errno = ENOSPC;
+  CHECK(!log.flush_block_(false));
+  CHECK(log.get_card_full_hold());
+  log.loop();
+  CHECK(log.warning);
+
+  timer_us = 5000000;
+  write_result.reset();
+  CHECK(log.flush_block_(false));
+  CHECK(!log.get_card_full_hold());
+  log.loop();
+  CHECK(!log.warning);
 }
 
 TEST(sdl_card_full_retries_same_block_after_discard) {
@@ -2608,7 +2695,7 @@ TEST(sdl_card_full_holds_final_rotation_flush_until_retention_cadence) {
     if (++passes == 1) {
       CHECK_EQ(write_lengths.size(), 1u);
       CHECK_EQ(log.tail_.load(), 0u);
-      CHECK(std::find(events.begin(), events.end(), "fsync") == events.end());
+      CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 1);
       CHECK(log.collection_.add(7, 512, ChunkState::CHUNK_STATE_SEALED));
       write_result.reset();
       timer_us = 5000000;

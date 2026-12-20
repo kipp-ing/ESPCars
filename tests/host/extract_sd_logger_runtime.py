@@ -41,6 +41,7 @@ parts = [
         "bool SdLogger::close_file_(",
         "int SdLogger::sync_fd_()",
         "void SdLogger::sync_file_()",
+        "void SdLogger::sync_existing_file_()",
         "bool SdLogger::flush_block_(",
         "void SdLogger::finish_card_full_hold_()",
         "void SdLogger::flush_batch_if_due_()",
