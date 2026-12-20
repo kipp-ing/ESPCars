@@ -28,13 +28,19 @@ from esphome.components import time
 from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
+    add_idf_sdkconfig_option,
     get_esp32_variant,
     include_builtin_idf_component,
     only_on_variant,
     require_vfs_dir,
     set_idf_sdkconfig_default,
 )
-from esphome.components.esp32.const import VARIANT_ESP32C5, VARIANT_ESP32C6
+from esphome.components.esp32.const import (
+    KEY_ESP32,
+    KEY_SDKCONFIG_OPTIONS,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+)
 from esphome.components.logger import (
     CONF_TASK_LOG_BUFFER_SIZE,
     LOG_LEVEL_SEVERITY,
@@ -1054,7 +1060,7 @@ def _sdkconfig_truthy(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "y", "yes", "true", "on"}
 
 
-def _wl_sector_options(full_config: ConfigType) -> dict:
+def _yaml_sdkconfig_options(full_config: ConfigType) -> dict:
     esp32_config = full_config.get("esp32") or {}
     framework = esp32_config.get(CONF_FRAMEWORK) or {}
     return framework.get(CONF_SDKCONFIG_OPTIONS) or {}
@@ -1066,7 +1072,7 @@ def _warn_wl_sector_size(full_config: ConfigType) -> None:
     Codegen defaults to 512 to protect the heap. Images with wear-levelled FAT
     on internal flash must explicitly select 4096 in sdkconfig_options.
     """
-    options = _wl_sector_options(full_config)
+    options = _yaml_sdkconfig_options(full_config)
     numeric = str(options.get("CONFIG_WL_SECTOR_SIZE", "")).strip()
     if numeric != "4096" and not _sdkconfig_truthy(
         options.get("CONFIG_WL_SECTOR_SIZE_4096")
@@ -1208,11 +1214,12 @@ async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_SD_LOGGER")
     cg.add_define("SD_LOGGER_SPI_TRACE_DEPTH", config[CONF_SPI_TRACE_DEPTH])
     # Check YAML by key presence so the user's choice wins regardless of codegen order.
+    yaml_sdkconfig = _yaml_sdkconfig_options(core.CORE.config)
     if {
         "CONFIG_WL_SECTOR_SIZE",
         "CONFIG_WL_SECTOR_SIZE_512",
         "CONFIG_WL_SECTOR_SIZE_4096",
-    }.isdisjoint(_wl_sector_options(core.CORE.config)):
+    }.isdisjoint(yaml_sdkconfig):
         set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_512", True)
         set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_4096", False)
     # IDF components the SD-over-SPI + FAT + ADC path needs; not all are pulled
@@ -1312,6 +1319,23 @@ async def to_code(config: ConfigType) -> None:
             # mutex, not the confirm queue — which is the shape the bench soaks
             # rotation and retention in, deliberately without WiFi (§9.1).
             cg.add_define("USE_SD_LOGGER_COLLECTION_SERVER")
+            # Keep enough heap for TCP segments during chunk downloads (design §9.5).
+            # WiFi's earlier COMMUNICATION job can already have set buffer counts.
+            generated_sdkconfig = CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS]
+            for name, value in (
+                ("CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM", 6),
+                ("CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM", 12),
+                ("CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM", 18),
+                ("CONFIG_ESP_WIFI_IRAM_OPT", False),
+                ("CONFIG_ESP_WIFI_RX_IRAM_OPT", False),
+                ("CONFIG_LWIP_IRAM_OPTIMIZATION", False),
+            ):
+                if name in yaml_sdkconfig:
+                    continue
+                if name in generated_sdkconfig:
+                    add_idf_sdkconfig_option(name, value)
+                else:
+                    set_idf_sdkconfig_default(name, value)
             # `esp_http_server` is not in esphome's default IDF exclusion list
             # today, so this is a no-op — and it is here so it stays a no-op if
             # that list ever grows. Naming what we use is the whole reason the

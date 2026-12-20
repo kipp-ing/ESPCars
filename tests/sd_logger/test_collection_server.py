@@ -356,8 +356,9 @@ def test_sdl_w1_only_closing_flush_can_write_partial_sectors() -> None:
 
 
 def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
-    # sd_logger's codegen sets no IDF sdkconfig option at all, so none of its Python sources may
-    # name CONFIG_FATFS_IMMEDIATE_FSYNC or call an sdkconfig-option helper.
+    # sd_logger's codegen sets a few IDF sdkconfig defaults (WL sector size, WiFi heap when
+    # serving), but never a FATFS one: none of its Python sources may name
+    # CONFIG_FATFS_IMMEDIATE_FSYNC or pass any CONFIG_FATFS_* key to an sdkconfig helper.
     sources = sorted(_component_dir().glob("*.py"))
     assert sources
     for path in sources:
@@ -370,7 +371,13 @@ def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
                 name = (
                     func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
                 )
-                assert "sdkconfig_option" not in name, (path.name, node.lineno)
+                if "sdkconfig" in name and node.args:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        assert not first.value.startswith("CONFIG_FATFS"), (
+                            path.name,
+                            node.lineno,
+                        )
 
 
 def test_sdl_w3_no_preallocation_as_is() -> None:

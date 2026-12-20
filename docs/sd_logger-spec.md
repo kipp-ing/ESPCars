@@ -1588,6 +1588,17 @@ choice shall warn about the FatFs heap cost.
 with either spelling warns about `FF_MAX_SS`.
 *Source:* `sd_logger/__init__.py` (`_warn_wl_sector_size`, `to_code`).
 
+**SDL-V36** — When `collection.serve` is true, codegen shall default
+`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM` to 6, `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM`
+to 12, `CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM` to 18, and
+`CONFIG_ESP_WIFI_IRAM_OPT`, `CONFIG_ESP_WIFI_RX_IRAM_OPT` and
+`CONFIG_LWIP_IRAM_OPTIMIZATION` to `n` on all supported chips. Each explicit
+key under `esp32.framework.sdkconfig_options` takes precedence independently.
+*Acceptance:* serving applies all six defaults, including over WiFi component
+defaults; a YAML override leaves the other five defaults in effect. With serving
+off or collection absent, sd_logger applies none of the six.
+*Source:* `sd_logger/__init__.py` (`to_code`).
+
 **SDL-V33** *(new ID, uncited in code)* — `max_file_size` shall be in [64 KiB, 1 GiB] (default 16 MB,
 `B`/`KB`/`MB` suffixes, finite); `recovery.max_attempts` shall be 0–1000 (0 = unlimited);
 `can_ports` and `sources`, when present, shall be non-empty; unknown keys shall be rejected.
@@ -1933,6 +1944,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-V30 | `tests/sd_logger/test_schema.py::test_hardware_spi_bus_rejected`, `::test_software_spi_bus_accepted` | covered |
 | SDL-V31 | `tests/sd_logger/test_schema.py::test_adc_sensor_with_vcc_monitor_rejected`, `::test_adc_sensor_without_vcc_monitor_accepted`, `::test_vcc_monitor_without_adc_sensor_accepted` | covered |
 | SDL-V32 | `tests/sd_logger/test_schema.py::test_wl_sector_size_and_spi_trace_codegen`, `::test_wl_sector_size_4096_warns_about_ff_max_ss_4096`, `::test_wl_sector_size_without_explicit_4096_is_quiet` | covered |
+| SDL-V36 | `tests/sd_logger/test_schema.py::test_v36_serving_wifi_heap_codegen` | covered |
 | SDL-V33 | `tests/sd_logger/test_schema.py::test_max_file_size_units`, `::test_max_file_size_too_small_rejected`, `::test_size_nonfinite_is_invalid`, `::test_recovery_max_attempts_accepted`, `::test_recovery_max_attempts_out_of_range_rejected`, `::test_can_ports_empty_list_rejected`, `::test_sources_empty_list_rejected`, `::test_unknown_key_rejected`; `tests/sd_logger/test_schema.py::test_v33_max_file_size_ceiling` | covered |
 | SDL-V34 | `tests/sd_logger/test_schema.py::test_action_source_accepts_a_declared_label`, `::test_action_source_rejects_an_undeclared_label` | covered |
 | SDL-V35 | `tests/sd_logger/test_schema.py::test_defaults`, `::test_v35_spi_trace_depth_accepted`, `::test_v35_spi_trace_depth_rejected`, `::test_wl_sector_size_and_spi_trace_codegen` | covered |
