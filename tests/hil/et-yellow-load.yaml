@@ -1,0 +1,71 @@
+# Isolated HIL bench only. Profile Yellow's dual-segment SD logging with the radio off.
+packages:
+  sd: !include ring-yellow-sd.yaml
+
+esphome:
+  name: mr-yellow-et-load
+
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_FREERTOS_USE_TRACE_FACILITY: y
+      CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS: y
+
+logger:
+  level: DEBUG
+
+sd_logger:
+  confine_bytes: 400MB
+  max_file_seconds: 120s
+
+can_gateway:
+  ports:
+    - id: !extend can1
+      bit_rate: 500kbps
+    - id: !extend can2
+      bit_rate: 500kbps
+  # Normal CAN mode supplies ACKs. Remove all ring TX so the load on each
+  # segment comes entirely from its own generator, without any forwarding.
+  routes: !remove
+  cyclic_sends: !remove
+
+globals:
+  - id: !remove last_token_ms
+  - id: !remove topo_seq_can1
+  - id: !remove topo_seq_can2
+  - id: !remove topo_seen_can1
+  - id: !remove topo_seen_can2
+
+sensor: !remove
+
+interval:
+  - id: !remove topo_tx_can1
+  - id: !remove topo_tx_can2
+  - id: !remove topo_report_can1
+  - id: !remove topo_report_can2
+  - id: !remove ring_health
+  - interval: 10s
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          const uint32_t rx_can1 = id(can1)->rx_bits();
+          const uint32_t rx_can2 = id(can2)->rx_bits();
+          static uint32_t prev_ms = now;
+          static uint32_t prev_can1 = rx_can1;
+          static uint32_t prev_can2 = rx_can2;
+          const uint32_t elapsed_ms = now - prev_ms;
+          if (elapsed_ms == 0)
+            return;
+          // The gateway counts 111 unstuffed bits per standard DLC 8 frame.
+          // On this bench each generator frame has exactly one stuff bit.
+          const float can1_fps = (rx_can1 - prev_can1) * 1000.0f / (111.0f * elapsed_ms);
+          const float can2_fps = (rx_can2 - prev_can2) * 1000.0f / (111.0f * elapsed_ms);
+          ESP_LOGI("sd_check", "FULL LOAD can1 %.0f RX frames/s %.2f%%, can2 %.0f RX frames/s %.2f%%",
+                   can1_fps, can1_fps * 112.0f / 5000.0f, can2_fps, can2_fps * 112.0f / 5000.0f);
+          if (can1_fps > 0 && can2_fps > 0)
+            id(led_token).execute();
+          else
+            id(led_health).execute();
+          prev_ms = now;
+          prev_can1 = rx_can1;
+          prev_can2 = rx_can2;
