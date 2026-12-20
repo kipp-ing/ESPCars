@@ -4,6 +4,7 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/log.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/optional.h"
 
@@ -123,25 +124,47 @@ struct TextRecord {
 /// an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the
 /// recursive variant would make the "never hold this across card I/O" rule above unenforceable by
 /// inspection, which is the only way it is enforced at all.
+/// One WARN per stall episode; defined in sd_logger.cpp because headers do not log.
+void report_index_lock_stall();
+
 class IndexLock final {
  public:
-  explicit IndexLock(SemaphoreHandle_t mux) : mux_(mux) {
-    if (this->mux_ != nullptr)
-      xSemaphoreTake(this->mux_, portMAX_DELAY);
+  IndexLock(SemaphoreHandle_t mux, std::atomic<uint32_t> &stalls, bool bounded = false) : mux_(mux) {
+    if (mux == nullptr) {
+      this->acquired_ = true;
+      return;
+    }
+    bool reported = false;
+    do {
+      if (xSemaphoreTake(mux, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        this->acquired_ = true;
+        return;
+      }
+      if (!reported) {
+        stalls.fetch_add(1, std::memory_order_relaxed);
+        report_index_lock_stall();
+        reported = true;
+      }
+    } while (!bounded);
   }
   ~IndexLock() {
-    if (this->mux_ != nullptr)
+    if (this->acquired_ && this->mux_ != nullptr)
       xSemaphoreGive(this->mux_);
   }
+  explicit operator bool() const { return this->acquired_; }
   IndexLock(const IndexLock &) = delete;
   IndexLock &operator=(const IndexLock &) = delete;
 
  private:
   SemaphoreHandle_t mux_;
+  bool acquired_{false};
 };
 
 class SdLogger final : public Component {
  public:
+  static constexpr size_t BLOCK_BATCH_SIZE = 8 * SD_LOG_SECTOR;
+  // A line crossing the batch boundary is formatted in place, with its suffix carried forward.
+  static constexpr size_t BLOCK_BUF_SIZE = BLOCK_BATCH_SIZE + SD_LOG_MAX_LINE;
   static constexpr float SETUP_PRIORITY = setup_priority::DATA;
 
   // ESPHome lifecycle
@@ -154,9 +177,6 @@ class SdLogger final : public Component {
   // orderly exit path does write it.
   void on_shutdown() override;
   bool teardown() override;
-  // Mount after pins/SPI are ready; before app data producers run.
-  float get_setup_priority() const override { return SETUP_PRIORITY; }
-
   // Config setters (from Python codegen)
   void set_spi_pins(int8_t clk, int8_t mosi, int8_t miso, int8_t cs) {
     this->clk_pin_ = clk;
@@ -237,6 +257,9 @@ class SdLogger final : public Component {
   // Explicit destructive action. It rejects every confirmation except ERASE
   // before it touches the card and is never called from setup/recovery.
   void confine_format(const std::string &confirmation);
+  void set_ring_storage(LogRecord *ring) { this->ring_ = ring; }
+  void set_block_storage(char *block) { this->block_storage_ = block; }
+  void set_text_storage(TextRecord *ring) { this->text_ring_ = ring; }
 
   // Called by a time component's on-time-sync callback. It only publishes the
   // correspondence here; the writer task owns block_ and emits the #utc line on
@@ -280,6 +303,7 @@ class SdLogger final : public Component {
   // two counters name different bottlenecks (ISR->ring vs producer->ring), and
   // telling them apart is the whole diagnostic value when a run falls behind.
   uint32_t get_tap_dropped_records() const;
+  uint32_t get_tap_high_water() const;
 #endif
 
   // Trigger a best-effort close from outside the VCC monitor (e.g. a button).
@@ -426,6 +450,9 @@ class SdLogger final : public Component {
   // that stops being true.
   const std::string &mount_point() const { return this->mount_point_; }
 
+  /// Maximum record occupancy since boot, sampled under the record-ring lock on each push.
+  uint32_t get_ring_high_water() const { return this->ring_high_water_.load(std::memory_order_relaxed); }
+
   // Ring occupancy, for §6's backpressure: above ~50 % a transfer in flight sleeps before its next
   // card read, because a collection run must never be able to turn into `dropped_records`.
   //
@@ -464,18 +491,13 @@ class SdLogger final : public Component {
     RAW_READ_RESULT_UNAVAILABLE,
   };
 
-  uint16_t collection_count() const;
-  /// A **copy** of entry `index`, taken under the lock. `false` past the end, which is also how a
-  /// walk that dropped the lock between entries discovers that `discard()` compacted the array.
-  bool collection_entry_at(uint16_t index, ChunkEntry *out) const;
-  /// One locked transaction: read the state and set the serving flag together. Splitting them
-  /// leaves a window in which retention deletes the file that is about to be served, which is why
-  /// `mark_serving()` is the one index mutation the httpd task cannot defer to the writer (§8a).
-  ///
-  /// `false` for anything not SEALED, with `*state_out` set so the caller can tell 409 from 404;
-  /// `true` grants the transfer, and the caller then owes `collection_end_serve()` on **every**
-  /// exit path.
-  bool collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkState *state_out);
+  bool collection_snapshot(CollectionIndexCursor &cursor, CollectionIndexPage &page) const;
+  bool collection_status(uint32_t *sealed, uint32_t *confirmed, uint32_t *discarded_chunks, uint64_t *discarded_bytes,
+                         bool *has_oldest, uint32_t *oldest) const;
+  uint32_t get_index_lock_stalls() const { return this->index_lock_stalls_.load(std::memory_order_relaxed); }
+
+  /// A successful grant requires collection_end_serve(). A timed-out grant reports busy.
+  bool collection_begin_serve(uint32_t seq, uint32_t *bytes_out, ChunkState *state_out, bool *busy = nullptr);
   /// **Exactly once per successful `collection_begin_serve()`.** Two things ride on the pairing:
   /// the serving flag retention checks, and the in-flight count `unmount_card_()` waits on.
   void collection_end_serve(uint32_t seq);
@@ -497,9 +519,6 @@ class SdLogger final : public Component {
   /// The confirm, index-side. Flips SEALED -> CONFIRMED and hands the *rename* to the writer as an
   /// intent, because every filesystem mutation belongs to that task (§8).
   ConfirmResult collection_confirm(uint32_t seq);
-  bool collection_oldest_uncollected(uint32_t *seq_out) const;
-  uint32_t collection_discarded_chunks() const;
-  uint64_t collection_discarded_bytes() const;
   /// Card fill for `GET /sdlog/status`, published by the writer. Above 100 means "not known yet" —
   /// the httpd task must not call `card_fill_percent_()` itself, because that is an SD access and
   /// the first `f_getfree` on a 32 GB card walks the whole FAT.
@@ -507,6 +526,7 @@ class SdLogger final : public Component {
 #endif
 
  protected:
+  bool start_writer_();
   static void writer_trampoline(void *arg) { static_cast<SdLogger *>(arg)->writer_loop_(); }
   static void monitor_trampoline(void *arg) { static_cast<SdLogger *>(arg)->monitor_loop_(); }
   void writer_loop_();
@@ -615,6 +635,8 @@ class SdLogger final : public Component {
   // Push whole sectors to the card. `all` also writes the sub-sector remainder,
   // which is only ever correct as the last write of a file.
   bool flush_block_(bool all);
+  void flush_batch_if_due_();
+  int sync_fd_();
   void sync_file_();
   // Header block: #sdlog, #ident, one #src per declared source, #types, #flags, #pad.
   void write_file_header_();
@@ -633,7 +655,7 @@ class SdLogger final : public Component {
   // F2c for one `.LOG` the boot read classified: seal it if torn, count and say so if that failed.
   void seal_torn_file_(uint32_t seq, const char *path, const TornTailScanner &tail);
   // `#drop` markers, emitted only when a counter actually moves (spec D4/F1d).
-  void write_drop_markers_(uint64_t now64);
+  void write_drop_markers_(uint64_t now64, bool closing = false);
 
   // --- the `#gap` window between "retention deleted it" and "the card says so" (design §7/§7a) ---
   // A window leaves CollectionPolicy once and never goes back, so from `take_pending_discards()`
@@ -663,6 +685,9 @@ class SdLogger final : public Component {
   int8_t clk_pin_{-1}, mosi_pin_{-1}, miso_pin_{-1}, cs_pin_{-1};
   int8_t card_power_pin_{-1};
   uint32_t clock_hz_{20000000};
+  // Snapshot of the last successful mount, read by dump_config on the main loop.
+  std::atomic<uint32_t> card_max_freq_khz_{0};
+  std::atomic<int> card_real_freq_khz_{0};
   std::string mount_point_{"/sdcard"};
   bool format_if_mount_failed_{false};
 
@@ -677,6 +702,7 @@ class SdLogger final : public Component {
   // This is not a per-record residence-time limit; continuously streaming queues never expire.
   static constexpr uint64_t QUEUE_MAX_AGE_US = 600000000ULL;
   uint64_t ring_observed_us_{0};
+  std::atomic<uint32_t> ring_high_water_{0};
   uint64_t record_sample_us_{0};
 
   // Text ring (source S4, spec D9). Its own ring because a log line is
@@ -696,8 +722,12 @@ class SdLogger final : public Component {
   int fd_{-1};
   BlockBuffer block_;
   UnflushedRecordTracker unflushed_records_;
+#if defined(ESPCARS_SD_LATENCY_ACTIVE) && defined(USE_SD_LOGGER_CAN_TAP)
+  RecordLatencyTracker record_latency_;
+#endif
   PendingDrops pending_drops_;
   char *block_storage_{nullptr};
+  int64_t first_full_sector_us_{0};  // writer-only, valid while a whole sector is pending
   std::atomic<uint32_t> seq_{0};
   uint32_t max_file_size_{16u * 1024 * 1024};
   uint32_t max_file_seconds_{0};  // 0 = unbounded, i.e. rotation on size alone
@@ -783,6 +813,7 @@ class SdLogger final : public Component {
   // the writer task always sees the reason that set the flag.
   std::atomic<const char *> close_reason_{"emergency"};
   adc_oneshot_unit_handle_t adc_handle_{nullptr};
+  adc_channel_t vcc_adc_channel_{ADC_CHANNEL_0};
   // The eFuse calibration curve. Without it the raw-count estimate below reads ~26 % low on the
   // C6 — measured 8.94 V for a rail an esphome `adc:` on the same pin put at 12.07 V — which
   // trips the emergency close on a perfectly healthy supply and latches logging off for the run.
@@ -817,6 +848,7 @@ class SdLogger final : public Component {
   // only read configuration — `enabled()`, `retention_percent()`, `should_rotate()` — which codegen
   // writes before any task exists and nothing changes afterwards.
   SemaphoreHandle_t index_mux_{nullptr};
+  mutable std::atomic<uint32_t> index_lock_stalls_{0};
   // The collection server's port, and whether a server was asked for at all. Kept even in a build
   // without the server so dump_config can say what the config asked for.
   uint16_t collection_port_{0};
@@ -947,12 +979,20 @@ class SdLogger final : public Component {
     CAPACITY_STATE_SELF_TEST_FAILED,
   };
   std::atomic<CapacityState> capacity_state_{CapacityState::CAPACITY_STATE_HEALTHY};
-  std::atomic<bool> confine_format_stop_requested_{false};
+  // A single state prevents a new request from observing an old park acknowledgement.
+  enum class FormatWriterState : uint8_t {
+    FORMAT_WRITER_STATE_IDLE,
+    FORMAT_WRITER_STATE_REQUESTED,
+    FORMAT_WRITER_STATE_PARKED,
+  };
+  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::FORMAT_WRITER_STATE_IDLE};
   std::atomic<bool> confine_format_in_progress_{false};
 
   // Stats logging
   uint32_t stats_log_interval_ms_{60000};
-  uint32_t last_stats_log_ms_{0};
+  void log_stats_();
+  StallWarning write_stall_warning_;
+  StallWarning pass_gap_warning_;
 
 #ifdef USE_SD_LOGGER_CAN_TAP
   struct CanTap {
@@ -1045,19 +1085,6 @@ template<typename... Ts> class LogAction final : public Action<Ts...> {
   uint8_t source_{0};
   std::vector<uint8_t> data_static_;
   optional<std::function<std::vector<uint8_t>(Ts...)>> data_func_;
-};
-
-/// Explicit destructive operation; it has no boot path and only runs when an
-/// automation invokes `sd_logger.confine_format` with confirmation: ERASE.
-template<typename... Ts> class ConfineFormatAction final : public Action<Ts...> {
- public:
-  explicit ConfineFormatAction(SdLogger *parent) : parent_(parent) {}
-  TEMPLATABLE_VALUE(std::string, confirmation)
-
-  void play(const Ts &...x) override { this->parent_->confine_format(this->confirmation_.value(x...)); }
-
- protected:
-  SdLogger *parent_;
 };
 
 }  // namespace esphome::sd_logger

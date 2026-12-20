@@ -6,12 +6,19 @@
 /// leaves it without `#close`. The boot scan lists every `.LOG` as SEALED, and a collector must
 /// refuse a SEALED chunk without `#close`, because over HTTP that can only mean short bytes. So the
 /// boot read (clock spec C5) also classifies the tail of each `.LOG` it reads and, for a torn one,
-/// cuts it back to its last complete line and appends `#close,@<t>,recovered`.
+/// cuts it back to its last complete line and appends `#close,@<t>,recovered`. The caller removes
+/// a file with no complete line.
 ///
 /// ESPHome- and IDF-free like `clock_basis.h`: a seal that cuts at the wrong byte or writes into a
 /// file that already ended cleanly produces a plausible file, and nothing on the bench would notice.
 /// The classifier streams the same bytes the clock scan reads (no second pass), and the seal goes
-/// through a three-call I/O interface so the host can fail each step.
+/// through a four-call I/O interface so the host can fail each step.
+
+#ifdef SD_LOGGER_HOST_TEST
+#include "sd_logger_host_helpers.h"
+#else
+#include "esphome/core/progmem.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -162,11 +169,11 @@ class TornTailScanner {
   uint64_t stamp_{0};
 };
 
-/// The outcome of one file's seal attempt, in the order the steps run. Every value but CLOSED and
-/// SEALED leaves the file unsealed (R3): it is indexed as it is and counted as `torn_unsealed`.
+/// The outcome of one file's seal attempt. EMPTY asks the caller to remove the file.
 enum class SealResult : uint8_t {
   SEAL_RESULT_CLOSED,        ///< ends in `#close` — not written (R2)
   SEAL_RESULT_SEALED,        ///< truncated, `#close,…,recovered` appended, fsynced
+  SEAL_RESULT_EMPTY,         ///< no complete line in the file — caller must unlink
   SEAL_RESULT_NO_CUT,        ///< no line boundary in the window — not written
   SEAL_RESULT_READ_FAILED,   ///< the tail could not be read — not written
   SEAL_RESULT_OPEN_FAILED,   ///< the file could not be opened for writing — not written
@@ -175,26 +182,12 @@ enum class SealResult : uint8_t {
   SEAL_RESULT_SYNC_FAILED,   ///< fsync failed — the line may or may not be on the card
 };
 
+PROGMEM_STRING_TABLE(SealResultStrings, "closed", "sealed", "no complete line — removed",
+                     "no line boundary in the tail window", "read failed", "open for write failed", "truncate failed",
+                     "write failed", "fsync failed", "?");
+
 inline const char *seal_result_str(SealResult r) {
-  switch (r) {
-    case SealResult::SEAL_RESULT_CLOSED:
-      return "closed";
-    case SealResult::SEAL_RESULT_SEALED:
-      return "sealed";
-    case SealResult::SEAL_RESULT_NO_CUT:
-      return "no line boundary in the tail window";
-    case SealResult::SEAL_RESULT_READ_FAILED:
-      return "read failed";
-    case SealResult::SEAL_RESULT_OPEN_FAILED:
-      return "open for write failed";
-    case SealResult::SEAL_RESULT_TRUNC_FAILED:
-      return "truncate failed";
-    case SealResult::SEAL_RESULT_WRITE_FAILED:
-      return "write failed";
-    case SealResult::SEAL_RESULT_SYNC_FAILED:
-      return "fsync failed";
-  }
-  return "?";
+  return SealResultStrings::get_progmem_str(static_cast<uint8_t>(r), SealResultStrings::LAST_INDEX);
 }
 
 /// Seals the file `tail` describes, if it is torn. `Io` provides four calls, each `true` on success:
@@ -204,7 +197,7 @@ inline const char *seal_result_str(SealResult r) {
 ///     bool write_at(uint64_t offset, const char *data, size_t n);  // false on a short write too
 ///     bool sync();
 ///
-/// Exactly one truncate and one append (R4), and nothing at all for a file that is not TORN (R2).
+/// Exactly one truncate and one append for a torn file with a complete line (R4).
 /// The order is what makes a failure at any step safe to retry on the next boot: a truncate alone
 /// leaves a file that still has no `#close`, and a short write leaves a torn `#close` line, which
 /// the next boot's scanner treats like any other torn line and cuts away.
@@ -217,6 +210,8 @@ template<typename Io> SealResult seal_torn_tail(Io &io, const TornTailScanner &t
     case TailKind::TAIL_KIND_READ_ERR:
       return SealResult::SEAL_RESULT_READ_FAILED;
     case TailKind::TAIL_KIND_TORN:
+      if (tail.cut() == 0)
+        return SealResult::SEAL_RESULT_EMPTY;
       break;
   }
   char line[SD_LOG_SEAL_LINE_MAX];

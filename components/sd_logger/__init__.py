@@ -1,4 +1,4 @@
-"""sd_logger: buffered SD-card bus datalogger for the ESP32-C6.
+"""sd_logger: buffered SD-card bus datalogger for the ESP32-C5 and ESP32-C6.
 
 Captures records into a RAM ring from producer context (the ``sd_logger.log``
 action for now; native can_gateway/linbus taps are a later increment) and drains
@@ -28,11 +28,13 @@ from esphome.components import time
 from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
+    get_esp32_variant,
     include_builtin_idf_component,
     only_on_variant,
     require_vfs_dir,
+    set_idf_sdkconfig_default,
 )
-from esphome.components.esp32.const import VARIANT_ESP32C6
+from esphome.components.esp32.const import VARIANT_ESP32C5, VARIANT_ESP32C6
 from esphome.components.logger import (
     CONF_TASK_LOG_BUFFER_SIZE,
     LOG_LEVEL_SEVERITY,
@@ -40,9 +42,11 @@ from esphome.components.logger import (
 )
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BUILD_FLAGS,
     CONF_CLK_PIN,
     CONF_CS_PIN,
     CONF_DATA,
+    CONF_ESPHOME,
     CONF_FRAMEWORK,
     CONF_ID,
     CONF_LEVEL,
@@ -50,6 +54,7 @@ from esphome.const import (
     CONF_MISO_PIN,
     CONF_MOSI_PIN,
     CONF_NAME,
+    CONF_PLATFORMIO_OPTIONS,
     CONF_PORT,
     CONF_SOURCE,
     CONF_TAG,
@@ -60,6 +65,7 @@ from esphome.const import (
 )
 from esphome.core import CORE, ID, TimePeriodMilliseconds
 import esphome.final_validate as fv
+from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType, TemplateArgsType
 
 _LOGGER = logging.getLogger(__name__)
@@ -89,12 +95,12 @@ except ImportError:  # pragma: no cover - depends on which components were pulle
 sd_logger_ns = cg.esphome_ns.namespace("sd_logger")
 SdLogger = sd_logger_ns.class_("SdLogger", cg.Component)
 LogAction = sd_logger_ns.class_("LogAction", automation.Action)
-ConfineFormatAction = sd_logger_ns.class_("ConfineFormatAction", automation.Action)
 
 CONF_CLOCK = "clock"
 CONF_MOUNT_POINT = "mount_point"
 CONF_CARD_POWER_PIN = "card_power_pin"
 CONF_BUFFER_DEPTH = "buffer_depth"
+CONF_SPI_TRACE_DEPTH = "spi_trace_depth"
 CONF_SYNC_INTERVAL = "sync_interval"
 CONF_MAX_FILE_SIZE = "max_file_size"
 CONF_FORMAT_IF_MOUNT_FAILED = "format_if_mount_failed"
@@ -163,24 +169,22 @@ def _get_data() -> _SdLoggerData:
     return CORE.data[DOMAIN]
 
 
-# H1: SD over SPI on the C6 is capped at SDMMC_FREQ_DEFAULT (20 MHz). Do not
+# H1: SD over SPI on both variants is capped at SDMMC_FREQ_DEFAULT (20 MHz). Do not
 # silently clamp a higher value — reject it so the ceiling is explicit (V2).
 SDSPI_MAX_HZ = 20_000_000
 SDSPI_MIN_HZ = 400_000
 
-# H4: the C6 has one SAR ADC (ADC1) on GPIO0-GPIO6. A VCC-divider tap must land
-# on one of those (V3).
-ADC1_GPIO_MIN = 0
+# H4: ADC1 reaches GPIO0-GPIO6 on C6 and GPIO1-GPIO6 on C5.
 ADC1_GPIO_MAX = 6
 
 
 def _validate_clock(value: Any) -> int:
     """V2: SPI clock, accepts '20MHz'/'400kHz'/plain Hz, capped at the SD-over-SPI
-    ceiling on the C6."""
+    ceiling."""
     hz = int(cv.frequency(value))
     if not SDSPI_MIN_HZ <= hz <= SDSPI_MAX_HZ:
         raise cv.Invalid(
-            "clock must be between 400kHz and 20MHz; SD-over-SPI on the ESP32-C6 "
+            "clock must be between 400kHz and 20MHz; SD-over-SPI "
             "is capped at SDMMC_FREQ_DEFAULT (20MHz)"
         )
     return hz
@@ -345,8 +349,18 @@ def _validate_buffer_depth(value: Any) -> int:
     return depth
 
 
+def _validate_spi_trace_depth(depth: int) -> int:
+    """V35: the SDSPI command trace depth must be a power of two in [16, 512]."""
+    if depth & (depth - 1):
+        raise cv.Invalid(f"spi_trace_depth must be a power of two (got {depth})")
+    return depth
+
+
+@schema_extractor("use_id")
 def _validate_can_port_ref(value: Any) -> ID:
     """V7: `can_ports:` needs the can_gateway component to be available at all."""
+    if value is SCHEMA_EXTRACT:
+        return GatewayPort
     if not HAS_CAN_GATEWAY:
         raise cv.Invalid(
             f"'{CONF_CAN_PORTS}' needs the 'can_gateway' component, which is not "
@@ -639,7 +653,8 @@ def _validate_retention_percent(value: Any) -> int:
 # because `count_` is a uint16_t, and 65535 entries would be 768 KB on a chip with
 # ~100-200 KB free.
 #
-# 12 B an entry (see `ChunkEntry`), so 2048 entries is 24 KB — the largest index
+# 12 B of static RAM per entry (see `ChunkEntry`), so 2048 entries is 24 KB (the
+# server lists it through a fixed 32-entry stack page) — the largest index
 # this component is willing to spend without the config saying something else has
 # to give, and ~14 hours of coverage at the bench's ~25 s per chunk. The floor is
 # 16 rather than 1 because the boot scan reserves one slot for the file the boot
@@ -729,10 +744,18 @@ COLLECTION_SCHEMA = cv.Schema(
 )
 
 
+def _validate_adc1_pin(pin: int) -> int:
+    if get_esp32_variant() == VARIANT_ESP32C5 and pin == 0:
+        raise cv.Invalid("ADC1 on ESP32-C5 requires GPIO1-GPIO6")
+    return pin
+
+
 VCC_MONITOR_SCHEMA = cv.Schema(
     {
         # V3: ADC1-capable pin only.
-        cv.Required(CONF_ADC_PIN): cv.int_range(min=ADC1_GPIO_MIN, max=ADC1_GPIO_MAX),
+        cv.Required(CONF_ADC_PIN): cv.All(
+            cv.int_range(min=0, max=ADC1_GPIO_MAX), _validate_adc1_pin
+        ),
         # Rail voltage that triggers the emergency close. cv.voltage -> float volts.
         cv.Required(CONF_THRESHOLD): cv.voltage,
         # Rail-to-ADC divider ratio: V_rail = V_adc * divider.
@@ -759,6 +782,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MOUNT_POINT, default="/sdcard"): cv.string_strict,
             cv.Optional(CONF_CARD_POWER_PIN): pins.internal_gpio_output_pin_number,
             cv.Optional(CONF_BUFFER_DEPTH, default=2048): _validate_buffer_depth,
+            cv.Optional(CONF_SPI_TRACE_DEPTH, default=16): cv.All(
+                cv.int_range(min=16, max=512), _validate_spi_trace_depth
+            ),
             cv.Optional(
                 CONF_SYNC_INTERVAL, default="2s"
             ): cv.positive_time_period_milliseconds,
@@ -804,7 +830,9 @@ CONFIG_SCHEMA = cv.All(
             ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
-    only_on_variant(supported=[VARIANT_ESP32C6], msg_prefix="sd_logger"),
+    only_on_variant(
+        supported=[VARIANT_ESP32C5, VARIANT_ESP32C6], msg_prefix="sd_logger"
+    ),
     # esp_vfs_fat_sdspi_mount / the node-friendly SD-SPI host live in IDF >= 5.5,
     # matching the sibling components' floor.
     cv.require_framework_version(esp_idf=cv.Version(5, 5, 0)),
@@ -1026,37 +1054,57 @@ def _sdkconfig_truthy(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "y", "yes", "true", "on"}
 
 
-def _warn_wl_sector_size(full_config: ConfigType) -> None:
-    """Warn when the image is likely to build FF_MAX_SS at 4096.
-
-    This stays a warning, not a hard failure and not an automatic sdkconfig write: an image may
-    legitimately carry a wear-levelling FAT partition on internal flash that needs 4096-byte
-    sectors, and silently forcing 512 would corrupt that filesystem. ESPHome does not expose the
-    fully resolved IDF sdkconfig to an external component during final validation, so the reliable
-    input here is only what the YAML explicitly states. Absence is warned because IDF's default
-    `CONFIG_WL_SECTOR_SIZE` is 4096, which raises `FF_MAX_SS`, inflates every `FIL`, and is exactly
-    the measured sd_logger mount failure.
-    """
+def _wl_sector_options(full_config: ConfigType) -> dict:
     esp32_config = full_config.get("esp32") or {}
     framework = esp32_config.get(CONF_FRAMEWORK) or {}
-    options = framework.get(CONF_SDKCONFIG_OPTIONS) or {}
+    return framework.get(CONF_SDKCONFIG_OPTIONS) or {}
+
+
+def _warn_wl_sector_size(full_config: ConfigType) -> None:
+    """Warn about the FAT heap cost when YAML explicitly selects 4096 bytes.
+
+    Codegen defaults to 512 to protect the heap. Images with wear-levelled FAT
+    on internal flash must explicitly select 4096 in sdkconfig_options.
+    """
+    options = _wl_sector_options(full_config)
     numeric = str(options.get("CONFIG_WL_SECTOR_SIZE", "")).strip()
-    explicit_512 = numeric == "512" or _sdkconfig_truthy(
-        options.get("CONFIG_WL_SECTOR_SIZE_512")
-    )
-    explicit_4096 = numeric == "4096" or _sdkconfig_truthy(
+    if numeric != "4096" and not _sdkconfig_truthy(
         options.get("CONFIG_WL_SECTOR_SIZE_4096")
-    )
-    if explicit_512 and not explicit_4096:
+    ):
         return
     _LOGGER.warning(
-        "sd_logger: CONFIG_WL_SECTOR_SIZE is not explicitly 512, so IDF may build "
+        "sd_logger: CONFIG_WL_SECTOR_SIZE explicitly selects 4096, so IDF may build "
         "FF_MAX_SS as 4096 and make each FAT FIL about 4 KiB; sd_logger mounts then "
         "need one large contiguous MALLOC_CAP_DEFAULT allocation. If this image does "
         "not need a 4096-byte wear-levelled FAT partition on flash, add "
         "esp32.framework.sdkconfig_options.CONFIG_WL_SECTOR_SIZE_512: y "
         "(or CONFIG_WL_SECTOR_SIZE: '512')."
     )
+
+
+def _validate_latency_endpoints(full_config: ConfigType) -> None:
+    esphome_config = full_config.get(CONF_ESPHOME, {})
+    platformio_flags = esphome_config.get(CONF_PLATFORMIO_OPTIONS, {}).get(
+        CONF_BUILD_FLAGS, []
+    )
+    if isinstance(platformio_flags, str):
+        platformio_flags = [platformio_flags]
+    flags = " ".join((*esphome_config.get(CONF_BUILD_FLAGS, []), *platformio_flags))
+    if "latency" not in full_config.get("loop_metrics", {}) and not re.search(
+        r"(?:^|\s)-D\s*ESPT_LATENCY(?=$|[\s=])", flags
+    ):
+        return
+    if re.search(r"(?:^|\s)-D\s*ESPCARS_SD_LATENCY(?=$|[\s=])", flags) and (
+        "linbus" in full_config
+        or re.search(
+            r"(?:^|\s)-D\s*ESPCARS_(?:UDS_LATENCY|ISOTP_LATENCY_(?:RX|TX))(?=$|[\s=])",
+            flags,
+        )
+    ):
+        raise cv.Invalid(
+            "SD latency profiling conflicts with LIN, UDS or ISO-TP latency profiling: "
+            "they share esp_timing endpoints 2 and 3."
+        )
 
 
 def _final_validate(config: ConfigType) -> ConfigType:
@@ -1084,7 +1132,9 @@ def _final_validate(config: ConfigType) -> ConfigType:
 
     full_config = fv.full_config.get()
 
-    # C6 has only SPI2 and ADC1; IDF cannot share our raw driver claims with
+    _validate_latency_endpoints(full_config)
+
+    # C5 and C6 have only SPI2 and ADC1; IDF cannot share our raw driver claims with
     # ESPHome's separately managed bus/unit handles.
     for bus in full_config.get("spi") or []:
         if "interface_index" in bus:
@@ -1156,6 +1206,15 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_SD_LOGGER")
+    cg.add_define("SD_LOGGER_SPI_TRACE_DEPTH", config[CONF_SPI_TRACE_DEPTH])
+    # Check YAML by key presence so the user's choice wins regardless of codegen order.
+    if {
+        "CONFIG_WL_SECTOR_SIZE",
+        "CONFIG_WL_SECTOR_SIZE_512",
+        "CONFIG_WL_SECTOR_SIZE_4096",
+    }.isdisjoint(_wl_sector_options(core.CORE.config)):
+        set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_512", True)
+        set_idf_sdkconfig_default("CONFIG_WL_SECTOR_SIZE_4096", False)
     # IDF components the SD-over-SPI + FAT + ADC path needs; not all are pulled
     # into an ESPHome build by default, so name them explicitly (idempotent).
     for component in (
@@ -1181,6 +1240,31 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_clock_hz(config[CONF_CLOCK]))
     cg.add(var.set_mount_point(config[CONF_MOUNT_POINT]))
     cg.add(var.set_buffer_depth(config[CONF_BUFFER_DEPTH]))
+    owner = config[CONF_ID]
+    cg.add(
+        var.set_ring_storage(
+            cg.static_buffer(
+                owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+            )
+        )
+    )
+    # A uint32_t array guarantees the word alignment required by SDSPI DMA.
+    block = cg.static_buffer(
+        owner, cg.uint32, "sd_logger::SdLogger::BLOCK_BUF_SIZE / sizeof(uint32_t)"
+    )
+    cg.add(
+        var.set_block_storage(cg.RawExpression(f"reinterpret_cast<char *>({block})"))
+    )
+    if CONF_ESPHOME_LOGS in config:
+        cg.add(
+            var.set_text_storage(
+                cg.static_buffer(
+                    owner,
+                    sd_logger_ns.struct("TextRecord"),
+                    config[CONF_ESPHOME_LOGS][CONF_BUFFER_DEPTH],
+                )
+            )
+        )
     cg.add(var.set_sync_interval(config[CONF_SYNC_INTERVAL].total_milliseconds))
     cg.add(var.set_max_file_size(config[CONF_MAX_FILE_SIZE]))
     cg.add(var.set_format_if_mount_failed(config[CONF_FORMAT_IF_MOUNT_FAILED]))
@@ -1393,15 +1477,24 @@ async def log_action_to_code(
     return var
 
 
+CONFINE_FORMAT_ACTION = "sd_logger.confine_format"
+CONFINE_FORMAT_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.use_id(SdLogger),
+        cv.Required(CONF_CONFIRMATION): cv.templatable(cv.string),
+    }
+)
+_build_confine_format = automation.apply_action_builder(
+    CONFINE_FORMAT_ACTION,
+    CONFINE_FORMAT_SCHEMA,
+    automation.ApplyField(CONF_CONFIRMATION, "confine_format", cg.std_string),
+)
+
+
 @automation.register_action(
-    "sd_logger.confine_format",
-    ConfineFormatAction,
-    cv.Schema(
-        {
-            cv.GenerateID(): cv.use_id(SdLogger),
-            cv.Required(CONF_CONFIRMATION): cv.templatable(cv.string),
-        }
-    ),
+    CONFINE_FORMAT_ACTION,
+    automation.ApplyAction,
+    CONFINE_FORMAT_SCHEMA,
     synchronous=True,
 )
 async def confine_format_action_to_code(
@@ -1410,8 +1503,5 @@ async def confine_format_action_to_code(
     template_arg: cg.TemplateArguments,
     args: TemplateArgsType,
 ) -> cg.MockObj:
-    parent = await cg.get_variable(config[CONF_ID])
-    var = cg.new_Pvariable(action_id, template_arg, parent)
-    confirmation = await cg.templatable(config[CONF_CONFIRMATION], args, cg.std_string)
-    cg.add(var.set_confirmation(confirmation))
-    return var
+    # Preserve the action's module association for the docs and TX matrix checks.
+    return await _build_confine_format(config, action_id, template_arg, args)

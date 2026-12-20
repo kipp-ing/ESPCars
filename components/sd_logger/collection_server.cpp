@@ -212,15 +212,6 @@ bool CollectionServer::start(uint16_t port) {
   if (this->handle_.load(std::memory_order_acquire) != nullptr)
     return true;
 
-  this->block_ = RAMAllocator<char>(RAMAllocator<char>::PREFER_INTERNAL)
-                     .make_unique_array_for_overwrite(SD_LOG_SERVE_BLOCK)
-                     .release();
-  if (this->block_ == nullptr) {
-    ESP_LOGE(TAG, "serve buffer alloc (%u B) failed — collection server not started",
-             static_cast<unsigned>(SD_LOG_SERVE_BLOCK));
-    return false;
-  }
-
   // §2.4: half the collector's dedup key, and its fallback is the URL hostname, which is not stable
   // across DHCP leases and mDNS spellings. `App.get_name()` is the node name — stable across
   // reboots, already unique on the network, and it costs no new config key. §11.2 leaves the source
@@ -282,7 +273,8 @@ bool CollectionServer::start(uint16_t port) {
   // until its timeout expires.
   config.max_open_sockets = 3;
   config.lru_purge_enable = true;
-  config.max_uri_handlers = 8;
+  static constexpr size_t MAX_URI_HANDLERS = 8;
+  config.max_uri_handlers = MAX_URI_HANDLERS;
   // How long a *single* blocked `send()` stalls the httpd task — a per-syscall `SO_SNDTIMEO`, not a
   // budget for the request. It matters here because that task is the one holding a read fd on the
   // card, so this is also the floor for `unmount_card_()`'s drain bound (SD_LOG_SEND_WAIT_S, read
@@ -303,27 +295,18 @@ bool CollectionServer::start(uint16_t port) {
   // five seconds delays every other request behind it.
   config.recv_wait_timeout = static_cast<uint16_t>(SD_LOG_SEND_WAIT_S);
   // The handler reads the card and formats JSON on this stack. The 8 KiB budget is independently
-  // measured by the completed-response high-water mark below; the staging block stays on the heap.
+  // measured by the completed-response high-water mark below; the staging block has static storage.
   config.stack_size = SD_LOG_HTTPD_STACK_SIZE;
-  // SD_COLLECTION_HTTPD_PRIORITY is below SD_WRITER_PRIORITY, far below LIN_UART_EVT_PRIORITY and WiFi. Serving must
-  // never preempt logging or bus timing — §6's whole rule is that logging wins.
-  //
-  // **Set, not assumed.** This is the same value as the IDF default (`tskIDLE_PRIORITY + 5`), and
-  // asserting that in a comment is what the previous version did — which leaves the one relationship
-  // this component actually depends on, `httpd < writer`, resting on a constant in someone else's
-  // header. An IDF bump that raised the default above SD_WRITER_PRIORITY would silently invert it, and the symptom
-  // would be a collection run that steals SPI time from the writer under load: dropped records on a
-  // board nobody was collecting from at the time the ring filled.
-  static_assert(tskIDLE_PRIORITY + 5 == SD_COLLECTION_HTTPD_PRIORITY,
-                "SD collection httpd priority must equal the pre-A2 tskIDLE_PRIORITY + 5 expression");
+  // Override HTTPD_DEFAULT_CONFIG: the IDF default outranks the writer. Explicitly cap serving
+  // at the writer priority so it cannot preempt logging by priority.
+  static_assert(SD_COLLECTION_HTTPD_PRIORITY <= SD_WRITER_PRIORITY,
+                "SD collection httpd must not outrank logging even if the IDF default does");
   config.task_priority = SD_COLLECTION_HTTPD_PRIORITY;
   config.uri_match_fn = httpd_uri_match_wildcard;
 
   httpd_handle_t handle = nullptr;
   const esp_err_t err = httpd_start(&handle, &config);
   if (err != ESP_OK) {
-    RAMAllocator<char>().deallocate(this->block_, SD_LOG_SERVE_BLOCK);
-    this->block_ = nullptr;
     ESP_LOGE(TAG, "httpd_start on port %u failed (%s) — chunks can only be collected by hand", port,
              esp_err_to_name(err));
     return false;
@@ -347,6 +330,7 @@ bool CollectionServer::start(uint16_t port) {
       {.uri = "/sdlog/f/*", .method = HTTP_GET, .handler = &CollectionServer::chunk_route, .user_ctx = this},
       {.uri = "/sdlog/done/*", .method = HTTP_POST, .handler = &CollectionServer::done_route, .user_ctx = this},
   };
+  static_assert(std::size(routes) == MAX_URI_HANDLERS);
   for (const httpd_uri_t &route : routes) {
     const esp_err_t reg = httpd_register_uri_handler(handle, &route);
     if (reg != ESP_OK) {
@@ -363,18 +347,13 @@ bool CollectionServer::start(uint16_t port) {
 void CollectionServer::stop() {
   // Claim the handle: whoever exchanges the non-null value owns the teardown. `on_shutdown()` (main
   // loop) and `emergency_close_()` (writer task) can both arrive here, and a plain null check would
-  // let both call `httpd_stop()` on the same handle and both free the same block.
+  // let both call `httpd_stop()` on the same handle.
   httpd_handle_t handle = this->handle_.exchange(nullptr, std::memory_order_acq_rel);
   if (handle == nullptr)
     return;
   // Blocks until the httpd task is gone, so no handler can still be holding a serving flag or a
   // read fd when the writer starts its own shutdown.
   httpd_stop(handle);
-  // Only now, and only on this path: a handler may have been mid-`::read()` into it until
-  // `httpd_stop()` returned, and freeing it from the losing caller would be a use-after-free in the
-  // one case this whole function is about.
-  RAMAllocator<char>().deallocate(this->block_, SD_LOG_SERVE_BLOCK);
-  this->block_ = nullptr;
 }
 
 // -------------------------------------------------------------------------------- trampolines
@@ -437,11 +416,11 @@ void CollectionServer::backpressure_() {
 // -------------------------------------------------------------------------------- GET /sdlog/index
 
 esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
-  // Chunked, not buffered, and that is not an optimisation. V26 put the default index at 256
-  // entries with a schema ceiling of 2048; at ~40 B of JSON an entry that is 10-80 KB against a
-  // §5a budget of ~10 KB on a chip with ~100-200 KB free. `index()` on the client reads to EOF and
-  // never looks at `Content-Length`, so `Transfer-Encoding: chunked` is contract-legal here — and a
-  // cut mid-index surfaces as `IncompleteRead` or a JSON parse error, both of which it *retries*.
+  // Snapshot before sending headers so lock contention can return a retryable status.
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  if (!this->parent_->collection_snapshot(cursor, page))
+    return reply_json(req, "503 Service Unavailable", R"({"error":"index busy"})");
   httpd_resp_set_type(req, "application/json");
   // One small stack buffer, reused per entry. Every write through it is checked for truncation:
   // snprintf returns the length it *would* have needed, and handing that to send_chunk would read
@@ -455,41 +434,39 @@ esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
     return ESP_FAIL;
 
   bool first = true;
-  // `count()` is re-read every iteration on purpose: the lock is dropped between entries so a
-  // 2048-entry index cannot hold the writer off for the length of a car-WiFi round trip, and
-  // `discard()` compacts the array under us. The two ways that can go wrong are both harmless — an
-  // entry emitted twice is collapsed by the client's dedup, and one skipped appears in the next
-  // index. Holding the lock across the whole walk would be the actual bug.
-  for (uint16_t i = 0; i < this->parent_->collection_count(); i++) {
-    ChunkEntry entry{};
-    if (!this->parent_->collection_entry_at(i, &entry))
+  while (true) {
+    for (uint16_t i = 0; i < page.count; i++) {
+      const auto &entry = page.chunks[i];
+      char name[SD_LOG_NAME_LEN];
+      format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_SEALED);
+      // `bytes` earns its place three times over (§2.6): without it the client cannot pre-check a
+      // wrong-length archived copy, cannot catch an over-long partial before the 416, and — the
+      // expensive one — cannot take the "a previous run got every byte and died before the rename"
+      // shortcut, so it re-reads the whole chunk over the air.
+      //
+      // Emitted verbatim, saturation included: a `bytes` of 4294967295 can only come from the boot
+      // scan `stat()`ing a foreign 4 GiB+ file that happens to be named like a chunk, and
+      // over-reporting a stranger's size is the deliberate direction (see `ChunkEntry`).
+      //
+      // No `first_t_us`/`last_t_us`: `ChunkEntry` has no timestamp to report and reading each file's
+      // `#sdlog` header at index time would put card I/O on the httpd path for a display nicety
+      // (§11.1, option 1). The keys are optional — the client's `_opt_int(None)` accepts their
+      // absence and only `sdlog_collect.py index` notices, printing `span=-`.
+      n = snprintf(buf, sizeof(buf), R"(%s{"name":"%s","seq":%)" PRIu32 R"(,"bytes":%)" PRIu32 "}", first ? "" : ",",
+                   name, entry.seq, entry.bytes);
+      if (n < 0 || static_cast<size_t>(n) >= sizeof(buf))
+        return ESP_FAIL;
+      if (httpd_resp_send_chunk(req, buf, n) != ESP_OK)
+        return ESP_FAIL;
+      first = false;
+    }
+    if (cursor.position == cursor.limit)
       break;
-    // SEALED only (§2.3). The OPEN file is the one the writer holds an fd to and CONFIRMED chunks
-    // have already been collected; listing either is how a puller ends up confirming a live file.
-    if (entry.state != ChunkState::CHUNK_STATE_SEALED)
-      continue;
-    char name[SD_LOG_NAME_LEN];
-    format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_SEALED);
-    // `bytes` earns its place three times over (§2.6): without it the client cannot pre-check a
-    // wrong-length archived copy, cannot catch an over-long partial before the 416, and — the
-    // expensive one — cannot take the "a previous run got every byte and died before the rename"
-    // shortcut, so it re-reads the whole chunk over the air.
-    //
-    // Emitted verbatim, saturation included: a `bytes` of 4294967295 can only come from the boot
-    // scan `stat()`ing a foreign 4 GiB+ file that happens to be named like a chunk, and
-    // over-reporting a stranger's size is the deliberate direction (see `ChunkEntry`).
-    //
-    // No `first_t_us`/`last_t_us`: `ChunkEntry` has no timestamp to report and reading each file's
-    // `#sdlog` header at index time would put card I/O on the httpd path for a display nicety
-    // (§11.1, option 1). The keys are optional — the client's `_opt_int(None)` accepts their
-    // absence and only `sdlog_collect.py index` notices, printing `span=-`.
-    n = snprintf(buf, sizeof(buf), R"(%s{"name":"%s","seq":%)" PRIu32 R"(,"bytes":%)" PRIu32 "}", first ? "" : ",",
-                 name, entry.seq, entry.bytes);
-    if (n < 0 || static_cast<size_t>(n) >= sizeof(buf))
-      return ESP_FAIL;
-    if (httpd_resp_send_chunk(req, buf, n) != ESP_OK)
-      return ESP_FAIL;
-    first = false;
+    if (!this->parent_->collection_snapshot(cursor, page)) {
+      // Finish HTTP framing with the JSON array still open. The collector's JSON
+      // parser rejects this response, even if some entries already reached it.
+      return httpd_resp_send_chunk(req, nullptr, 0) == ESP_OK ? ESP_OK : ESP_FAIL;
+    }
   }
 
   if (httpd_resp_send_chunk(req, "]}", 2) != ESP_OK)
@@ -511,7 +488,10 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
   // separate read and a separate mark, retention has a window in which it deletes the file about to
   // be served. `mark_serving()` is the one index mutation the httpd task cannot defer into the
   // writer's intent queue for exactly that reason (§8a).
-  if (!this->parent_->collection_begin_serve(seq, &indexed_bytes, &state)) {
+  bool busy;
+  if (!this->parent_->collection_begin_serve(seq, &indexed_bytes, &state, &busy)) {
+    if (busy)
+      return reply_json(req, "503 Service Unavailable", R"({"error":"index busy"})");
     // OPEN is checked before existence, like the fake does: a stale index can name the open file,
     // and 409 is what tells the client "not this one, keep going". Confirming the open file would
     // make the live file deletable.
@@ -652,12 +632,13 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
 
   if (body == 0)
     return ESP_OK;
-  if (start != 0 && ::lseek(fd, static_cast<off_t>(start), SEEK_SET) != static_cast<off_t>(start)) {
+  uint32_t read_offset = aligned_range_offset(start);
+  if (read_offset != 0 && ::lseek(fd, static_cast<off_t>(read_offset), SEEK_SET) != static_cast<off_t>(read_offset)) {
     // The 206 promised bytes from `start` and the card cannot produce them. The headers are on the
     // wire, so there is no status left to send: close hard and let the client's short-body check do
     // its job. Never send from byte 0 after promising 206 — that splices two files into a hybrid
     // that parses clean and verifies clean, the one corruption no later check catches.
-    ESP_LOGW(TAG, "seek %s to %" PRIu32 " failed (errno %d)", on_card, start, errno);
+    ESP_LOGW(TAG, "seek %s to %" PRIu32 " failed (errno %d)", on_card, read_offset, errno);
     return ESP_FAIL;
   }
 
@@ -670,8 +651,8 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
     // SPI2, so the sleep has to happen before it (§6). Bounded, so a busy ring throttles the
     // transfer instead of stalling it past the client's 10 s socket timeout.
     this->backpressure_();
-    const uint32_t read_offset = start + (body - remaining);
-    const size_t want = remaining < SD_LOG_SERVE_BLOCK ? remaining : SD_LOG_SERVE_BLOCK;
+    // Read an aligned block, including the prefix before an odd Range start.
+    const auto [skip, want] = range_read_window(start, read_offset, remaining);
     // Timed like the writer's write(): when the writer is spinning out a card stall it holds the
     // FATFS volume mutex, and this read is where the httpd task inherits that wait. A warning here
     // that pairs with a "write() held" / "writer pass gap" line on the same timestamp is the
@@ -695,20 +676,24 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
     if (held_us > SD_LOG_READ_WARN_US) {
       ESP_LOGW(TAG, "read %s held %" PRId64 " ms (%u B)", on_card, held_us / 1000, static_cast<unsigned>(want));
     }
-    if (got <= 0) {
+    if (got <= static_cast<ssize_t>(skip)) {
       // A short read on a file whose length we just measured means the card went away underneath
       // us (§11.6). Same reasoning as the failed seek: headers are committed, so close hard.
       ESP_LOGW(TAG, "read %s failed at %" PRIu32 " B remaining (errno %d)", on_card, remaining, errno);
       return ESP_FAIL;
     }
-    if (!this->send_all_(req, this->block_, static_cast<size_t>(got))) {
+    const size_t payload = static_cast<size_t>(got) - skip;
+    if (!this->send_all_(req, this->block_ + skip, payload)) {
       // The collector read its identity window and hung up, or the car drove away. Expected, not an
       // error: stop reading the card, drop the flag (the guard), close the fd (the guard), and let
       // the core reap the socket. Logged at DEBUG because it happens on every abandoned transfer.
       ESP_LOGD(TAG, "peer closed while sending %s, %" PRIu32 " B left", on_card, remaining);
       return ESP_FAIL;
     }
-    remaining -= static_cast<uint32_t>(got);
+    remaining -= static_cast<uint32_t>(payload);
+    read_offset += static_cast<uint32_t>(got);
+    if (remaining > 0 && static_cast<size_t>(got) != want)
+      return ESP_FAIL;
   }
   // ESP-IDF reports this in bytes (not FreeRTOS words), and it is the minimum since the httpd task
   // started. Query it only after a completed response so ordinary client disconnects do not
@@ -769,17 +754,11 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
   // an unmounted card or a failed fill query.
   uint32_t sealed = 0;
   uint32_t confirmed = 0;
-  for (uint16_t i = 0; i < this->parent_->collection_count(); i++) {
-    ChunkEntry entry{};
-    if (!this->parent_->collection_entry_at(i, &entry))
-      break;
-    if (entry.state == ChunkState::CHUNK_STATE_SEALED) {
-      sealed++;
-    } else if (entry.state == ChunkState::CHUNK_STATE_CONFIRMED) {
-      confirmed++;
-    }
-  }
-  uint32_t oldest = 0;
+  uint32_t discarded_chunks, oldest = 0;
+  uint64_t discarded_bytes;
+  bool has_oldest;
+  if (!this->parent_->collection_status(&sealed, &confirmed, &discarded_chunks, &discarded_bytes, &has_oldest, &oldest))
+    return reply_json(req, "503 Service Unavailable", R"({"error":"index busy"})");
   // The status object is deliberately roomy: it is the remote view during card failures, so new
   // additive diagnostics should not silently turn the route into 500. The handler still fails safe
   // either way (`n >= sizeof(body)` below -> HTTP 500); this is margin, not a live bug.
@@ -790,9 +769,9 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
       sealed,
       confirmed,
       this->parent_->collection_card_percent(),
-      this->parent_->collection_discarded_chunks(),
-      this->parent_->collection_discarded_bytes(),
-      this->parent_->collection_oldest_uncollected(&oldest),
+      discarded_chunks,
+      discarded_bytes,
+      has_oldest,
       oldest,
       this->parent_->get_index_refused(),
       this->parent_->get_torn_unsealed(),
@@ -841,6 +820,7 @@ esp_err_t CollectionServer::serve_status_(httpd_req_t *req) {
       this->parent_->get_write_lost_text_records(),
       this->parent_->get_vcc_read_failures(),
       this->parent_->get_confirm_rename_failed(),
+      this->parent_->get_index_lock_stalls(),
   };
   const int n = format_status_json(body, sizeof(body), fields);
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(body))

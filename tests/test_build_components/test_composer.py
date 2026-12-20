@@ -36,11 +36,12 @@ def test_ci_coverage_and_unique_builds(capsys):
     ]
     compiled = runner.list_targets()
     all_targets = runner.list_targets(include_validate=True)
-    assert len(compiled) == 24
+    assert len(compiled) == 25
     assert matrix == compiled
     assert "tests/components/isotp/test.esp32-c5-idf.yaml" in matrix
     assert "tests/components/uds/test.esp32-c5-idf.yaml" in matrix
-    assert len(all_targets) == 25
+    assert "tests/components/sd_logger/test.esp32-c5-idf.yaml" in matrix
+    assert len(all_targets) == 26
     assert len({runner.node_name(target) for target in all_targets}) == len(all_targets)
     assert len({runner.build_path(target) for target in all_targets}) == len(
         all_targets

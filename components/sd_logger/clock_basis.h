@@ -9,6 +9,12 @@
 /// a reading, a torn line read as a time — none of them fails a bench run. The host suite is where
 /// they are caught.
 
+#ifdef SD_LOGGER_HOST_TEST
+#include "sd_logger_host_helpers.h"
+#else
+#include "esphome/core/progmem.h"
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -92,34 +98,16 @@ inline ClockPoint clock_at(const ClockPoint &p, uint64_t boot_us) {
   return out;
 }
 
+PROGMEM_STRING_TABLE(ClockBasisStrings, "none", "est", "drift", "utc");
+
 inline const char *clock_basis_str(ClockBasis basis) {
-  switch (basis) {
-    case ClockBasis::CLOCK_BASIS_EST:
-      return "est";
-    case ClockBasis::CLOCK_BASIS_DRIFT:
-      return "drift";
-    case ClockBasis::CLOCK_BASIS_UTC:
-      return "utc";
-    default:
-      return "none";
-  }
+  return ClockBasisStrings::get_progmem_str(static_cast<uint8_t>(basis), 0);
 }
 
+PROGMEM_STRING_TABLE(ClockSrcStrings, "none", "sync", "warm", "sleep", "card", "build");
+
 inline const char *clock_src_str(ClockSrc src) {
-  switch (src) {
-    case ClockSrc::CLOCK_SRC_SYNC:
-      return "sync";
-    case ClockSrc::CLOCK_SRC_WARM:
-      return "warm";
-    case ClockSrc::CLOCK_SRC_SLEEP:
-      return "sleep";
-    case ClockSrc::CLOCK_SRC_CARD:
-      return "card";
-    case ClockSrc::CLOCK_SRC_BUILD:
-      return "build";
-    default:
-      return "none";
-  }
+  return ClockSrcStrings::get_progmem_str(static_cast<uint8_t>(src), 0);
 }
 
 /// `#clock,@<t_hex>,<utc_us_hex>,<basis>,<src>[,<detail>]` (spec §4). `t` is anchor-marked like

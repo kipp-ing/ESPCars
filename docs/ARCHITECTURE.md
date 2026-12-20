@@ -22,8 +22,8 @@ Each edge is a hard dependency unless it says otherwise.
 | uds | isotp | `uds/__init__.py` (`DEPENDENCIES`), `uds/uds.h` (includes `isotp.h`) |
 | isotp | can_gateway | `isotp/__init__.py:42` `DEPENDENCIES`, `isotp/isotp.h:6` include |
 | ccp | can_gateway | `ccp/__init__.py:33` `DEPENDENCIES`, `ccp/ccp.h:12` include — a **relative** `../can_gateway/` path, unlike isotp and uds |
-| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:75-87`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:27-30`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:68`). |
-| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:674`) |
+| sd_logger | can_gateway | **optional**: soft import `sd_logger/__init__.py:77-89`; includes under `USE_SD_LOGGER_CAN_TAP` (`sd_logger/sd_logger.h:27-30`, `sd_logger/tap_translate.h:32`). Hard dependency is only `esp32` (`sd_logger/__init__.py:72`). |
+| sd_logger | logger | `logger::global_logger->add_log_callback` (`sd_logger/sd_logger.cpp:697`) |
 | portal | ESPHome entities only | `portal/__init__.py:54-56` (`network`, `web_server_base`, entity platforms) |
 | linbus | — | standalone: `DEPENDENCIES = ["esp32"]` (`linbus/__init__.py:41`) |
 
@@ -53,7 +53,7 @@ Which files sit where today (line counts at `7dddd9b`, can_gateway at `81258f2`,
 | isotp | `isotp_core.h` (671) | `isotp.h` (248), `isotp.cpp` (359) — L3 |
 | uds | `uds_catalog.h` (467), `uds_decode.h` (240), `uds_proto.h` (198), `uds_sched.h` (287) | `uds.h` (535), `uds.cpp` (1188) — L3 |
 | ccp | `ccp_proto.h` (273) | `ccp.h` (302), `ccp.cpp` (560) — L3 |
-| sd_logger | `log_format.h` (1069), `clock_basis.h` (488), `recovery_policy.h` (159), `collection_policy.h` (683), `card_reset.h` (443), `torn_seal.h` (235), `file_ident.h`, `sd_confine_policy.h`, `sd_diagnostics.h`, `status_json.h`, `utc_anchor.h`, `log_record.h`, `tap_translate.h` | `sd_logger.cpp` (4414), `sd_logger.h` (1012), `collection_server.cpp` (966) |
+| sd_logger | `log_format.h` (1155), `clock_basis.h` (488), `recovery_policy.h` (159), `collection_policy.h` (683), `card_reset.h` (443), `torn_seal.h` (235), `file_ident.h`, `sd_confine_policy.h`, `sd_diagnostics.h`, `status_json.h`, `utc_anchor.h`, `log_record.h`, `tap_translate.h` | `sd_logger.cpp` (4630), `sd_logger.h` (1067), `collection_server.cpp` (979) |
 | linbus | **none** | `lin_protocol_handler.cpp` calls UART, timer and mutex directly. `lin_communication.cpp` owns the driver, tables and task, and `linbus.cpp` owns setup, actions and loop status. |
 | portal | `portal_core.h` (2363) | `portal.h` (259), `portal.cpp` (826) |
 
@@ -72,10 +72,10 @@ As-is violations, one line each:
 | TWAI TX-idle pend wrapper (single-core variants, ESP-IDF 5.5.x) | TWAI ISR | Drops BIT0 set callbacks for gateway-owned groups and increments the port’s counter in internal DRAM. Other pends go to FreeRTOS with the original arguments. On the dual-core ESP32 it added ~180 µs to the receive-to-echo path on the bench (mechanism not identified, #243). | `can_gateway/idle_notify.cpp`, `can_gateway/idle_notify_state.h` |
 | ESP Timer task | ESP-IDF timer task priority | The ISO-TP STmin and UDS poll/P2 one-shot callbacks only call `wake_loop_threadsafe()`. | `isotp/isotp.cpp` (`IsoTpProtocol::setup`), `uds/uds.cpp` (`UdsHub::setup`), [ESPHome 2026.11.0 FreeRTOS wake implementation](https://github.com/esphome/esphome/blob/2026.11.0/esphome/core/wake/wake_freertos.h#L37-L42) |
 | `lin_uart_evt` | 18 | LIN RX decode, commander headers, responses. Data events drain the buffered RX snapshot. After a full unknown-length slot, a following in-band break can start the next header. UART queue wait is short during DATA or pending echo, set by the earliest deadline for an idle commander, and event-only for an idle responder or listener. Schedule changes post a queue wake. | `linbus/lin_communication.cpp:164-227`, `:259-265`; `linbus/lin_protocol_handler.cpp:209-233` |
-| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:651` |
-| `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:622-623` |
-| `sdlog_wr` | 6 | card writer | `sd_logger/sd_logger.cpp:600`, again `:1481` |
-| collection httpd | 5 | sd_logger chunk server | `sd_logger/collection_server.cpp:319` |
+| `sdlog_vcc` | 17 | VCC sag monitor | `sd_logger/sd_logger.cpp:674` |
+| `sdlog_tap` | 7 | CAN tap ring drain | `sd_logger/sd_logger.cpp:642-643` |
+| `sdlog_wr` | 1 | card writer | `sd_logger/sd_logger.cpp` (`start_writer_`) |
+| collection httpd | 1 | sd_logger chunk server | `sd_logger/collection_server.cpp` |
 | portal httpd | IDF default | portal handler on `web_server_base`; validates and enqueues | `portal/portal.h:41-43` |
 | ESPHome main loop | 1 | scheduler timeouts, every `loop()`, the bounded observe drain, all automations. The drain requests another pass if records remain and no wake is pending | ESPHome `core/application.h:735`, `components/esp32/core.cpp:24-45`; `can_gateway/can_gateway.cpp:599-620` |
 | ISO-TP consumer callbacks (ESPHome main loop) | 1 | ISO-TP delivers UDS responses inline from the gateway drain and delivers send completion and transport errors. An enabled UDS hub requests one main-loop wake per callback that changes its scheduling or leaves work for its loop, including a port-down abort. Component loop order can change when ESPHome swaps a disabled component with the last active one. | `uds/uds.cpp` (`UdsHub::on_message`, `UdsHub::on_sent`, `UdsHub::on_error`), ESPHome 2026.11.0 `esphome/core/application.cpp:433–443` |
@@ -108,8 +108,8 @@ Tags of the cross-component entry points. A per-method tag on every public metho
 | `IsoTpProtocol::set_consumer` | setup | no | called from `UdsHub::setup` in `uds/uds.cpp` |
 | `GatewayPort::tx_state()`, `tx_ready()` | **loop-only** | by design: controller health plus the atomic gateway switch; a `listen_only` port reports `health()` (`can_gateway/gateway_core.h:57-60`) | `can_gateway/can_gateway.h:315-322` |
 | `CanGateway::set_enabled` | any-task | yes: atomic | `can_gateway/can_gateway.h:808` |
-| `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:343`, `sd_logger/sd_logger.cpp:3094` |
-| `SdLogger::on_log_message` | loop-only | by design: esphome calls log listeners on the main task only and replays other tasks' messages there from its task log buffer (esphome `components/logger/logger.cpp:101-110`) | `sd_logger/sd_logger.cpp:2598-2602` |
+| `GatewayPort::log_tap_ring()` | SPSC consumer on `sdlog_tap` | by design | `can_gateway/can_gateway.h:343`, `sd_logger/sd_logger.cpp:3215` |
+| `SdLogger::on_log_message` | loop-only | by design: esphome calls log listeners on the main task only and replays other tasks' messages there from its task log buffer (esphome `components/logger/logger.cpp:101-110`) | `sd_logger/sd_logger.cpp:2666` |
 | `LinBusComponent::update_response` | loop, under `data_mutex_` against the LIN task | bounded mutex wait. A timeout preserves the existing publication and sets the loop warning. | `linbus/linbus.cpp` (`update_response`), `linbus/lin_communication.cpp` (`set_response_data`) |
 
 Rule breaks, one line each:
@@ -157,12 +157,12 @@ rule (target); the line below it is the as-is state.
 | TWAI TX-idle event groups | IDF node (firmware lifetime). Gateway records its handle in a fixed per-port table in internal DRAM | During `twai_new_node_onchip` (`can_gateway/can_gateway.cpp:245`), capture on the setup task and publish only after successful creation with exactly one non-null group. Otherwise the port starts with stock IDF notifications and logs one warning with the count and IDF version | The ISR reads published handles atomically. The configuration dump shows `TX-idle suppression: on, N skipped` or `off (captured N groups)`. Clear ownership before any future node deletion |
 | TWAI interrupt priority | `CanGateway` | YAML `interrupt_priority`, default 2, range 1–3 (`can_gateway/__init__.py:945`); used `can_gateway/can_gateway.cpp:229` | range only |
 | UARTn | each `linbus` | `uart_driver_install` (`linbus/lin_serial.cpp:50`) | a Python mirror of ESPHome's UART allocator (`linbus/__init__.py:455-467`); fragile; guarded by the esphome-bump compile matrix (decided in #111) |
-| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:985-1000`, `:1282-1290`, `:2367-2377`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1089-1100`); `interface: software` stays valid |
-| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:634`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1101-1114`) |
+| SPI2_HOST | `sd_logger` | raw `spi_bus_initialize(SDSPI_DEFAULT_HOST)` (`sd_logger/sd_logger.cpp:1032`, `:1329`, `:2438`) | config check: rejects hardware `spi:` buses (`sd_logger/__init__.py:1128-1139`); `interface: software` stays valid |
+| ADC_UNIT_1 | sd_logger VCC monitor | `adc_oneshot_io_to_channel` then `adc_oneshot_new_unit` (`sd_logger/sd_logger.cpp:653-657`) | config check: rejects `adc` sensor with `vcc_monitor` (`sd_logger/__init__.py:1140-1153`) |
 | HTTP | portal on `web_server_base`; sd_logger runs its own `httpd_start` | `sd_logger/collection_server.cpp:323` | port only (final validation against `web_server`'s port) |
 | STmin one-shot ESP Timer | One per `IsoTpProtocol`, firmware lifetime | `esp_timer_create` in `IsoTpProtocol::setup` | The loop arms it only for CF pacing and stops it on a port-down abort. The callback holds no reference to the instance. Cost: in an image that uses no other `esp_timer` API (no Wi-Fi, which arms its timers through `esp_timer`), the first `esp_timer_create` links ESP-IDF's esp_timer task and ISR (`components/esp_timer/src/esp_timer.c`, `esp_timer_init_os`): measured 5.2 kB heap and 0.7 kB static on C6 and C5 (2026-12-18). The ESPHome scheduler as the wake source avoided that but rounds to the tick: 180 B at STmin 1 ms took 73.2 ms instead of 54.5 ms, so the timer stays. |
 | UDS poll/P2 one-shot ESP Timer | One per `UdsHub` with resolved scheduled bindings, firmware lifetime | `esp_timer_create` in `UdsHub::setup`, after catalog validation and poll-table construction | The loop arms the next eligible poll or active P2/P2* deadline. The callback only wakes the loop. Port down and disable stop the timer. A create or arm failure leaves the hub on periodic loop polling. |
-| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:674` | — |
+| Logger callback | sd_logger | `sd_logger/sd_logger.cpp:697` | — |
 
 ## TX gate matrix
 
@@ -240,19 +240,28 @@ bus.
 | Task | Priority | Evidence |
 |---|---|---|
 | `lin_uart_evt` | `LIN_UART_EVT_PRIORITY` = 18; `configMAX_PRIORITIES - 2` if `configMAX_PRIORITIES <= LIN_UART_EVT_PRIORITY + 1` | `linbus/lin_communication.cpp:100-103`; `configMAX_PRIORITIES` is 25 on ESP-IDF ([FreeRTOSConfig.h](https://github.com/espressif/esp-idf/blob/v5.5/components/freertos/config/include/freertos/FreeRTOSConfig.h)) |
-| `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:651` |
-| `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp:623` |
-| `sdlog_wr` | `SD_WRITER_PRIORITY` = 6 | `sd_logger/sd_logger.cpp:600`, `:1481` |
-| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 5 (= `tskIDLE_PRIORITY + 5`, asserted) | `sd_logger/collection_server.cpp:317-319` |
+| `sdlog_vcc` | `SD_VCC_MONITOR_PRIORITY` = 17 | `sd_logger/sd_logger.cpp:674` |
+| `sdlog_tap` | `SD_TAP_DRAIN_PRIORITY` = 7 | `sd_logger/sd_logger.cpp` (`setup`) |
+| `sdlog_wr` | `SD_WRITER_PRIORITY` = 1 (same as `loopTask`) | `sd_logger/sd_logger.cpp` (`start_writer_`) |
+| collection httpd | `SD_COLLECTION_HTTPD_PRIORITY` = 1 (explicit IDF default override) | `sd_logger/collection_server.cpp` |
 | portal / `web_server_base` httpd | IDF default, not set by us | — |
 | ESPHome `loopTask` | `ESPHOME_LOOP_TASK_PRIORITY` = 1 (mirrors esphome, not set by us) | esphome `components/esp32/core.cpp:42` |
 
-The relation LIN > VCC > tap > writer > httpd > loop is held by `static_assert`s in
+The relation LIN > VCC > tap > writer = loop, with httpd ≤ writer, is held by `static_assert`s in
 `linbus/espcars_task_priorities.h` and `sd_logger/espcars_task_priorities.h`. The two copies are identical except
 for the namespace, so either component works alone in an explicit `external_components` list;
 `tests/ci_custom/test_task_priorities.py` guards the copies and that every task creation uses a constant.
 
 **Setup order.** sd_logger (`SdLogger::SETUP_PRIORITY` = `setup_priority::DATA`, `sd_logger/sd_logger.h:145`)
-must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:782`), because
-can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:196-213`). `sd_logger/sd_logger.h:964` asserts this for
-the defaults; a YAML `setup_priority:` override is not checked.
+must set up after can_gateway (`CanGateway::SETUP_PRIORITY` = `HARDWARE`, `can_gateway/can_gateway.h:829`), because
+can_gateway allocates the tap rings (`can_gateway/can_gateway.cpp:196-213`). `sd_logger/sd_logger.h:998` asserts this for
+the defaults; a YAML `setup_priority:` override is not checked. On Yellow the
+`on_boot` action at priority 900 enables the shared AWAKE rail and waits 10 ms
+before the logger starts at priority 600 (`tests/hil/yellow_common.yaml:4-13`).
+
+**SD profiling.** With both `ESPCARS_SD_LATENCY` and `ESPT_LATENCY`, esp_timing
+slot 2 (`sd_rec`) spans queue acceptance through the write that completes the
+frame's line (`sd_logger/sd_logger.cpp:2612-2637`, `:2824-2836`).
+Slot 3 (`sd_wr`) measures individual block writes on the writer task
+(`sd_logger/sd_logger.cpp:2819-2828`). The configuration validator checks for
+LIN, UDS and ISO-TP endpoint conflicts (`sd_logger/__init__.py:1074-1096`).

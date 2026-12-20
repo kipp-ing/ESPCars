@@ -180,17 +180,28 @@ TEST(torn_seal_R1_stamp_is_the_newest_meta_line_after_the_last_header) {
   CHECK_EQ(f.data.substr(f.data.size() - tail_line.size()), tail_line);
 }
 
-TEST(torn_seal_R1_an_empty_file_is_sealed_from_offset_zero) {
-  // Cut before the header reached the card. The seal is still the rule; the collector refuses the
-  // result as headerless, which is the honest verdict for a file that holds nothing.
+TEST(torn_seal_R1_no_complete_line_requests_removal_without_io) {
+  for (const char *data : {"", "#sdlog,2,7,@6"}) {
+    MemFile f;
+    f.data = data;
+    const auto tail = scan(f.data);
+    CHECK_EQ(tail.kind(), TailKind::TAIL_KIND_TORN);
+    CHECK_EQ(tail.cut(), 0u);
+    CHECK_EQ(seal_torn_tail(f, tail), SealResult::SEAL_RESULT_EMPTY);
+    CHECK_EQ(f.data, std::string(data));
+    CHECK_EQ(f.opens, 0);
+    CHECK_EQ(f.truncates, 0);
+    CHECK_EQ(f.writes, 0);
+    CHECK_EQ(f.syncs, 0);
+  }
+}
+
+TEST(torn_seal_R1_a_single_complete_header_is_sealed) {
   MemFile f;
-  CHECK_EQ(scan(f.data).kind(), TailKind::TAIL_KIND_TORN);
+  const std::string header = "#sdlog,2,7,@64960,2026.7.0\n";
+  f.data = header;
   CHECK_EQ(boot(f), SealResult::SEAL_RESULT_SEALED);
-  CHECK_EQ(f.data, std::string("#close,@0,recovered\n"));
-  MemFile g;
-  g.data = "#sdlog,2,7,@6";  // the header line itself torn
-  CHECK_EQ(boot(g), SealResult::SEAL_RESULT_SEALED);
-  CHECK_EQ(g.data, std::string("#close,@0,recovered\n"));
+  CHECK_EQ(f.data, header + recovered(0));
 }
 
 TEST(torn_seal_R1_a_mid_file_window_skips_its_partial_first_line) {

@@ -1,0 +1,63 @@
+# Isolated HIL bench only. Saturate segA for Yellow's SD logger.
+substitutions:
+  node_name: mr-cyan-stress
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+
+can_gateway:
+  id: gw
+  ports:
+    - id: bus0
+      tx_order: priority
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      on_bus_off:
+        - lambda: ESP_LOGE("stress", "CAN bus-off");
+  cyclic_sends:
+    - id: stress_a
+      enabled: false
+      port: bus0
+      can_id: 0x170
+      interval: 1ms
+      data: [0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA]
+    - id: stress_b
+      enabled: false
+      port: bus0
+      can_id: 0x171
+      interval: 1ms
+      data: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]
+
+interval:
+  - interval: 5ms
+    then:
+      - if:
+          condition:
+            lambda: return id(rail_ok) != id(stress_a)->is_running();
+          then:
+            - if:
+                condition:
+                  lambda: return id(rail_ok);
+                then:
+                  - can_gateway.start_cyclic: stress_a
+                  - can_gateway.start_cyclic: stress_b
+                  - script.execute: led_health
+                else:
+                  - can_gateway.stop_cyclic: stress_a
+                  - can_gateway.stop_cyclic: stress_b
+                  - script.execute: led_fault
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &c = id(bus0)->counters();
+          // Cumulative submit counts. Backpressure retries count as separate refused attempts.
+          ESP_LOGI("stress", "STRESS bus0 sent=%u tx_dropped=%u tx_failed=%u",
+                   (unsigned) c.injected.load(std::memory_order_relaxed),
+                   (unsigned) c.inject_refused.load(std::memory_order_relaxed),
+                   (unsigned) c.tx_fail.load(std::memory_order_relaxed));

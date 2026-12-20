@@ -44,6 +44,9 @@ namespace esphome::sd_logger {
 /// gateway's port index. Every field of `out` is written, so an uninitialised LogRecord is fine.
 inline void tap_to_log_record(const can_gateway::TapRecord &tap, uint8_t source, LogRecord &out) {
   out.t_us = tap.t_us;
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  out.espt_tag = tap.reserved;
+#endif
   out.id = tap.can_id;
   out.source = source;
   out.flags = 0;

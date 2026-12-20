@@ -56,6 +56,7 @@
 /// second is the honest fix for a card that outruns any fixed index, and is a decision about SD
 /// access cost, not about this header.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -71,6 +72,21 @@ static constexpr int SD_LOG_MAX_CHUNKS = 256;
 #endif
 
 namespace esphome::sd_logger {
+
+static constexpr size_t SD_LOG_SERVE_BLOCK = 4096;
+static_assert(SD_LOG_SERVE_BLOCK % SD_LOG_SECTOR == 0);
+
+inline uint32_t aligned_range_offset(uint32_t start) { return start - start % SD_LOG_SECTOR; }
+
+struct RangeReadWindow {
+  size_t skip;
+  size_t size;
+};
+
+inline RangeReadWindow range_read_window(uint32_t start, uint32_t offset, uint32_t remaining) {
+  const size_t skip = offset < start ? start - offset : 0;
+  return {skip, skip + std::min<size_t>(remaining, SD_LOG_SERVE_BLOCK - skip)};
+}
 
 /// The filename carries 7 digits, so the sequence space is [0, 9999999] and it *wraps* — at ~4 MB a
 /// chunk that is 40 TB of logging away, but the wrap is one modulo and the alternative is an
@@ -585,12 +601,16 @@ class CollectionPolicy {
       this->discarded_chunks_++;
       this->discarded_bytes_ += entry->bytes;
     }
-    // Close the hole rather than swapping the last entry in: `at()` promises insertion order, and
-    // the boot scan's order is the only clue a dump gives about how the card was found.
-    const uint16_t index = static_cast<uint16_t>(entry - this->chunks_);
-    for (uint16_t i = index; i + 1 < this->count_; i++)
-      this->chunks_[i] = this->chunks_[i + 1];
-    this->count_--;
+    this->erase_(entry);
+    return true;
+  }
+
+  /// Drop a .LOG already removed during boot repair, without recording a #gap.
+  bool remove(uint32_t seq) {
+    ChunkEntry *entry = this->find_mut_(seq);
+    if (entry == nullptr || entry->state != ChunkState::CHUNK_STATE_SEALED)
+      return false;
+    this->erase_(entry);
     return true;
   }
 
@@ -652,6 +672,13 @@ class CollectionPolicy {
         return &this->chunks_[i];
     }
     return nullptr;
+  }
+
+  /// Close the hole rather than swapping the last entry in: `at()` promises insertion order, and
+  /// the boot scan's order is the only clue a dump gives about how the card was found.
+  void erase_(ChunkEntry *entry) {
+    std::move(entry + 1, this->chunks_ + this->count_, entry);
+    this->count_--;
   }
 
   /// Oldest entry in `state` by `seq_before()` — the one fold both retention tiers and

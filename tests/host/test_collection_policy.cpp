@@ -24,6 +24,7 @@
 #include "harness.h"
 #include "collection_policy.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -713,6 +714,28 @@ TEST(collection_seal_refuses_anything_but_the_open_chunk) {
   CHECK_EQ(bytes_of(policy.find(434)), 100u);
   CHECK(!policy.seal(999, 1));  // unknown seq
   CHECK_EQ(policy.count(), 2u);
+}
+
+TEST(collection_remove_headerless_chunk_preserves_order_without_a_gap) {
+  for (bool enabled : {false, true}) {
+    CollectionPolicy policy;
+    if (enabled)
+      policy.configure(90);
+    CHECK(policy.add(4, 100, ChunkState::CHUNK_STATE_SEALED));
+    CHECK(policy.add(5, 12, ChunkState::CHUNK_STATE_SEALED));
+    CHECK(policy.add(6, 100, ChunkState::CHUNK_STATE_CONFIRMED));
+
+    CHECK(policy.remove(5));
+    CHECK(!policy.remove(5));
+    CHECK(!policy.remove(6));  // A .UPL may already own the seq in the index.
+    CHECK(policy.find(5) == nullptr);
+    CHECK_EQ(policy.count(), 2u);
+    CHECK_EQ(policy.at(0)->seq, 4u);
+    CHECK_EQ(policy.at(1)->seq, 6u);
+    CHECK_EQ(policy.discarded_chunks(), 0u);
+    CHECK_EQ(policy.discarded_bytes(), 0u);
+    CHECK(!policy.has_pending_discards());
+  }
 }
 
 TEST(collection_restate_sealed_bytes_after_a_boot_seal) {
@@ -1418,4 +1441,26 @@ TEST(sd_invalid_chunk) {
   char name[16] = "stale";
   format_chunk_name(name, 1, ChunkState::CHUNK_STATE_NONE);
   CHECK_EQ(name[0], '\0');
+}
+
+TEST(collection_odd_range_is_aligned_and_byte_exact) {
+  using namespace esphome::sd_logger;
+  std::array<char, 10000> source;
+  for (size_t i = 0; i < source.size(); i++)
+    source[i] = static_cast<char>((i * 43 + i / 512) % 251);
+  for (uint32_t count : {3u, 4096u, 8001u}) {
+    constexpr uint32_t start = 513;
+    uint32_t offset = aligned_range_offset(start);
+    uint32_t remaining = count;
+    std::string sent;
+    while (remaining > 0) {
+      CHECK_EQ(offset % SD_LOG_SECTOR, 0u);
+      const auto [skip, size] = range_read_window(start, offset, remaining);
+      CHECK(size <= SD_LOG_SERVE_BLOCK);
+      sent.append(source.data() + offset + skip, size - skip);
+      offset += size;
+      remaining -= size - skip;
+    }
+    CHECK(sent == std::string(source.data() + start, count));
+  }
 }

@@ -363,6 +363,93 @@ Rig v2 acceptance (2026-12-06): `verify.py` ALL GREEN, zero errors, LIN 2.5 % /
 ring's lap rate to this topology
 ([#89](https://github.com/kipp-ing/ESPCars/issues/89)).
 
+## SD on Yellow (ring-yellow-sd)
+
+Use [ring-yellow-sd.yaml](ring-yellow-sd.yaml) on Yellow. The card uses
+GPIO6 (CLK), GPIO7 (MOSI), GPIO5 (MISO), and GPIO23 (CS) at a configured
+20 MHz (the Yellow PCB limit). Yellow's shared AWAKE line is GPIO9. The image records CAN RX on
+both ports and reports the working SPI frequency at mount.
+
+For SD stress on the isolated bench, use [stress-cyan.yaml](stress-cyan.yaml)
+on Cyan. After the 12 V rail passes its check, it offers two eight-byte CAN
+frames (0x170 and 0x171) every millisecond on bus0 (segA, 125 kbit/s).
+Yellow logs them on segA. Its ring route admits only the ring IDs onto segB.
+Cyan's 10 s summary reports accepted submissions, refused attempts (including
+retries), and failed TX completions.
+
+During a held bench session, resolve serial ports read-only with
+`script/hil/ports.py --json` and match the board identity by MAC. A positional
+`script/hil/ports.py <board>` invalidates that board's flash record to
+`unknown` because it prepares for a manual upload.
+
+### sd_check on Yellow (WiFi)
+
+Keep the normal ring images on Cyan and Purple. Use
+[ring-yellow-sd-wifi.yaml](ring-yellow-sd-wifi.yaml) on Yellow
+(`14:C1:9F:8B:24:FC`) on the isolated bench WiFi. Put the credentials in the
+bench's ignored `tests/hil/secrets.yaml`. The console supplies the DHCP address
+or you can pass `--host <IPv4>`. The 120 s chunk limit gives the normal ring two
+minutes of traffic to build a sizeable transfer sample.
+
+From the repo root, flash and run in one held session. Each campaign
+**erases Yellow's built-in microSD** and formats a 400 MB confined volume.
+Keep the bench's campaign card dedicated to this run.
+
+```bash
+.venv/bin/python script/hil/bench_lock.py run --purpose "Yellow SD WiFi" cyan yellow purple -- bash -c '
+  .venv/bin/python script/hil/hil_flash.py yellow tests/hil/ring-yellow-sd-wifi.yaml &&
+  .venv/bin/python script/hil/sd_check.py --out "/tmp/yellow-sd-$(date +%Y%m%d-%H%M%S)"
+'
+```
+
+The runner captures a Yellow boot and presses **SD Bench Format** over the
+native API. The action seals and parks the writer, formats and remounts the
+volume, opens a new log, and resumes writing. The runner waits for the remount
+and successful format messages on the console before resolving Yellow by MAC
+and pulsing EN. The first file after that reset is the H1 sample. The run
+refuses to proceed if the console cannot confirm the format.
+
+The image always caps the WiFi buffers (TX 18, dynamic RX 12, static RX 6)
+and keeps WiFi/lwIP out of IRAM: the C5 needs that heap to serve under load
+(`docs/sdlog-collection-design.md` §9 item 5). For A/B runs, export
+`ESPCARS_WIFI_POWER_SAVE=none` and/or `ESPCARS_LWIP_CORE_LOCKING=n` (or `y`)
+before flashing. Keep that environment for the check's OTA. The default is
+ESPHome light power save. If the bench uses a local NTP source, set `ESPCARS_SD_NTP_SERVER`
+before flashing. H3 requires a real SNTP clock step after the warm boot.
+Optionally pass `--ref-heap SETUP_FREE SETUP_LARGEST LOAD_FREE LOAD_LARGEST`
+with the radio-off measurements in bytes from the same heap pool.
+
+- I1 checks the MAC-48 and all 16 ELF digits from `dump_config` against each
+  collected file. H1 checks the first post-EN header against the reported
+  reset reason and the [clock spec §3 T2a/T3/T4 and §5 C1–C4](../../docs/sd_logger-clock-spec.md#3-sources-best-first).
+  A plausible retained clock uses `utc,warm` for a non-power-on EN reset.
+  Without retained time, the formatter's new log can supply the card floor.
+  H2 checks the first SNTP anchor.
+  H3 checks the warm-to-sync correction. H7 records the SW and EN reset
+  reasons and which retained UTC.
+- F2c pulses EN while the writer is receiving ring records, checks recovery
+  and zero drops, and compares the recovered bytes after another reboot. OTA
+  checks the previous file's close marker and captures teardown diagnostics.
+- P9-10 checks the chunk transfer and measures parallel status latency. The
+  status request that is answered must start before the transfer ends;
+  otherwise the run refuses (nothing was measured). P9-11
+  samples SPI trace clears during writes, then reboots with the freeze switch
+  on and checks the restored switch state and writer progress.
+- P9-16 reports free heap and largest block. The native API is used for format,
+  restart, and freeze control over the existing WiFi connection. Its listener,
+  connection state, and TCP buffers consume heap. The radio-off comparison
+  includes both WiFi and API overhead. Periodic SD stats outside reset windows
+  are graded for zero producer, tap and card drops.
+
+The output directory holds the console, chunks, upload and fleet logs, and
+`report.json` and `report.md`. Exit 0 means the graded checks passed, 1 means a
+check failed and 2 means the campaign lacked required evidence. The fleet pass
+confirms the collected chunks on the dedicated card.
+
+Outside this campaign are deep sleep (AWAKE stays high on Yellow), USB or
+12 V replug as reset tests, card swap, 36/72-minute holds and queues older than
+10 minutes.
+
 ## LEDs
 
 Hue is identity: Cyan cyan, Yellow yellow. Brightness is state: steady 20% idle,

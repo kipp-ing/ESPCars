@@ -1,0 +1,71 @@
+packages:
+  ring_sd: !include ring-yellow-sd.yaml
+  sd_wifi: !include sd_wifi.yaml
+
+esphome:
+  name: mr-yellow-sd-wifi
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            ESP_LOGI("sd_check", "boot reset=%d build=%lld", static_cast<int>(esp_reset_reason()),
+                     static_cast<long long>(App.get_build_time()));
+            ESP_LOGI("sd_check", "heap setup=%zu/%zu", heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+                     heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          ESP_LOGI("sd_check", "heap load=%zu/%zu", heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+                   heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+
+# C5 heap: with the stock WiFi config the free heap under load is ~22 KB at the default
+# buffer_depth and chunk transfers stall (lwIP/WiFi cannot allocate segments). Capped WiFi buffers
+# and WiFi/lwIP code out of IRAM free ~18 KB (measured 2026-12-19: 42 -> 61 KB at depth 1024, no
+# throughput loss), which keeps the default ring; see the user guide.
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
+      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "12"
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "18"
+      CONFIG_ESP_WIFI_IRAM_OPT: "n"
+      CONFIG_ESP_WIFI_RX_IRAM_OPT: "n"
+      CONFIG_LWIP_IRAM_OPTIMIZATION: "n"
+
+sd_logger:
+  confine_bytes: 400MB
+  # Gives the normal ring time to build a sizeable chunk for the transfer test.
+  max_file_seconds: 120s
+  collection:
+    enabled: true
+    serve: true
+    port: 8080
+
+logger:
+  # The ring images log at INFO, which compiles ESP_LOGCONFIG out (CONFIG sits between INFO and
+  # DEBUG and is not selectable); sd_check reads the boot
+  # dump_config (sd_logger `ident:`, wifi `Local MAC`).
+  level: DEBUG
+
+api:
+  reboot_timeout: 0s
+
+switch:
+  - platform: sd_logger
+    name: SD Bench Freeze
+    sd_logger_id: sd_log
+    restore_mode: ALWAYS_OFF
+
+button:
+  - platform: restart
+    name: SD Bench Restart
+  - platform: template
+    name: SD Bench Format
+    on_press:
+      # Give the short-lived API client time to disconnect before formatting.
+      - delay: 1s
+      - sd_logger.confine_format:
+          id: sd_log
+          confirmation: "ERASE"

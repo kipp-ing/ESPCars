@@ -1,7 +1,6 @@
 # Using `sd_logger` — a bus datalogger in an ESPHome project
 
-Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Only ESP32-C6 is supported; the existing variant restriction and ESP-IDF 5.5 minimum remain in force.
+Supported variants are **ESP32-C5 and ESP32-C6** with **ESP-IDF 5.5 or later**.
 
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up card to a checked-out
@@ -45,7 +44,7 @@ Two things make this different from a normal ESPHome sensor component:
 ## 2. The three things a working setup needs
 
 1. **A card wired to four free GPIO in SPI mode** (`clk`/`mosi`/`miso`/`cs`) —
-   SD-over-SPI on the C6, capped at 20 MHz. FAT32, one partition, formatted
+   SD-over-SPI, capped at 20 MHz. FAT32, one partition, formatted
    (`format_if_mount_failed: true` is a recovery switch, not a routine one).
 2. **Firmware YAML** — `sd_logger:` (the card + writer) fed by one or more of
    its three shipped sources: the generic `sd_logger.log` action, a native
@@ -71,7 +70,7 @@ sd_logger:
   mosi_pin: GPIO22
   miso_pin: GPIO20
   cs_pin: GPIO15
-  clock: 10MHz              # capped at 20MHz over SPI on the C6 — start lower with long/flying leads
+  clock: 10MHz              # capped at 20MHz over SPI — start lower with long/flying leads
   buffer_depth: 4096        # records in the RAM ring; raise it on a config that taps a busy bus
   sync_interval: 1s         # bounded fsync cadence => max data-loss window on a hard cut
   max_file_size: 4MB        # rotation threshold — 1-4MB chunks are the collection sweet spot
@@ -167,7 +166,7 @@ line is the thing to watch on a bench:
 
 ```
 [I][sd_logger:XXX]: records=41823 dropped=0 tap_dropped=0 text_dropped=0 card_dropped=0
-                     bytes=1738562 file=L0000012 index_refused=0 mounted=1
+                     bytes=1738562 file=L0000012 index_refused=0 mounted=1 capacity=healthy tap_hw=38 ring_hw=207
 ```
 
 The four drop counters name **different bottlenecks and different fixes** —
@@ -180,7 +179,9 @@ there was no writable file at all — the card is gone, not merely slow, and
 `mounted=0` is why. `index_refused` is not a drop: it counts chunks the
 collection index couldn't track even after trying to reclaim a confirmed
 chunk (§3.5), which is a `collection.max_chunks` / collection cadence
-question, never a throughput one.
+question, never a throughput one. `tap_hw` is the highest combined RX and TX
+tap occupancy observed on any one port since boot. `ring_hw` is the highest
+record-ring occupancy since boot. Both are counts of records.
 
 ### 3.4 Read the file back
 
@@ -214,13 +215,13 @@ returning garbage; one torn trailing line after a cut is expected and
 harmless.
 
 Since F2c (spec §6) the device does this itself on the **next boot**: each of
-the three newest `.LOG` files that ends without `#close` is cut back to its
+the three newest `.LOG` files that ends without `#close` and has a complete line is cut back to its
 last complete line and sealed with `#close,@<t>,recovered`, before the first
 new file opens. `check` reports that as `close recovered (power cut)`, and the
-collector and decoder take it like any other close. A file the boot could not
-seal (a failed write, a read-only card, or a torn file older than the three
-newest) keeps reading as MISSING and is counted as `torn_unsealed` — in a
-second stats line and in `/sdlog/status`.
+collector and decoder take it like any other close. The boot removes an empty
+file or one containing only a partial header. A failed repair or a read-only
+card leaves the file as MISSING and increments `torn_unsealed` in the stats
+and in `/sdlog/status`. Files older than the three newest fall outside the scan.
 
 Every stream line is `grep`-able directly, because type, tag and flags all
 sit in the self-delimiting leading token:
@@ -340,6 +341,20 @@ that produces chunks faster than they are confirmed will still hit
 until a remount can see them. Size `max_chunks` for the longest stretch the
 device will run **without confirmations**, not for a single drive.
 
+### 3.6 Profile queue and write latency (optional)
+
+Set `-DESPCARS_SD_LATENCY` in `esphome.build_flags` and enable esp_timing
+latency profiling with `--latency cg_fwd cg_obs sd_rec sd_wr`. The
+`ring-yellow-sd.yaml` bench image already supplies the build flag.
+
+- `sd_rec` measures from frame acceptance into the logger's queue through the
+  block write that completes its line. Check esp_timing's `lost` and
+  `unmatched` counters alongside percentiles. When more records are pending
+  than the endpoint has in-flight slots, later records overwrite older starts.
+- `sd_wr` measures each buffered block write, including calls that return a
+  short write or an error. File sync duration is separate.
+- A memory-gauge build emits `sd_setup_begin` and `sd_ready`.
+
 ## 4. `packages:` — splitting "this board" from "this logging setup"
 
 Same pattern as every other component in this repo: a leaf file carries what
@@ -368,15 +383,16 @@ compiles on every change.
 
 ## 5. Config reference
 
-### `sd_logger:` (one instance; ESP32-C6 only)
+### `sd_logger:` (one instance on ESP32-C5 or ESP32-C6)
 
 | key | meaning |
 |---|---|
 | `clk_pin` / `mosi_pin` / `miso_pin` / `cs_pin` | the only required keys — SD-over-SPI pins, all distinct from each other and from every other pin below |
-| `clock` | default `20MHz`; SD-over-SPI on the C6 is capped there (400kHz–20MHz) — start lower with long/flying leads |
+| `clock` | default `20MHz`; SD-over-SPI is capped there (400kHz–20MHz) — start lower with long/flying leads |
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
 | `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Raise it on a config that taps a busy bus — the burst it must absorb is one SD latency spike |
+| `spi_trace_depth` | SDSPI command trace entries, default 16 in every image. Must be a power of two from 16 to 512 (V35) |
 | `sync_interval` | default `2s`; bounded `f_sync` cadence — the maximum data loss on a hard cut is one batch, this is the knob |
 | `max_file_size` | default `16MB`; rotation threshold, 64KB–1GB. 1–4MB is the collection sweet spot (§3.5) |
 | `max_file_seconds` | no default (rotation is size-only until set); 1–3600s, whole seconds only. A quiet bus otherwise traps its newest records in a chunk that is never SEALED and so never servable |
@@ -389,6 +405,13 @@ compiles on every change.
 | `collection` | chunk lifecycle + optional serving over WiFi — see below |
 | `statistics.log_interval` | default `60s`; periodic `records=… dropped=…` line (§3.3) |
 | `time_id` | optional; one ESPHome `time:` id or a list (e.g. an RTC chip and SNTP). Each sync moves the files' `#clock` to `utc/sync`. Without it files still get `#clock`, but only `warm`/`drift`/`est` |
+
+**Flash FAT compatibility.** The logger defaults ESP-IDF to 512-byte wear-levelling
+sectors to reduce FatFs heap use. If the image uses a wear-levelled FAT partition
+on internal flash, explicitly select 4096-byte sectors with
+`esp32.framework.sdkconfig_options.CONFIG_WL_SECTOR_SIZE_4096: y`.
+Naming any of `CONFIG_WL_SECTOR_SIZE`, `CONFIG_WL_SECTOR_SIZE_512` or
+`CONFIG_WL_SECTOR_SIZE_4096` gives the image full control of the sector size.
 
 ### `can_ports:` (native CAN tap, S2)
 
@@ -443,7 +466,7 @@ rings fully.
 
 | key | meaning |
 |---|---|
-| `adc_pin` | required; an ADC1-capable GPIO (0–6 on the C6) on the rail's divider |
+| `adc_pin` | required; an ADC1-capable GPIO (1–6 on C5, 0–6 on C6) on the rail's divider |
 | `threshold` | required, a voltage; trip **above** the 3V3 regulator's dropout, not at brownout, so warning arrives while 3V3 is still valid |
 | `divider` | required; `V_rail = V_adc * divider`, the physical resistor ratio |
 | `adc_full_scale` | default `3100`; ADC full-scale in mV at 12dB attenuation. This is a sag detector, not a calibrated meter — if a board logs `UNCALIBRATED estimate` at setup it has no eFuse curve and the threshold is not trustworthy without checking against a meter |
@@ -462,6 +485,30 @@ rings fully.
 `wifi:` block (V22) — otherwise the server binds an interface that never
 exists and the card just fills.
 
+**ESP32-C5 with WiFi serving needs heap headroom.** The C5 has 128 KB less SRAM
+than the C6, and lwIP/WiFi allocate a buffer per TCP segment in flight. Below
+about 25 KB free heap a chunk transfer stalls after the first segment (no error,
+just TCP retransmit backoff). Measured on the bench with two tapped CAN ports and
+the stock WiFi config: C5 about 22 KB free under load at the default
+`buffer_depth: 2048`, C6 about 124 KB. On a C5 that serves chunks, first cap the
+WiFi buffers and keep WiFi/lwIP code out of IRAM — this frees about 18 KB with no
+measured throughput loss (about 560 KB/s per chunk):
+
+```yaml
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
+      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "12"
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "18"
+      CONFIG_ESP_WIFI_IRAM_OPT: "n"
+      CONFIG_ESP_WIFI_RX_IRAM_OPT: "n"
+      CONFIG_LWIP_IRAM_OPTIMIZATION: "n"
+```
+
+If that is not enough, lower `buffer_depth` (each record is 20 B; 1024 frees
+about 20 KB). Check the free heap during a transfer either way.
+
 ### Collection server endpoints (Phase B, private `esp_http_server`)
 
 | route | purpose |
@@ -475,8 +522,11 @@ The diagnostic `/sdlog/spitrace?clear=1` clears the displayed trace window and
 drop count after serving it; command sequence numbers continue across clears
 (wrapping at 32 bits). Trace reads retry at most three times for a coherent
 slot; an unavailable row has a mismatching sequence so consumers can detect
-loss. Write-failure summaries inspect at most the 512 retained slots and
-count older or unavailable entries as missing. The CSV columns are unchanged.
+loss. The trace retains `spi_trace_depth` commands, with a default of 16 even
+when the collection server is enabled. A depth of 512 uses about 28 KiB of RAM
+and provides a longer window for debugging with this endpoint. Write-failure
+summaries use the retained slots for `worst_err` and count older or unavailable
+entries as missing. Failure classification uses the command counter.
 
 ### Action: `sd_logger.log`
 
@@ -528,7 +578,8 @@ precedence over the reason.
 | `confirm_rename_failed` (stats line when nonzero, `/sdlog/status`) | a confirmed chunk the card could not rename to `.UPL`. With retention on it stays confirmed and retention reclaims the `.LOG`; with retention off it goes back to SEALED and is listed again, so the collector's next confirm retries the rename |
 | `collection server not running — retrying in <n> s` | the collection server failed to start (heap or sockets — the `E` line before it says which). It is retried with a doubling backoff up to 5 min, and the component warning stays up until it runs; `/sdlog/status` cannot say this, because that server serves it |
 | `index_refused` climbing (or nonzero) | the in-RAM index filled and had no confirmed, non-serving chunk to reclaim for at least one rotation — raise `collection.max_chunks`, collect more often, or shorten the unconfirmed stretch. Refused chunks are not listed, served or reclaimed until a remount can see them |
-| a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c), so on a running device only the open file and a `torn_unsealed` one lack it. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
+| a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c) if it has a complete line, or removes it if it has none. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
+| `boot: Lxxxxxxx.LOG held no complete line (reset before its first flush) — removed` | the reset left no complete header or records, and boot removed the file from the card and the chunk index |
 | `#close,@<t>,recovered` as the last line | the file was cut by a power loss and sealed by the next boot (F2c): complete up to its last whole line, and collected like any other chunk |
 | `torn_unsealed=<n>` stats line, `"torn_unsealed"` in `/sdlog/status` | a torn file the boot could not seal — the `W` line at boot names it and the step that failed. The collector takes it on its own after two equal full fetches: archived unchanged with a `.torn` sidecar, confirmed, reported as `TORN` — a warning, not an alarm (`sdlog-fleet-spec.md` C11–C13) |
 | `script/sdlog.py check` reports a malformed line mid-file | a real defect — a formatter bug, or the card returned garbage; not the torn-trailing-line case above |

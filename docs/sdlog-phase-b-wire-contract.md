@@ -890,10 +890,9 @@ heap-bound, with 100–200 KB free after WiFi, IDF, esphome, `can_gateway` and
   ~200 KB at the ceiling, against a §5a budget of ~10 KB and ~100–200 KB free
   heap. Buffering the index would have been merely wasteful at 64 entries; at 256
   it is a guaranteed allocation failure. It **must** be streamed (§10.2).
-- The httpd task priority sits below WiFi (~23) and, at IDF's default
-  `tskIDLE_PRIORITY + 5`, below `lin_uart_evt` at 18. That is the right ordering
-  and should stay that way. Design §9.1's LIN-jitter measurement is still owed
-  and is a bench item, not a code item.
+- The collection httpd explicitly runs at priority 1, equal to the SD writer
+  and below WiFi and `lin_uart_evt`. Design §9.1's LIN-jitter measurement is
+  still a bench item.
 
 ---
 

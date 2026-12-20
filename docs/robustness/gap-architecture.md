@@ -71,7 +71,7 @@ on `can_gateway` is handled carefully (soft import + define guard).
 | `lin_uart_evt` | 18 | LIN state machine + commander schedule tick | `lin_communication.cpp:99-100`, `:206` |
 | `sdlog_vcc` | 17 | ADC sampling, emergency close request | `sd_logger.cpp:649` |
 | `sdlog_tap` | 7 | drains can_gateway log-tap rings into the record ring | `sd_logger.cpp:621` |
-| `sdlog_wr` | 6 | all card/file work, rotation, retention, recovery | `sd_logger.cpp:598` |
+| `sdlog_wr` | 1 | all card/file work, rotation, retention, recovery | `sd_logger.cpp` (`start_writer_`) |
 | httpd (collection) | 5 | reads the card for collection | `collection_server.cpp:315` |
 | httpd (web_server_base) | IDF default | portal request validation + enqueue | `portal.h:41-44` |
 | ESPHome main loop | 1 | scheduler timeouts (including CAN cyclic sends), CAN bus-off recovery and observation drain → isotp → uds/ccp, LIN trigger dispatch, entity publishing, sd_logger log listener | ESPHome `core/application.h:735`, `can_gateway.cpp:1206`, `linbus.cpp:86-225`, `sd_logger.cpp:2594` |
@@ -294,7 +294,7 @@ LIN's protocol state machine (`lin_protocol_handler.cpp` is not IDF-free; tested
    automations** — they buffer and publish from the receiver's own `loop()` (the uds rule,
    made global).
 5. One task/ISR priority table (`espcars_core/priorities.h`) with `static_assert`s for the
-   relations (LIN > VCC > tap > writer > httpd > loop).
+   relations (LIN > VCC > tap > writer = loop, with httpd ≤ writer).
 6. Hardware ownership is validated at config time by one shared helper; components that bypass
    ESPHome bus components must register their claim.
 7. TX matrix: every TX path names its gates; a transport/protocol instance on a `listen_only`

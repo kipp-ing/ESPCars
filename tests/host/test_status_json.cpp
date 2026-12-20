@@ -6,7 +6,7 @@
 // inserted before it, and F2c's `torn_unsealed` after `index_refused`, push the maximum-value object
 // to 1457 bytes; the boundary cases below pin the exact byte where a too-small caller buffer
 // truncates. The #266 counters (tap_dropped, text_dropped, write_lost_text, vcc_read_failures,
-// confirm_rename_failed) sit just before writer_stack_free and bring it to 1603 bytes.
+// confirm_rename_failed) sit just before writer_stack_free and bring it to 1634 bytes.
 
 #include "harness.h"
 #include "status_json.h"
@@ -49,7 +49,7 @@ StatusFields representative_fields(uint32_t writer_stack_free = 47) {
                       700u,        writer_stack_free,
                       59u,         61u,
                       67u,         71u,
-                      73u};
+                      73u,         79u};
 }
 
 // The fields appended after writer_stack_free in the struct (#266 items 5, 6, 9, 11); positional
@@ -60,6 +60,7 @@ void set_appended_fields_to_max(StatusFields &fields) {
   fields.write_lost_text = std::numeric_limits<uint32_t>::max();
   fields.vcc_read_failures = std::numeric_limits<uint32_t>::max();
   fields.confirm_rename_failed = std::numeric_limits<uint32_t>::max();
+  fields.index_lock_stalls = std::numeric_limits<uint32_t>::max();
 }
 
 size_t occurrences(const char *text, const char *needle) {
@@ -130,6 +131,7 @@ TEST(status_json_has_the_complete_additive_wire_contract) {
       "\"write_lost_text\":",
       "\"vcc_read_failures\":",
       "\"confirm_rename_failed\":",
+      "\"index_lock_stalls\":",
       "\"writer_stack_free\":",
   };
   for (const char *key : KEYS)
@@ -217,7 +219,7 @@ TEST(status_json_writer_stack_free_zero_means_never_sampled) {
       "\"last_write_heap_default_free\":1000,\"last_write_heap_default_largest\":900,"
       "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,"
       "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
-      "\"confirm_rename_failed\":73,\"writer_stack_free\":0}";
+      "\"confirm_rename_failed\":73,\"index_lock_stalls\":79,\"writer_stack_free\":0}";
   CHECK_EQ(n, static_cast<int>(sizeof(kExpected) - 1));
   CHECK(std::string(body) == kExpected);
 }
@@ -244,7 +246,7 @@ TEST(status_json_no_failure_full_object_exact_string) {
       "\"last_write_heap_default_free\":null,\"last_write_heap_default_largest\":null,"
       "\"last_write_heap_dma_free\":null,\"last_write_heap_dma_largest\":null,"
       "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
-      "\"confirm_rename_failed\":73,\"writer_stack_free\":47}";
+      "\"confirm_rename_failed\":73,\"index_lock_stalls\":79,\"writer_stack_free\":47}";
   CHECK_EQ(n, static_cast<int>(sizeof(EXPECTED) - 1));
   CHECK(std::string(body) == EXPECTED);
 }
@@ -302,7 +304,7 @@ TEST(status_json_writer_stack_free_full_object_exact_string) {
       "\"last_write_heap_default_free\":1000,\"last_write_heap_default_largest\":900,"
       "\"last_write_heap_dma_free\":800,\"last_write_heap_dma_largest\":700,"
       "\"tap_dropped\":59,\"text_dropped\":61,\"write_lost_text\":67,\"vcc_read_failures\":71,"
-      "\"confirm_rename_failed\":73,\"writer_stack_free\":47}";
+      "\"confirm_rename_failed\":73,\"index_lock_stalls\":79,\"writer_stack_free\":47}";
   CHECK_EQ(n, static_cast<int>(sizeof(kExpected) - 1));
   CHECK(std::string(body) == kExpected);
 }
@@ -363,13 +365,14 @@ TEST(status_json_maximum_values_fit_the_status_response_buffer) {
   set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1603);
+  CHECK_EQ(n, 1634);
   CHECK(static_cast<size_t>(n) < sizeof(body));
-  CHECK_EQ(std::strlen(body), 1603u);
+  CHECK_EQ(std::strlen(body), 1634u);
   CHECK(std::strstr(body, "\"mounted\":false") != nullptr);
   CHECK(std::strstr(body, "\"degraded\":true") != nullptr);
   CHECK(std::strstr(body, "\"recovery_state\":\"stopped_no_bus_traffic\"") != nullptr);
   CHECK(std::strstr(body, "\"last_write_spi_worst_err\":-2147483648") != nullptr);
+  CHECK(std::strstr(body, "\"index_lock_stalls\":4294967295") != nullptr);
   CHECK(std::strstr(body, "\"writer_stack_free\":4294967295}") != nullptr);
 }
 
@@ -378,7 +381,7 @@ TEST(status_json_buffer_exactly_the_required_capacity_does_not_truncate) {
   // snprintf always writes when len > 0) is the smallest buffer that holds the maximum-value
   // object whole. Exercised at the exact figure, not just "some generously large buffer", so a
   // future off-by-one in whoever sizes a real caller's buffer has a test to check itself against.
-  constexpr size_t kRequiredCapacity = 1604;  // 1603 content bytes + NUL
+  constexpr size_t kRequiredCapacity = 1635;  // 1634 content bytes + NUL
   char body[kRequiredCapacity];
   const std::string device(39, 'x');
   StatusFields fields{device.c_str(),
@@ -430,10 +433,10 @@ TEST(status_json_buffer_exactly_the_required_capacity_does_not_truncate) {
   set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1603);
+  CHECK_EQ(n, 1634);
   CHECK_EQ(static_cast<size_t>(n), sizeof(body) - 1);  // exact fit, zero bytes to spare
-  CHECK_EQ(std::strlen(body), 1603u);
-  CHECK(body[1602] == '}');  // the object's own closing brace, not a truncated digit
+  CHECK_EQ(std::strlen(body), 1634u);
+  CHECK(body[1633] == '}');  // the object's own closing brace, not a truncated digit
 }
 
 TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
@@ -448,7 +451,7 @@ TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
   // too-small buffer drops here is `}`, not a digit, which is the more dangerous failure — a
   // parser reading char-by-char sees a well-formed-looking number with no terminator rather than
   // an obviously broken document.
-  constexpr size_t kOneByteShort = 1603;  // 1604 required - 1
+  constexpr size_t kOneByteShort = 1634;  // 1635 required - 1
   char body[kOneByteShort];
   const std::string device(39, 'x');
   StatusFields fields{device.c_str(),
@@ -500,7 +503,7 @@ TEST(status_json_buffer_one_byte_short_of_the_new_object_truncates) {
   set_appended_fields_to_max(fields);
   const int n = format_status_json(body, sizeof(body), fields);
 
-  CHECK_EQ(n, 1603);                              // snprintf still reports the full length
+  CHECK_EQ(n, 1634);                              // snprintf still reports the full length
   CHECK(static_cast<size_t>(n) >= sizeof(body));  // ...which is how a caller detects this
   CHECK_EQ(std::strlen(body), sizeof(body) - 1);  // 547 bytes actually written, then NUL
   CHECK(body[sizeof(body) - 2] != '}');           // the closing brace is exactly what got dropped

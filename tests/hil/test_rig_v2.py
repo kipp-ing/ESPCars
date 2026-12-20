@@ -499,6 +499,7 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
     assert "GPIO_NUM_9" in awake["then"][0]["lambda"]
     assert "10000" in awake["then"][0]["lambda"]
     purple = read("selftest-purple.yaml")
+    assert read("ring-yellow-sd.yaml")["sd_logger"]["clock"] == "20MHz"
     # Raw SPI probe must run BEFORE SPI bus setup (1000), not just MCP setup (800).
     assert purple["esphome"]["on_boot"][0]["priority"] > 1000
     assert "light" not in read("purple_common.yaml")
@@ -693,6 +694,8 @@ def test_verify_rtt_gates_cyan(rtt, expected, reasons):
     "variant, status, prefix, suffix",
     [
         ("ring", 1, "FAIL", "<< lost 1 > 0"),
+        ("ring-yellow-sd", 1, "FAIL", "<< lost 1 > 0"),
+        ("ring-yellow-sd-wifi", 1, "FAIL", "<< lost 1 > 0"),
         ("ring-perf", 0, "info", "(ring-perf: not gated, #282)"),
     ],
 )
@@ -700,9 +703,12 @@ def test_verify_rtt_policy_uses_flashed_images(
     monkeypatch, capsys, variant, status, prefix, suffix
 ):
     names = [name.removeprefix("mr-") for name in verify.CRITERIA]
+    ring_prefix = "ring" if variant.startswith("ring-yellow-sd") else variant
     records = {
         verify.bench_lock.board_id(name): {
-            "image": f"tests/hil/{variant}-{name}.yaml",
+            "image": f"tests/hil/{variant}.yaml"
+            if variant.startswith("ring-yellow-sd") and name == "yellow"
+            else f"tests/hil/{ring_prefix}-{name}.yaml",
             "commit": "fictional",
             "sha256": "fictional",
         }

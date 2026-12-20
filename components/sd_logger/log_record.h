@@ -1,6 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
+
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+#if defined(ESPCARS_UDS_LATENCY) || defined(ESPCARS_ISOTP_LATENCY_RX) || defined(ESPCARS_ISOTP_LATENCY_TX)
+#error "SD, UDS and ISO-TP latency profiling share esp_timing slots 2 and 3"
+#endif
+#define ESPCARS_SD_LATENCY_ACTIVE
+#endif
 
 namespace esphome::sd_logger {
 
@@ -13,7 +21,13 @@ struct LogRecord {
   uint8_t flags;   // bit0 extended, bit1 rtr, bit2 tx, bit3 shed, bit7 truncated
   uint8_t len;     // payload length, 0..8
   uint8_t data[8];
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+  uint8_t espt_tag;  // Nonzero only for a sampled CAN tap.
+#endif
 };
+
+static_assert(sizeof(LogRecord) == 20, "LogRecord must stay a compact 20 bytes");
+static_assert(std::is_trivially_default_constructible_v<LogRecord>, "The record ring allocates uninitialized slots");
 
 // Record flag bits.
 static constexpr uint8_t REC_FLAG_EXTENDED = 1 << 0;

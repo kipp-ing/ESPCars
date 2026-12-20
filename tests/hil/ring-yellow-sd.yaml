@@ -1,0 +1,32 @@
+# Yellow's normal ring role plus SD logging. USB supply only, no VBAT divider.
+packages:
+  ring: !include ring-yellow.yaml
+
+esphome:
+  name: mr-yellow-sd
+  # Only active when esp_timing also enables ESPT_LATENCY.
+  build_flags:
+    - -DESPCARS_SD_LATENCY
+
+can_gateway:
+  log_tap_queue_depth: 1024
+  ports:
+    - id: !extend can1
+      log_tap: true
+    - id: !extend can2
+      log_tap: true
+
+sd_logger:
+  id: sd_log
+  clk_pin: GPIO6
+  mosi_pin: GPIO7
+  miso_pin: GPIO5
+  cs_pin: GPIO23
+  clock: 20MHz  # Yellow PCB limit
+  # AWAKE (GPIO9) is shared. yellow_common.yaml drives it high at priority 900
+  # and waits 10 ms before the logger sets up at DATA priority.
+  can_ports:
+    - can1
+    - can2
+  statistics:
+    log_interval: 10s

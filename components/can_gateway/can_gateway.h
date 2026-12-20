@@ -356,6 +356,17 @@ class GatewayPort {
   /// TX completion has its own ring: ObserveRing is SPSC and RX is already the producer of the
   /// primary ring. Null unless `log_tap_tx: true` was armed before setup.
   ObserveRing<CAN_GATEWAY_LOG_TAP_TX_DEPTH, TapRecord> *log_tap_tx_ring() { return this->log_tap_tx_ring_; }
+
+  /// Called by the tap drain before it consumes either ring. The ISR only publishes entries.
+  void sample_log_tap_fill() {
+    const uint32_t rx = this->log_tap_ring_ == nullptr ? 0 : this->log_tap_ring_->size();
+    const uint32_t tx = this->log_tap_tx_ring_ == nullptr ? 0 : this->log_tap_tx_ring_->size();
+    const uint32_t fill = rx + tx;
+    if (fill > this->log_tap_high_water())
+      this->log_tap_high_water_.store(static_cast<uint16_t>(fill), std::memory_order_relaxed);
+  }
+  uint32_t log_tap_high_water() const { return this->log_tap_high_water_.load(std::memory_order_relaxed); }
+
   /// Arm the tap on this port (codegen, before setup). Allocating the ring is
   /// what makes the ISR push live; a port left unarmed pays one null test.
   void set_log_tap(bool enable) { this->log_tap_enabled_ = enable; }
@@ -479,6 +490,9 @@ class GatewayPort {
       record.source = this->index_;
       for (uint8_t i = 0, n = rtr ? 0 : dlc; i < n; i++)  // RTR: dlc only, buffer bytes are stale (#171)
         record.data[i] = data[i];
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+      this->sample_tap_latency_(record);
+#endif
       if (this->log_tap_ring_->push(record)) {
         this->log_tap_rx_accepted_.fetch_add(1, std::memory_order_relaxed);
       } else {
@@ -750,11 +764,17 @@ class GatewayPort {
 #endif
 
 #ifdef USE_CAN_GATEWAY_LOG_TAP
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+  static void sample_tap_latency_(TapRecord &record);
+#endif
   ObserveRing<CAN_GATEWAY_LOG_TAP_DEPTH, TapRecord> *log_tap_ring_{nullptr};
   ObserveRing<CAN_GATEWAY_LOG_TAP_TX_DEPTH, TapRecord> *log_tap_tx_ring_{nullptr};
   std::atomic<uint32_t> log_tap_dropped_{0};
   std::atomic<uint32_t> log_tap_rx_accepted_{0};
   std::atomic<uint32_t> log_tap_tx_accepted_{0};
+  // 16 bit keeps the tap block free of an alignment hole (Padding); both rings together stay below 2^16.
+  static_assert(CAN_GATEWAY_LOG_TAP_DEPTH + CAN_GATEWAY_LOG_TAP_TX_DEPTH <= UINT16_MAX, "tap high water is 16 bit");
+  std::atomic<uint16_t> log_tap_high_water_{0};
   bool log_tap_enabled_{false};
   bool log_tap_tx_{false};
 #endif

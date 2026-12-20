@@ -57,6 +57,9 @@ namespace esphome::can_gateway {
 namespace {
 constexpr uint8_t FORWARD_LATENCY_ENDPOINT = 0;
 constexpr uint8_t OBSERVE_LATENCY_ENDPOINT = 1;
+#if defined(USE_CAN_GATEWAY_LOG_TAP) && defined(ESPCARS_SD_LATENCY)
+DRAM_ATTR TapLatencySampler tap_latency_sampler;
+#endif
 // Both TWAI IRQs are allocated by the same setup task at the same priority.
 // RX callbacks serialize starts across both ports, and TX callbacks serialize cg_fwd ends.
 DRAM_ATTR uint32_t forward_latency_sequence = 0;
@@ -64,6 +67,15 @@ DRAM_ATTR uint32_t forward_latency_sequence = 0;
 DRAM_ATTR uint32_t observe_latency_sequence = 0;
 #endif
 }  // namespace
+#endif
+
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY) && defined(USE_CAN_GATEWAY_LOG_TAP)
+void IRAM_ATTR GatewayPort::sample_tap_latency_(TapRecord &record) {
+  // RX and TX-done callbacks share the TWAI IRQ level and core. Start before
+  // publishing to the drain task. A dropped sample ages out as a lost start.
+  if ((record.reserved = tap_latency_sampler.next_tag()) != 0)
+    loop_metrics::latency_start(SD_RECORD_LATENCY_ENDPOINT, tap_latency_key(record.t_us, record.reserved));
+}
 #endif
 
 ESPHOME_LOG_TAG(TAG, "can_gateway");
@@ -1008,6 +1020,9 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
     record.source = this->index_;
     if (edata->done_tx_frame->buffer != nullptr && !tx_header.rtr && tx_dlc != 0)
       std::memcpy(record.data, edata->done_tx_frame->buffer, tx_dlc);
+#if defined(ESPT_LATENCY) && defined(ESPCARS_SD_LATENCY)
+    this->sample_tap_latency_(record);
+#endif
     if (this->log_tap_tx_ring_->push(record)) {
       this->log_tap_tx_accepted_.fetch_add(1, std::memory_order_relaxed);
     } else {

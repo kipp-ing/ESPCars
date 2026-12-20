@@ -1,5 +1,6 @@
 // Isolated boundary fakes; the generated includes are production method bodies.
 #include "harness.h"
+#include "espcars_task_priorities.h"
 #include "collection_policy.h"
 #include "log_record.h"
 #include "log_format.h"
@@ -13,6 +14,7 @@
 #include "tap_translate.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -74,8 +76,9 @@ template<typename... Ts> static void fake_log(char level, const char *, const ch
 #define portEXIT_CRITICAL(m) (m)->unlock()
 #define taskENTER_CRITICAL(m) (m)->lock()
 #define taskEXIT_CRITICAL(m) (m)->unlock()
+constexpr int ESP_ERR_INVALID_ARG = 0x102;
 constexpr int ESP_ERR_TIMEOUT = 0x107;
-constexpr int ESP_OK = 0, pdTRUE = 1, pdPASS = 1, portMAX_DELAY = -1, tskNO_AFFINITY = 0;
+constexpr int ESP_OK = 0, pdTRUE = 1, pdPASS = 1;
 constexpr uint32_t UNMOUNT_DRAIN_MS = 2500;
 constexpr size_t FAT_PARTITION_COUNT = 4;
 constexpr size_t FAT_PARTITION_TABLE_OFFSET = 446, FAT_PARTITION_ENTRY_BYTES = 16;
@@ -106,14 +109,26 @@ struct Queue {
   bool receive_ok = true;
 };
 using QueueHandle_t = Queue *;
-struct IndexLock {
-  explicit IndexLock(std::mutex *m) : m(m) { m->lock(); }
-  ~IndexLock() { m->unlock(); }
-  std::mutex *m;
-};
+#include "sd_logger_collection_page.inc"
+using SemaphoreHandle_t = std::timed_mutex *;
+static std::atomic<unsigned> semaphore_timeouts{0};
+static bool force_index_timeout = false;
+static int xSemaphoreTake(SemaphoreHandle_t mux, int ticks) {
+  CHECK_EQ(ticks, 1000);
+  // Cap wall-clock time in the fake while exercising a real contended mutex.
+  if (!force_index_timeout && mux->try_lock_for(std::chrono::milliseconds(2)))
+    return pdTRUE;
+  ++semaphore_timeouts;
+  return 0;
+}
+static void xSemaphoreGive(SemaphoreHandle_t mux) { mux->unlock(); }
+using esphome::encode_value_le;
 static std::atomic<uint64_t> timer_us{0};
 static uint64_t esp_timer_get_time() { return timer_us.load(); }
 static uint32_t millis() { return timer_us / 1000; }
+static struct {
+  uint32_t get_loop_component_start_time() const { return millis(); }
+} App;
 static int pdMS_TO_TICKS(int ms) { return ms; }
 static std::function<void()> delay_hook, wait_hook, trace_hook, notify_hook, create_hook;
 static int create_result = 0;
@@ -131,7 +146,9 @@ static void vTaskDelay(int ms) {
   if (delay_hook)
     delay_hook();
 }
-static void ulTaskNotifyTake(int, int) {
+static int last_notify_wait_ms = 0;
+static void ulTaskNotifyTake(int, int timeout) {
+  last_notify_wait_ms = timeout;
   if (wait_hook)
     wait_hook();
 }
@@ -155,6 +172,7 @@ static int xQueueReset(Queue *q) {
   q->values.clear();
   return pdTRUE;
 }
+constexpr int tskNO_AFFINITY = 0;
 static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, void *, int priority, TaskHandle_t *out,
                                    int) {
   created_priority = priority;
@@ -163,6 +181,20 @@ static int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, voi
   if (create_hook)
     create_hook();
   return create_result;
+}
+struct StaticTask_t {};
+using StackType_t = uint8_t;
+static unsigned writer_creations = 0;
+static TaskHandle_t xTaskCreateStatic(void (*)(void *), const char *, uint32_t size, void *, int priority,
+                                      StackType_t *stack, StaticTask_t *tcb) {
+  CHECK_EQ(size, SD_WRITER_STACK_BYTES);
+  CHECK(stack != nullptr);
+  CHECK(tcb != nullptr);
+  ++writer_creations;
+  created_priority = priority;
+  if (create_hook)
+    create_hook();
+  return create_result == pdPASS ? reinterpret_cast<void *>(2) : nullptr;
 }
 static int closed = 0, unmounted = 0, unmount_result = ESP_OK;
 static int failed_lba = -1;
@@ -271,6 +303,7 @@ static int fake_rename(const char *from, const char *to) {
 #define LOG_STR_LITERAL(s) s
 using gpio_num_t = int;
 using adc_channel_t = int;
+using adc_unit_t = int;
 constexpr int ADC_UNIT_1 = 1, ADC_ATTEN_DB_12 = 12, ADC_BITWIDTH_DEFAULT = 0;
 struct adc_oneshot_unit_init_cfg_t {
   int unit_id;
@@ -278,6 +311,11 @@ struct adc_oneshot_unit_init_cfg_t {
 struct adc_oneshot_chan_cfg_t {
   int atten, bitwidth;
 };
+static int adc_oneshot_io_to_channel(int gpio, adc_unit_t *unit, adc_channel_t *channel) {
+  *unit = ADC_UNIT_1;
+  *channel = gpio - 1;  // C5 ADC1 numbering.
+  return gpio >= 1 && gpio <= 6 ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
 static int adc_oneshot_new_unit(adc_oneshot_unit_init_cfg_t *cfg, void **handle) {
   CHECK_EQ(cfg->unit_id, 1);
   events.push_back("adc_unit");
@@ -285,13 +323,15 @@ static int adc_oneshot_new_unit(adc_oneshot_unit_init_cfg_t *cfg, void **handle)
     *handle = reinterpret_cast<void *>(1);
   return adc_unit_result;
 }
-static int adc_oneshot_config_channel(void *, int, adc_oneshot_chan_cfg_t *) {
+static int adc_oneshot_config_channel(void *, int channel, adc_oneshot_chan_cfg_t *) {
+  CHECK_EQ(channel, 0);
   events.push_back("adc_channel");
   return adc_channel_result;
 }
 // A sample of ADC_READ_FAILS makes that read return an error instead of a value.
 static constexpr int ADC_READ_FAILS = -1;
-static int adc_oneshot_read(void *, int, int *out) {
+static int adc_oneshot_read(void *, int channel, int *out) {
+  CHECK_EQ(channel, 0);
   // An unexpected extra read fails immediately rather than hanging the suite.
   CHECK(adc_position < adc_samples.size());
   if (adc_position >= adc_samples.size())
@@ -334,9 +374,12 @@ struct TapPort {
   uint32_t lost = 0;
   uint32_t log_tap_dropped() const { return lost; }
   can_gateway::ObserveRing<8, can_gateway::TapRecord> rx, tx;
+  decltype(rx) *log_tap_ring_ = &rx, *log_tap_tx_ring_ = &tx;
+  std::atomic<uint16_t> log_tap_high_water_{0};
+#include "sd_logger_tap_port.inc"
   bool enabled = true;
-  auto *log_tap_ring() { return enabled ? &rx : nullptr; }
-  auto *log_tap_tx_ring() { return enabled ? &tx : nullptr; }
+  auto *log_tap_ring() { return enabled ? log_tap_ring_ : nullptr; }
+  auto *log_tap_tx_ring() { return enabled ? log_tap_tx_ring_ : nullptr; }
 };
 class SdLogger {
  public:
@@ -344,8 +387,10 @@ class SdLogger {
 #include "sd_logger_getters.inc"
   void open_log(const char *);
   bool flush_block_(bool);
+  void flush_batch_if_due_();
   bool ensure_room_(size_t);
   void commit_line_(size_t);
+  int sync_fd_();
   void sync_file_();
   void emergency_close_();
   void monitor_loop_();
@@ -363,10 +408,12 @@ class SdLogger {
   void writer_loop_();
   void write_record_(const LogRecord &, uint64_t);
   void write_text_(const TextRecord &, uint64_t);
-  void write_drop_markers_(uint64_t);
+  void write_drop_markers_(uint64_t, bool closing = false);
   void owe_gap_(const DiscardStats &);
   void retire_gap_if_durable_();
-  bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *);
+  bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *, bool * = nullptr);
+  bool collection_snapshot(CollectionIndexCursor &, CollectionIndexPage &) const;
+  bool collection_status(uint32_t *, uint32_t *, uint32_t *, uint64_t *, bool *, uint32_t *) const;
   bool is_mounted() const { return mounted_; }
   void write_clock_line_(uint64_t now) {
     events.push_back("clock");
@@ -407,7 +454,8 @@ class SdLogger {
     events.push_back("discard");
   }
   void init_vcc_calibration_(int) { events.push_back("calibration"); }
-  int8_t vcc_adc_gpio_ = 0, card_power_pin_ = -1;
+  int8_t vcc_adc_gpio_ = 1, card_power_pin_ = -1;
+  adc_channel_t vcc_adc_channel_ = 0;
   void *adc_handle_ = nullptr, *adc_cali_ = nullptr;
   float vcc_threshold_v_ = 10.5f, vcc_divider_ = 4.0f;
   uint32_t vcc_full_scale_mv_ = 3100;
@@ -451,7 +499,7 @@ class SdLogger {
     uint32_t marked_dropped = 0, marked_shutdown_lost = 0;
   };
   TapPort port;
-  Tap can_taps_[1]{{&port}};
+  Tap can_taps_[2]{{&port}};
   uint8_t can_tap_count_ = 1;
   TaskHandle_t tap_drain_task_ = nullptr;
   uint32_t mount_generation_ = 0;
@@ -484,15 +532,28 @@ class SdLogger {
   bool open_next_ok = true;
   void enter_failed_(const char *, WriteFailureAction = WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
   void drop_unflushed_gap_();
+  void setup_stats();
+  void log_stats_();
+  uint32_t get_tap_high_water() const;
+  uint32_t get_tap_dropped_records() const;
+  void set_interval(uint32_t interval, std::function<void()> callback) {
+    scheduled_ms = interval;
+    stats_callback = std::move(callback);
+  }
+  std::function<void()> stats_callback;
+  uint32_t stats_log_interval_ms_ = 0, scheduled_ms = 0;
+  bool start_writer_();
   static void writer_trampoline(void *) {}
   static void monitor_trampoline(void *) {}
   void mark_failed(const char *) { failed = true; }
   void status_set_warning() { warning = true; }
   void status_clear_warning() { warning = false; }
   void enable_loop_soon_any_context() {}
-  std::mutex index_mutex, ring_mux_, text_mux_, writer_mux_;
+  std::timed_mutex index_mutex;
+  std::mutex ring_mux_, text_mux_, writer_mux_;
   mutable std::mutex status_mux_;
-  std::mutex *index_mux_ = &index_mutex;
+  SemaphoreHandle_t index_mux_ = &index_mutex;
+  mutable std::atomic<uint32_t> index_lock_stalls_{0};
   CollectionPolicy collection_;
   Queue queue;
   Queue *confirm_q_ = &queue;
@@ -503,7 +564,8 @@ class SdLogger {
   sdmmc_card_t card;
   sdmmc_card_t *card_ = &card;
   std::string mount_point_{"sdlog-host-missing"};
-  char block_storage[4096]{};
+  char block_storage[BLOCK_BUF_SIZE]{};
+  int64_t first_full_sector_us_ = 0;
   BlockBuffer block_;
   bool last_unmount_skipped_ = false, spi_bus_ok_ = true, degraded_identification_ = false;
   int32_t last_unmount_err_ = 0;
@@ -511,10 +573,17 @@ class SdLogger {
   std::atomic<uint32_t> seq_{0};
   std::atomic<TaskHandle_t> writer_task_{reinterpret_cast<void *>(1)};
   TaskHandle_t monitor_task_ = nullptr;
-  std::atomic<bool> dying_{false}, confine_format_stop_requested_{false}, confine_format_in_progress_{false};
+  std::atomic<bool> dying_{false}, confine_format_in_progress_{false};
+  enum class FormatWriterState : uint8_t {
+    FORMAT_WRITER_STATE_IDLE,
+    FORMAT_WRITER_STATE_REQUESTED,
+    FORMAT_WRITER_STATE_PARKED,
+  };
+  std::atomic<FormatWriterState> format_writer_state_{FormatWriterState::FORMAT_WRITER_STATE_IDLE};
   std::atomic<bool> debug_writer_freeze_requested_{false}, debug_writer_frozen_{false},
       debug_writer_frozen_pending_{false};
   std::atomic<bool> writer_stopped_{false};
+  StallWarning write_stall_warning_, pass_gap_warning_;
   bool debug_reopen_after_freeze_ = false;
   FreezeSwitch sw;
   FreezeSwitch *debug_writer_freeze_switch_ = &sw;
@@ -544,7 +613,7 @@ class SdLogger {
   uint16_t collection_port_ = 0;
   LogRecord records[4];
   LogRecord *ring_ = records;
-  std::atomic<uint32_t> head_{0}, tail_{0};
+  std::atomic<uint32_t> head_{0}, tail_{0}, ring_high_water_{0};
   uint32_t ring_mask_ = 3, buffer_depth_ = 4;
   TextRecord texts[4];
   TextRecord *text_ring_ = texts;
@@ -569,9 +638,38 @@ class SdLogger {
   LastWriteFailure last_write_failure_{};
   WriteFailureSnapshot write_failure_pub_{};
 };
+struct httpd_req_t {
+  std::string status{"200 OK"};
+  std::string body;
+  bool terminated{false};
+  std::function<void()> on_chunk;
+};
+
+static constexpr esp_err_t ESP_FAIL = -1;
+static constexpr int HTTPD_RESP_USE_STRLEN = -1;
+static void httpd_resp_set_status(httpd_req_t *req, const char *status) { req->status = status; }
+static void httpd_resp_set_type(httpd_req_t *, const char *) {}
+static esp_err_t httpd_resp_send(httpd_req_t *req, const char *body, int length) {
+  req->body.assign(body, length == HTTPD_RESP_USE_STRLEN ? std::strlen(body) : length);
+  req->terminated = true;
+  return ESP_OK;
+}
+static esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *body, size_t length) {
+  if (length == 0) {
+    req->terminated = true;
+  } else {
+    req->body.append(body, length);
+    if (req->on_chunk)
+      req->on_chunk();
+  }
+  return ESP_OK;
+}
+
 class CollectionServer {
  public:
   SdLogger *parent_;
+  const char *device_{"host"};
+  esp_err_t serve_index_(httpd_req_t *req);
   void backpressure_();
 };
 enum class ScanFault { NONE, OPEN, READ };
@@ -603,6 +701,7 @@ static dirent *readdir(DIR *dir) {
 }
 static int closedir(DIR *) { return 0; }
 static int esp_vfs_fat_info(const char *, uint64_t *, uint64_t *) { return ESP_OK; }
+void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for at least 1 s"); }
 #include "sd_logger_runtime.inc"
 #undef close
 #undef fsync
@@ -637,6 +736,8 @@ static void reset_fakes() {
   notify_hook = {};
   create_hook = {};
   create_result = 0;
+  writer_creations = 0;
+  semaphore_timeouts = 0;
   timer_us = 0;
   closed = unmounted = 0;
   seek_error = false;
@@ -701,7 +802,7 @@ TEST(sdc5_format_exits_frozen_wait_without_reopen) {
   log.debug_writer_freeze_requested_ = true;
   int waits = 0;
   wait_hook = [&] {
-    log.confine_format_stop_requested_ = true;
+    log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_REQUESTED;
     if (++waits > 1)
       log.dying_ = true;
   };
@@ -757,6 +858,7 @@ TEST(sdc7_writer_creation_failure_releases_card) {
   CHECK(log.failed);
   SdLogger restart;
   restart.confine_format_in_progress_ = true;
+  restart.writer_task_ = nullptr;
   restart.restart_after_format_(true, 0);
   CHECK(restart.warning);
   CHECK(!restart.confine_format_in_progress_);
@@ -1155,6 +1257,105 @@ TEST(sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary) {
   CHECK(log.mounted_);
 }
 
+TEST(sdl_writer_runs_at_loop_priority) {
+  reset_fakes();
+  create_result = pdPASS;
+  SdLogger log;
+  CHECK(log.start_writer_());
+  CHECK_EQ(created_priority, 1);
+  CHECK_EQ(esphome::sd_logger::SD_COLLECTION_HTTPD_PRIORITY, 1);
+}
+
+TEST(sdl_w2_batch_waits_for_eight_sectors_and_carries_line_suffix) {
+  reset_fakes();
+  SdLogger log;
+  constexpr size_t batch = SdLogger::BLOCK_BATCH_SIZE;
+  log.commit_line_(batch - 1);
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  CHECK(log.ensure_room_(SD_LOG_MAX_LINE));
+  CHECK(write_lengths.empty());
+  log.commit_line_(17);
+  log.flush_batch_if_due_();
+  CHECK(write_lengths == std::vector<size_t>{batch});
+  CHECK_EQ(log.block_.pending(), 16u);
+
+  log.commit_line_(batch);
+  CHECK(log.ensure_room_(SD_LOG_MAX_LINE));
+  CHECK(write_lengths == std::vector<size_t>({batch, batch}));
+  CHECK_EQ(log.block_.pending(), 16u);
+}
+
+TEST(sdl_w2_batch_ages_from_first_full_sector) {
+  reset_fakes();
+  SdLogger log;
+  log.commit_line_(SD_LOG_SECTOR - 1);
+  timer_us += 200000;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  log.commit_line_(1);
+  timer_us += 50000;
+  log.commit_line_(SD_LOG_SECTOR + 11);
+  timer_us += 50000;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths.empty());
+  ++timer_us;
+  log.flush_batch_if_due_();
+  CHECK(write_lengths == std::vector<size_t>{2 * SD_LOG_SECTOR});
+  CHECK_EQ(log.block_.pending(), 11u);
+
+  timer_us += 200000;
+  log.commit_line_(SD_LOG_SECTOR - 11);
+  log.flush_batch_if_due_();
+  CHECK_EQ(write_lengths.size(), 1u);
+}
+
+TEST(sdl_w2_sync_flushes_a_young_sector_and_keeps_partial_tail) {
+  reset_fakes();
+  SdLogger log;
+  log.commit_line_(SD_LOG_SECTOR + 13);
+  log.flush_batch_if_due_();
+  CHECK(events.empty());
+  log.sync_file_();
+  CHECK(events == std::vector<std::string>({"write", "fsync"}));
+  CHECK(write_lengths == std::vector<size_t>{SD_LOG_SECTOR});
+  CHECK_EQ(log.block_.pending(), 13u);
+}
+
+TEST(sdl_stats_report_port_and_record_high_water_after_drain) {
+  reset_fakes();
+  SdLogger log;
+  TapPort second_port;
+  second_port.log_tap_tx_ring_ = nullptr;
+  log.can_taps_[1].port = &second_port;
+  log.can_tap_count_ = 2;
+  for (int i = 0; i < 2; ++i)
+    CHECK(log.port.rx.push({}));
+  for (int i = 0; i < 3; ++i)
+    CHECK(log.port.tx.push({}));
+  CHECK(second_port.rx.push({}));
+  CHECK_EQ(log.get_tap_high_water(), 0u);
+
+  unsigned passes = 0;
+  delay_hook = [&] {
+    LogRecord rec{};
+    while (log.pop_record_(rec)) {
+    }
+    if (++passes == 2)
+      log.dying_ = true;
+  };
+  std::thread drain([&] { log.tap_drain_loop_(); });
+  drain.join();
+  CHECK_EQ(log.port.log_tap_high_water(), 5u);
+  CHECK_EQ(second_port.log_tap_high_water(), 1u);
+  CHECK_EQ(log.get_tap_high_water(), 5u);
+  CHECK_EQ(log.get_ring_high_water(), 3u);
+  log.log_stats_();
+  const std::string suffix = "capacity=healthy tap_hw=5 ring_hw=3";
+  CHECK(logs.back().size() >= suffix.size());
+  CHECK_EQ(logs.back().substr(logs.back().size() - suffix.size()), suffix);
+}
+
 TEST(sdl_w2_writer_sync_cadence) {
   reset_fakes();
   SdLogger log;
@@ -1396,7 +1597,7 @@ TEST(sdl_w16_monitor_requires_two_consecutive_low_samples) {
   CHECK(log.dying_);
   CHECK_EQ(notifications.load(), 1);
   CHECK(log.monitor_task_ == nullptr);
-  CHECK_EQ(sd_glue_test_health::count_logs("VCC sag: rail 3.03 V < threshold 10.50 V"), 1u);
+  CHECK_EQ(sd_glue_test_health::count_logs("VCC sag: rail 3028 mV < threshold 10500 mV"), 1u);
   CHECK_EQ(sd_glue_test_health::count_logs("UNCALIBRATED estimate"), 1u);
   CHECK_EQ(closed, 0);
   CHECK_EQ(unmounted, 0);
@@ -1406,7 +1607,7 @@ TEST(sdl_w17_adc_initialization_failures_disable_monitor_visibly) {
   for (bool unit : {false, true}) {
     reset_fakes();
     SdLogger log;
-    log.vcc_adc_gpio_ = 0;
+    log.vcc_adc_gpio_ = 1;
     if (unit)
       adc_unit_result = -1;
     else
@@ -1415,7 +1616,7 @@ TEST(sdl_w17_adc_initialization_failures_disable_monitor_visibly) {
     log.start_monitor();
     CHECK(log.monitor_task_ == nullptr);
     CHECK(log.vcc_monitor_unavailable_);
-    CHECK_EQ(sd_glue_test_health::count_logs(unit ? "ADC init failed" : "ADC channel 0 config failed"), 1u);
+    CHECK_EQ(sd_glue_test_health::count_logs(unit ? "ADC init failed" : "ADC GPIO1 channel 0 config failed"), 1u);
     CHECK_EQ(sd_glue_test_health::count_logs("VCC emergency-close disabled"), 1u);
     log.loop();
     CHECK(log.warning);
@@ -1663,7 +1864,7 @@ TEST(sdl_w3_mount_allocation_unit_is_16k) { CHECK_EQ(allocation_unit(), 16384u);
 TEST(sdl_w16_monitor_start_uses_sd_vcc_monitor_priority) {
   reset_fakes();
   SdLogger log;
-  log.vcc_adc_gpio_ = 0;
+  log.vcc_adc_gpio_ = 1;
   create_result = pdPASS;
   log.start_monitor();
   CHECK(log.monitor_task_ != nullptr);
@@ -2261,13 +2462,16 @@ TEST(sdl_confirm_longest_chunk_path) {
   CHECK_EQ(rename_to, log.mount_point_ + "/L0000007.UPL");
 }
 
-TEST(sdl_w15_pending_drop_capacity_flushes_whole_sectors) {
+TEST(sdl_w15_full_pending_drop_table_waits_for_sync) {
   reset_fakes();
   SdLogger log;
   for (uint32_t total = 1; total <= 100; ++total) {
     log.card_dropped_ = total;
     log.write_drop_markers_(total);
   }
+  CHECK(written_bytes.empty());
+  CHECK(log.pending_drops_.full());
+  log.sync_file_();
   CHECK(!written_bytes.empty());
   CHECK_EQ(written_bytes.size() % SD_LOG_SECTOR, 0u);
   const auto complete = std::count(written_bytes.begin(), written_bytes.end(), '\n');
@@ -2296,7 +2500,7 @@ TEST(sd_write_failure) {
     SdLogger log;
     log.recovery_.configure(1000, 30000, 0);
     log.write_record_(LogRecord{}, 0);
-    log.commit_line_(log.block_.room());
+    log.commit_line_(SdLogger::BLOCK_BATCH_SIZE - log.block_.pending());
     write_result = result;
     spi_commands = result < 0 ? 1 : 0;
     log.write_record_(LogRecord{}, 1);
@@ -2419,6 +2623,17 @@ TEST(sd_retry_limit) {
   }
 }
 
+TEST(sd_debug_freeze_polls_for_shutdown_without_notification) {
+  reset_fakes();
+  SdLogger log;
+  log.debug_writer_freeze_requested_ = true;
+  wait_hook = [&] { log.dying_ = true; };
+  log.debug_freeze_writer_();
+  CHECK_EQ(last_notify_wait_ms, WRITER_POLL_MS);
+  CHECK_EQ(notifications.load(), 0);
+  CHECK(!log.debug_writer_frozen_);
+}
+
 TEST(sd_freeze_failures) {
   for (int mode : {0, 1, 2}) {
     reset_fakes();
@@ -2446,11 +2661,12 @@ TEST(sd_scan_failure_refuses_append) {
     log.recovery_.configure(1000, 30000, 0);
     scan_fault = fault;
     log.setup_mount();
+    log.publish_runtime_status_();
     CHECK_EQ(log.reopens, 0);
     CHECK(!log.mounted_);
     CHECK(log.card_ == nullptr);
     CHECK(log.recovery_.armed());
-    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
     CHECK(!log.try_recover_());
     CHECK_EQ(log.collection_.count(), 0);
     CHECK_EQ(log.reopens, 0);
@@ -2461,7 +2677,7 @@ TEST(sd_scan_failure_refuses_append) {
   }
 }
 
-TEST(sd_scan_reason_survives_retries_until_exhausted) {
+TEST(sd_retrying_clears_previous_scan_failure) {
   reset_fakes();
   SdLogger log;
   log.mounted_ = false;
@@ -2476,7 +2692,8 @@ TEST(sd_scan_reason_survives_retries_until_exhausted) {
   wait_hook = [&] {
     if (++passes == 1) {
       CHECK(log.recovery_.armed());
-      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("scan_failed"));
+      CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
+      CHECK(log.card_failure_ == nullptr);
       log.mount_result = true;
       timer_us += 2000000;
     } else {
@@ -2498,8 +2715,9 @@ TEST(sd_failed_format_restarts_recovery) {
     create_result = pdPASS;
     log.recovery_.configure(1000, 30000, 0);
     log.confine_format_in_progress_ = true;
-    log.confine_format_stop_requested_ = true;
-    log.writer_loop_();
+    log.writer_stopped_ = true;
+    log.writer_task_ = nullptr;
+    log.fd_ = -1;
     log.unmount_card_();
     scan_fault = fault;
     log.mount_result = fault != ScanFault::NONE;
@@ -2509,19 +2727,21 @@ TEST(sd_failed_format_restarts_recovery) {
     CHECK(!log.mounted_);
     CHECK(log.writer_task_.load() != nullptr);
     CHECK(!log.writer_stopped_);
-    CHECK(!log.confine_format_stop_requested_);
+    CHECK(log.format_writer_state_ == SdLogger::FormatWriterState::FORMAT_WRITER_STATE_IDLE);
     CHECK(!log.confine_format_in_progress_);
     CHECK(log.warning);
     CHECK(log.recovery_.armed());
     log.publish_runtime_status_();
     const std::string reason = fault == ScanFault::NONE ? "format_failed" : "scan_failed";
-    CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+    CHECK_EQ(std::string(log.card_failure_), reason);
+    CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
     scan_fault = ScanFault::NONE;
     log.mount_result = false;
     timer_us += 1000000;
     wait_hook = [&] {
       if (!log.mount_result) {
-        CHECK_EQ(std::string(log.recovery_state_pub_.load()), reason);
+        CHECK(log.card_failure_ == nullptr);
+        CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
         log.mount_result = true;
         timer_us += 2000000;
       } else {
@@ -2534,23 +2754,175 @@ TEST(sd_failed_format_restarts_recovery) {
   }
 }
 
-TEST(sd_format_stop) {
+TEST(sd_format_parks_and_resumes_the_same_static_writer) {
+  for (bool cancel : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    create_result = pdPASS;
+    log.setup_writer();
+    auto writer = log.writer_task_.load();
+    CHECK(writer != nullptr);
+    log.confine_format_in_progress_ = true;
+    log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_REQUESTED;
+    wait_hook = [&] {
+      if (log.format_writer_state_ == SdLogger::FormatWriterState::FORMAT_WRITER_STATE_PARKED) {
+        CHECK_EQ(log.writer_task_.load(), writer);
+        CHECK(!log.writer_stopped_);
+        CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
+        if (cancel) {
+          log.format_writer_state_ = SdLogger::FormatWriterState::FORMAT_WRITER_STATE_IDLE;
+        } else {
+          log.mounted_ = false;
+          log.unmount_card_();
+          log.format_remount();
+          CHECK(log.mounted_);
+          CHECK(!log.confine_format_in_progress_);
+        }
+      } else {
+        CHECK_EQ(log.reopens, 1);
+        CHECK_EQ(log.writer_task_.load(), writer);
+        log.dying_ = true;
+      }
+    };
+    log.writer_loop_();
+    CHECK_EQ(writer_creations, 1u);
+    CHECK(log.writer_stopped_);
+  }
+}
+
+TEST(sd_index_stall_returns_busy_and_writer_keeps_waiting) {
   reset_fakes();
   SdLogger log;
-  create_result = pdPASS;
-  log.setup_writer();
-  CHECK(log.writer_task_.load() != nullptr);
-  log.confine_format_stop_requested_ = true;
-  log.writer_loop_();
-  CHECK(log.writer_stopped_);
-  CHECK(!log.writer_task_.load());
-  CHECK(!log.mounted_);
-  CHECK(written_bytes.find(",confine-format\n") != std::string::npos);
-  log.unmount_card_();
-  log.format_remount();
-  CHECK(log.mounted_);
-  CHECK(log.writer_task_.load() != nullptr);
-  CHECK(!log.writer_stopped_);
+  std::atomic<bool> locked{false};
+  std::thread holder([&] {
+    std::lock_guard lock(log.index_mutex);
+    locked = true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (semaphore_timeouts.load() < 3 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+  });
+  while (!locked)
+    std::this_thread::yield();
+  uint32_t bytes;
+  bool busy = false;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
+  const bool granted = log.collection_begin_serve(7, &bytes, &state, &busy);
+  // One handler timeout, then at least two writer timeouts in a single episode.
+  {
+    IndexLock lock(log.index_mux_, log.index_lock_stalls_);
+    log.collection_.add(7, 42, ChunkState::CHUNK_STATE_SEALED);
+  }
+  holder.join();
+  CHECK(!granted);
+  CHECK(busy);
+  CHECK_EQ(log.index_lock_stalls_.load(), 2u);
+  CHECK_EQ(logs.size(), 2u);
+  CHECK(log.collection_begin_serve(7, &bytes, &state, &busy));
+  CHECK_EQ(bytes, 42u);
+  CHECK(!busy);
+}
+
+TEST(sd_collection_snapshot_and_status_share_the_sealed_index) {
+  reset_fakes();
+  SdLogger log;
+  CHECK(log.collection_.add(7, 42, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.add(8, 24, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(9, 73, ChunkState::CHUNK_STATE_OPEN));
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  CHECK(log.collection_snapshot(cursor, page));
+  CHECK_EQ(page.count, 1);
+  CHECK_EQ(page.chunks[0].seq, 7u);
+  CHECK_EQ(page.chunks[0].bytes, 42u);
+  uint32_t sealed = 0, confirmed = 0, discarded, oldest;
+  uint64_t discarded_bytes;
+  bool has_oldest;
+  CHECK(log.collection_status(&sealed, &confirmed, &discarded, &discarded_bytes, &has_oldest, &oldest));
+  CHECK_EQ(sealed, 1u);
+  CHECK_EQ(confirmed, 1u);
+  CHECK(has_oldest);
+  CHECK_EQ(oldest, 7u);
+}
+
+TEST(sd_serve_index_pages_in_insertion_order_with_sparse_sealed_entries) {
+  reset_fakes();
+  SdLogger log;
+  CollectionServer server{&log};
+  for (uint32_t i = 0; i < CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(log.collection_.add(99, 123, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_.add(40, 456, ChunkState::CHUNK_STATE_SEALED));
+
+  httpd_req_t req;
+  CHECK_EQ(server.serve_index_(&req), ESP_OK);
+  CHECK(req.terminated);
+  CHECK(
+      req.body ==
+      R"({"device":"host","chunks":[{"name":"L0000099.LOG","seq":99,"bytes":123},{"name":"L0000040.LOG","seq":40,"bytes":456}]})");
+}
+
+TEST(sd_serve_index_rejects_first_and_later_page_timeouts) {
+  reset_fakes();
+  SdLogger log;
+  CollectionServer server{&log};
+  for (uint32_t i = 0; i <= CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_SEALED));
+
+  httpd_req_t busy;
+  force_index_timeout = true;
+  CHECK_EQ(server.serve_index_(&busy), ESP_OK);
+  force_index_timeout = false;
+  CHECK(busy.status == "503 Service Unavailable");
+  CHECK(busy.body == R"({"error":"index busy"})");
+
+  httpd_req_t partial;
+  partial.on_chunk = [] { force_index_timeout = true; };
+  CHECK_EQ(server.serve_index_(&partial), ESP_OK);
+  force_index_timeout = false;
+  CHECK(partial.terminated);
+  CHECK(partial.body.find(R"("seq":31)") != std::string::npos);
+  CHECK(partial.body.find(R"("seq":32)") == std::string::npos);
+  CHECK(partial.body.find("]}") == std::string::npos);
+}
+
+TEST(sd_collection_snapshot_rejects_a_shifted_cursor) {
+  reset_fakes();
+  SdLogger log;
+  CollectionIndexCursor cursor;
+  CollectionIndexPage page;
+  for (uint32_t i = 0; i <= CollectionIndexPage::CAPACITY; i++)
+    CHECK(log.collection_.add(i, i, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(log.collection_snapshot(cursor, page));
+  CHECK_EQ(page.count, CollectionIndexPage::CAPACITY);
+  CHECK(log.collection_.remove(0));
+  CHECK(!log.collection_snapshot(cursor, page));
+}
+
+TEST(sd_stats_registers_only_a_nonzero_interval) {
+  reset_fakes();
+  SdLogger log;
+  log.setup_stats();
+  CHECK(!log.stats_callback);
+  log.stats_log_interval_ms_ = 3500;
+  log.setup_stats();
+  CHECK_EQ(log.scheduled_ms, 3500u);
+  CHECK(static_cast<bool>(log.stats_callback));
+  if (log.stats_callback)
+    log.stats_callback();
+  CHECK_EQ(sd_glue_test_health::count_logs("records="), 1u);
+  log.loop();
+  CHECK_EQ(sd_glue_test_health::count_logs("records="), 1u);
+}
+
+TEST(sd_stall_warning_reports_suppressed_events_after_one_second) {
+  StallWarning warning;
+  uint32_t suppressed = UINT32_MAX;
+  CHECK(warning.allow(100, &suppressed));
+  CHECK_EQ(suppressed, 0u);
+  CHECK(!warning.allow(200, &suppressed));
+  CHECK(!warning.allow(1000099, &suppressed));
+  CHECK(warning.allow(1000100, &suppressed));
+  CHECK_EQ(suppressed, 2u);
 }
 
 TEST(sd_confirm_defer) {
@@ -2686,10 +3058,11 @@ TEST(sd_drop_flush_failure) {
   reset_fakes();
   SdLogger log;
   write_result = -1;
-  for (unsigned i = 1; i <= 100 && log.mounted_; i++) {
+  for (unsigned i = 1; i <= 100; i++) {
     log.card_dropped_ = i;
     log.write_drop_markers_(i);
   }
+  log.sync_file_();
   CHECK(!log.mounted_);
   CHECK_EQ(log.marked_card_dropped_, 0u);
   CHECK_EQ(log.marked_write_lost_, 0u);
@@ -2735,7 +3108,7 @@ TEST(sd_clock_restate) {
     wait_hook = [&] {
       // Check before close_file_() makes its own final clock statement.
       CHECK_EQ(std::count(events.begin(), events.end(), "clock"), 1);
-      log.confine_format_stop_requested_ = true;
+      log.dying_ = true;
     };
     log.writer_loop_();
     CHECK_EQ(log.records_written_.load(), text ? 0u : 1u);

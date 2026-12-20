@@ -3,6 +3,13 @@
 // The two SD read-path instruments share these small, dependency-free pieces so
 // their boundary and ring behaviour can run in tests/host without ESP-IDF.
 
+#ifdef SD_LOGGER_HOST_TEST
+#include "sd_logger_host_helpers.h"
+#else
+#include "esphome/core/defines.h"
+#include "esphome/core/progmem.h"
+#endif
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +20,13 @@ namespace esphome::sd_logger {
 
 static constexpr uint32_t SD_RAW_READ_MAX_SECTORS = 128;
 static constexpr uint32_t SD_CHAIN_PAGE_MAX_LINKS = 20;
-static constexpr size_t SD_SPI_TRACE_ENTRIES = 512;
+// A short tail feeds worst_err of a failed write. Classification uses the command counter.
+// Increase spi_trace_depth when /sdlog/spitrace needs a longer diagnostic window.
+#ifdef SD_LOGGER_SPI_TRACE_DEPTH
+static constexpr size_t SD_SPI_TRACE_ENTRIES = SD_LOGGER_SPI_TRACE_DEPTH;
+#else
+static constexpr size_t SD_SPI_TRACE_ENTRIES = 16;
+#endif
 // SDMMC/SDSPI raw-sector commands always address these physical 512-byte blocks. FAT may expose
 // larger logical sectors, but its BPB itself still resides in the first physical block.
 static constexpr size_t SD_LOGGER_CARD_SECTOR_BYTES = 512;
@@ -94,14 +107,10 @@ enum class WriteFailureAction : uint8_t {
   WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC,
 };
 
+PROGMEM_STRING_TABLE(WriteFailureActionStrings, "retry_recovery", "stop_no_bus_traffic");
+
 inline const char *write_failure_action_str(WriteFailureAction action) {
-  switch (action) {
-    case WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC:
-      return "stop_no_bus_traffic";
-    case WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY:
-    default:
-      return "retry_recovery";
-  }
+  return WriteFailureActionStrings::get_progmem_str(static_cast<uint8_t>(action), 0);
 }
 
 /// The recovery ladder can only repair the layers it touches: card state, SPI device state, VFS
@@ -422,6 +431,26 @@ static constexpr uint32_t SD_WRITER_STACK_WARN_FREE_BYTES = 2048;
 static_assert(SD_WRITER_STACK_BYTES >= SD_WRITER_STACK_MEASURED_NEED_BYTES + SD_WRITER_STACK_WARN_FREE_BYTES,
               "writer stack must clear its measured worst case by the warn margin");
 
+// Writer-owned; each warning reports how many events it suppressed since the previous line.
+class StallWarning {
+ public:
+  bool allow(int64_t now_us, uint32_t *suppressed) {
+    if (now_us < this->next_us_) {
+      if (this->suppressed_ != UINT32_MAX)
+        ++this->suppressed_;
+      return false;
+    }
+    this->next_us_ = now_us + 1000000;
+    *suppressed = this->suppressed_;
+    this->suppressed_ = 0;
+    return true;
+  }
+
+ private:
+  int64_t next_us_{0};
+  uint32_t suppressed_{0};
+};
+
 enum class StackHeadroom : uint8_t { STACK_HEADROOM_OK = 0, STACK_HEADROOM_LOW = 1, STACK_HEADROOM_CRITICAL = 2 };
 
 /// Classify a uxTaskGetStackHighWaterMark() reading (free bytes).
@@ -436,16 +465,10 @@ inline StackHeadroom classify_stack_headroom(uint32_t free_bytes) {
   return StackHeadroom::STACK_HEADROOM_OK;
 }
 
+PROGMEM_STRING_TABLE(StackHeadroomStrings, "ok", "low", "critical");
+
 inline const char *stack_headroom_str(StackHeadroom h) {
-  switch (h) {
-    case StackHeadroom::STACK_HEADROOM_CRITICAL:
-      return "critical";
-    case StackHeadroom::STACK_HEADROOM_LOW:
-      return "low";
-    case StackHeadroom::STACK_HEADROOM_OK:
-    default:
-      return "ok";
-  }
+  return StackHeadroomStrings::get_progmem_str(static_cast<uint8_t>(h), 0);
 }
 
 }  // namespace esphome::sd_logger

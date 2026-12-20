@@ -102,9 +102,11 @@ def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_record
 ):
     """An fsync error must not leave a writable-looking logger with an erased RAM tail."""
     source = _logger_source()
+    sync = _function_body(source, "int SdLogger::sync_fd_")
+    assert "fsync(this->fd_)" in sync
     for signature in ("bool SdLogger::close_file_", "void SdLogger::sync_file_"):
         body = _function_body(source, signature)
-        assert "if (fsync(this->fd_) != 0)" in body
+        assert "if (this->sync_fd_() != 0)" in body
         assert 'this->enter_failed_("fsync")' in body
     failed = _function_body(source, "void SdLogger::enter_failed_")
     assert "this->write_lost_.fetch_add(this->unflushed_records_.count()" in failed

@@ -1074,7 +1074,7 @@ class PendingDrops {
 /// `write_lost`, text lines into `write_lost_text`.
 class UnflushedRecordTracker {
  public:
-  static constexpr size_t MAX_RECORDS = 512;  // 4096-byte writer block / 9-byte shortest record.
+  static constexpr size_t MAX_RECORDS = 512;  // 4608-byte writer storage / 9-byte shortest record.
   /// Largest line end (block offset) the tracker can hold; the writer block is static_asserted
   /// against it (sd_logger.cpp), and commit refuses anything larger rather than masking it.
   static constexpr size_t MAX_LINE_END = 0x7FFF;
@@ -1117,6 +1117,42 @@ class UnflushedRecordTracker {
   uint16_t ends_[MAX_RECORDS]{};
   uint16_t count_{0};
 };
+
+#ifdef ESPCARS_SD_LATENCY_ACTIVE
+/// Sampled frame ends in file order. Keep the most recent 16, matching esp_timing's
+/// in-flight capacity. Offset accounting includes text, markers, and partial writes.
+class RecordLatencyTracker {
+ public:
+  void commit(uint32_t end, uint32_t key) {
+    this->samples_[this->head_ % CAPACITY] = {end, key};
+    this->head_++;
+    if (this->head_ - this->tail_ > CAPACITY)
+      this->tail_++;
+  }
+
+  void complete(uint32_t written_end, void (*record_written)(uint32_t)) {
+    while (this->tail_ != this->head_) {
+      const auto &sample = this->samples_[this->tail_ % CAPACITY];
+      if (sample.end > written_end)
+        break;
+      record_written(sample.key);
+      this->tail_++;
+    }
+  }
+
+  void reset() { this->tail_ = this->head_; }
+
+ private:
+  static constexpr uint32_t CAPACITY = 16;
+  struct Sample {
+    uint32_t end;
+    uint32_t key;
+  };
+  Sample samples_[CAPACITY];
+  uint32_t head_{0};
+  uint32_t tail_{0};
+};
+#endif
 
 /// True when a lifetime drop counter needs an in-band marker. Callers deliberately retain the
 /// previous marker across an outage: resetting it on file open would hide losses incurred while no
