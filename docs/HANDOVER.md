@@ -153,8 +153,15 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   load); capped WiFi buffers plus WiFi/lwIP out of IRAM give +18 KB with no throughput loss, so the WiFi bench
   image keeps the default ring (chunk pull ~560 KB/s; C6 same setup 124 KB free). Boot recovery now removes a
   headerless `.LOG` instead of sealing it. `script/hil/sd_check.py` runs F2c/OTA/clock/collection end to end (two
-  clean campaigns). Measurements in `sdlog-collection-design.md` §9 item 5. Next lever: tap rings and record ring
-  hold the same frames (46 + 40 KB): one ring instead of two.
+  clean campaigns). Measurements in `sdlog-collection-design.md` §9 item 5.
+- **2026-12-20 (sd_logger full load, branch `sd/full-load`):** full load is 500 kbit at 90 % on both segments
+  (`load-*.yaml`, ~8000 rec/s into Yellow). WiFi collection works there with 0 new drops; pull 270–330 KB/s; heap
+  46–49 KB under load, 26.8 KB minimum during a pull. Task CPU: writer ~24–28 %, httpd 16–24 % + wifi 8–11 % + lwIP
+  6–8 % during a pull; ISR share unmeasured (esp_timing build fails, REQ-ESPCARS-8 item 5 in #96). A full card no
+  longer stops logging when retention is on (#306): retention at mount, ENOSPC → discard and retry, else a visible
+  hold. `serve: true` sets the WiFi heap options at codegen (SDL-V36). One ring instead of two: dropped (no RAM
+  gain, tap task 3 % CPU). Open: writer pass gap up to 578 ms vs ~510 ms buffer reserve; status during a pull
+  (#304); retention-off full card stops serving (#307).
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
