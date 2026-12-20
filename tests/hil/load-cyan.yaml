@@ -1,0 +1,87 @@
+# Isolated HIL bench only. Offer 89.6% load on segA at 500 kbit/s.
+# Only bus0 is configured. Cyan bus1 (the second CAN controller) stays quiet.
+substitutions:
+  node_name: mr-cyan-load
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+
+can_gateway:
+  id: gw
+  ports:
+    - id: bus0
+      tx_order: priority
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 500kbps
+      on_bus_off:
+        - lambda: ESP_LOGE("stress", "CAN bus-off");
+  # Standard data frames: 1 SOF + 12 arbitration + 6 control + 64 data
+  # + 15 CRC + 1 CRC delimiter + 2 ACK + 7 EOF + 3 IFS = 111 bits unstuffed.
+  # For the IDs below and eight 0x55 bytes, CRC-15/CAN (0x4599, init 0)
+  # in ID order is 0x18D7, 0x0EE1, 0x34BB, 0x2996. Stuffing SOF
+  # through CRC adds one bit per frame (after zero-based raw bits 8, 8, 8, 8).
+  # 112 bits / 500 kbit/s = 224 us per frame. Four frames per 1 ms give
+  # 448 bits/ms / 500 bits/ms = 89.6% offered load on the healthy bench.
+  cyclic_sends:
+    - id: load_a
+      enabled: false
+      port: bus0
+      can_id: 0x501
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_b
+      enabled: false
+      port: bus0
+      can_id: 0x503
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_c
+      enabled: false
+      port: bus0
+      can_id: 0x505
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_d
+      enabled: false
+      port: bus0
+      can_id: 0x506
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+
+interval:
+  - interval: 5ms
+    then:
+      - if:
+          condition:
+            lambda: return id(rail_ok) != id(load_a)->is_running();
+          then:
+            - if:
+                condition:
+                  lambda: return id(rail_ok);
+                then:
+                  - can_gateway.start_cyclic: load_a
+                  - can_gateway.start_cyclic: load_b
+                  - can_gateway.start_cyclic: load_c
+                  - can_gateway.start_cyclic: load_d
+                  - script.execute: led_health
+                else:
+                  - can_gateway.stop_cyclic: load_a
+                  - can_gateway.stop_cyclic: load_b
+                  - can_gateway.stop_cyclic: load_c
+                  - can_gateway.stop_cyclic: load_d
+                  - script.execute: led_fault
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &c = id(bus0)->counters();
+          // Cumulative submit counts. Backpressure retries count as separate refused attempts.
+          ESP_LOGI("stress", "STRESS bus0 sent=%u tx_dropped=%u tx_failed=%u",
+                   (unsigned) c.injected.load(std::memory_order_relaxed),
+                   (unsigned) c.inject_refused.load(std::memory_order_relaxed),
+                   (unsigned) c.tx_fail.load(std::memory_order_relaxed));

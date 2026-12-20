@@ -132,7 +132,8 @@ sensor:
       - lambda: "id(topo_seen_${port_id})[7] = millis();"
 
 interval:
-  - interval: 10s
+  - id: topo_report_${port_id}
+    interval: 10s
     then:
       - lambda: |-
           // One line per port. Own slot derived from this include's beacon id,

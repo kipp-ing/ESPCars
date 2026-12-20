@@ -450,6 +450,41 @@ Outside this campaign are deep sleep (AWAKE stays high on Yellow), USB or
 12 V replug as reset tests, card swap, 36/72-minute holds and queues older than
 10 minutes.
 
+## Full-load SD collection (500 kbit, 90 %)
+
+Use these images only on the isolated HIL bench. Each generator offers
+4,000 frames/s, or 89.6% including actual bit stuffing and interframe space.
+Run both segments together and leave segC quiet.
+
+- [load-cyan.yaml](load-cyan.yaml) drives segA from GPIO2/3 after
+  `rail_ok` passes. It stops scheduling load if the rail check fails.
+- [load-purple.yaml](load-purple.yaml) drives segB from native TWAI on
+  GPIO26/25 after a 10 s boot delay. Purple reports state via its console.
+- [load-yellow-sd-wifi.yaml](load-yellow-sd-wifi.yaml) acknowledges and
+  records both segments, with WiFi collection on port 8080. It has no
+  forwarding route, ring cyclic sends or TX beacons. The 10 s `FULL LOAD`
+  line derives each port's frames/s and utilization from RX bit deltas and
+  the known frame size. The separate gateway load estimate omits stuffing.
+
+Hold all three boards with the bench lock. Start with the quiet selftests
+and complete the power and topology checks. Keep Cyan and Purple in reset
+or in their bootloaders until each is flashed so the old 125 kbit/s beacons
+cannot overlap the new traffic. Flash the load images with
+`script/hil/hil_flash.py` in order **Yellow → Cyan → Purple**. Confirm that
+Yellow is up before starting the generators so it can ACK both segments.
+Wait for a chunk to rotate, then collect it over WiFi while both generators
+are running. Require simultaneous 88–90% readings, zero SD drops and no
+CAN errors. Stop the run if either segment exceeds 90% or shows CAN errors.
+The offered-load calculation assumes ACKed, error-free traffic.
+Stop both generators before resetting or reflashing Yellow to avoid
+unacknowledged retransmissions. The regular `sd_check.py` campaign uses
+the ring WiFi image for its OTA step.
+
+After collection, stop both generators by holding them in reset or in the
+bootloader. Restore the standard `ring-*.yaml` gate images with
+`script/hil/flash.sh yellow cyan purple`. `verify.py` refuses the load
+images and requires the matching gate images flashed in its held session.
+
 ## LEDs
 
 Hue is identity: Cyan cyan, Yellow yellow. Brightness is state: steady 20% idle,

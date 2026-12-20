@@ -23,7 +23,8 @@ globals:
     type: uint8_t
 
 interval:
-  - interval: 1s
+  - id: topo_tx_${port_id}
+    interval: 1s
     then:
       - lambda: |-
           // Payload spells TOPO in a raw hex dump, then a format version and the

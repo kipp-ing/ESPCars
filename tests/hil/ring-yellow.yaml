@@ -104,7 +104,8 @@ sensor:
 
           id(led_token).execute();'
 interval:
-  - interval: 1s
+  - id: ring_health
+    interval: 1s
     then:
       - lambda: "if (id(last_token_ms) && millis() - id(last_token_ms) < 3000) id(led_health).execute();\nelse {\n\
           \  id(led_fault).execute();\n  if (millis() > 15000) ESP_LOGE(\"ring\", \"YELLOW degraded\");\n}"
