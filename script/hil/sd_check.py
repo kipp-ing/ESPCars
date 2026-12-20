@@ -765,11 +765,9 @@ class TimedCollector(Collector):
         self.seconds = None
         self.finished = None
 
-    def _open(self, path, **kwargs):
-        response = super()._open(path, **kwargs)
-        if path.startswith("/sdlog/f/"):
-            self.started.set()
-        return response
+    def _write_body(self, *args, **kwargs):
+        self.started.set()
+        return super()._write_body(*args, **kwargs)
 
     def _download(self, *args):
         start = time.monotonic()

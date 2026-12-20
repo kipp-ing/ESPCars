@@ -64,11 +64,15 @@ WHAT IS DELIBERATE HERE
                             as a matter of course; restarting a 4 MB chunk each
                             time is how a collection run fails to converge.
 
-    optional Range slices   Issue #304: one httpd task serves both chunk data
-                            and status. Bounded Range requests on one persistent
-                            connection let status run between slices. The head
-                            and seam checks still run only on a retry or resume.
-                            With no slice size, the original GET path is used.
+    time-based Range slices  Issue #304: status and chunk data share one httpd
+                            task, so status typically waits about one slice.
+                            Slices target one second by default. The collector
+                            starts at 64 KiB, then adjusts within 32–512 KiB
+                            using smoothed throughput that includes request
+                            latency. Fixed byte sizes can block status on slow
+                            links or spend too much time on request round trips.
+                            Resume still checks the head and seam. Set a fixed
+                            size or choose 0 for the original unsliced requests.
 
     dedup on (device, seq)  A re-served chunk is neither stored twice nor fetched
                             twice — the second cost is the one that matters over
@@ -144,6 +148,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -172,6 +177,10 @@ def _load_reader():
 sdlog = _load_reader()
 
 DEFAULT_TIMEOUT = 10.0
+DEFAULT_SLICE_SECONDS = 1.0
+INITIAL_SLICE_BYTES = 64 * 1024
+MIN_SLICE_BYTES = 32 * 1024
+MAX_SLICE_BYTES = 512 * 1024
 DEFAULT_RETRIES = 4  # attempts per chunk per run, not retries *after* the first
 DEFAULT_BACKOFF = 0.5  # seconds before the second attempt; grows from there
 PART_SUFFIX = ".part"
@@ -486,7 +495,11 @@ def _read_json(path: Path) -> dict | None:
 
 
 class Collector:
-    """One device, one archive directory, one pass per :meth:`collect` call."""
+    """One device, one archive directory, one pass per :meth:`collect` call.
+
+    If supplied, ``on_slice`` receives the byte length of each completed Range
+    slice, including any seam bytes and the final short slice.
+    """
 
     def __init__(
         self,
@@ -501,10 +514,18 @@ class Collector:
         sleeper: Callable[[float], None] = time.sleep,
         token: str | None = None,
         slice_bytes: int | None = None,
+        slice_seconds: float = DEFAULT_SLICE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        on_slice: Callable[[int], None] | None = None,
     ) -> None:
         if slice_bytes is not None and slice_bytes < 0:
             raise ValueError("slice_bytes must be non-negative")
+        if not math.isfinite(slice_seconds) or slice_seconds <= 0:
+            raise ValueError("slice_seconds must be finite and positive")
         self.slice_bytes = slice_bytes
+        self.slice_seconds = slice_seconds
+        self.clock = clock
+        self.on_slice = on_slice
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._opener = (
@@ -982,7 +1003,7 @@ class Collector:
         if offset:
             headers["Range"] = f"bytes={start}-"
         path = f"/sdlog/f/{quote(chunk.name)}"
-        if self.slice_bytes and chunk.size > 0:
+        if self.slice_bytes != 0 and chunk.size > 0:
             self._download_slices(chunk, partial, path, start, offset, transfer)
             return
         with self._open(path, headers=headers) as response:
@@ -1012,10 +1033,15 @@ class Collector:
         conn = connection_type(url.hostname, url.port, timeout=self.timeout)
         target = url.path + path
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        adaptive = self.slice_bytes is None
+        size = self.slice_bytes or INITIAL_SLICE_BYTES
+        rate = None
         try:
             while start < chunk.size:
-                end = min(start + self.slice_bytes, chunk.size) - 1
+                end = min(start + size, chunk.size) - 1
+                length = end - start + 1
                 headers["Range"] = f"bytes={start}-{end}"
+                sent_at = self.clock() if adaptive else None
                 conn.request("GET", target, headers=headers)
                 with conn.getresponse() as response:
                     status = response.status
@@ -1052,15 +1078,31 @@ class Collector:
                             f"unexpected Content-Range for {headers['Range']}"
                         )
                     overlap = max(0, min(offset, end + 1) - start)
-                    self._write_body(
+                    received_at = self._write_body(
                         response,
                         partial,
                         start,
                         overlap,
                         transfer,
-                        length=end - start + 1,
+                        length=length,
+                        timed=adaptive,
                     )
                     transfer.resumed |= bool(overlap)
+                if self.on_slice is not None:
+                    self.on_slice(length)
+                if (
+                    sent_at is not None
+                    and received_at is not None
+                    and received_at > sent_at
+                ):
+                    sample = length / (received_at - sent_at)
+                    rate = sample if rate is None else 0.5 * rate + 0.5 * sample
+                    size = int(
+                        min(
+                            MAX_SLICE_BYTES,
+                            max(MIN_SLICE_BYTES, rate * self.slice_seconds),
+                        )
+                    )
                 start = end + 1
         finally:
             conn.close()
@@ -1075,7 +1117,8 @@ class Collector:
         *,
         mode: str = "ab",
         length: int | None = None,
-    ) -> None:
+        timed: bool = False,
+    ) -> float | None:
         promised = response.headers.get("Content-Length")
         if length is None:
             promised = int(promised) if promised is not None else None
@@ -1090,6 +1133,7 @@ class Collector:
         # before the first byte — never leaves an empty `.part` in the archive
         # and never truncates one that is already there.
         handle = None
+        received_at = None
         got = 0
         seen = b""
         try:
@@ -1099,6 +1143,8 @@ class Collector:
                     break
                 transfer.wire += len(block)
                 got += len(block)
+                if timed and got == length:
+                    received_at = self.clock()
                 if length is not None and got > length:
                     raise _Mismatch(f"body exceeded the requested {length} bytes")
                 if len(seen) < overlap:
@@ -1138,6 +1184,8 @@ class Collector:
             raise _Interrupted(
                 f"body ended after {start + got} of {start + promised} bytes"
             )
+
+        return received_at
 
     def confirm(self, name: str) -> bool:
         """``POST /sdlog/done/<name>``. Idempotent; only ever called on a chunk
@@ -1341,7 +1389,8 @@ def cmd_pull(args) -> int:
         retries=args.retries,
         backoff=args.backoff,
         token=args.token,
-        slice_bytes=args.slice_kb * 1024,
+        slice_bytes=None if args.slice_kb is None else args.slice_kb * 1024,
+        slice_seconds=args.slice_seconds,
     )
     outcome = pull.collect()
     if outcome.refused is not None:
@@ -1452,8 +1501,13 @@ def main(argv: list[str] | None = None) -> int:
     pull.add_argument(
         "--slice-kb",
         type=int,
-        default=0,
-        help="Range slice size in KiB for direct connections (0: one GET per attempt)",
+        help="fixed Range slice size in KiB (0: unsliced, omitted: adaptive)",
+    )
+    pull.add_argument(
+        "--slice-seconds",
+        type=float,
+        default=DEFAULT_SLICE_SECONDS,
+        help=f"target adaptive slice duration in seconds (default: {DEFAULT_SLICE_SECONDS})",
     )
     pull.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     pull.add_argument("--token-file", metavar="PATH", help=TOKEN_FILE_HELP)
@@ -1469,8 +1523,11 @@ def main(argv: list[str] | None = None) -> int:
     index.set_defaults(func=cmd_index)
 
     args = parser.parse_args(argv)
-    if args.command == "pull" and args.slice_kb < 0:
-        parser.error("--slice-kb must be non-negative")
+    if args.command == "pull":
+        if args.slice_kb is not None and args.slice_kb < 0:
+            parser.error("--slice-kb must be non-negative")
+        if not math.isfinite(args.slice_seconds) or args.slice_seconds <= 0:
+            parser.error("--slice-seconds must be finite and positive")
     args.token = None
     if args.token_file is not None:
         try:

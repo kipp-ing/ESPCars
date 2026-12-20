@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 from pathlib import Path
+import re
 import socket
 import sys
 import threading
@@ -29,7 +30,7 @@ import urllib.request
 import aiohttp
 from aiohttp import web
 import pytest
-from sd_logger.test_collect import HEAD, SEAM, FakeDevice, sdlog_collect
+from sd_logger.test_collect import HEAD, SEAM, FakeDevice, sdlog_collect, sealed_chunk
 
 _REPO = Path(__file__).parent.parent.parent
 _PKG = _REPO / "custom_components" / "sdlog_relay"
@@ -643,8 +644,7 @@ def test_core_has_no_ha_import() -> None:
 def test_collect_through_relay(
     relay: RelayServer, device: FakeDevice, tmp_path: Path
 ) -> None:
-    """The real collector, unchanged, through the relay: a clean chunk, a cut one
-    that resumes with Range, and the open file's 409."""
+    """Pin the unsliced collector's requests through the relay, including resume."""
     clean = device.add(431)
     cut = device.add(432)
     device.cut(cut, 400)
@@ -653,7 +653,7 @@ def test_collect_through_relay(
     dest = tmp_path / "archive"
 
     outcome = sdlog_collect.Collector(
-        f"{relay.url}/car", dest, retries=3, backoff=0
+        f"{relay.url}/car", dest, retries=3, backoff=0, slice_bytes=0
     ).collect()
 
     assert outcome.device == "mr-orange"
@@ -667,6 +667,33 @@ def test_collect_through_relay(
         f"bytes=0-{HEAD - 1}",
         f"bytes={400 - SEAM}-",
     ]
+
+
+def test_adaptive_collect_through_relay(
+    relay: RelayServer, device: FakeDevice, tmp_path: Path
+) -> None:
+    clean = device.add(431, sealed_chunk(431, records=3000))
+    cut = device.add(432, sealed_chunk(432, records=3000))
+    device.cut(cut, 400)
+    dest = tmp_path / "archive"
+
+    outcome = sdlog_collect.Collector(
+        f"{relay.url}/car", dest, retries=3, backoff=0
+    ).collect()
+
+    assert outcome.confirmed == [clean, cut]
+    assert outcome.resumed == [cut]
+    assert device.confirmed == [clean, cut]
+    for name in (clean, cut):
+        data = device.chunks[name]
+        assert (dest / "mr-orange" / name).read_bytes() == data
+        requests = device.gets(name)
+        assert len(requests) > 1
+        for request in requests:
+            match = re.fullmatch(r"bytes=(\d+)-(\d+)", request.range or "")
+            assert match is not None
+            start, end = map(int, match.groups())
+            assert 0 <= start <= end < len(data)
 
 
 def test_hacs_layout() -> None:

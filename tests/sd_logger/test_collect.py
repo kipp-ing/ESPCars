@@ -119,9 +119,9 @@ def sealed_chunk(
     base = seq * 1000 if stamp is None else stamp
     lines = [f"#sdlog,{version},{seq},@{base:X},2026.7.0", *HEADER]
     for i in range(records):
-        data = f"00112233445566{i:02X}"
+        data = f"00112233445566{i % 256:02X}"
         if vary_from is not None and i >= vary_from:
-            data = f"{mark}112233445566{i:02X}"
+            data = f"{mark}112233445566{i % 256:02X}"
         # The first line anchors, the rest step 1 µs — the shape a real chunk has.
         lines.append(f"C1x,{f'@{base:X}' if i == 0 else '1'},1A2,{data}")
     if close:
@@ -134,7 +134,9 @@ def v1_chunk(seq: int) -> bytes:
     is — which is the point: only the `#sdlog` version says so."""
     base = seq * 1000
     lines = [f"#sdlog,1,{seq},{base},2026.7.0", *HEADER]
-    lines.extend(f"C,{base + i},seg1,1A2,x,8,00112233445566{i:02X}" for i in range(20))
+    lines.extend(
+        f"C,{base + i},seg1,1A2,x,8,00112233445566{i % 256:02X}" for i in range(20)
+    )
     lines.append(f"#close,{base + 20},rotate")
     return ("\n".join(lines) + "\n").encode("latin-1")
 
@@ -859,7 +861,7 @@ def test_a_cut_transfer_resumes_at_the_byte_offset(
     data = device.chunks[name]
     device.cut(name, 400)
 
-    outcome = collector(device, dest).collect()
+    outcome = collector(device, dest, slice_bytes=0).collect()
 
     assert [r.range for r in device.gets(name)] == [
         None,
@@ -885,7 +887,7 @@ def test_a_partial_waits_on_disk_and_resumes_on_the_next_run(
     data = device.chunks[name]
     device.cut(name, 400)
 
-    first = collector(device, dest, retries=1).collect()
+    first = collector(device, dest, retries=1, slice_bytes=0).collect()
 
     assert first.confirmed == []
     assert [n for n, _ in first.failed] == [name]
@@ -893,7 +895,7 @@ def test_a_partial_waits_on_disk_and_resumes_on_the_next_run(
     assert (dest / "mr-orange" / (name + ".part")).read_bytes() == data[:400]
     assert device.confirms(name) == []
 
-    second = collector(device, dest, retries=1).collect()
+    second = collector(device, dest, retries=1, slice_bytes=0).collect()
 
     assert [r.range for r in device.gets(name)] == [
         None,
@@ -1073,13 +1075,10 @@ def test_short_slice_leaves_a_resumable_partial(device: FakeDevice, dest: Path) 
     assert pull.archive_path(name).read_bytes() == data
 
 
-@pytest.mark.parametrize("slice_bytes", [None, 0])
-def test_unsliced_request_sequence_is_unchanged(
-    device: FakeDevice, dest: Path, slice_bytes
-) -> None:
+def test_unsliced_request_sequence_is_unchanged(device: FakeDevice, dest: Path) -> None:
     name = device.add(431)
     device.cut(name, 400)
-    outcome = collector(device, dest, slice_bytes=slice_bytes).collect()
+    outcome = collector(device, dest, slice_bytes=0).collect()
 
     assert [(r.method, r.path, r.range) for r in device.requests] == [
         ("GET", "/sdlog/index", None),
@@ -1089,6 +1088,79 @@ def test_unsliced_request_sequence_is_unchanged(
         ("POST", f"/sdlog/done/{name}", None),
     ]
     assert outcome.confirmed == [name]
+
+
+def test_adaptive_slices_follow_smoothed_throughput(
+    device: FakeDevice, dest: Path
+) -> None:
+    data = sealed_chunk(431, records=12000)
+    name = device.add(431, data)
+    clock = iter([0, 0.5, 1, 3, 4, 5, 6, 7])
+    sizes = []
+    pull = collector(device, dest, clock=clock.__next__, on_slice=sizes.append)
+
+    outcome = pull.collect()
+
+    # 64 KiB in 0.5 s gives 128 KiB/s. The next 128 KiB in 2 s
+    # averages to 96 KiB/s with the previous sample.
+    assert sizes == [65536, 131072, 98304, len(data) - 294912]
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-65535",
+        "bytes=65536-196607",
+        "bytes=196608-294911",
+        f"bytes=294912-{len(data) - 1}",
+    ]
+    assert outcome.confirmed == [name]
+    assert pull.archive_path(name).read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "second_size", "records"),
+    [(0.125, 512 * 1024, 25000), (4.0, 32 * 1024, 4000)],
+)
+def test_adaptive_slice_sizes_are_clamped(
+    device: FakeDevice, dest: Path, elapsed, second_size, records
+) -> None:
+    data = sealed_chunk(431, records=records)
+    name = device.add(431, data)
+    clock = iter([0, elapsed, 5, 6, 7, 8, 9, 10])
+    sizes = []
+    # A 2 s target requests 1024 KiB from the fast sample. A 0.5 s
+    # target requests 8 KiB from the slow sample.
+    target = 2.0 if elapsed < 1 else 0.5
+    pull = collector(
+        device, dest, slice_seconds=target, clock=clock.__next__, on_slice=sizes.append
+    )
+
+    assert pull.collect().confirmed == [name]
+    assert sizes[:2] == [65536, second_size]
+    assert sum(sizes) == len(data)
+
+
+def test_adaptive_resume_uses_the_head_and_seam_once(
+    device: FakeDevice, dest: Path
+) -> None:
+    data = sealed_chunk(431, records=6000)
+    name = device.add(431, data)
+    offset = 40000
+    start = offset - SEAM
+    clock = iter(range(8))
+    pull = collector(device, dest, clock=clock.__next__, device=device.device)
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(data[:offset])
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        f"bytes=0-{HEAD - 1}",
+        f"bytes={start}-{start + 65535}",
+        f"bytes={start + 65536}-{len(data) - 1}",
+    ]
+    assert outcome.resumed == [name]
+    assert outcome.confirmed == [name]
+    assert outcome.bytes_wire == HEAD + len(data) - start
+    assert pull.archive_path(name).read_bytes() == data
 
 
 # ---------------------------------------------------------------- the open file
@@ -1132,8 +1204,8 @@ def test_a_re_served_chunk_is_neither_stored_nor_fetched_twice(
     name = device.add(431)
     device.confirm_sticks = False
 
-    first = collector(device, dest).collect()
-    second = collector(device, dest).collect()
+    first = collector(device, dest, slice_bytes=0).collect()
+    second = collector(device, dest, slice_bytes=0).collect()
 
     assert first.confirmed == [name]
     assert second.skipped == [name]
@@ -1921,11 +1993,20 @@ def test_print_outcome_names_the_device_and_the_failures(capsys) -> None:
 # ------------------------------------------------------------------- the CLI shell
 
 
+@pytest.mark.parametrize(
+    ("options", "first_range"),
+    [
+        ([], "bytes=0-65535"),
+        (["--slice-kb", "0"], None),
+        (["--slice-kb", "1"], "bytes=0-1023"),
+    ],
+)
 def test_pull_exits_zero_when_everything_was_collected(
-    device: FakeDevice, dest: Path
+    device: FakeDevice, dest: Path, options, first_range
 ) -> None:
-    device.add(431)
-    assert sdlog_collect.main(["pull", device.url, "--into", str(dest)]) == 0
+    name = device.add(431, sealed_chunk(431, records=2500))
+    assert sdlog_collect.main(["pull", device.url, "--into", str(dest), *options]) == 0
+    assert device.gets(name)[0].range == first_range
     assert stored(dest, "mr-orange") == ["L0000431.LOG"]
 
 
