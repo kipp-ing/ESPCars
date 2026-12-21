@@ -458,10 +458,14 @@ void UdsHub::loop() {
 }
 
 bool UdsHub::has_work_() const {
-  // A request in flight keeps the loop: its P2 deadline slides while isotp receives. The port term is an
-  // edge not yet seen, or one seen that the gateway has not reported (and so would not wake us for).
+  // A request in flight keeps the loop: its P2 deadline slides while isotp receives. The port terms are an
+  // edge not yet seen, or one seen that the gateway has not reported (and so would not wake us for). The
+  // live state counts too: update_wake_timer_() reads it after loop() sampled it, and a switch that went off
+  // and on again between two gateway passes leaves no edge to wake a hub that armed no timer.
+  const bool reported_up = this->isotp_->reported_port_up();
   if (this->in_flight_ != InFlight::IN_FLIGHT_NONE || this->ondemand_count_ != 0 || this->raw_pending_len_ != 0 ||
-      this->dirty_head_ != NO_BINDING || this->health_watch_.is_up() != this->isotp_->reported_port_up())
+      this->dirty_head_ != NO_BINDING || this->health_watch_.is_up() != reported_up ||
+      (this->isotp_->port_health() == can_gateway::PortHealth::UP) != reported_up)
     return true;
   if (this->pending_refusals_ != 0 || this->pending_not_ready_refusals_ != 0 || this->pending_session_refusals_ != 0)
     return true;

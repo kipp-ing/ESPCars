@@ -2751,3 +2751,28 @@ TEST(uds_hub_idle_without_a_timer_keeps_polling) {
   r.tick(1000);
   CHECK_EQ(r.tp.sent.size(), 2u);
 }
+
+TEST(uds_hub_idle_tx_blip_between_gateway_passes_keeps_polling) {
+  Rig r;
+  bool blip = true;
+  r.hub.add_on_value_callback([&](UdsValue) {
+    if (blip)
+      r.tp.tx_enabled = false;
+    blip = false;
+  });
+  settle(r);  // publishes; the callback switches TX off
+  CHECK(!blip);
+  r.tp.tx_enabled = true;  // back on before the gateway's next pass
+  uint32_t last_poll = 0;
+  for (uint32_t t = 2; t <= 10000; t++) {
+    const size_t sent = r.tp.sent.size();
+    r.tick(t);
+    if (r.tp.sent.size() == sent)
+      continue;
+    CHECK(t - last_poll <= 2000);  // one missed interval at most
+    last_poll = t;
+    r.tp.complete_send();
+    r.tp.consumer->on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+  }
+  CHECK(10000 - last_poll <= 1000);
+}
