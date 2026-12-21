@@ -329,8 +329,10 @@ actions:
 - Consumes 3 TCP sockets (`socket.consume_sockets(3, "portal")`); the listening socket is
   `web_server_base`'s.
 - Sizing defines from Python: `PORTAL_MAX_NODES` (tree nodes + root), `PORTAL_MAX_VALUES`,
-  `PORTAL_MAX_ACTIONS`, `PORTAL_TEXT_MAX` (each >= 1). Feature define
-  `USE_PORTAL`. With `auth:`: `USE_WEBSERVER_AUTH` and `USE_WEBSERVER_AUTH_DIGEST`.
+  `PORTAL_MAX_ACTIONS`, `PORTAL_TEXT_MAX` (each >= 1). `PORTAL_TEXT_VALUES` counts only values
+  bound to text sensors and may be zero. Each text value has one `PORTAL_TEXT_MAX`-byte slot.
+  Codegen emits `USE_PORTAL`, plus `USE_WEBSERVER_AUTH` and `USE_WEBSERVER_AUTH_DIGEST` with
+  `auth:`.
 
 ### 4.9 UI hints (static, injected into the page at codegen)
 
@@ -1140,9 +1142,10 @@ listening socket is `web_server_base`'s. *Acceptance:* a validated config regist
 `portal`. *Source:* `portal/__init__.py:1116-1119`, `:1153`.
 
 **PTL-V-7** Codegen shall emit `USE_PORTAL`, `PORTAL_MAX_NODES` (tree + root), `PORTAL_MAX_VALUES`,
-`PORTAL_MAX_ACTIONS` (each ≥ 1), `PORTAL_TEXT_MAX` and `PORTAL_PATH_MAX` (longest
-dotted id + 1). *Acceptance:* defines match the tree; an empty category is 1.
-*Source:* `portal/__init__.py:1333-1350`.
+`PORTAL_MAX_ACTIONS` (each ≥ 1), `PORTAL_TEXT_VALUES` (including zero), `PORTAL_TEXT_MAX`
+and `PORTAL_PATH_MAX` (longest dotted id + 1). *Acceptance:* defines match the tree and only text
+values occupy text slots.
+*Source:* `portal/__init__.py` (`to_code`).
 
 **PTL-V-8** An action shall have a unique key per node (`[a-z][a-z0-9_]*`), a non-empty label, and
 `decimals` (0..6, default 2) only on a number; a select's known YAML options shall each be under 64
@@ -1328,7 +1331,7 @@ Status: **covered**, **partial** (the GAP line names the rest), **GAP (host|comp
 | PTL-V-4 | `tests/portal/test_config_full.py::test_missing_web_asset_is_rejected_naming_the_path`, `::test_existing_web_asset_is_accepted_relative_to_the_yaml` | covered |
 | PTL-V-5 | `tests/portal/test_schema.py::test_auth_is_required_with_actions`, `::test_auth_empty_username_or_password_is_rejected`, `::test_auth_requires_both_credentials`, `::test_protect_key_no_longer_exists`; `tests/portal/test_codegen.py::test_auth_emits_both_webserver_auth_defines`, `::test_no_auth_means_no_auth_defines` | covered |
 | PTL-V-6 | `tests/portal/test_config_full.py::test_portal_registers_three_tcp_sockets` | covered |
-| PTL-V-7 | `tests/portal/test_codegen.py::test_feature_and_sizing_defines`, `::test_sizing_defines_are_at_least_one`; `tests/portal/test_review_b2.py::test_path_capacity_follows_longest_dotted_id` | covered |
+| PTL-V-7 | `tests/portal/test_codegen.py::test_feature_and_sizing_defines`, `::test_sizing_defines_are_at_least_one`, `::test_text_slots_are_dense_across_nodes`; `tests/portal/test_review_b2.py::test_path_capacity_follows_longest_dotted_id` | covered |
 | PTL-V-8 | `tests/portal/test_schema.py::test_duplicate_action_key_on_one_node_is_rejected`, `::test_same_action_key_on_different_nodes_is_accepted`, `::test_bad_action_key_pattern_is_rejected`, `::test_action_label_is_required_and_non_empty`, `::test_decimals_on_a_non_number_action_is_rejected`, `::test_number_decimals_range`, `::test_empty_actions_list_is_rejected`; `tests/portal/test_review_b2.py::test_select_option_capacity_rejected`, `::test_select_option_capacity_accepted` | covered |
 | PTL-WIRE-1 | `tests/portal/test_envelope_parity.py::test_core_output_is_byte_identical_to_the_golden_fixture`, `::test_envelope_wire_basics_in_every_fixture`, `::test_narrowed_fixture_carries_path_and_ancestor_role_before_tree`; `tests/host/test_portal_core.cpp: write_envelope_ancestor_role_emission_order_is_path_then_ancestor_role_then_tree`, `write_envelope_full_envelope_emits_neither_path_nor_ancestor_role` | covered |
 | PTL-WIRE-2 | `tests/host/test_portal_core.cpp: fingerprint_is_unchanged_when_only_age_advances_within_budget`, `fingerprint_republished_unchanged_value_does_not_change_fingerprint_even_though_age_resets`, `fingerprint_changes_when_a_reading_changes`, `fingerprint_changes_when_age_crosses_the_stale_threshold`; `tests/host/test_portal_actions.cpp: actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`, `actions_ps_m3_05_number_and_select_state_change_the_fingerprint`, `actions_ps_m2_13_a_change_in_links_advances_the_fingerprint`; `tests/host/test_portal_limits.cpp: portal_fingerprint_follows_an_absent_when_verdict`; `tests/host/test_glue_portal.cpp: portal_b2_link_count_is_frozen_until_the_next_request` (seq 1 → 2), `portal_s4_sequence_wraps_to_one`, `portal_sequence_changes_for_sampled_staleness_but_not_unseen_flips` | covered |

@@ -51,7 +51,7 @@ struct Rig {
   std::array<core::NodeDef, PORTAL_MAX_NODES> nodes{};
   std::array<core::ValueDef, PORTAL_MAX_VALUES> values{};
   std::array<core::ActionDef, PORTAL_MAX_ACTIONS> actions{};
-  uint16_t node_count{0}, value_count{0}, action_count{0};
+  uint16_t node_count{0}, value_count{0}, text_count{0}, action_count{0};
 
   void add_node(const char *id, const char *kind, const char *label, uint16_t parent, uint32_t budget_ms,
                 bool budget_known, const char *absent_why = nullptr, core::NodeAbsentFn absent = nullptr,
@@ -72,7 +72,8 @@ struct Rig {
   }
   void add_value(const char *key, const char *label, const char *unit, int8_t decimals, core::ReadingKind kind,
                  void *entity) {
-    values[value_count] = {key, label, unit, decimals, kind, value_count, 0};
+    const uint16_t text_slot = kind == core::ReadingKind::READING_KIND_TEXT ? text_count++ : 0;
+    values[value_count] = {key, label, unit, decimals, kind, text_slot, 0};
     portal.set_value_entity(value_count++, entity);
     nodes[node_count - 1].value_count++;
     portal.set_values(values.data(), value_count);
@@ -560,6 +561,30 @@ TEST(portal_sample_overflow_and_recovery) {
   CHECK_EQ(std::string(core::value_at(snap, 0).text), std::string(PORTAL_TEXT_MAX - 1, 'y'));
   CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(std::string(core::value_at(snap, 0).text), text.state);
+}
+
+TEST(portal_text_slots_are_independent_across_mixed_values) {
+  Rig r;
+  sensor::Sensor reading;
+  text_sensor::TextSensor first, second;
+  r.add_value("level", "Level", nullptr, 0, core::ReadingKind::READING_KIND_NUMBER, &reading);
+  r.add_value("first", "First", nullptr, 0, core::ReadingKind::READING_KIND_TEXT, &first);
+  r.add_value("missing", "Missing", nullptr, 0, core::ReadingKind::READING_KIND_NUMBER, nullptr);
+  r.add_value("second", "Second", nullptr, 0, core::ReadingKind::READING_KIND_TEXT, &second);
+  r.portal.setup();
+  first.publish_state("initial");
+  second.publish_state("second");
+  core::Snapshot snap{};
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(core::value_at(snap, 1).text, snap.texts);
+  CHECK(snap.texts != nullptr && core::value_at(snap, 3).text == snap.texts + PORTAL_TEXT_MAX);
+
+  first.publish_state("a");
+  CHECK(r.portal.read_snapshot(&snap));
+  const char *first_text = core::value_at(snap, 1).text;
+  const char *second_text = core::value_at(snap, 3).text;
+  CHECK(first_text != nullptr && std::strcmp(first_text, "a") == 0);
+  CHECK(second_text != nullptr && std::strcmp(second_text, "second") == 0);
 }
 
 TEST(portal_request_wakes_idle_loop_and_samples_once) {

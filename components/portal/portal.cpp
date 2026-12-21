@@ -240,16 +240,20 @@ bool Portal::sample_() {
         break;
       }
       case core::ReadingKind::READING_KIND_TEXT: {
+#if PORTAL_TEXT_VALUES > 0
         const auto *source = static_cast<text_sensor::TextSensor *>(entity);
         if (source != nullptr && source->has_state()) {
           published = true;
           const auto &state = source->state;
           const size_t max_len = PORTAL_TEXT_MAX - 1;
-          reading.text_overflow = state.size() > max_len;
+          const size_t length = state.size();
+          reading.text_overflow = length > max_len;
+          const size_t copied = reading.text_overflow ? max_len : length;
           auto *text = this->sample_text_ + size_t{def.text_slot} * PORTAL_TEXT_MAX;
-          std::strncpy(text, state.c_str(), max_len);
-          text[max_len] = '\0';
+          std::memcpy(text, state.data(), copied);
+          text[copied] = '\0';
         }
+#endif
         break;
       }
       case core::ReadingKind::READING_KIND_NUMBER: {
@@ -481,7 +485,11 @@ bool Portal::request_snapshot_(core::Snapshot *out) {
   out->node_count = this->node_count_;
   out->defs = this->value_defs_;
   out->readings = this->readings_;
+#if PORTAL_TEXT_VALUES > 0
   out->texts = this->sample_text_;
+#else
+  out->texts = nullptr;
+#endif
   out->text_stride = PORTAL_TEXT_MAX;
   out->value_count = this->value_count_;
   out->actions = this->action_defs_;

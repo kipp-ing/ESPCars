@@ -205,7 +205,9 @@ class Portal : public Component, public AsyncWebHandler {
   // reads them after publication and stops using them before it requests another generation.
   bool absent_samples_[PORTAL_MAX_NODES]{};
   core::ValueReading readings_[PORTAL_MAX_VALUES]{};
-  char sample_text_[PORTAL_MAX_VALUES * PORTAL_TEXT_MAX]{};
+#if PORTAL_TEXT_VALUES > 0
+  char sample_text_[PORTAL_TEXT_VALUES * PORTAL_TEXT_MAX]{};
+#endif
   ValueRuntime value_runtime_[PORTAL_MAX_VALUES]{};  // entity callbacks and main loop
   core::ActionSample action_samples_[PORTAL_MAX_ACTIONS]{};
   std::bitset<PORTAL_MAX_ACTIONS> sampled_pending_;

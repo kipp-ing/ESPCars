@@ -1428,6 +1428,7 @@ async def to_code(config: ConfigType) -> None:
     owner = config[CONF_ID]
     node_rows = []
     value_rows = []
+    text_count = 0
     series_rows = []
     action_rows = []
     series_id = cg.unique_global_id(
@@ -1553,6 +1554,7 @@ async def to_code(config: ConfigType) -> None:
         return ref
 
     async def emit(node_conf: ConfigType, dotted_id: str, parent_index: int) -> None:
+        nonlocal text_count
         index = len(node_rows)
         absent_fn = null
         absent_ctx = null
@@ -1622,6 +1624,10 @@ async def to_code(config: ConfigType) -> None:
                 )
             )
             unit = conf.get(CONF_UNIT)
+            text_slot = 0
+            if key == CONF_TEXT_SENSOR:
+                text_slot = text_count
+                text_count += 1
             value_rows.append(
                 row(
                     key=conf[CONF_KEY],
@@ -1629,7 +1635,7 @@ async def to_code(config: ConfigType) -> None:
                     unit=unit if unit is not None else null,
                     decimals=0 if key == CONF_BINARY_SENSOR else conf[CONF_DECIMALS],
                     kind=getattr(reading_kind, kind),
-                    text_slot=value_index if key == CONF_TEXT_SENSOR else 0,
+                    text_slot=text_slot,
                     limit_slot=emit_limit(conf),
                 )
             )
@@ -1682,6 +1688,7 @@ async def to_code(config: ConfigType) -> None:
         )
     cg.add(var.set_nodes(table("nodes", "NodeDef", node_rows), len(node_rows)))
     cg.add(var.set_values(table("values", "ValueDef", value_rows), len(value_rows)))
+    cg.add_define("PORTAL_TEXT_VALUES", text_count)
     cg.add(
         var.set_actions(table("actions", "ActionDef", action_rows), len(action_rows))
     )

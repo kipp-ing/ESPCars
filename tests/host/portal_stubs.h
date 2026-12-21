@@ -31,6 +31,9 @@
 #endif
 #define PORTAL_MAX_NODES 8
 #define PORTAL_MAX_VALUES 8
+#ifndef PORTAL_TEXT_VALUES
+#define PORTAL_TEXT_VALUES 2
+#endif
 #define PORTAL_MAX_ACTIONS 4
 #define PORTAL_TEXT_MAX 48
 #define PORTAL_PATH_MAX 96

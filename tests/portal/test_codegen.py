@@ -135,10 +135,11 @@ def test_tree_tables_are_constant_and_entity_bindings_are_runtime(
 
 
 def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
-    """4.8: each sizing define is >= 1 even for a tree with no values/series/actions."""
+    """4.8: empty trees keep a one-entry value/action capacity and need no text pool."""
     gen = _gen(tmp_path, portal(tree=[tree_node(segment="only")]))
     d = gen.defines_h
     assert _define(d, "PORTAL_MAX_NODES").group(1) == "2"
+    assert _define(d, "PORTAL_TEXT_VALUES").group(1) == "0"
     for name in (
         "PORTAL_MAX_VALUES",
         "PORTAL_MAX_ACTIONS",
@@ -148,6 +149,33 @@ def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
         assert m and int(m.group(1)) >= 1, f"{name}: {m and m.group(0)}"
         if name != "PORTAL_TEXT_MAX":
             assert m.group(1) == "1"
+
+
+def test_text_slots_are_dense_across_nodes(tmp_path: Path) -> None:
+    tree = [
+        tree_node(
+            segment="a",
+            values=[
+                value_entry(key="number"),
+                value_entry(key="first", sensor=None, text_sensor="state_text"),
+            ],
+        ),
+        tree_node(
+            segment="b",
+            values=[
+                value_entry(key="flag", sensor=None, binary_sensor="link_up"),
+                value_entry(key="second", sensor=None, text_sensor="state_text"),
+            ],
+        ),
+    ]
+    gen = _gen(tmp_path, portal(tree=tree))
+    assert _define(gen.defines_h, "PORTAL_MAX_VALUES").group(1) == "4"
+    assert _define(gen.defines_h, "PORTAL_TEXT_VALUES").group(1) == "2"
+    for key, slot in (("first", 0), ("second", 1)):
+        row = re.search(rf'\.key = "{key}",\n([^}}]*)', gen.main_cpp)
+        assert row
+        assert ".kind = portal::core::ReadingKind::READING_KIND_TEXT," in row.group(1)
+        assert f".text_slot = {slot}," in row.group(1)
 
 
 def test_auth_emits_both_webserver_auth_defines(tmp_path: Path) -> None:
