@@ -2776,3 +2776,67 @@ TEST(uds_hub_idle_tx_blip_between_gateway_passes_keeps_polling) {
   }
   CHECK(10000 - last_poll <= 1000);
 }
+
+TEST(uds_hub_idle_raw_met_by_a_busy_transport_is_retried_until_sent) {
+  auto blob = hub_blob();
+  isotp::IsoTpProtocol tp;
+  Hub hub(&tp);  // no polls: nothing but the queued raw keeps or wakes the loop
+  uds_test_now = 0;
+  hub.set_catalog_embedded(blob.data(), blob.size());
+  hub.set_allow_active_services(true);
+  hub.setup();
+  hub.call_loop();
+  CHECK(!hub.loop_enabled);
+  tp.busy = true;
+  CHECK(hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  hub.call_loop();
+  hub.call_loop();
+  tp.busy = false;
+  hub.call_loop();
+  CHECK_EQ(tp.sent.size(), 1u);
+}
+
+TEST(uds_hub_idle_stays_awake_on_an_edge_the_gateway_has_not_reported) {
+  Rig r;
+  // The dropped request's on_error switches TX back on: down as sampled by this pass, up again when it ends.
+  r.hub.add_on_error_callback([&r](UdsError) { r.tp.tx_enabled = true; });
+  settle(r);
+  CHECK(r.hub.request_read("mini"));
+  r.tp.tx_enabled = false;
+  r.hub.loop();  // sampled between two gateway passes: the switch is any-task
+  CHECK(r.tp.tx_enabled);
+  CHECK(r.hub.loop_enabled);
+  r.tick(3);
+  CHECK_EQ(uds_level_logs('I', "CAN port recovered"), 1u);
+  CHECK(!r.hub.loop_enabled);
+}
+
+TEST(uds_hub_wake_timer_arm_failure_while_idle_keeps_polling) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.tick(0);
+  r.tp.consumer->on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+  r.hub.wake_timer()->reject_start = true;  // the next arm is for the poll due at 1000, nothing in flight
+  r.tick(1);
+  CHECK_EQ(uds_level_logs('W', "using normal loop polling"), 1u);
+  CHECK(r.hub.loop_enabled);
+  r.tick(1000);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+}
+
+TEST(uds_hub_idle_session_refusal_wakes_reports_and_sleeps) {
+  Rig r(GROUP_FLAG_SAFE_READ | GROUP_FLAG_NEEDS_SESSION);
+  r.hub.setup();
+  r.tick(0);  // the poll is refused and its group suspended
+  r.tick(1);
+  r.tick(2);
+  CHECK(!r.hub.loop_enabled);
+  const size_t errors = r.errors.size();
+  CHECK(!r.hub.request_read("mini"));
+  CHECK(r.hub.loop_enabled);
+  r.tick(3);
+  CHECK_EQ(r.errors.size(), errors + 1);
+  CHECK(!r.hub.loop_enabled);
+}
