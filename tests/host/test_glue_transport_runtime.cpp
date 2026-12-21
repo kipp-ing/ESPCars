@@ -85,7 +85,7 @@ TEST(ccp_runtime_read_continuation_refusal_completes_once_and_reenters) {
     reply(hub, port);
     CHECK_EQ(errors, 1u);
     CHECK_EQ(port.sent.back().data[0], ccp::SET_MTA);
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, 1u);
   }
 }
@@ -149,7 +149,7 @@ TEST(ccp_runtime_teardown_refusal_defers_without_failure) {
   reply(hub, port);
   CHECK_EQ(calls, 0u);
   port.accept = true;
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
   reply(hub, port);
   CHECK_EQ(calls, 1u);
@@ -174,7 +174,7 @@ TEST(ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure) {
     if (fail_at == 0) {
       CHECK_EQ(calls, 0u);
       port.accept = true;
-      hub.loop();
+      hub.call_loop();
       CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
       reply(hub, port);
       reply(hub, port);
@@ -182,13 +182,13 @@ TEST(ccp_runtime_teardown_stop_refusal_and_timeouts_report_failure) {
       if (fail_at == 2)
         reply(hub, port);  // Stop succeeds; status times out.
       transport_now = 101;
-      hub.loop();
+      hub.call_loop();
       if (fail_at == 1)
         reply(hub, port);  // Stop times out; status succeeds.
     }
     CHECK_EQ(calls, 1u);
     CHECK_EQ(hub.warning, fail_at != 0);
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(calls, 1u);
   }
   transport_now = 0;
@@ -268,25 +268,25 @@ TEST(isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc) {
   CHECK_EQ(messages, 0u);
   protocol.on_frame({0x708, cf, 5, false, false});
   CHECK_EQ(messages, 0u);
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(messages, 1u);
 
   const uint8_t request[8]{};
   CHECK(protocol.send(request, 8));
-  protocol.loop();  // Sends FF, awaits FC.
+  protocol.call_loop();  // Sends FF, awaits FC.
   const size_t sent = port.sent.size();
   const uint8_t wrong_fc[]{0x14, 0x30, 8, 0};
   protocol.on_frame({0x708, wrong_fc, 4, false, false});
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(port.sent.size(), sent);
   const uint8_t fc[]{0xF1, 0x30, 8, 0};
   protocol.on_frame({0x708, fc, 4, false, false});
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(port.sent.size(), sent + 1);
   const uint8_t sf[]{0xF1, 1, 42};
   protocol.on_frame({0x708, sf, 3, false, false});
   CHECK_EQ(messages, 1u);
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(messages, 2u);
   protocol.on_frame({0x708, sf, 0, false, false});
   protocol.on_frame({0x708, sf, 1, false, false});
@@ -307,7 +307,7 @@ TEST(isotp_runtime_foreign_cf_does_not_extend_receive_timeout) {
   const uint8_t foreign_cf[]{0x14, 0x21, 6, 7};
   protocol.on_frame({0x708, foreign_cf, 4, false, false});
   transport_now = 1000;
-  protocol.loop();
+  protocol.call_loop();
   CHECK(!protocol.receiving());
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK_EQ(port.sent.size(), 1u);
@@ -332,7 +332,7 @@ TEST(isotp_runtime_overflow_notifies_even_when_fc_is_refused) {
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK(port.sent.empty());
   port.accept = true;
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(port.sent.size(), 1u);
   CHECK_EQ(port.sent.back().data[0], 0x32);
@@ -365,7 +365,7 @@ TEST(isotp_runtime_overflow_notifies_consumer_callback_counter_once) {
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK_EQ(port.sent.size(), 1u);
   CHECK_EQ(port.sent.back().data[0], 0x32);
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(errors, 1u);
   // A subsequent valid transfer must not inherit OVERFLOW_LOCAL.
   const uint8_t valid_ff[]{0x10, 8, 1, 2, 3, 4, 5, 6};
@@ -461,7 +461,7 @@ TEST(isotp_b2_payload_action_rejects_before_narrowing) {
       else
         action.set_data_static(data);
       action.play();
-      protocol.loop();
+      protocol.call_loop();
       CHECK(port.sent.empty());
       CHECK(!protocol.is_busy());
     }
@@ -496,7 +496,7 @@ TEST(isotp_b2_pending_fc_dropped_on_transfer_end) {
     }
     port.accept = true;
     const size_t sent = port.sent.size();
-    protocol.loop();
+    protocol.call_loop();
     CHECK_EQ(port.sent.size(), sent);
   }
   transport_now = 0;
@@ -515,14 +515,14 @@ TEST(isotp_b2_refused_overflow_fc_retry_expires) {
   protocol.on_frame({0x708, ff, 8, false, false});
   transport_now = 1000;
   port.accept = true;
-  protocol.loop();
+  protocol.call_loop();
   CHECK(port.sent.empty());
   CHECK_EQ(protocol.transfers_failed(), 1u);
   CHECK_EQ(std::count_if(
                transport_logs.begin(), transport_logs.end(),
                [](const std::string &line) { return line.find("dropping expired flow control") != std::string::npos; }),
            1);
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(protocol.transfers_failed(), 1u);
   transport_now = 0;
 }
@@ -550,7 +550,7 @@ TEST(isotp_b2_empty_cf_cannot_extend_n_cr) {
     CHECK_EQ(protocol.frames_ignored(), 9u);
     CHECK_EQ(port.sent.size(), 1u);  // Empty frames must not exhaust a granted block.
     transport_now = 1000;
-    protocol.loop();
+    protocol.call_loop();
     CHECK(!protocol.receiving());
     CHECK_EQ(protocol.transfers_failed(), 1u);
   }
@@ -612,13 +612,13 @@ TEST(ccp_b2_collect_timeout_maximum_across_clock_wrap) {
   for (unsigned i = 0; i < 5; i++)
     reply(hub, port);
   const size_t sent = port.sent.size();
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent);
   transport_now += 0x7FFFFFFE;
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent);
   transport_now++;
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent + 1);  // Bounded cleanup starts exactly at expiry.
   transport_now = 0;
 }
@@ -679,7 +679,7 @@ TEST(isotp_b2_payload_capacity_accepted_and_oversize_preserves_inflight) {
     CHECK(protocol.is_busy());
     const std::vector<uint8_t> oversize(65537, 99);
     CHECK(!protocol.send(oversize.data(), oversize.size()));
-    protocol.loop();
+    protocol.call_loop();
     CHECK_EQ(port.sent.size(), 1u);
     CHECK_EQ(port.sent.back().data[0], 0x10);
     CHECK_EQ(port.sent.back().data[1], 8);
@@ -697,13 +697,13 @@ TEST(isotp_b2_pending_fc_live_retry_and_clock_wrap) {
   protocol.on_frame({0x708, ff, 8, false, false});
   transport_now += 999;
   port.accept = true;
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(port.sent.size(), 1u);
   CHECK_EQ(port.sent.back().data[0], 0x30);
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(port.sent.size(), 1u);
   transport_now++;
-  protocol.loop();
+  protocol.call_loop();
   CHECK(!protocol.receiving());
   CHECK_EQ(protocol.transfers_failed(), 1u);
   transport_now = 0;
@@ -747,11 +747,11 @@ TEST(isotp_b2_timeout_callback_can_replace_transfer_before_next_retry) {
   port.accept = false;
   protocol.on_frame({0x708, ff, 8, false, false});
   transport_now = 1000;
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK(protocol.receiving());
   port.accept = true;
-  protocol.loop();
+  protocol.call_loop();
   CHECK_EQ(port.sent.size(), 1u);
   if (!port.sent.empty())
     CHECK_EQ(port.sent.back().data[0], 0x30);
@@ -774,26 +774,26 @@ TEST(isotp_runtime_reports_sent_only_after_final_frame) {
     uint8_t request[24]{};
     CHECK(protocol.send(request, size));
     port.accept = false;
-    protocol.loop();
+    protocol.call_loop();
     transport_now = 500;  // CAN backpressure has already consumed several P2 periods.
-    protocol.loop();
+    protocol.call_loop();
     CHECK_EQ(consumer.sent, 0u);
     port.accept = true;
-    protocol.loop();
+    protocol.call_loop();
     if (size > 7) {
       CHECK_EQ(consumer.sent, 0u);
       const uint8_t fc[] = {0x30, 0, 20};
       protocol.on_frame({0x708, fc, 3, false, false});
-      protocol.loop();
+      protocol.call_loop();
       CHECK_EQ(consumer.sent, 0u);
       transport_now = 520;
-      protocol.loop();
+      protocol.call_loop();
       CHECK_EQ(consumer.sent, 0u);
       transport_now = 540;
-      protocol.loop();
+      protocol.call_loop();
     }
     CHECK_EQ(consumer.sent, 1u);
-    protocol.loop();
+    protocol.call_loop();
     CHECK_EQ(consumer.sent, 1u);
     CHECK_EQ(protocol.messages_sent(), 1u);
   }
@@ -842,17 +842,17 @@ TEST(isotp_port_down_aborts_tx_once_and_refuses_send) {
   });
   const uint8_t data[9]{};
   CHECK(tp.send(data, 9));
-  tp.loop();
+  tp.call_loop();
   CHECK(tp.is_busy());
   const size_t sent = port.sent.size();
   port.health_value = PortHealth::BUS_OFF;
   CHECK(!tp.send(data, 9));
   CHECK(tp.is_busy());
   for (int i = 0; i < 20; i++) {
-    tp.loop();
+    tp.call_loop();
     CHECK(!tp.send(data, 9));
   }
-  tp.loop();  // Deliver the final refused send.
+  tp.call_loop();  // Deliver the final refused send.
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
@@ -869,15 +869,15 @@ TEST(isotp_port_down_drops_pending_fc_no_replay_after_recovery) {
   const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
   tp.on_frame({0x708, ff, 8, false, false});
   port.health_value = PortHealth::BUS_OFF;
-  tp.loop();
+  tp.call_loop();
   const unsigned calls = port.inject_calls;
   // Even an incoming FF while down cannot call the gateway's inject choke point.
   tp.on_frame({0x708, ff, 8, false, false});
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(port.inject_calls, calls);
   port.accept = true;
   port.health_value = PortHealth::UP;
-  tp.loop();
+  tp.call_loop();
   CHECK(port.sent.empty());
 }
 TEST(isotp_port_down_aborts_rx_reassembly_with_port_down) {
@@ -893,8 +893,8 @@ TEST(isotp_port_down_aborts_rx_reassembly_with_port_down) {
   tp.on_frame({0x708, ff, 8, false, false});
   CHECK(tp.receiving());
   port.health_value = PortHealth::NOT_RUNNING;
-  tp.loop();
-  tp.loop();
+  tp.call_loop();
+  tp.call_loop();
   CHECK(!tp.receiving());
   CHECK_EQ(errors, 1u);
   CHECK_EQ(tp.transfers_failed(), 1u);
@@ -905,13 +905,13 @@ TEST(isotp_resumes_after_recovery) {
   tp.setup();
   const uint8_t data[]{42};
   port.health_value = PortHealth::NOT_RUNNING;
-  tp.loop();
+  tp.call_loop();
   CHECK(!tp.send(data, 1));
   port.health_value = PortHealth::UP;
-  tp.loop();
+  tp.call_loop();
   CHECK(port.sent.empty());
   CHECK(tp.send(data, 1));
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(port.sent.size(), 1u);
   CHECK_EQ(port.sent[0].data[1], 42);
 }
@@ -926,15 +926,15 @@ TEST(isotp_cause_once_per_transition) {
   for (int cycle = 0; cycle < 2; cycle++) {
     port.health_value = PortHealth::BUS_OFF;
     for (int i = 0; i < 20; i++) {
-      tp.loop();
+      tp.call_loop();
       CHECK(!tp.send(data, 1));
     }
     CHECK_EQ(level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(level_logs('D', "mini_tp: send refused: CAN port bus-off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.health_value = PortHealth::UP;
-    tp.loop();
-    tp.loop();
+    tp.call_loop();
+    tp.call_loop();
     CHECK_EQ(health_logs("recovered"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
   }
@@ -947,7 +947,7 @@ TEST(isotp_healthy_no_health_lines) {
   const uint8_t data[]{42};
   for (int i = 0; i < 20; i++) {
     CHECK(tp.send(data, 1));
-    tp.loop();
+    tp.call_loop();
   }
   CHECK_EQ(port.sent.size(), 20u);
   CHECK_EQ(health_logs("CAN port"), 0u);
@@ -969,13 +969,13 @@ TEST(ccp_port_down_refuses_before_counter_and_reports_fc) {
   port.health_value = PortHealth::BUS_OFF;
   CHECK(!hub.connect());
   CHECK_EQ(errors, 0u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(hub.counter(), 0);
   CHECK_EQ(port.inject_calls, 0u);
   CHECK(!hub.read_memory(0, 0x1000, 1, {}));
   CHECK_EQ(errors, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 2u);
   CHECK_EQ(hub.counter(), 0);
 }
@@ -990,7 +990,7 @@ TEST(ccp_port_down_fails_in_flight_once) {
   CHECK(hub.connect());
   port.health_value = PortHealth::NOT_RUNNING;
   for (int i = 0; i < 20; i++)
-    hub.loop();
+    hub.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK(hub.warning);
   CHECK_EQ(port.sent.size(), 1u);
@@ -1014,21 +1014,21 @@ TEST(ccp_port_down_aborts_daq_collect_teardown_after_recovery) {
   const size_t sent = port.sent.size();
   port.health_value = PortHealth::BUS_OFF;
   for (int i = 0; i < 20; i++)
-    hub.loop();
+    hub.call_loop();
   CHECK_EQ(done, 0u);
   CHECK_EQ(errors, 0u);
   CHECK_EQ(port.sent.size(), sent);
   CHECK(hub.warning);
   port.health_value = PortHealth::UP;
-  hub.loop();
-  hub.loop();
+  hub.call_loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent + 1);
   CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
   reply(hub, port);
   CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
   reply(hub, port);
   CHECK_EQ(done, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent + 2);
   CHECK_EQ(errors, 0u);
 }
@@ -1055,12 +1055,12 @@ TEST(ccp_port_down_daq_step_in_flight_reports_only_that_step) {
     });
     port.health_value = PortHealth::BUS_OFF;
     for (unsigned i = 0; i < 20; ++i)
-      hub.loop();
+      hub.call_loop();
     CHECK_EQ(errors, 1u);
     CHECK_EQ(done, 0u);
     CHECK_EQ(port.inject_calls, calls);
     port.health_value = PortHealth::UP;
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, 1u);
     CHECK_EQ(port.inject_calls, calls + 1);
     reply(hub, port);
@@ -1099,12 +1099,12 @@ TEST(ccp_port_down_refused_followups_are_silent) {
     }
     reply(hub, port);
     for (unsigned i = 0; i < 20; ++i)
-      hub.loop();
+      hub.call_loop();
     CHECK_EQ(done, kind == 2 ? 0u : 1u);
     CHECK_EQ(errors, 0u);
     CHECK_EQ(port.inject_calls, 1u);
     port.health_value = PortHealth::UP;
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, 0u);
     CHECK_EQ(port.inject_calls, kind == 2 ? 2u : 1u);
     if (kind == 2) {
@@ -1119,10 +1119,10 @@ TEST(ccp_resumes_after_recovery) {
   can_gateway::GatewayPort port;
   ccp::CcpHub hub(&port);
   port.health_value = PortHealth::BUS_OFF;
-  hub.loop();
+  hub.call_loop();
   CHECK(!hub.connect());
   port.health_value = PortHealth::UP;
-  hub.loop();
+  hub.call_loop();
   CHECK(port.sent.empty());
   CHECK(hub.connect());
   CHECK_EQ(port.sent.size(), 1u);
@@ -1137,14 +1137,14 @@ TEST(ccp_cause_once_per_transition) {
     CHECK(hub.connect());  // The down edge must also finish an in-flight CRO.
     port.health_value = PortHealth::BUS_OFF;
     for (int i = 0; i < 20; i++) {
-      hub.loop();
+      hub.call_loop();
       CHECK(!hub.connect());
     }
     CHECK_EQ(level_logs('W', "bus-off"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.health_value = PortHealth::UP;
-    hub.loop();
-    hub.loop();
+    hub.call_loop();
+    hub.call_loop();
     CHECK_EQ(health_logs("recovered"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
   }
@@ -1156,7 +1156,7 @@ TEST(ccp_healthy_no_health_lines) {
   for (int i = 0; i < 20; i++) {
     CHECK(hub.connect());
     reply(hub, port);
-    hub.loop();
+    hub.call_loop();
   }
   CHECK_EQ(port.sent.size(), 20u);
   CHECK_EQ(health_logs("CAN port"), 0u);
@@ -1178,7 +1178,7 @@ TEST(ccp_port_down_refusal_code_survives_completion_callback) {
     port.health_value = can_gateway::PortHealth::UP;
   }));
   CHECK_EQ(errors, 0u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 1u);
 }
 
@@ -1197,8 +1197,8 @@ TEST(ccp_sequence_refusal_code_survives_health_flip_after_send_check) {
     });
     CHECK(!hub.read_memory(0, 0x1000, 1, {}));
     CHECK_EQ(errors, initially_up ? 1u : 0u);
-    hub.loop();
-    hub.loop();
+    hub.call_loop();
+    hub.call_loop();
     CHECK_EQ(errors, 1u);
     CHECK_EQ(port.inject_calls, initially_up ? 1u : 0u);
   }
@@ -1224,12 +1224,12 @@ TEST(isotp_port_down_refused_send_reports_once_per_request) {
     CHECK_EQ(tp.transfers_failed(), 0u);
     CHECK_EQ(tp.sends_refused(), i);
     CHECK(!tp.is_busy());
-    tp.loop();
+    tp.call_loop();
     CHECK_EQ(errors, i);
   }
   CHECK_EQ(port.inject_calls, 0u);
   port.health_value = PortHealth::UP;
-  tp.loop();
+  tp.call_loop();
   CHECK(port.sent.empty());
 }
 class IsoTpInjectProbe : public isotp::IsoTpProtocol {
@@ -1271,7 +1271,7 @@ TEST(ccp_port_down_direct_refusals_report_once_per_request) {
   for (unsigned i = 1; i <= 5; i++) {
     CHECK(!hub.connect());
     CHECK_EQ(errors, i - 1);
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, i);
   }
   CHECK_EQ(hub.counter(), 0);
@@ -1302,7 +1302,7 @@ TEST(isotp_port_down_reentrant_refusal_is_deferred_and_recovers) {
       CHECK_EQ(errors, 0u);
     }
     for (unsigned i = 1; i <= 20; ++i) {
-      tp.loop();
+      tp.call_loop();
       CHECK_EQ(errors, i);
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, 0u);
@@ -1310,13 +1310,13 @@ TEST(isotp_port_down_reentrant_refusal_is_deferred_and_recovers) {
     CHECK_EQ(tp.transfers_failed(), abort_in_flight ? 1u : 0u);
     CHECK_EQ(tp.sends_refused(), abort_in_flight ? 20u : 21u);
     port.health_value = PortHealth::UP;
-    tp.loop();  // The pending error's automation issues a new request after UP.
+    tp.call_loop();  // The pending error's automation issues a new request after UP.
     CHECK_EQ(errors, 21u);
     CHECK_EQ(max_depth, 1u);
     CHECK_EQ(port.sent.size(), 1u);
     if (!port.sent.empty())
       CHECK_EQ(port.sent[0].data[1], 42);
-    tp.loop();
+    tp.call_loop();
     CHECK_EQ(port.sent.size(), 1u);
   }
 }
@@ -1345,17 +1345,17 @@ TEST(ccp_port_down_reentrant_refusal_is_deferred_and_recovers) {
     }
     const unsigned calls = port.inject_calls;
     for (unsigned i = 1; i <= 20; ++i) {
-      hub.loop();
+      hub.call_loop();
       CHECK_EQ(errors, i);
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, calls);
     }
     port.health_value = PortHealth::UP;
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, 21u);
     CHECK_EQ(max_depth, 1u);
     CHECK_EQ(port.inject_calls, calls + 1);
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(port.inject_calls, calls + 1);
   }
 }
@@ -1377,7 +1377,7 @@ TEST(ccp_port_down_refusal_queue_is_bounded_and_preserves_commands) {
     CHECK(!hub.disconnect());
   }
   CHECK(errors.empty());
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors.size(), 8u);
   for (unsigned i = 0; i < errors.size(); ++i)
     CHECK_EQ(errors[i], i % 2 ? ccp::DISCONNECT : ccp::CONNECT);
@@ -1386,7 +1386,7 @@ TEST(ccp_port_down_refusal_queue_is_bounded_and_preserves_commands) {
     if (transport_logs[i].find("dropped 2") != std::string::npos)
       CHECK_EQ(transport_log_levels[i], 'D');
   }
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors.size(), 16u);
   CHECK_EQ(health_logs("dropped 2 port-down refusal notifications"), 1u);
   CHECK_EQ(port.inject_calls, 0u);
@@ -1407,14 +1407,14 @@ TEST(ccp_port_down_daq_read_reports_one_deferred_error) {
   port.health_value = PortHealth::BUS_OFF;
   CHECK(!hub.daq_read(daq_request(), [&](const ccp::DaqReadResult &) { ++done; }));
   CHECK_EQ(errors, 0u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(done, 0u);
   CHECK_EQ(port.inject_calls, 0u);
   port.health_value = PortHealth::UP;
-  hub.loop();
+  hub.call_loop();
   CHECK(port.sent.empty());
   CHECK(hub.daq_read(daq_request(), {}));
   CHECK_EQ(port.sent.size(), 1u);
@@ -1434,17 +1434,17 @@ TEST(isotp_switch_off_aborts_and_refuses_no_replay) {
   });
   const uint8_t data[9]{};
   CHECK(tp.send(data, 9));
-  tp.loop();
+  tp.call_loop();
   CHECK(tp.is_busy());
   const size_t sent = port.sent.size();
   port.tx_enabled = false;
   CHECK(!tp.send(data, 9));
   CHECK(tp.is_busy());
   for (int i = 0; i < 20; i++) {
-    tp.loop();
+    tp.call_loop();
     CHECK(!tp.send(data, 9));
   }
-  tp.loop();  // Deliver the final refused send.
+  tp.call_loop();  // Deliver the final refused send.
   CHECK(!tp.is_busy());
   CHECK_EQ(errors, 22u);  // One aborted transfer and 21 refused requests.
   CHECK_EQ(consumer.errors, 22u);
@@ -1452,7 +1452,7 @@ TEST(isotp_switch_off_aborts_and_refuses_no_replay) {
   CHECK_EQ(tp.sends_refused(), 21u);
   CHECK_EQ(port.sent.size(), sent);
   port.tx_enabled = true;
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(port.sent.size(), sent);
 }
 
@@ -1465,15 +1465,15 @@ TEST(isotp_ff_while_switch_off_no_fc_after_on) {
   const uint8_t ff[]{0x10, 9, 1, 2, 3, 4, 5, 6};
   tp.on_frame({0x708, ff, 8, false, false});
   port.tx_enabled = false;
-  tp.loop();
+  tp.call_loop();
   const unsigned calls = port.inject_calls;
   // Even an incoming FF while down cannot call the gateway's inject choke point.
   tp.on_frame({0x708, ff, 8, false, false});
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(port.inject_calls, calls);
   port.accept = true;
   port.tx_enabled = true;
-  tp.loop();
+  tp.call_loop();
   CHECK(port.sent.empty());
 }
 TEST(isotp_switch_off_aborts_rx) {
@@ -1489,8 +1489,8 @@ TEST(isotp_switch_off_aborts_rx) {
   tp.on_frame({0x708, ff, 8, false, false});
   CHECK(tp.receiving());
   port.tx_enabled = false;
-  tp.loop();
-  tp.loop();
+  tp.call_loop();
+  tp.call_loop();
   CHECK(!tp.receiving());
   CHECK_EQ(errors, 1u);
   CHECK_EQ(tp.transfers_failed(), 1u);
@@ -1506,15 +1506,15 @@ TEST(isotp_switch_off_cause_once_per_transition) {
   for (int cycle = 0; cycle < 2; cycle++) {
     port.tx_enabled = false;
     for (int i = 0; i < 20; i++) {
-      tp.loop();
+      tp.call_loop();
       CHECK(!tp.send(data, 1));
     }
     CHECK_EQ(level_logs('W', "transmit switched off"), cycle + 1u);
     CHECK_EQ(level_logs('D', "send refused: CAN port transmit switched off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.tx_enabled = true;
-    tp.loop();
-    tp.loop();
+    tp.call_loop();
+    tp.call_loop();
     CHECK_EQ(health_logs("recovered"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
   }
@@ -1530,13 +1530,13 @@ TEST(ccp_switch_off_refuses_before_counter) {
   port.tx_enabled = false;
   CHECK(!hub.connect());
   CHECK_EQ(errors, 0u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(hub.counter(), 0);
   CHECK_EQ(port.inject_calls, 0u);
   CHECK(!hub.read_memory(0, 0x1000, 1, {}));
   CHECK_EQ(errors, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 2u);
   CHECK_EQ(hub.counter(), 0);
 }
@@ -1551,16 +1551,16 @@ TEST(ccp_switch_off_refuses_and_fails_in_flight_no_replay) {
   CHECK(hub.connect());
   port.tx_enabled = false;
   for (int i = 0; i < 20; i++)
-    hub.loop();
+    hub.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK(hub.warning);
   CHECK_EQ(port.sent.size(), 1u);
   CHECK(!hub.connect());
   CHECK_EQ(errors, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(errors, 2u);
   port.tx_enabled = true;
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), 1u);
 }
 
@@ -1583,21 +1583,21 @@ TEST(ccp_switch_off_daq_teardown_after_on) {
   const size_t sent = port.sent.size();
   port.tx_enabled = false;
   for (int i = 0; i < 20; i++)
-    hub.loop();
+    hub.call_loop();
   CHECK_EQ(done, 0u);
   CHECK_EQ(errors, 0u);
   CHECK_EQ(port.sent.size(), sent);
   CHECK(hub.warning);
   port.tx_enabled = true;
-  hub.loop();
-  hub.loop();
+  hub.call_loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent + 1);
   CHECK_EQ(port.sent.back().data[0], ccp::START_STOP_ALL);
   reply(hub, port);
   CHECK_EQ(port.sent.back().data[0], ccp::SET_S_STATUS);
   reply(hub, port);
   CHECK_EQ(done, 1u);
-  hub.loop();
+  hub.call_loop();
   CHECK_EQ(port.sent.size(), sent + 2);
   CHECK_EQ(errors, 0u);
 }
@@ -1610,15 +1610,15 @@ TEST(ccp_switch_off_cause_once_per_transition) {
     CHECK(hub.connect());  // The down edge must also finish an in-flight CRO.
     port.tx_enabled = false;
     for (int i = 0; i < 20; i++) {
-      hub.loop();
+      hub.call_loop();
       CHECK(!hub.connect());
     }
     CHECK_EQ(level_logs('W', "transmit switched off"), cycle + 1u);
     CHECK_EQ(level_logs('D', "refused: CAN port transmit switched off"), 20u * (cycle + 1u));
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'W'), cycle + 1u);
     port.tx_enabled = true;
-    hub.loop();
-    hub.loop();
+    hub.call_loop();
+    hub.call_loop();
     CHECK_EQ(health_logs("recovered"), cycle + 1u);
     CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'I'), cycle + 1u);
   }
@@ -1648,19 +1648,19 @@ TEST(isotp_switch_off_reentrant_refusal_is_deferred_and_recovers) {
       CHECK_EQ(errors, 0u);
     }
     for (unsigned i = 1; i <= 20; ++i) {
-      tp.loop();
+      tp.call_loop();
       CHECK_EQ(errors, i);
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, 0u);
     }
     port.tx_enabled = true;
-    tp.loop();  // The pending error's automation issues a new request after UP.
+    tp.call_loop();  // The pending error's automation issues a new request after UP.
     CHECK_EQ(errors, 21u);
     CHECK_EQ(max_depth, 1u);
     CHECK_EQ(port.sent.size(), 1u);
     if (!port.sent.empty())
       CHECK_EQ(port.sent[0].data[1], 42);
-    tp.loop();
+    tp.call_loop();
     CHECK_EQ(port.sent.size(), 1u);
   }
 }
@@ -1689,17 +1689,17 @@ TEST(ccp_switch_off_reentrant_refusal_is_deferred_and_recovers) {
     }
     const unsigned calls = port.inject_calls;
     for (unsigned i = 1; i <= 20; ++i) {
-      hub.loop();
+      hub.call_loop();
       CHECK_EQ(errors, i);
       CHECK_EQ(max_depth, 1u);
       CHECK_EQ(port.inject_calls, calls);
     }
     port.tx_enabled = true;
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(errors, 21u);
     CHECK_EQ(max_depth, 1u);
     CHECK_EQ(port.inject_calls, calls + 1);
-    hub.loop();
+    hub.call_loop();
     CHECK_EQ(port.inject_calls, calls + 1);
   }
 }
@@ -1723,14 +1723,14 @@ TEST(isotp_switch_off_delivers_single_frames) {
   tp.add_on_message_callback([&](isotp::MessageView) { callbacks++; });
   tp.setup();
   port.tx_enabled = false;
-  tp.loop();  // Switch-off edge.
+  tp.call_loop();  // Switch-off edge.
   const uint8_t sf[]{0x03, 0x62, 0x01, 0x02};
   tp.on_frame({0x708, sf, 4, false, false});
   CHECK_EQ(consumer.messages.size(), 1u);
   if (!consumer.messages.empty())
     CHECK(consumer.messages[0] == std::vector<uint8_t>({0x62, 0x01, 0x02}));
   CHECK_EQ(callbacks, 0u);
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(callbacks, 1u);
   CHECK_EQ(tp.messages_received(), 1u);
   // First and Consecutive Frames stay dropped: no flow control now, none after switch-on.
@@ -1739,12 +1739,12 @@ TEST(isotp_switch_off_delivers_single_frames) {
   tp.on_frame({0x708, ff, 8, false, false});
   CHECK(!tp.receiving());
   tp.on_frame({0x708, cf, 4, false, false});
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(consumer.messages.size(), 1u);
   CHECK_EQ(port.inject_calls, 0u);
   port.tx_enabled = true;
-  tp.loop();
-  tp.loop();
+  tp.call_loop();
+  tp.call_loop();
   CHECK_EQ(port.inject_calls, 0u);
   CHECK(port.sent.empty());
   CHECK_EQ(consumer.errors, 0u);
@@ -1773,7 +1773,7 @@ TEST(isotp_listen_only_port_unaffected_by_switch_as_is) {
   tp.set_consumer(&consumer);
   tp.setup();
   for (int i = 0; i < 3; i++)
-    tp.loop();
+    tp.call_loop();
   CHECK_EQ(level_logs('W', "transmit switched off"), 0u);  // No switch edge on a listen-only port.
   const uint8_t sf[]{0x02, 0x50, 0x03};
   tp.on_frame({0x708, sf, 3, false, false});
@@ -1783,7 +1783,7 @@ TEST(isotp_listen_only_port_unaffected_by_switch_as_is) {
   tp.on_frame({0x708, ff, 8, false, false});
   CHECK(tp.receiving());
   CHECK_EQ(port.inject_calls, 1u);
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(port.inject_calls, 2u);
   tp.on_frame({0x708, cf, 4, false, false});
   CHECK_EQ(consumer.messages.size(), 2u);
@@ -1792,7 +1792,7 @@ TEST(isotp_listen_only_port_unaffected_by_switch_as_is) {
     CHECK(consumer.messages[1] == std::vector<uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9}));
   }
   CHECK_EQ(consumer.errors, 0u);
-  tp.loop();
+  tp.call_loop();
   CHECK(port.sent.empty());  // inject refuses a listen-only port (CANNOT_TRANSMIT).
 }
 
@@ -1805,7 +1805,7 @@ TEST(isotp_inject_frame_gate_catches_switch_off_mid_loop) {
   tp.setup();
   const uint8_t data[]{42};
   port.tx_enabled = false;
-  tp.loop();
+  tp.call_loop();
   CHECK(!tp.send(data, 1));  // Its refusal is delivered from the next loop pass.
   port.tx_enabled = true;
   CHECK(tp.send(data, 1));
@@ -1814,7 +1814,7 @@ TEST(isotp_inject_frame_gate_catches_switch_off_mid_loop) {
     errors++;
     port.tx_enabled = false;
   });
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(errors, 1u);
   CHECK_EQ(port.inject_calls, 0u);
   CHECK(port.sent.empty());

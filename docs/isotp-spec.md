@@ -409,6 +409,16 @@ refuses them, and still reassemble a message whose CFs another node's FC release
 9-byte FF+CF are both delivered; `sent` stays empty.
 *Source:* `can_gateway/gateway_core.h:57-60`, `:73-83`; `isotp/isotp.cpp:69-80`, `:125-138`, `:211-219`, `:284-286`.
 
+**ITP-HLT-8** `loop()` shall end in `disable_loop()` when the instance has no work: no transfer in
+either direction, no pending FC, no parked message or error, no deferred refusal, and no port edge it
+has not handled or the gateway has not reported. Every source of work outside `loop()` (a received frame
+that leaves work, `send()` accepted or refused for the port, a gateway port edge) shall enable the loop;
+the edge is also forwarded to the `set_port_edge_listener()` listener. Timeouts, pacing, delivery and
+logs are unchanged by this.
+*Acceptance:* an idle instance is disabled and ignored frames do not enable it; N_Bs and N_Cr expire on
+the same millisecond; a port edge during idle logs once; a `send()` from a callback keeps the loop running.
+*Source:* `isotp/isotp.cpp` `IsoTpProtocol::loop`, `has_work_`, `on_port_health_edge`.
+
 ## 6. Counters, sensors and logs (ITP-STAT)
 
 **ITP-STAT-1** `messages_sent` counts completed sends (ITP-TX-8) and `messages_received` counts
@@ -574,6 +584,7 @@ both sensor entries) proves that code generates and compiles; it asserts no beha
 | ITP-HLT-5 | `tests/host/test_glue_transport_runtime.cpp: isotp_resumes_after_recovery`, `isotp_switch_off_aborts_and_refuses_no_replay`, `isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition`, `isotp_healthy_no_health_lines` | covered |
 | ITP-HLT-6 | `tests/host/test_glue_transport_runtime.cpp: isotp_inject_frame_gate_catches_switch_off_mid_loop`, `isotp_inject_frame_refuses_down_port` | covered |
 | ITP-HLT-7 | `tests/host/test_glue_transport_runtime.cpp: isotp_listen_only_port_unaffected_by_switch_as_is` | partial. **GAP (bench)**: passive multi-frame reassembly beside another tester (#142). |
+| ITP-HLT-8 | `tests/host/test_glue_isotp_spec.cpp: isotp_idle_loop_is_disabled_and_ignored_frames_do_not_wake`, `isotp_idle_send_wakes_and_n_bs_still_expires_at_its_time`, `isotp_idle_single_frame_send_completes_and_sleeps`, `isotp_idle_reception_wakes_and_n_cr_still_expires_at_its_time`, `isotp_idle_parked_message_wakes_is_delivered_and_sleeps`, `isotp_idle_parked_error_wakes_is_delivered_and_sleeps`, `isotp_idle_refused_flow_control_keeps_loop_until_sent`, `isotp_idle_send_from_message_callback_keeps_loop_running`, `isotp_idle_refused_send_wakes_and_reports_port_down`, `isotp_idle_port_edges_wake_log_once_forward_and_sleep`, `isotp_idle_stays_awake_on_an_edge_the_gateway_has_not_reported` | partial. **GAP (bench)**: runtime_stats of an idle instance. |
 | ITP-STAT-1 | `tests/host/test_glue_transport_runtime.cpp: isotp_b2_empty_cf_cannot_extend_n_cr` (`frames_ignored` 9), `isotp_port_down_aborts_tx_once_and_refuses_send` (1 failure, 21 refusals), `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_runtime_reports_sent_only_after_final_frame` (`messages_sent`), `isotp_switch_off_delivers_single_frames` (`messages_received`); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_send_rejections_preserve_copy_and_counters`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_fc_outside_wait_changes_nothing`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_down_frames_leave_machines_counters_and_port_untouched` | covered |
 | ITP-STAT-2 | `tests/host/test_glue_isotp_spec.cpp: isotp_spec_diagnostics_first_zero_then_changed_only`; `tests/isotp/test_sensor.py::test_sensor_counter_defaults_and_metadata`, `::test_sensor_codegen_attaches_only_configured_counters` | covered |
 | ITP-STAT-3 | `tests/isotp/test_codegen.py::test_codegen_names_each_instance`; `tests/host/test_glue_transport_runtime.cpp: isotp_cause_once_per_transition`, `isotp_switch_off_cause_once_per_transition` (one WARN, 20 DEBUG per cycle); `tests/host/test_glue_isotp_spec.cpp: isotp_spec_transfer_warn_names_instance_and_reason`; `tests/host/test_glue_isotp_spec.cpp: isotp_spec_inflight_port_down_logs_one_warn_and_debug_failure` | covered |

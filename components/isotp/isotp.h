@@ -61,7 +61,9 @@ class IsoTpConsumer {
 /// **Lifetime rule (normative).** The MessageView handed to a consumer or an automation points
 /// into this instance's reassembly buffer and is valid only for the duration of that call. The
 /// next transfer overwrites it. Copy out inside the callback if the bytes are needed later.
-class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsumer {
+class IsoTpProtocol : public Component,
+                      public can_gateway::CanGatewayFrameConsumer,
+                      public can_gateway::PortHealthListener {
  public:
   /// Port and identifiers are required and never change, so they are constructor parameters
   /// rather than setters (project convention: no partially-initialised object).
@@ -74,6 +76,9 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
   /// can_gateway subscriber entry point. Loop context, inside the bounded ring drain.
   void on_frame(const can_gateway::FrameView &view) override;
+
+  /// can_gateway loop: the port went up or not-up. Wakes this instance and the layer above.
+  void on_port_health_edge() override;
 
   // -- configuration, all set by codegen before setup() ------------------------------------
   void set_max_message_size(uint16_t size) { this->cfg_.max_message_size = size; }
@@ -97,6 +102,16 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
   // -- C++ API for the layer above ---------------------------------------------------------
   void set_consumer(IsoTpConsumer *consumer) { this->consumer_ = consumer; }
+  /// The layer above, which sleeps too and so needs the port edges forwarded.
+  void set_port_edge_listener(can_gateway::PortHealthListener *listener) { this->edge_listener_ = listener; }
+  /// The up/not-up state of port_health() that the gateway last reported.
+  bool reported_port_up() const {
+#ifdef USE_ISOTP_PSRAM
+    if (!this->tx_buffer_)
+      return false;
+#endif
+    return this->port_->reported_up();
+  }
 
   /// Queue a message for transmission from the main-loop task. Returns false if transport storage
   /// is unavailable, the port cannot transmit, another send is in flight, or the payload is invalid.
@@ -152,6 +167,12 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   /// (N3). Any STmin longer than one offer stops us sooner; in practice this bites at STmin 0.
   static constexpr uint8_t TX_FRAMES_PER_LOOP = 8;
 
+  /// loop() has something to do. While false the loop is disabled.
+  bool has_work_() const;
+  /// Every path that creates work outside loop() ends here. Loop task only.
+  void wake_() { this->enable_loop(); }
+  void process_();
+  void handle_frame_(const can_gateway::FrameView &view);
   bool inject_frame_(const Frame &frame);
   void stop_pacing_timer_();
   void deliver_message_();
@@ -204,6 +225,7 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 #endif
 
   IsoTpConsumer *consumer_{nullptr};
+  can_gateway::PortHealthListener *edge_listener_{nullptr};
   LazyCallbackManager<void(MessageView)> message_callback_;
   LazyCallbackManager<void(IsoTpError)> error_callback_;
 
