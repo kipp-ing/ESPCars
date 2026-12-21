@@ -79,20 +79,59 @@ SIZING_TREE = [
 
 
 def test_feature_and_sizing_defines(tmp_path: Path) -> None:
-    """PS-M2-04 / 4.8: USE_PORTAL and PORTAL_MAX_* (nodes+root, values, series, actions), PORTAL_TEXT_MAX."""
+    """PS-M2-04 / 4.8: USE_PORTAL and PORTAL_MAX_* (nodes+root, values, actions), PORTAL_TEXT_MAX."""
     gen = _gen(tmp_path, portal(tree=SIZING_TREE, auth=AUTH, text_max=64), extra="")
     d = gen.defines_h
     assert _define(d, "USE_PORTAL")
     expect = {
         "PORTAL_MAX_NODES": 4,  # a, b, c + synthetic root
         "PORTAL_MAX_VALUES": 3,
-        "PORTAL_MAX_SERIES": 2,
         "PORTAL_MAX_ACTIONS": 3,
         "PORTAL_TEXT_MAX": 64,
     }
     for name, value in expect.items():
         m = _define(d, name)
         assert m and m.group(1) == str(value), f"{name}: {m and m.group(0)}\n{d}"
+
+
+def test_tree_tables_are_constant_and_entity_bindings_are_runtime(
+    tmp_path: Path,
+) -> None:
+    cpp = _gen(tmp_path, portal(tree=SIZING_TREE, auth=AUTH), extra="").main_cpp
+    expected = {
+        "series": "SeriesDef",
+        "nodes": "NodeDef",
+        "values": "ValueDef",
+        "actions": "ActionDef",
+    }
+    for suffix, typ in expected.items():
+        table = re.search(
+            rf"static const (?:esphome::)?portal::core::{typ} ui_{suffix}\[\] = \{{.*?\n  \}};",
+            cpp,
+            re.DOTALL,
+        )
+        assert table, suffix
+        assert not any(
+            entity in table.group(0)
+            for entity in (
+                "vcc_measured_sensor",
+                "b_sensor",
+                "demo_switch",
+                "demo_select",
+            )
+        )
+    assert cpp.index("ui_series[]") < cpp.index("ui_nodes[]")
+    assert ".series = &ui_series[0]" in cpp
+    assert ".series = &ui_series[1]" in cpp
+    assert ".kind = portal::core::ReadingKind::READING_KIND_NUMBER" in cpp
+    assert ".control = portal::core::Control::CONTROL_SELECT" in cpp
+    assert "ui->set_value_entity(1, static_cast<sensor::Sensor *>(b_sensor));" in cpp
+    assert (
+        "ui->set_action_entity(2, static_cast<select::Select *>(demo_select));" in cpp
+    )
+    assert "ui->set_nodes(ui_nodes, 4);" in cpp
+    assert "ui->set_values(ui_values, 3);" in cpp
+    assert "ui->set_actions(ui_actions, 3);" in cpp
 
 
 def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
@@ -102,7 +141,6 @@ def test_sizing_defines_are_at_least_one(tmp_path: Path) -> None:
     assert _define(d, "PORTAL_MAX_NODES").group(1) == "2"
     for name in (
         "PORTAL_MAX_VALUES",
-        "PORTAL_MAX_SERIES",
         "PORTAL_MAX_ACTIONS",
         "PORTAL_TEXT_MAX",
     ):
@@ -255,7 +293,7 @@ def test_actions_storage_follows_declared_actions(
     gen = _gen(tmp_path, cfg)
     m = _define(gen.defines_h, "PORTAL_MAX_ACTIONS")
     assert m and m.group(1) == ("2" if with_actions else "1")
-    assert gen.main_cpp.count("->add_action_") == (2 if with_actions else 0)
+    assert gen.main_cpp.count("->set_action_entity") == (2 if with_actions else 0)
 
 
 def test_domains_without_entities_do_not_break_generation(tmp_path: Path) -> None:
@@ -295,7 +333,7 @@ def test_action_calls_ignore_page_only_hints(tmp_path: Path) -> None:
         root = tmp_path / name
         root.mkdir()
         cpp = _gen(root, cfg).main_cpp
-        calls = re.findall(r"^.*->add_action_.*;$", cpp, re.MULTILINE)
+        calls = re.findall(r"^.*->set_action_entity.*;$", cpp, re.MULTILINE)
         assert len(calls) == 4, cpp
         # Everything but the config echo comments and the embedded asset (bytes, length).
         code = re.sub(r"^\s*//.*\n", "", _strip_byte_arrays(cpp), flags=re.MULTILINE)

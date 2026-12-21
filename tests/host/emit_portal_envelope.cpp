@@ -9,7 +9,7 @@
 /// `basic`, `narrowed`, `no_identity`, `stale`, `large` and `series` use no action field. Since
 /// spec v1.5 every value carries `level` (null without limits).
 
-#include "portal_core.h"
+#include "portal_value_fixture.h"
 
 #include <cstdio>
 #include <cstring>
@@ -17,48 +17,51 @@
 #include <vector>
 
 using namespace esphome::portal::core;
+using portal_test::ValueFixture;
+using portal_test::ValueSnapshot;
 
 namespace {
 
 bool flush_stdout(void *, const char *data, size_t size) { return std::fwrite(data, 1, size, stdout) == size; }
 
-ValueSample num(const char *key, const char *label, float v, uint32_t age, const char *unit = nullptr, int8_t dec = 1) {
-  ValueSample s{};
-  s.key = key;
-  s.label = label;
-  s.unit = unit;
-  s.number = v;
-  s.age_ms = age;
-  s.decimals = dec;
-  s.has_value = true;
-  s.age_known = true;
+ValueFixture num(const char *key, const char *label, float v, uint32_t age, const char *unit = nullptr,
+                 int8_t dec = 1) {
+  ValueFixture s{};
+  s.def.key = key;
+  s.def.label = label;
+  s.def.unit = unit;
+  s.reading.number = v;
+  s.reading.age_ms = age;
+  s.def.decimals = dec;
+  s.reading.has_value = true;
+  s.reading.age_known = true;
   return s;
 }
-ValueSample txt(const char *key, const char *label, const char *t, uint32_t age) {
-  ValueSample s{};
-  s.key = key;
-  s.label = label;
+ValueFixture txt(const char *key, const char *label, const char *t, uint32_t age) {
+  ValueFixture s{};
+  s.def.key = key;
+  s.def.label = label;
   s.text = t;
-  s.is_text = true;
-  s.has_value = true;
-  s.age_known = true;
-  s.age_ms = age;
+  s.def.kind = ReadingKind::READING_KIND_TEXT;
+  s.reading.has_value = true;
+  s.reading.age_known = true;
+  s.reading.age_ms = age;
   return s;
 }
-ValueSample boolean(const char *key, const char *label, bool b) {
-  ValueSample s{};
-  s.key = key;
-  s.label = label;
-  s.number = b ? 1.0f : 0.0f;
-  s.is_bool = true;
-  s.has_value = true;
-  s.age_known = true;
+ValueFixture boolean(const char *key, const char *label, bool b) {
+  ValueFixture s{};
+  s.def.key = key;
+  s.def.label = label;
+  s.reading.number = b ? 1.0f : 0.0f;
+  s.def.kind = ReadingKind::READING_KIND_BOOL;
+  s.reading.has_value = true;
+  s.reading.age_known = true;
   return s;
 }
-ValueSample never(const char *key, const char *label) {
-  ValueSample s{};
-  s.key = key;
-  s.label = label;
+ValueFixture never(const char *key, const char *label) {
+  ValueFixture s{};
+  s.def.key = key;
+  s.def.label = label;
   return s;
 }
 
@@ -121,7 +124,7 @@ int run(const std::string &scenario, const char *path) {
 #endif
 
   std::vector<NodeDef> nodes;
-  std::vector<ValueSample> values;
+  std::vector<ValueFixture> values;
   static SeriesDef sdef{"cells", "Cell voltages", "mV", "submodule_cell", 1, 0, false, 5, 0, cell, nullptr};
   static std::vector<std::string> names;  // keeps generated ids alive
   bool full = true;
@@ -146,7 +149,7 @@ int run(const std::string &scenario, const char *path) {
   if (scenario == "no_identity") {
     full = false;
   } else if (scenario == "stale") {
-    values[0].age_ms = 9000;
+    values[0].reading.age_ms = 9000;
     nodes[1].budget_known = true;
   } else if (scenario == "series") {
     nodes[2].series = &sdef;
@@ -196,12 +199,12 @@ int run(const std::string &scenario, const char *path) {
     vcc_limit.warn.below = 12.0f;
     vcc_limit.bad.has_below = true;
     vcc_limit.bad.below = 11.5f;
-    values[0].limit_slot = 3;  // ecu/vcc 3.3 V: bad (fictional limits)
+    values[0].def.limit_slot = 3;  // ecu/vcc 3.3 V: bad (fictional limits)
     nodes.push_back(node("bus", "bus", "Demo bus", 0, 5, 2, 0, false));
     values.push_back(num("rec", "RX errors", 100.0f, 10, nullptr, 0));
-    values.back().limit_slot = 1;
+    values.back().def.limit_slot = 1;
     values.push_back(boolean("bus_off", "Bus off", false));
-    values.back().limit_slot = 2;
+    values.back().def.limit_slot = 2;
     nodes.push_back(node("ecus", "ecu", "Units", 0, 7, 0, 0, false));
     nodes.push_back(node("ecus.a", "ecu", "Unit A", 5, 7, 1, 0, false));
     nodes.back().on_demand = true;
@@ -223,10 +226,10 @@ int run(const std::string &scenario, const char *path) {
   static ActionDef adefs[4];
   static ActionSample asamples[4];
   if (scenario == "actions") {
-    adefs[0] = ActionDef{"logging", "Logging", Control::CONTROL_SWITCH, 2, nullptr, 0};
-    adefs[1] = ActionDef{"restart", "Restart", Control::CONTROL_BUTTON, 2, nullptr, 0};
-    adefs[2] = ActionDef{"mode", "Mode", Control::CONTROL_SELECT, 2, OPTS, 2};
-    adefs[3] = ActionDef{"interval", "Interval", Control::CONTROL_NUMBER, 1, nullptr, 0};
+    adefs[0] = ActionDef{"logging", "Logging", Control::CONTROL_SWITCH, 2};
+    adefs[1] = ActionDef{"restart", "Restart", Control::CONTROL_BUTTON, 2};
+    adefs[2] = ActionDef{"mode", "Mode", Control::CONTROL_SELECT, 2};
+    adefs[3] = ActionDef{"interval", "Interval", Control::CONTROL_NUMBER, 1};
     asamples[0].has_value = true;
     asamples[0].boolean = true;
     asamples[0].result = ActionResult{ActionState::ACTION_STATE_ACCEPTED,
@@ -235,6 +238,8 @@ int run(const std::string &scenario, const char *path) {
                                       {ValueKind::VALUE_KIND_BOOL, true, 0.0f, {}}};
     asamples[1].result = ActionResult{ActionState::ACTION_STATE_RUNNING, ActionCode::ACTION_CODE_QUEUED, 5, {}};
     asamples[2].has_value = true;
+    asamples[2].options = OPTS;
+    asamples[2].option_count = 2;
     std::snprintf(asamples[2].text, sizeof asamples[2].text, "two");
     asamples[3].enabled = false;
     asamples[3].has_min = asamples[3].has_max = asamples[3].has_step = true;
@@ -247,7 +252,7 @@ int run(const std::string &scenario, const char *path) {
   }
 #endif
 
-  Snapshot s{};
+  ValueSnapshot s{};
 #ifdef EMIT_SERIES_SCRATCH
   if (scenario == "actions") {
     s.actions = adefs;
@@ -260,8 +265,7 @@ int run(const std::string &scenario, const char *path) {
   s.identity = identity(full);
   s.nodes = nodes.data();
   s.node_count = nodes.size();
-  s.values = values.data();
-  s.value_count = values.size();
+  s.set_values(values.data(), values.size());
   s.limits = s_limits;
   s.limit_count = s_limit_count;
   resolve(s, r);

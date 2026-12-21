@@ -75,6 +75,7 @@ AUTO_LOAD = ["web_server_base", "binary_sensor", "sensor", "text_sensor", "socke
 
 portal_ns = cg.esphome_ns.namespace("portal")
 Portal = portal_ns.class_("Portal", cg.Component)
+portal_core_ns = portal_ns.namespace("core")
 
 # The built-in page; `web_asset:` replaces it (spec 4).
 BUILTIN_ASSET = Path(__file__).parent / "index.html"
@@ -1347,14 +1348,14 @@ def _provider_thunk_name(provider: str, args: ConfigType) -> str:
 # absent, never silently present"), which a provider's body folds into its own expression.
 _ABSENT_THUNK_TEMPLATE = """
 inline bool {name}(void *ctx) {{
-  auto *source = static_cast<{cast} *>(ctx);
+  auto *source = static_cast<{cast} *>(*static_cast<void *const *>(ctx));
   {body}
 }}
 """
 
 _SERIES_THUNK_TEMPLATE = """
 inline bool {name}(void *ctx, uint16_t index, esphome::portal::core::SeriesElement *out) {{
-  auto *source = static_cast<{cast} *>(ctx);
+  auto *source = static_cast<{cast} *>(*static_cast<void *const *>(ctx));
   if (source == nullptr)
     return false;
   {body}
@@ -1369,9 +1370,6 @@ async def to_code(config: ConfigType) -> None:
     cg.add_define("PORTAL_MAX_NODES", len(nodes) + 1)  # +1 for the synthetic root
     cg.add_define(
         "PORTAL_MAX_VALUES", max(sum(len(n.get(CONF_VALUES, [])) for _, n in nodes), 1)
-    )
-    cg.add_define(
-        "PORTAL_MAX_SERIES", max(sum(1 for _, n in nodes if CONF_SERIES in n), 1)
     )
     cg.add_define(
         "PORTAL_MAX_ACTIONS",
@@ -1427,12 +1425,51 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_components(components_arr, len(components_list)))
 
     null = cg.RawExpression("nullptr")
-    counter = {"next": 0}
+    owner = config[CONF_ID]
+    node_rows = []
+    value_rows = []
+    series_rows = []
+    action_rows = []
+    series_id = cg.unique_global_id(
+        f"{owner}_series", portal_core_ns.struct("SeriesDef")
+    )
+    provider_contexts = {}
+
+    def table(name: str, type_name: str, rows):
+        if not rows:
+            return null
+        table_id = cg.unique_global_id(
+            f"{owner}_{name}", portal_core_ns.struct(type_name)
+        )
+        return cg.static_const_array(
+            table_id, cg.ArrayInitializer(*rows, multiline=True)
+        )
+
+    def row(**fields):
+        initializer = cg.StructInitializer(
+            cg.RawExpression(""),
+            *((key, null if value is None else value) for key, value in fields.items()),
+        )
+        # ArrayInitializer indents the first line of each element only.
+        return cg.RawExpression(str(initializer).replace("\n", "\n  "))
+
+    async def provider_context(source_id: ID, cast: str):
+        key = (str(source_id), cast)
+        if key not in provider_contexts:
+            source = await cg.get_variable(source_id)
+            slot = cg.unique_global_id(
+                f"{owner}_provider_source_{len(provider_contexts)}",
+                cg.void.operator("ptr"),
+            )
+            cg.new_variable(slot, cg.RawExpression(f"static_cast<{cast} *>({source})"))
+            provider_contexts[key] = cg.RawExpression(f"&{slot}")
+        return provider_contexts[key]
+
     # Every value's limits, in value order; one static const table (flash), indexed by slot.
     limit_inits: list[str] = []
     # switch_off evidence (spec 4.6): the first action, pre-order, bound to the same switch.
     action_of_switch: dict[str, str] = {}
-    for node_id, node in _iter_tree(config[CONF_TREE], ""):
+    for node_id, node in nodes:
         for action_conf in node.get(CONF_ACTIONS, []):
             if CONF_SWITCH in action_conf:
                 action_of_switch.setdefault(
@@ -1469,22 +1506,54 @@ async def to_code(config: ConfigType) -> None:
             )
         return name
 
+    value_bindings = (
+        (CONF_SENSOR, sensor.Sensor, "READING_KIND_NUMBER"),
+        (CONF_TEXT_SENSOR, text_sensor.TextSensor, "READING_KIND_TEXT"),
+        (CONF_BINARY_SENSOR, binary_sensor.BinarySensor, "READING_KIND_BOOL"),
+    )
+    action_bindings = (
+        (CONF_SWITCH, switch.Switch, "CONTROL_SWITCH"),
+        (CONF_BUTTON, button.Button, "CONTROL_BUTTON"),
+        (CONF_SELECT, select.Select, "CONTROL_SELECT"),
+        (CONF_NUMBER, number.Number, "CONTROL_NUMBER"),
+    )
+    reading_kind = portal_core_ns.enum("ReadingKind", is_class=True)
+    control_kind = portal_core_ns.enum("Control", is_class=True)
+
+    async def emit_series(series_conf: ConfigType):
+        element = null
+        ctx = null
+        if CONF_PROVIDER in series_conf:
+            provider = series_conf[CONF_PROVIDER]
+            spec = SERIES_PROVIDERS[provider]
+            args = {key: series_conf[key] for key in spec["args"]}
+            element = cg.RawExpression(
+                emit_thunk(SERIES_PROVIDERS, provider, args, _SERIES_THUNK_TEMPLATE)
+            )
+            ctx = await provider_context(series_conf[CONF_SOURCE], spec["cast"])
+        pack_index_base = series_conf.get(CONF_RESOLVED_PACK_INDEX_BASE)
+        unit = series_conf.get(CONF_UNIT)
+        index_frame = series_conf[CONF_INDEX_FRAME]
+        ref = cg.RawExpression(f"&{series_id}[{len(series_rows)}]")
+        series_rows.append(
+            row(
+                key=series_conf[CONF_KEY],
+                label=series_conf[CONF_LABEL],
+                unit=unit if unit is not None else null,
+                index_frame=index_frame if index_frame is not None else null,
+                index_base=series_conf[CONF_INDEX_BASE],
+                pack_index_base=pack_index_base if pack_index_base is not None else 0,
+                pack_index_known=pack_index_base is not None,
+                count=series_conf[CONF_COUNT],
+                decimals=series_conf[CONF_DECIMALS],
+                element=element,
+                ctx=ctx,
+            )
+        )
+        return ref
+
     async def emit(node_conf: ConfigType, dotted_id: str, parent_index: int) -> None:
-        index = counter["next"]
-        counter["next"] += 1
-
-        absent_why = node_conf.get(CONF_ABSENT)
-        role = node_conf.get(CONF_ROLE)
-        roles_available = node_conf.get(CONF_ROLES_AVAILABLE)
-        roles_csv = ",".join(roles_available) if roles_available else None
-        unknown_when = node_conf.get(CONF_UNKNOWN_WHEN)
-        trust_from = node_conf.get(CONF_TRUST_FROM)
-        # Resolved for every node by _apply_derived_budget. Indexed, never .get(): a node that
-        # skipped derivation must stop codegen, not quietly acquire a budget nobody derived.
-        derived_budget = node_conf[CONF_BUDGET_MS]
-        budget_known = derived_budget is not None
-        budget_ms = derived_budget if budget_known else 0
-
+        index = len(node_rows)
         absent_fn = null
         absent_ctx = null
         absent_evidence = null
@@ -1496,125 +1565,93 @@ async def to_code(config: ConfigType) -> None:
             absent_fn = cg.RawExpression(
                 emit_thunk(ABSENT_PROVIDERS, provider, args, _ABSENT_THUNK_TEMPLATE)
             )
-            absent_ctx = await cg.get_variable(absent_when[CONF_SOURCE])
+            absent_ctx = await provider_context(absent_when[CONF_SOURCE], spec["cast"])
             if spec.get("evidence"):
                 absent_evidence = spec["evidence"]
             if spec.get("action_evidence"):
                 ref = action_of_switch.get(str(absent_when[CONF_SOURCE]))
                 absent_evidence = f'"action":"{ref}"' if ref is not None else null
 
-        cg.add(
-            var.add_node(
-                dotted_id,
-                node_conf[CONF_KIND],
-                node_conf[CONF_LABEL],
-                parent_index,
-                budget_ms,
-                budget_known,
-                absent_why if absent_why is not None else null,
-                role if role is not None else null,
-                roles_csv if roles_csv is not None else null,
-                unknown_when[CONF_VALUE] if unknown_when else null,
-                unknown_when[CONF_EQUALS] if unknown_when else null,
-                unknown_when[CONF_WHY] if unknown_when else null,
-                trust_from if trust_from is not None else null,
-                absent_fn,
-                absent_ctx,
-                absent_evidence,
-                node_conf.get(CONF_ON_DEMAND, False),
+        values = node_conf.get(CONF_VALUES, [])
+        actions = node_conf.get(CONF_ACTIONS, [])
+        roles = node_conf.get(CONF_ROLES_AVAILABLE)
+        unknown = node_conf.get(CONF_UNKNOWN_WHEN)
+        # Every node goes through budget derivation, including the synthetic root.
+        budget = node_conf[CONF_BUDGET_MS]
+        series = (
+            await emit_series(node_conf[CONF_SERIES])
+            if CONF_SERIES in node_conf
+            else null
+        )
+        node_rows.append(
+            row(
+                id=dotted_id,
+                kind=node_conf[CONF_KIND],
+                label=node_conf[CONF_LABEL],
+                parent=parent_index,
+                value_first=len(value_rows),
+                value_count=len(values),
+                budget_ms=budget if budget is not None else 0,
+                budget_known=budget is not None,
+                on_demand=node_conf.get(CONF_ON_DEMAND, False),
+                absent_why=node_conf.get(CONF_ABSENT, null),
+                role=node_conf.get(CONF_ROLE, null),
+                roles_available=",".join(roles) if roles else null,
+                unknown_value_key=unknown[CONF_VALUE] if unknown else null,
+                unknown_equals=unknown[CONF_EQUALS] if unknown else null,
+                unknown_why=unknown[CONF_WHY] if unknown else null,
+                trust_value_key=node_conf.get(CONF_TRUST_FROM, null),
+                series=series,
+                absent_fn=absent_fn,
+                absent_ctx=absent_ctx,
+                absent_evidence=absent_evidence,
+                action_first=len(action_rows),
+                action_count=len(actions),
             )
         )
-
-        for value_conf in node_conf.get(CONF_VALUES, []):
-            unit = value_conf.get(CONF_UNIT)
-            unit_arg = unit if unit is not None else null
-            decimals = value_conf[CONF_DECIMALS]
-            if CONF_SENSOR in value_conf:
-                entity = await cg.get_variable(value_conf[CONF_SENSOR])
-                cg.add(
-                    var.add_value_sensor(
-                        value_conf[CONF_KEY],
-                        value_conf[CONF_LABEL],
-                        unit_arg,
-                        decimals,
-                        entity,
-                        emit_limit(value_conf),
-                    )
-                )
-            elif CONF_TEXT_SENSOR in value_conf:
-                entity = await cg.get_variable(value_conf[CONF_TEXT_SENSOR])
-                cg.add(
-                    var.add_value_text_sensor(
-                        value_conf[CONF_KEY],
-                        value_conf[CONF_LABEL],
-                        unit_arg,
-                        decimals,
-                        entity,
-                    )
-                )
-            else:
-                entity = await cg.get_variable(value_conf[CONF_BINARY_SENSOR])
-                cg.add(
-                    var.add_value_binary_sensor(
-                        value_conf[CONF_KEY],
-                        value_conf[CONF_LABEL],
-                        unit_arg,
-                        entity,
-                        emit_limit(value_conf),
-                    )
-                )
-
-        series_conf = node_conf.get(CONF_SERIES)
-        if series_conf is not None:
-            element = null
-            ctx = null
-            if CONF_PROVIDER in series_conf:
-                provider = series_conf[CONF_PROVIDER]
-                spec = SERIES_PROVIDERS[provider]
-                args = {key: series_conf[key] for key in spec["args"]}
-                element = cg.RawExpression(
-                    emit_thunk(SERIES_PROVIDERS, provider, args, _SERIES_THUNK_TEMPLATE)
-                )
-                ctx = await cg.get_variable(series_conf[CONF_SOURCE])
-            series_unit = series_conf.get(CONF_UNIT)
-            index_frame = series_conf[CONF_INDEX_FRAME]
-            resolved_pack_index_base = series_conf.get(CONF_RESOLVED_PACK_INDEX_BASE)
-            pack_index_known = resolved_pack_index_base is not None
+        for conf in values:
+            key, entity_type, kind = next(
+                binding for binding in value_bindings if binding[0] in conf
+            )
+            value_index = len(value_rows)
+            entity = await cg.get_variable(conf[key])
             cg.add(
-                var.add_series(
-                    series_conf[CONF_KEY],
-                    series_conf[CONF_LABEL],
-                    series_unit if series_unit is not None else null,
-                    index_frame if index_frame is not None else null,
-                    series_conf[CONF_INDEX_BASE],
-                    resolved_pack_index_base if pack_index_known else 0,
-                    pack_index_known,
-                    series_conf[CONF_COUNT],
-                    series_conf[CONF_DECIMALS],
-                    element,
-                    ctx,
+                var.set_value_entity(
+                    value_index,
+                    cg.RawExpression(f"static_cast<{entity_type} *>({entity})"),
                 )
             )
-
-        for action_conf in node_conf.get(CONF_ACTIONS, []):
-            key, label = action_conf[CONF_KEY], action_conf[CONF_LABEL]
-            if CONF_SWITCH in action_conf:
-                entity = await cg.get_variable(action_conf[CONF_SWITCH])
-                cg.add(var.add_action_switch(key, label, entity))
-            elif CONF_BUTTON in action_conf:
-                entity = await cg.get_variable(action_conf[CONF_BUTTON])
-                cg.add(var.add_action_button(key, label, entity))
-            elif CONF_SELECT in action_conf:
-                entity = await cg.get_variable(action_conf[CONF_SELECT])
-                cg.add(var.add_action_select(key, label, entity))
-            else:
-                entity = await cg.get_variable(action_conf[CONF_NUMBER])
-                cg.add(
-                    var.add_action_number(
-                        key, label, action_conf[CONF_DECIMALS], entity
-                    )
+            unit = conf.get(CONF_UNIT)
+            value_rows.append(
+                row(
+                    key=conf[CONF_KEY],
+                    label=conf[CONF_LABEL],
+                    unit=unit if unit is not None else null,
+                    decimals=0 if key == CONF_BINARY_SENSOR else conf[CONF_DECIMALS],
+                    kind=getattr(reading_kind, kind),
+                    text_slot=value_index if key == CONF_TEXT_SENSOR else 0,
+                    limit_slot=emit_limit(conf),
                 )
-
+            )
+        for conf in actions:
+            key, entity_type, control = next(
+                binding for binding in action_bindings if binding[0] in conf
+            )
+            entity = await cg.get_variable(conf[key])
+            cg.add(
+                var.set_action_entity(
+                    len(action_rows),
+                    cg.RawExpression(f"static_cast<{entity_type} *>({entity})"),
+                )
+            )
+            action_rows.append(
+                row(
+                    key=conf[CONF_KEY],
+                    label=conf[CONF_LABEL],
+                    control=getattr(control_kind, control),
+                    decimals=conf[CONF_DECIMALS] if key == CONF_NUMBER else 0,
+                )
+            )
         for child in node_conf.get(CONF_CHILDREN, []):
             child_id = (
                 child[CONF_SEGMENT]
@@ -1637,6 +1674,16 @@ async def to_code(config: ConfigType) -> None:
         ),
         "car",
         0xFFFF,
+    )
+
+    if series_rows:
+        cg.static_const_array(
+            series_id, cg.ArrayInitializer(*series_rows, multiline=True)
+        )
+    cg.add(var.set_nodes(table("nodes", "NodeDef", node_rows), len(node_rows)))
+    cg.add(var.set_values(table("values", "ValueDef", value_rows), len(value_rows)))
+    cg.add(
+        var.set_actions(table("actions", "ActionDef", action_rows), len(action_rows))
     )
 
     if limit_inits:

@@ -59,9 +59,9 @@ TEST(portal_b2_json_nul_cannot_alias_key_or_select_option) {
   const char *options[] = {"run"};
   ActionDef def{};
   def.control = Control::CONTROL_SELECT;
-  def.options = options;
-  def.option_count = 1;
   ActionSample sample;
+  sample.options = options;
+  sample.option_count = 1;
   sample.enabled = true;
   for (const char *body : {R"({"value\u0000suffix":"run"})", R"({"value":"run\u0000suffix"})",
                            R"({"ignored":{"x":"\u0000"},"value":"run"})"}) {

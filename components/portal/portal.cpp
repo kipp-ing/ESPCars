@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef USE_SELECT
+#include <esp_memory_utils.h>
+#endif
 #include <esp_random.h>
 #include <freertos/task.h>
 
@@ -38,137 +41,6 @@ class PortalOriginGuard final : public web_server_base::internal::GuardMiddlewar
   }
 };
 
-// ---- tree construction (called from generated setup code) ------------------------------------
-
-uint16_t Portal::add_node(const char *id, const char *kind, const char *label, uint16_t parent, uint32_t budget_ms,
-                          bool budget_known, const char *absent_why, const char *role, const char *roles_available,
-                          const char *unknown_value_key, const char *unknown_equals, const char *unknown_why,
-                          const char *trust_value_key, core::NodeAbsentFn absent_fn, void *absent_ctx,
-                          const char *absent_evidence, bool on_demand) {
-  const uint16_t index = static_cast<uint16_t>(this->node_count_);
-  auto &node = this->nodes_[this->node_count_];
-  node.id = id;
-  node.kind = kind;
-  node.label = label;
-  node.parent = parent;
-  node.value_first = static_cast<uint16_t>(this->value_count_);
-  node.value_count = 0;
-  node.action_first = static_cast<uint16_t>(this->action_count_);
-  node.action_count = 0;
-  node.budget_ms = budget_ms;
-  node.budget_known = budget_known;
-  node.absent_why = absent_why;
-  node.role = role;
-  node.roles_available = roles_available;
-  node.unknown_value_key = unknown_value_key;
-  node.unknown_equals = unknown_equals;
-  node.unknown_why = unknown_why;
-  node.trust_value_key = trust_value_key;
-  node.absent_fn = absent_fn;
-  node.absent_ctx = absent_ctx;
-  node.absent_evidence = absent_evidence;
-  node.on_demand = on_demand;
-  // Until the first main-loop sample, a conditional absence fails closed.
-  this->absent_samples_[this->node_count_] = absent_why != nullptr;
-  this->node_count_++;
-  this->current_node_ = index;
-  return index;
-}
-
-void Portal::add_value_sensor(const char *key, const char *label, const char *unit, int8_t decimals,
-                              sensor::Sensor *value_sensor, uint16_t limit_slot) {
-  // The slot lives in the sample itself (sample_() never rewrites it) and so reaches every
-  // request copy without a field of its own in the binding.
-  this->samples_[this->value_count_].limit_slot = limit_slot;
-  auto &def = this->value_defs_[this->value_count_];
-  def.key = key;
-  def.label = label;
-  def.unit = unit;
-  def.decimals = decimals;
-  def.value_sensor = value_sensor;
-  this->value_count_++;
-  this->nodes_[this->current_node_].value_count++;
-}
-
-void Portal::add_value_text_sensor(const char *key, const char *label, const char *unit, int8_t decimals,
-                                   text_sensor::TextSensor *value_sensor) {
-  auto &def = this->value_defs_[this->value_count_];
-  def.key = key;
-  def.label = label;
-  def.unit = unit;
-  def.decimals = decimals;
-  def.is_text = true;
-  def.value_text_sensor = value_sensor;
-  this->value_count_++;
-  this->nodes_[this->current_node_].value_count++;
-}
-
-void Portal::add_value_binary_sensor(const char *key, const char *label, const char *unit,
-                                     binary_sensor::BinarySensor *value_sensor, uint16_t limit_slot) {
-  this->samples_[this->value_count_].limit_slot = limit_slot;
-  auto &def = this->value_defs_[this->value_count_];
-  def.key = key;
-  def.label = label;
-  def.unit = unit;
-  def.is_bool = true;
-  def.value_binary_sensor = value_sensor;
-  this->value_count_++;
-  this->nodes_[this->current_node_].value_count++;
-}
-
-void Portal::add_series(const char *key, const char *label, const char *unit, const char *index_frame,
-                        int32_t index_base, int32_t pack_index_base, bool pack_index_known, uint16_t count,
-                        int8_t decimals, core::SeriesElementFn element, void *ctx) {
-  auto &def = this->series_defs_[this->series_count_];
-  def.key = key;
-  def.label = label;
-  def.unit = unit;
-  def.index_frame = index_frame;
-  def.index_base = index_base;
-  def.pack_index_base = pack_index_base;
-  def.pack_index_known = pack_index_known;
-  def.count = count;
-  def.decimals = decimals;
-  def.element = element;
-  def.ctx = ctx;
-  this->nodes_[this->current_node_].series = &def;
-  this->series_count_++;
-}
-
-uint16_t Portal::add_action_(const char *key, const char *label, core::Control control, int8_t decimals) {
-  const size_t index = this->action_count_;
-  auto &def = this->action_defs_[index];
-  def.key = key;
-  def.label = label;
-  def.control = control;
-  def.decimals = decimals;
-  this->action_bind_[index].control = control;
-  this->action_count_++;
-  this->nodes_[this->current_node_].action_count++;
-  return static_cast<uint16_t>(index);
-}
-
-#ifdef USE_SWITCH
-void Portal::add_action_switch(const char *key, const char *label, switch_::Switch *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_SWITCH, 0)].sw = entity;
-}
-#endif
-#ifdef USE_BUTTON
-void Portal::add_action_button(const char *key, const char *label, button::Button *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_BUTTON, 0)].button = entity;
-}
-#endif
-#ifdef USE_SELECT
-void Portal::add_action_select(const char *key, const char *label, select::Select *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_SELECT, 0)].select = entity;
-}
-#endif
-#ifdef USE_NUMBER
-void Portal::add_action_number(const char *key, const char *label, int8_t decimals, number::Number *entity) {
-  this->action_bind_[this->add_action_(key, label, core::Control::CONTROL_NUMBER, decimals)].number = entity;
-}
-#endif
-
 // ---- lifecycle -------------------------------------------------------------------------------
 
 void Portal::setup() {
@@ -184,43 +56,60 @@ void Portal::setup() {
     return;
   }
   this->disable_loop();
-  // Stamp last_publish_ms from the entity's own callback. value_defs_ is fully populated by
-  // now: the generated add_node()/add_value_*() calls run before any Component::setup().
   for (size_t i = 0; i < this->value_count_; i++) {
-    const auto &def = this->value_defs_[i];
-    if (def.is_bool) {
-      if (def.value_binary_sensor != nullptr)
-        def.value_binary_sensor->add_on_state_callback([this, i](bool) { this->mark_published_(i); });
-    } else if (def.is_text) {
-      if (def.value_text_sensor != nullptr)
-        def.value_text_sensor->add_on_state_callback([this, i](const std::string &) { this->mark_published_(i); });
-    } else {
-      if (def.value_sensor != nullptr)
-        def.value_sensor->add_on_state_callback([this, i](float) { this->mark_published_(i); });
+    auto *entity = this->value_entities_[i];
+    if (entity == nullptr)
+      continue;
+    const auto on_publish = [rt = &this->value_runtime_[i]](const auto &) {
+      rt->last_publish_ms = millis();
+      rt->ever_published = true;
+    };
+    switch (this->value_defs_[i].kind) {
+      case core::ReadingKind::READING_KIND_BOOL:
+        static_cast<binary_sensor::BinarySensor *>(entity)->add_on_state_callback(on_publish);
+        break;
+      case core::ReadingKind::READING_KIND_TEXT:
+        static_cast<text_sensor::TextSensor *>(entity)->add_on_state_callback(on_publish);
+        break;
+      case core::ReadingKind::READING_KIND_NUMBER:
+        static_cast<sensor::Sensor *>(entity)->add_on_state_callback(on_publish);
+        break;
     }
   }
 #ifdef USE_SELECT
   for (size_t i = 0; i < this->action_count_; i++) {
-    auto &bind = this->action_bind_[i];
-    if (bind.control != core::Control::CONTROL_SELECT || bind.select == nullptr)
+    if (this->action_defs_[i].control != core::Control::CONTROL_SELECT || this->action_entities_[i] == nullptr)
       continue;
-    const auto &options = bind.select->traits.get_options();
-    bind.options_valid = true;
+    const auto &options = static_cast<select::Select *>(this->action_entities_[i])->traits.get_options();
+    bool valid = true;
     for (const char *option : options) {
       if (option == nullptr || std::strlen(option) >= core::ACTION_TEXT_MAX) {
-        bind.options_valid = false;
+        valid = false;
         break;
       }
     }
-    if (!bind.options_valid) {
+    if (!valid) {
+      this->invalid_select_options_.set(i);
       ESP_LOGW(TAG, "Select action %s disabled: options must fit in 63 bytes", this->action_defs_[i].key);
       this->status_set_warning();
       continue;
     }
-    for (const char *option : options)
-      bind.options.push_back(option);
-    this->action_defs_[i].options = bind.options.data();
-    this->action_defs_[i].option_count = static_cast<uint16_t>(bind.options.size());
+    auto &sample = this->action_samples_[i];
+    sample.option_count = static_cast<uint16_t>(options.size());
+    if (options.empty() || (esp_ptr_in_drom(options.data()) && !esp_ptr_external_ram(options.data()))) {
+      sample.options = options.data();
+    } else {
+      // set_options() may free a runtime-owned pointer table. Freeze its entries at setup.
+      auto &saved = this->select_options_[i];
+      RAMAllocator<const char *> allocator{RAMAllocator<const char *>::ALLOC_INTERNAL};
+      saved = allocator.make_unique_array_for_overwrite(options.size());
+      if (!saved) {
+        this->mark_failed(LOG_STR("Select options allocation failed"));
+        return;
+      }
+      std::memcpy(saved.get(), options.data(), options.size() * sizeof(const char *));
+      sample.options = saved.get();
+    }
   }
 #endif
   this->base_->init();
@@ -233,11 +122,6 @@ void Portal::dump_config() {
                 static_cast<unsigned>(this->value_count_), static_cast<unsigned>(this->action_count_),
                 static_cast<unsigned>(this->web_asset_size_),
                 this->auth_enabled_ ? LOG_STR_LITERAL("digest (POST actions only)") : LOG_STR_LITERAL("none"));
-}
-
-void Portal::mark_published_(size_t index) {
-  this->value_runtime_[index].last_publish_ms = millis();
-  this->value_runtime_[index].ever_published = true;
 }
 
 void Portal::loop() {
@@ -265,17 +149,17 @@ void Portal::loop() {
 // ---- sampling (main loop) --------------------------------------------------------------------
 
 void Portal::sample_action_(size_t index, core::ActionSample *out) {
-  const auto &bind = this->action_bind_[index];
+  [[maybe_unused]] void *entity = this->action_entities_[index];
   out->enabled = true;
   out->has_value = false;
   out->has_min = out->has_max = out->has_step = false;
   out->unit = nullptr;
-  switch (bind.control) {
+  switch (this->action_defs_[index].control) {
     case core::Control::CONTROL_SWITCH:
 #ifdef USE_SWITCH
-      if (bind.sw != nullptr) {
+      if (entity != nullptr) {
         out->has_value = true;
-        out->boolean = bind.sw->state;
+        out->boolean = static_cast<switch_::Switch *>(entity)->state;
       }
 #endif
       break;
@@ -283,10 +167,11 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
       break;
     case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
-      if (bind.select != nullptr && bind.options_valid) {
-        auto active = bind.select->active_index();
+      if (entity != nullptr && !this->invalid_select_options_[index]) {
+        auto *select = static_cast<select::Select *>(entity);
+        auto active = select->active_index();
         if (active.has_value()) {
-          const char *option = bind.select->option_at(*active);
+          const char *option = select->option_at(*active);
           const size_t option_len = option != nullptr ? std::strlen(option) : 0;
           if (option != nullptr && option_len < core::ACTION_TEXT_MAX) {
             std::memcpy(out->text, option, option_len + 1);
@@ -302,17 +187,18 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
       break;
     case core::Control::CONTROL_NUMBER:
 #ifdef USE_NUMBER
-      if (bind.number != nullptr) {
-        const auto &traits = bind.number->traits;
-        out->has_value = !std::isnan(bind.number->state);
-        out->number = bind.number->state;
+      if (entity != nullptr) {
+        const auto *number = static_cast<number::Number *>(entity);
+        const auto &traits = number->traits;
+        out->has_value = !std::isnan(number->state);
+        out->number = number->state;
         out->has_min = !std::isnan(traits.get_min_value());
         out->min = traits.get_min_value();
         out->has_max = !std::isnan(traits.get_max_value());
         out->max = traits.get_max_value();
         out->has_step = !std::isnan(traits.get_step());
         out->step = traits.get_step();
-        const auto unit = bind.number->get_unit_of_measurement_ref();
+        const auto unit = number->get_unit_of_measurement_ref();
         out->unit = unit.empty() ? nullptr : unit.c_str();
       }
 #endif
@@ -338,41 +224,45 @@ bool Portal::sample_() {
     this->absent_samples_[i] = core::node_is_absent(this->nodes_[i]);
   for (size_t i = 0; i < this->value_count_; i++) {
     const auto &def = this->value_defs_[i];
-    core::ValueSample &sample = this->samples_[i];
-    sample.key = def.key;
-    sample.label = def.label;
-    sample.unit = def.unit;
-    sample.decimals = def.decimals;
-    sample.is_text = def.is_text;
-    sample.is_bool = def.is_bool;
-    sample.text = nullptr;
-    sample.number = 0.0f;
-    sample.text_overflow = false;
+    auto &reading = this->readings_[i];
+    void *entity = this->value_entities_[i];
+    reading.number = 0.0f;
+    reading.text_overflow = false;
 
     bool published = false;
-    if (def.is_bool) {
-      if (def.value_binary_sensor != nullptr && def.value_binary_sensor->has_state()) {
-        published = true;
-        sample.number = def.value_binary_sensor->state ? 1.0f : 0.0f;
+    switch (def.kind) {
+      case core::ReadingKind::READING_KIND_BOOL: {
+        const auto *source = static_cast<binary_sensor::BinarySensor *>(entity);
+        if (source != nullptr && source->has_state()) {
+          published = true;
+          reading.number = source->state ? 1.0f : 0.0f;
+        }
+        break;
       }
-    } else if (def.is_text) {
-      if (def.value_text_sensor != nullptr && def.value_text_sensor->has_state()) {
-        published = true;
-        const std::string &state = def.value_text_sensor->state;
-        const size_t max_len = PORTAL_TEXT_MAX - 1;
-        sample.text_overflow = state.size() > max_len;
-        std::strncpy(this->sample_text_[i], state.c_str(), max_len);
-        this->sample_text_[i][max_len] = '\0';
-        sample.text = this->sample_text_[i];
+      case core::ReadingKind::READING_KIND_TEXT: {
+        const auto *source = static_cast<text_sensor::TextSensor *>(entity);
+        if (source != nullptr && source->has_state()) {
+          published = true;
+          const auto &state = source->state;
+          const size_t max_len = PORTAL_TEXT_MAX - 1;
+          reading.text_overflow = state.size() > max_len;
+          auto *text = this->sample_text_ + size_t{def.text_slot} * PORTAL_TEXT_MAX;
+          std::strncpy(text, state.c_str(), max_len);
+          text[max_len] = '\0';
+        }
+        break;
       }
-    } else {
-      if (def.value_sensor != nullptr && def.value_sensor->has_state()) {
-        published = true;
-        sample.number = def.value_sensor->state;
+      case core::ReadingKind::READING_KIND_NUMBER: {
+        const auto *source = static_cast<sensor::Sensor *>(entity);
+        if (source != nullptr && source->has_state()) {
+          published = true;
+          reading.number = source->state;
+        }
+        break;
       }
     }
-    sample.has_value = published;
-    sample.age_known = published;
+    reading.has_value = published;
+    reading.age_known = published;
 
     // The ever_published self-heal covers a value already published before this component's
     // setup() ran (so its callback never fired into us): "first time we notice it" counts as
@@ -383,10 +273,10 @@ bool Portal::sample_() {
         rt.ever_published = true;
         rt.last_publish_ms = now;
       }
-      sample.age_ms = now - rt.last_publish_ms;
+      reading.age_ms = now - rt.last_publish_ms;
     } else {
       rt.ever_published = false;
-      sample.age_ms = 0;
+      reading.age_ms = 0;
     }
   }
   for (size_t i = 0; i < this->action_count_; i++)
@@ -419,9 +309,9 @@ Portal::ActionCommand Portal::action_command_(size_t index, const core::ActionVa
       command.number = value.number;
       break;
     case core::ValueKind::VALUE_KIND_TEXT: {
-      const auto &def = this->action_defs_[index];
+      const auto &sample = this->action_samples_[index];
       uint16_t option = 0;
-      while (option < def.option_count && std::strcmp(def.options[option], value.text) != 0)
+      while (option < sample.option_count && std::strcmp(sample.options[option], value.text) != 0)
         ++option;
       command.option = option;
       break;
@@ -476,7 +366,7 @@ core::ActionResult Portal::action_result_(size_t index) const {
       break;
     case core::ValueKind::VALUE_KIND_TEXT:
       if (rt.option_encoded) {
-        const auto *option = this->action_defs_[index].options[rt.result_value.option];
+        const auto *option = this->action_samples_[index].options[rt.result_value.option];
         std::memcpy(result.value.text, option, std::strlen(option) + 1);
       } else {
         std::memcpy(result.value.text, rt.result_value.text, sizeof(result.value.text));
@@ -512,36 +402,39 @@ void Portal::run_actions_(const std::bitset<PORTAL_MAX_ACTIONS> &pending) {
 }
 
 void Portal::perform_action_(size_t index, ActionCommand value) {
-  const auto &bind = this->action_bind_[index];
+  [[maybe_unused]] void *entity = this->action_entities_[index];
   ESP_LOGD(TAG, "action %s performed", this->action_defs_[index].key);
-  switch (bind.control) {
+  switch (this->action_defs_[index].control) {
     case core::Control::CONTROL_SWITCH:
 #ifdef USE_SWITCH
-      if (bind.sw != nullptr) {
+      if (entity != nullptr) {
         if (value.boolean) {
-          bind.sw->turn_on();
+          static_cast<switch_::Switch *>(entity)->turn_on();
         } else {
-          bind.sw->turn_off();
+          static_cast<switch_::Switch *>(entity)->turn_off();
         }
       }
 #endif
       break;
     case core::Control::CONTROL_BUTTON:
 #ifdef USE_BUTTON
-      if (bind.button != nullptr)
-        bind.button->press();
+      if (entity != nullptr)
+        static_cast<button::Button *>(entity)->press();
 #endif
       break;
     case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
-      if (bind.select != nullptr)
-        bind.select->make_call().set_option(this->action_defs_[index].options[value.option]).perform();
+      if (entity != nullptr)
+        static_cast<select::Select *>(entity)
+            ->make_call()
+            .set_option(this->action_samples_[index].options[value.option])
+            .perform();
 #endif
       break;
     case core::Control::CONTROL_NUMBER:
 #ifdef USE_NUMBER
-      if (bind.number != nullptr)
-        bind.number->make_call().set_value(value.number).perform();
+      if (entity != nullptr)
+        static_cast<number::Number *>(entity)->make_call().set_value(value.number).perform();
 #endif
       break;
   }
@@ -586,7 +479,10 @@ bool Portal::request_snapshot_(core::Snapshot *out) {
   out->nodes = this->nodes_;
   out->absent_samples = this->absent_samples_;
   out->node_count = this->node_count_;
-  out->values = this->samples_;
+  out->defs = this->value_defs_;
+  out->readings = this->readings_;
+  out->texts = this->sample_text_;
+  out->text_stride = PORTAL_TEXT_MAX;
   out->value_count = this->value_count_;
   out->actions = this->action_defs_;
   out->action_samples = this->action_samples_;

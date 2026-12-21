@@ -4,7 +4,7 @@
 ///   - write_envelope()/ChunkWriter cases capture compact JSON into a std::string and grep it.
 
 #include "harness.h"
-#include "portal_core.h"
+#include "portal_value_fixture.h"
 
 #include <cmath>
 #include <cstdio>
@@ -15,6 +15,8 @@
 #include <vector>
 
 using namespace esphome::portal::core;
+using portal_test::ValueFixture;
+using portal_test::ValueSnapshot;
 
 namespace {
 
@@ -38,40 +40,40 @@ bool capture_flush(void *ctx, const char *data, size_t size) {
 
 // --- fixture builders -----------------------------------------------------------------
 
-ValueSample value(const char *key, bool has_value, bool age_known, uint32_t age_ms, bool is_text, const char *text,
-                  float number, int8_t decimals = 0, bool text_overflow = false, const char *unit = nullptr,
-                  const char *label = "Value") {
-  ValueSample v{};
-  v.key = key;
-  v.label = label;
-  v.unit = unit;
+ValueFixture value(const char *key, bool has_value, bool age_known, uint32_t age_ms, bool is_text, const char *text,
+                   float number, int8_t decimals = 0, bool text_overflow = false, const char *unit = nullptr,
+                   const char *label = "Value") {
+  ValueFixture v{};
+  v.def.key = key;
+  v.def.label = label;
+  v.def.unit = unit;
   v.text = text;
-  v.number = number;
-  v.age_ms = age_ms;
-  v.decimals = decimals;
-  v.is_text = is_text;
-  v.has_value = has_value;
-  v.age_known = age_known;
-  v.text_overflow = text_overflow;
+  v.reading.number = number;
+  v.reading.age_ms = age_ms;
+  v.def.decimals = decimals;
+  v.def.kind = is_text ? ReadingKind::READING_KIND_TEXT : ReadingKind::READING_KIND_NUMBER;
+  v.reading.has_value = has_value;
+  v.reading.age_known = age_known;
+  v.reading.text_overflow = text_overflow;
   return v;
 }
 
-ValueSample never_published(const char *key) { return value(key, false, false, 0, false, nullptr, 0.0f); }
+ValueFixture never_published(const char *key) { return value(key, false, false, 0, false, nullptr, 0.0f); }
 
-ValueSample fresh_number(const char *key, float number, uint32_t age_ms = 0, int8_t decimals = 0) {
+ValueFixture fresh_number(const char *key, float number, uint32_t age_ms = 0, int8_t decimals = 0) {
   return value(key, true, true, age_ms, false, nullptr, number, decimals);
 }
 
-ValueSample fresh_bool(const char *key, bool reading, uint32_t age_ms = 0) {
+ValueFixture fresh_bool(const char *key, bool reading, uint32_t age_ms = 0) {
   // Note: a boolean rides `number` as 0.0f/1.0f (is_text stays false) so no
   // fresh field has to be threaded through every call site that only cares about "the
-  // reading" -- see portal_core.h's own comment on ValueSample::number.
-  ValueSample v = value(key, true, true, age_ms, false, nullptr, reading ? 1.0f : 0.0f);
-  v.is_bool = true;
+  // reading" -- see portal_core.h's own comment on ValueReading::number.
+  ValueFixture v = value(key, true, true, age_ms, false, nullptr, reading ? 1.0f : 0.0f);
+  v.def.kind = ReadingKind::READING_KIND_BOOL;
   return v;
 }
 
-ValueSample fresh_text(const char *key, const char *text, uint32_t age_ms = 0) {
+ValueFixture fresh_text(const char *key, const char *text, uint32_t age_ms = 0) {
   return value(key, true, true, age_ms, true, text, 0.0f);
 }
 
@@ -123,16 +125,15 @@ Identity no_identity() {
   return id;
 }
 
-Snapshot make_snapshot(const NodeDef *nodes, size_t node_count, const ValueSample *values, size_t value_count,
-                       uint32_t seq = 1, uint32_t uptime_ms = 1000) {
-  Snapshot s{};
+ValueSnapshot make_snapshot(const NodeDef *nodes, size_t node_count, const ValueFixture *values, size_t value_count,
+                            uint32_t seq = 1, uint32_t uptime_ms = 1000) {
+  ValueSnapshot s{};
   s.seq = seq;
   s.uptime_ms = uptime_ms;
   s.identity = no_identity();
   s.nodes = nodes;
   s.node_count = node_count;
-  s.values = values;
-  s.value_count = value_count;
+  s.set_values(values, value_count);
   return s;
 }
 
@@ -672,7 +673,7 @@ TEST(parse_after_rejects_a_leading_plus_sign) {
 namespace {
 struct ThreeLevelTree {
   NodeDef nodes[3];
-  Snapshot snapshot;
+  ValueSnapshot snapshot;
 };
 
 ThreeLevelTree three_level_tree() {
@@ -714,9 +715,9 @@ TEST(has_node_is_case_sensitive) {
 // --- resolve(): per-value table (§3), observed through the one-value node it lands on --
 
 TEST(resolve_never_published_value_makes_the_node_degraded) {
-  ValueSample values[] = {never_published("hv")};
+  ValueFixture values[] = {never_published("hv")};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -727,9 +728,9 @@ TEST(resolve_never_published_value_makes_the_node_degraded) {
 }
 
 TEST(resolve_nan_numeric_value_makes_the_node_degraded) {
-  ValueSample values[] = {value("t", true, true, 100, false, nullptr, NAN)};
+  ValueFixture values[] = {value("t", true, true, 100, false, nullptr, NAN)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -739,9 +740,9 @@ TEST(resolve_nan_numeric_value_makes_the_node_degraded) {
 }
 
 TEST(resolve_positive_infinity_makes_the_node_degraded) {
-  ValueSample values[] = {value("t", true, true, 100, false, nullptr, INFINITY)};
+  ValueFixture values[] = {value("t", true, true, 100, false, nullptr, INFINITY)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -761,9 +762,9 @@ TEST(resolve_text_overflow_value_must_not_leave_the_node_ok) {
   // consequence of that cross-reference (the node must not end up "ok"), not one specific
   // reading of §3's literal wording -- if this fails, the fix belongs in the derivation
   // rule, not in this test.
-  ValueSample values[] = {value("txt", true, true, 10, true, "some very long text", 0.0f, 0, true)};
+  ValueFixture values[] = {value("txt", true, true, 10, true, "some very long text", 0.0f, 0, true)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -773,9 +774,9 @@ TEST(resolve_text_overflow_value_must_not_leave_the_node_ok) {
 }
 
 TEST(resolve_any_one_absent_value_among_several_degrades_the_whole_node) {
-  ValueSample values[] = {fresh_number("a", 1.0f, 0), never_published("b")};
+  ValueFixture values[] = {fresh_number("a", 1.0f, 0), never_published("b")};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 2, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 2);
+  auto snap = make_snapshot(nodes, 1, values, 2);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -785,9 +786,9 @@ TEST(resolve_any_one_absent_value_among_several_degrades_the_whole_node) {
 }
 
 TEST(resolve_value_older_than_budget_makes_the_node_stale) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 501)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 501)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -803,9 +804,9 @@ TEST(resolve_value_older_than_budget_makes_the_node_stale) {
 TEST(resolve_value_age_exactly_at_the_budget_is_still_ok_not_stale) {
   // Boundary case: the rule is "age_ms > node.budget_ms", strictly greater. An off-by-one
   // (>=) would make every value exactly at its budget falsely "stale".
-  ValueSample values[] = {fresh_number("v", 1.0f, 500)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 500)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -815,9 +816,9 @@ TEST(resolve_value_age_exactly_at_the_budget_is_still_ok_not_stale) {
 }
 
 TEST(resolve_value_one_ms_under_budget_is_ok) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 499)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 499)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -827,9 +828,9 @@ TEST(resolve_value_one_ms_under_budget_is_ok) {
 }
 
 TEST(resolve_value_one_ms_over_budget_is_stale) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 501)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 501)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -854,9 +855,9 @@ TEST(resolve_a_value_of_exactly_zero_is_ok_not_treated_as_absent) {
   // The exact real-world shape: A counter such as "observe overflow" is healthy at 0,
   // republished every 5 s. A `!value`-shaped bug would mistake this reading for "no
   // reading at all" -- has_value/age_known are the only things allowed to say that.
-  ValueSample values[] = {fresh_number("observe_overflow", 0.0f, 10)};
+  ValueFixture values[] = {fresh_number("observe_overflow", 0.0f, 10)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -871,11 +872,11 @@ TEST(resolve_distinguishes_republished_fresh_from_stopped_publishing) {
   // Same reading (0), same node/value shape, only age_ms differs -- one is what a
   // republish-every-5s counter looks like moments after a publish, the other is what it
   // looks like once nothing has republished it past budget. The two must not collapse.
-  ValueSample republished[] = {fresh_number("observe_overflow", 0.0f, 10)};
-  ValueSample stopped[] = {fresh_number("observe_overflow", 0.0f, 600)};
+  ValueFixture republished[] = {fresh_number("observe_overflow", 0.0f, 10)};
+  ValueFixture stopped[] = {fresh_number("observe_overflow", 0.0f, 600)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
 
-  Snapshot fresh_snap = make_snapshot(nodes, 1, republished, 1);
+  auto fresh_snap = make_snapshot(nodes, 1, republished, 1);
   State fresh_states[1];
   uint32_t fresh_ages[1];
   bool fresh_known[1];
@@ -883,7 +884,7 @@ TEST(resolve_distinguishes_republished_fresh_from_stopped_publishing) {
   resolve(fresh_snap, fresh_r);
   CHECK_EQ(fresh_r.states[0], State::STATE_OK);
 
-  Snapshot stale_snap = make_snapshot(nodes, 1, stopped, 1);
+  auto stale_snap = make_snapshot(nodes, 1, stopped, 1);
   State stale_states[1];
   uint32_t stale_ages[1];
   bool stale_known[1];
@@ -901,9 +902,9 @@ TEST(resolve_distinguishes_republished_fresh_from_stopped_publishing) {
 // published, absent-for-NaN) that have nothing to do with cadence.
 
 TEST(resolve_null_budget_node_with_a_huge_age_stays_ok_never_stale) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 0xFFFFFFFFu)};  // as old as a value can be
+  ValueFixture values[] = {fresh_number("v", 1.0f, 0xFFFFFFFFu)};  // as old as a value can be
   NodeDef nodes[] = {node_with_null_budget("leaf", NO_PARENT, 0, 1)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -913,9 +914,9 @@ TEST(resolve_null_budget_node_with_a_huge_age_stays_ok_never_stale) {
 }
 
 TEST(resolve_null_budget_node_value_can_still_be_absent_for_never_published) {
-  ValueSample values[] = {never_published("v")};
+  ValueFixture values[] = {never_published("v")};
   NodeDef nodes[] = {node_with_null_budget("leaf", NO_PARENT, 0, 1)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -925,9 +926,9 @@ TEST(resolve_null_budget_node_value_can_still_be_absent_for_never_published) {
 }
 
 TEST(resolve_null_budget_node_value_can_still_be_absent_for_nan) {
-  ValueSample values[] = {value("v", true, true, 10, false, nullptr, NAN)};
+  ValueFixture values[] = {value("v", true, true, 10, false, nullptr, NAN)};
   NodeDef nodes[] = {node_with_null_budget("leaf", NO_PARENT, 0, 1)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -956,9 +957,9 @@ TEST(resolve_null_budget_node_value_can_still_be_absent_for_nan) {
 // still cannot escape.
 
 TEST(resolve_a_boolean_value_never_becomes_stale_even_with_a_known_budget_and_huge_age) {
-  ValueSample values[] = {fresh_bool("ring_up", true, /*age_ms=*/999999)};
+  ValueFixture values[] = {fresh_bool("ring_up", true, /*age_ms=*/999999)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, /*budget_ms=*/500)};  // budget_known=true
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -972,18 +973,18 @@ TEST(classify_value_never_returns_stale_for_a_boolean_regardless_of_budget) {
   // Same property, exercised directly against classify_value() rather than through
   // resolve()'s node-level rollup, so a future change to the rollup logic cannot mask a
   // regression in the per-value rule itself.
-  ValueSample v = fresh_bool("ring_up", false, /*age_ms=*/0xFFFFFFFFu);  // as old as possible
-  const detail::ValueVerdict verdict = detail::classify_value(v, /*node_budget_ms=*/1, /*budget_known=*/true);
+  ValueFixture v = fresh_bool("ring_up", false, /*age_ms=*/0xFFFFFFFFu);  // as old as possible
+  const detail::ValueVerdict verdict = detail::classify_value(v.view(), /*node_budget_ms=*/1, /*budget_known=*/true);
   CHECK(verdict.state != State::STATE_STALE);
 }
 
 // --- resolve(): unknown_when (§4) --------------------------------------------------
 
 TEST(resolve_unknown_when_matching_value_reports_unknown) {
-  ValueSample values[] = {fresh_text("wake_state", "DOWN", 10)};
+  ValueFixture values[] = {fresh_text("wake_state", "DOWN", 10)};
   NodeDef nodes[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl", nullptr, nullptr, nullptr, "wake_state", "DOWN",
                           "no_rail_instrument")};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -993,10 +994,10 @@ TEST(resolve_unknown_when_matching_value_reports_unknown) {
 }
 
 TEST(resolve_unknown_when_non_matching_value_falls_through) {
-  ValueSample values[] = {fresh_text("wake_state", "AWAKE", 10)};
+  ValueFixture values[] = {fresh_text("wake_state", "AWAKE", 10)};
   NodeDef nodes[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl", nullptr, nullptr, nullptr, "wake_state", "DOWN",
                           "no_rail_instrument")};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1008,7 +1009,7 @@ TEST(resolve_unknown_when_non_matching_value_falls_through) {
 TEST(resolve_empty_text_is_degraded_unless_unknown_when_matches_it) {
   // An empty text is no reading (DEGRADED); `unknown_when: equals: ""` still wins, as the portal
   // user guide promises.
-  ValueSample values[] = {fresh_text("wake_state", "", 10)};
+  ValueFixture values[] = {fresh_text("wake_state", "", 10)};
   NodeDef plain[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl")};
   NodeDef mapped[] = {node("ctl", NO_PARENT, 0, 1, 2000, nullptr, "ctl", nullptr, nullptr, nullptr, "wake_state", "",
                            "no_rail_instrument")};
@@ -1016,7 +1017,7 @@ TEST(resolve_empty_text_is_degraded_unless_unknown_when_matches_it) {
   uint32_t ages[1];
   bool known[1];
   Resolved r{states, ages, known, 1};
-  Snapshot snap = make_snapshot(plain, 1, values, 1);
+  auto snap = make_snapshot(plain, 1, values, 1);
   resolve(snap, r);
   CHECK_EQ(r.states[0], State::STATE_DEGRADED);
   snap = make_snapshot(mapped, 1, values, 1);
@@ -1029,8 +1030,8 @@ TEST(resolve_empty_text_is_degraded_unless_unknown_when_matches_it) {
 namespace {
 struct ParentChild {
   NodeDef nodes[2];
-  ValueSample values[2];
-  Snapshot snapshot;
+  ValueFixture values[2];
+  ValueSnapshot snapshot;
 };
 }  // namespace
 
@@ -1119,10 +1120,10 @@ TEST(resolve_ok_child_does_not_degrade_an_ok_parent) {
 // --- write_envelope(): the DOWN case (§4), the gate's single most important assertion --
 
 TEST(write_envelope_never_emits_state_down_and_reports_unknown_no_rail_instrument) {
-  ValueSample values[] = {fresh_text("wake_state", "DOWN", 10)};
+  ValueFixture values[] = {fresh_text("wake_state", "DOWN", 10)};
   NodeDef nodes[] = {node("ctl", NO_PARENT, 0, 1, 2000, "Control unit", "ctl", nullptr, nullptr, nullptr, "wake_state",
                           "DOWN", "no_rail_instrument")};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1164,7 +1165,7 @@ TEST(is_skeleton_node_with_owns_count_zero_marks_nothing_skeleton) {
       node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"),
       node("ecu", 0, 0, 0, 500, "ECU", "component"),
   };
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   snap.identity.owns = owns;
   snap.identity.owns_count = 0;
   CHECK(!detail::is_skeleton_node(snap, 0));  // "car"
@@ -1180,7 +1181,7 @@ TEST(is_skeleton_node_marks_the_car_root_skeleton_above_an_owned_subtree) {
       node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"),
       node("ecu", 0, 0, 0, 500, "ECU", "component"),
   };
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   snap.identity.owns = owns;
   snap.identity.owns_count = 1;
   CHECK(detail::is_skeleton_node(snap, 0));   // "car": skeleton
@@ -1194,7 +1195,7 @@ TEST(is_skeleton_node_is_false_for_a_node_inside_the_owned_subtree) {
       node("ecu", 0, 0, 0, 500, "ECU", "component"),
       node("ecu.pack", 1, 0, 0, 500, "Pack", "pack"),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   snap.identity.owns = owns;
   snap.identity.owns_count = 1;
   CHECK(!detail::is_skeleton_node(snap, 2));  // "ecu.pack": inside the owned subtree
@@ -1209,7 +1210,7 @@ TEST(is_skeleton_node_is_false_for_a_node_unrelated_to_any_owned_root) {
       node("ecu", 0, 0, 0, 500, "ECU", "component"),
       node("charger", 0, 0, 0, 500, "Charger", "component"),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   snap.identity.owns = owns;
   snap.identity.owns_count = 1;
   CHECK(!detail::is_skeleton_node(snap, 2));  // "charger": neither inside nor above
@@ -1224,7 +1225,7 @@ TEST(write_provenance_emits_null_on_a_skeleton_node_and_an_object_on_the_owned_r
       node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"),
       node("ecu", 0, 0, 0, 500, "ECU", "component"),
   };
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   snap.identity.board = "demo";
   snap.identity.node_id = "0xA";
   snap.identity.mac = "02:00:00:00:00:01";
@@ -1260,7 +1261,7 @@ TEST(write_provenance_emits_null_on_a_skeleton_node_and_an_object_on_the_owned_r
 
 TEST(write_envelope_path_narrowing_sets_the_path_key_to_the_nodes_id) {
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500), node("car.ecu", 0, 0, 0, 500)};
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -1287,7 +1288,7 @@ TEST(write_envelope_path_narrowing_sets_the_path_key_to_the_nodes_id) {
 
 TEST(write_envelope_without_a_path_omits_the_path_key_entirely) {
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, nullptr, 0);
+  auto snap = make_snapshot(nodes, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1317,7 +1318,7 @@ TEST(write_envelope_ancestor_role_nearest_ancestor_wins_over_a_farther_one) {
       node("root.mid", 0, 0, 0, 500, "Mid", "kind", nullptr, "nearRole", "nearRole"),
       node("root.mid.leaf", 1, 0, 0, 500, "Leaf"),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -1350,7 +1351,7 @@ TEST(write_envelope_ancestor_role_the_declaring_node_itself_yields_null) {
       node("root.pack", 0, 0, 0, 500, "Pack", "kind", nullptr, "role_a", "role_a"),
       node("root.pack.child", 1, 0, 0, 500),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -1375,7 +1376,7 @@ TEST(write_envelope_ancestor_role_a_path_with_no_role_above_it_yields_null) {
       node("root.mid", 0, 0, 0, 500),
       node("root.mid.leaf", 1, 0, 0, 500),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -1401,7 +1402,7 @@ TEST(write_envelope_ancestor_role_the_true_root_yields_null_even_when_the_root_i
       node("root", NO_PARENT, 0, 0, 500, "Root", "kind", nullptr, "rootRole", "rootRole"),
       node("root.child", 0, 0, 0, 500),
   };
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -1429,7 +1430,7 @@ TEST(write_envelope_full_envelope_emits_neither_path_nor_ancestor_role) {
       node("root.pack", 0, 0, 0, 500, "Pack", "kind", nullptr, "role_a", "role_a"),
       node("root.pack.child", 1, 0, 0, 500),
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -1458,7 +1459,7 @@ TEST(write_envelope_ancestor_role_emission_order_is_path_then_ancestor_role_then
       node("root", NO_PARENT, 0, 0, 500, "Root", "kind", nullptr, "role_a", "role_a"),
       node("root.child", 0, 0, 0, 500),
   };
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -1500,7 +1501,7 @@ TEST(write_envelope_ancestor_role_walk_terminates_on_a_parent_cycle_instead_of_h
       node("a", 2, 0, 0, 500),  // a's parent is index 2 ("b")
       node("b", 1, 0, 0, 500),  // b's parent is index 1 ("a") -- a <-> b cycle
   };
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -1525,7 +1526,7 @@ TEST(write_envelope_ancestor_role_walk_terminates_on_a_parent_cycle_instead_of_h
 
 TEST(write_envelope_propagates_a_flush_failure) {
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, nullptr, 0);
+  auto snap = make_snapshot(nodes, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1543,9 +1544,9 @@ TEST(write_envelope_propagates_a_flush_failure) {
 // --- write_envelope(): budget_ms may be null (v2) ------------------------------
 
 TEST(write_envelope_null_budget_node_emits_budget_ms_as_json_null_not_zero_or_omitted) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 10)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 10)};
   NodeDef nodes[] = {node_with_null_budget("leaf", NO_PARENT, 0, 1)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1569,9 +1570,9 @@ TEST(write_envelope_null_budget_node_emits_budget_ms_as_json_null_not_zero_or_om
 // --- write_envelope(): a boolean value (v2) -------------------
 
 TEST(write_envelope_boolean_true_renders_as_json_true_with_null_raw) {
-  ValueSample values[] = {fresh_bool("ring_up", true, 10)};
+  ValueFixture values[] = {fresh_bool("ring_up", true, 10)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1596,9 +1597,9 @@ TEST(write_envelope_boolean_true_renders_as_json_true_with_null_raw) {
 
 TEST(write_envelope_boolean_false_renders_as_json_false_not_absent) {
   // False is not "no reading" -- a `!value`-shaped bug would collapse this into sna/null.
-  ValueSample values[] = {fresh_bool("peer_sleep_ack", false, 10)};
+  ValueFixture values[] = {fresh_bool("peer_sleep_ack", false, 10)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1621,10 +1622,10 @@ TEST(write_envelope_boolean_false_renders_as_json_false_not_absent) {
 TEST(write_envelope_never_published_boolean_is_sna_not_false) {
   // The other direction of the same "falsy zero" landmine: a boolean that never
   // published must be absent/sna, never silently rendered as a confident `false`.
-  ValueSample values[] = {value("ring_up", false, false, 0, false, nullptr, 0.0f)};
-  values[0].is_bool = true;
+  ValueFixture values[] = {value("ring_up", false, false, 0, false, nullptr, 0.0f)};
+  values[0].def.kind = ReadingKind::READING_KIND_BOOL;
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1647,9 +1648,9 @@ TEST(write_envelope_never_published_boolean_is_sna_not_false) {
 // --- write_envelope(): per-value rows of §3, observed in the emitted JSON -----------
 
 TEST(write_envelope_never_published_value_is_sna_null_value_not_available) {
-  ValueSample values[] = {never_published("hv")};
+  ValueFixture values[] = {never_published("hv")};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1670,9 +1671,9 @@ TEST(write_envelope_never_published_value_is_sna_null_value_not_available) {
 }
 
 TEST(write_envelope_text_overflow_value_carries_a_non_null_detail) {
-  ValueSample values[] = {value("txt", true, true, 10, true, "way too long for the buffer", 0.0f, 0, true)};
+  ValueFixture values[] = {value("txt", true, true, 10, true, "way too long for the buffer", 0.0f, 0, true)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1694,9 +1695,9 @@ TEST(write_envelope_text_overflow_value_carries_a_non_null_detail) {
 }
 
 TEST(write_envelope_stale_value_keeps_the_reading_and_reports_stale_data) {
-  ValueSample values[] = {fresh_number("v", 42.0f, 999, 1)};
+  ValueFixture values[] = {fresh_number("v", 42.0f, 999, 1)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1717,9 +1718,9 @@ TEST(write_envelope_stale_value_keeps_the_reading_and_reports_stale_data) {
 }
 
 TEST(write_envelope_ok_value_has_null_why) {
-  ValueSample values[] = {fresh_number("v", 1.0f, 0)};
+  ValueFixture values[] = {fresh_number("v", 1.0f, 0)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot snap = make_snapshot(nodes, 1, values, 1);
+  auto snap = make_snapshot(nodes, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1738,7 +1739,7 @@ TEST(write_envelope_ok_value_has_null_why) {
 
 TEST(write_envelope_escapes_a_quote_embedded_in_a_label) {
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 0, 500, "Quo\"te")};
-  Snapshot snap = make_snapshot(nodes, 1, nullptr, 0);
+  auto snap = make_snapshot(nodes, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -1814,7 +1815,7 @@ TEST(write_envelope_of_a_large_tree_spans_multiple_chunk_boundaries) {
     }
   }
 
-  std::vector<ValueSample> values;
+  std::vector<ValueFixture> values;
   std::vector<NodeDef> nodes;
   nodes.reserve(specs.size());
   for (const Spec &spec : specs) {
@@ -1825,7 +1826,7 @@ TEST(write_envelope_of_a_large_tree_spans_multiple_chunk_boundaries) {
                          budget, text[spec.label].c_str(), text[spec.kind].c_str()));
   }
 
-  Snapshot snap = make_snapshot(nodes.data(), nodes.size(), values.data(), values.size());
+  auto snap = make_snapshot(nodes.data(), nodes.size(), values.data(), values.size());
   std::vector<State> states(nodes.size());
   std::vector<uint32_t> ages(nodes.size());
   auto age_known = std::make_unique<bool[]>(nodes.size());  // not vector<bool>: no .data()
@@ -2057,7 +2058,7 @@ TEST(write_series_emission_order_matches_the_pinned_key_order) {
 
 TEST(write_envelope_series_legend_is_null_when_no_node_carries_a_series) {
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"), node("car.ecu", 0, 0, 0, 500)};
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -2077,7 +2078,7 @@ TEST(write_envelope_series_legend_is_the_full_closed_object_when_a_series_is_pre
   SeriesDef def = series_def("cells", "Cell voltages", "mV", 1, "submodule_cell", 3, 0, nullptr, nullptr);
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"), node("car.seg0", 0, 0, 0, 500)};
   nodes[1].series = &def;
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -2107,7 +2108,7 @@ TEST(write_envelope_series_legend_is_present_even_when_the_only_series_is_fully_
   SeriesDef def = series_def("cells", "Cell voltages", "mV", 1, "submodule_cell", 5, 0, nullptr, nullptr);
   NodeDef nodes[] = {node("car", NO_PARENT, 0, 0, 500, "Vehicle", "car"), node("car.seg0", 0, 0, 0, 500)};
   nodes[1].series = &def;
-  Snapshot snap = make_snapshot(nodes, 2, nullptr, 0);
+  auto snap = make_snapshot(nodes, 2, nullptr, 0);
   State states[2];
   uint32_t ages[2];
   bool known[2];
@@ -2135,7 +2136,7 @@ TEST(write_envelope_path_narrowing_onto_a_subtree_without_series_yields_null_leg
       node("car.seg1", 0, 0, 0, 500),  // the narrowed target -- no series of its own
   };
   nodes[1].series = &def;
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -2159,7 +2160,7 @@ TEST(write_envelope_path_narrowing_onto_the_series_bearing_node_yields_the_legen
       node("car.seg1", 0, 0, 0, 500),
   };
   nodes[1].series = &def;
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -2186,7 +2187,7 @@ TEST(write_envelope_path_narrowing_onto_an_ancestor_of_the_series_bearing_node_y
       node("car.pack.seg0", 1, 0, 0, 500),
   };
   nodes[2].series = &def;
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -2205,11 +2206,11 @@ TEST(write_envelope_path_narrowing_onto_an_ancestor_of_the_series_bearing_node_y
 // --- fingerprint() -------------------------------------------------------------------
 
 TEST(fingerprint_is_unchanged_when_only_age_advances_within_budget) {
-  ValueSample values_a[] = {fresh_number("v", 10.0f, 10)};
-  ValueSample values_b[] = {fresh_number("v", 10.0f, 490)};  // still "ok" under budget 500
+  ValueFixture values_a[] = {fresh_number("v", 10.0f, 10)};
+  ValueFixture values_b[] = {fresh_number("v", 10.0f, 490)};  // still "ok" under budget 500
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot a = make_snapshot(nodes, 1, values_a, 1);
-  Snapshot b = make_snapshot(nodes, 1, values_b, 1);
+  auto a = make_snapshot(nodes, 1, values_a, 1);
+  auto b = make_snapshot(nodes, 1, values_b, 1);
   CHECK_EQ(fingerprint(a), fingerprint(b));
 }
 
@@ -2219,20 +2220,20 @@ TEST(fingerprint_republished_unchanged_value_does_not_change_fingerprint_even_th
   // publish", not "since last change"). A republish must reset the age but must NOT
   // bump seq -- the reading and the derived state (both "ok" here, budget 500) are
   // unchanged, and those are the only two things the fingerprint is allowed to see.
-  ValueSample about_to_be_stale[] = {fresh_number("observe_overflow", 0.0f, 490)};
-  ValueSample just_republished[] = {fresh_number("observe_overflow", 0.0f, 10)};
+  ValueFixture about_to_be_stale[] = {fresh_number("observe_overflow", 0.0f, 490)};
+  ValueFixture just_republished[] = {fresh_number("observe_overflow", 0.0f, 10)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot a = make_snapshot(nodes, 1, about_to_be_stale, 1);
-  Snapshot b = make_snapshot(nodes, 1, just_republished, 1);
+  auto a = make_snapshot(nodes, 1, about_to_be_stale, 1);
+  auto b = make_snapshot(nodes, 1, just_republished, 1);
   CHECK_EQ(fingerprint(a), fingerprint(b));
 }
 
 TEST(fingerprint_changes_when_a_reading_changes) {
-  ValueSample values_a[] = {fresh_number("v", 10.0f, 10)};
-  ValueSample values_b[] = {fresh_number("v", 20.0f, 10)};
+  ValueFixture values_a[] = {fresh_number("v", 10.0f, 10)};
+  ValueFixture values_b[] = {fresh_number("v", 20.0f, 10)};
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot a = make_snapshot(nodes, 1, values_a, 1);
-  Snapshot b = make_snapshot(nodes, 1, values_b, 1);
+  auto a = make_snapshot(nodes, 1, values_a, 1);
+  auto b = make_snapshot(nodes, 1, values_b, 1);
   CHECK(fingerprint(a) != fingerprint(b));
 }
 
@@ -2241,11 +2242,11 @@ TEST(fingerprint_changes_when_age_crosses_the_stale_threshold) {
   // "covers every ... derived state" -- an age change that flips ok -> stale IS a derived
   // -state change and must still move the fingerprint, or ?after= would return 204 for a
   // node that just turned red on screen.
-  ValueSample values_a[] = {fresh_number("v", 10.0f, 100)};  // ok, budget 500
-  ValueSample values_b[] = {fresh_number("v", 10.0f, 600)};  // stale, same reading
+  ValueFixture values_a[] = {fresh_number("v", 10.0f, 100)};  // ok, budget 500
+  ValueFixture values_b[] = {fresh_number("v", 10.0f, 600)};  // stale, same reading
   NodeDef nodes[] = {node("leaf", NO_PARENT, 0, 1, 500)};
-  Snapshot a = make_snapshot(nodes, 1, values_a, 1);
-  Snapshot b = make_snapshot(nodes, 1, values_b, 1);
+  auto a = make_snapshot(nodes, 1, values_a, 1);
+  auto b = make_snapshot(nodes, 1, values_b, 1);
   CHECK(fingerprint(a) != fingerprint(b));
 }
 
@@ -2268,7 +2269,7 @@ TEST(case12_absent_why_with_no_absent_fn_is_absent_exactly_as_before) {
   // exercises implicitly.
   NodeDef n = node("grp0", NO_PARENT, 0, 0, 500, "GRP 0", "grp", "never_announced");
   CHECK(n.absent_fn == nullptr);
-  Snapshot snap = make_snapshot(&n, 1, nullptr, 0);
+  auto snap = make_snapshot(&n, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -2280,11 +2281,11 @@ TEST(case12_absent_why_with_no_absent_fn_is_absent_exactly_as_before) {
 
 TEST(case13_absent_fn_returning_false_resolves_the_node_normally_and_emits_its_series) {
   SeriesDef series = series_def("cells", "Cell voltages", "mV", 1, "submodule_cell", 3, 0, nullptr, nullptr);
-  ValueSample values[] = {fresh_number("module_mv", 105875.0f, 10)};
+  ValueFixture values[] = {fresh_number("module_mv", 105875.0f, 10)};
   NodeDef n = node("grp0", NO_PARENT, 0, 1, 500, "GRP 0", "grp", "never_announced");
   n.absent_fn = absent_predicate_false;
   n.series = &series;
-  Snapshot snap = make_snapshot(&n, 1, values, 1);
+  auto snap = make_snapshot(&n, 1, values, 1);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -2312,7 +2313,7 @@ TEST(case14_absent_fn_returning_true_forces_absent_with_series_null_even_though_
   n.absent_fn = absent_predicate_true;
   n.series = &series;
   CHECK(n.series != nullptr);  // the precondition the contract calls out explicitly
-  Snapshot snap = make_snapshot(&n, 1, nullptr, 0);
+  auto snap = make_snapshot(&n, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -2362,7 +2363,7 @@ TEST(case14_addendum_a_never_announced_node_with_a_wired_absent_evidence_carries
   n.absent_fn = absent_predicate_true;
   n.absent_evidence = "\"announced\":false";
   n.series = &series;
-  Snapshot snap = make_snapshot(&n, 1, nullptr, 0);
+  auto snap = make_snapshot(&n, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -2399,7 +2400,7 @@ TEST(
   n.absent_fn = absent_predicate_true;
   CHECK(n.absent_evidence == nullptr);
   n.series = &series;
-  Snapshot snap = make_snapshot(&n, 1, nullptr, 0);
+  auto snap = make_snapshot(&n, 1, nullptr, 0);
   State states[1];
   uint32_t ages[1];
   bool known[1];
@@ -2428,7 +2429,7 @@ TEST(case15_series_legend_is_null_when_every_series_carrying_node_is_absent) {
   nodes[2].absent_fn = absent_predicate_true;
   nodes[2].series = &series1;
 
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -2465,7 +2466,7 @@ TEST(case15_series_legend_is_the_full_object_when_one_series_carrying_node_is_no
   nodes[2].absent_fn = absent_predicate_false;  // the one node that is NOT absent
   nodes[2].series = &series1;
 
-  Snapshot snap = make_snapshot(nodes, 3, nullptr, 0);
+  auto snap = make_snapshot(nodes, 3, nullptr, 0);
   State states[3];
   uint32_t ages[3];
   bool known[3];
@@ -2515,12 +2516,12 @@ TEST(case16_series_bound_to_a_fake_provider_pairs_class_and_value_correctly_for_
 }
 
 TEST(portal_unavailable_evidence_cannot_confirm_trust) {
-  ValueSample v = fresh_text("source", "CONFIRMED", 42);
+  ValueFixture v = fresh_text("source", "CONFIRMED", 42);
   NodeDef n = node("dev", NO_PARENT, 0, 1, 2000);
   n.unknown_value_key = "source";
   n.unknown_equals = "CONFIRMED";
   n.trust_value_key = "source";
-  Snapshot snap = make_snapshot(&n, 1, &v, 1);
+  auto snap = make_snapshot(&n, 1, &v, 1);
   State state;
   uint32_t age;
   bool known;
@@ -2528,13 +2529,13 @@ TEST(portal_unavailable_evidence_cannot_confirm_trust) {
   resolve(snap, r);
   CHECK(known && age == 42);
   CHECK(detail::trust_confirmed(snap, n));
-  v.age_known = false;
+  snap.value_readings[0].age_known = false;
   resolve(snap, r);
   CHECK(state == State::STATE_UNKNOWN && !known && age == 0);
-  v.text_overflow = true;
+  snap.value_readings[0].text_overflow = true;
   CHECK(!detail::trust_confirmed(snap, n));
   CHECK(!detail::unknown_when_matches(snap, n));
-  v.text_overflow = false;
+  snap.value_readings[0].text_overflow = false;
   n.trust_value_key = n.unknown_value_key = "missing";
   CHECK(!detail::trust_confirmed(snap, n));
   CHECK(!detail::unknown_when_matches(snap, n));

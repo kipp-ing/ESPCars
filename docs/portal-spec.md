@@ -329,7 +329,7 @@ actions:
 - Consumes 3 TCP sockets (`socket.consume_sockets(3, "portal")`); the listening socket is
   `web_server_base`'s.
 - Sizing defines from Python: `PORTAL_MAX_NODES` (tree nodes + root), `PORTAL_MAX_VALUES`,
-  `PORTAL_MAX_SERIES`, `PORTAL_MAX_ACTIONS`, `PORTAL_TEXT_MAX` (each >= 1). Feature define
+  `PORTAL_MAX_ACTIONS`, `PORTAL_TEXT_MAX` (each >= 1). Feature define
   `USE_PORTAL`. With `auth:`: `USE_WEBSERVER_AUTH` and `USE_WEBSERVER_AUTH_DIGEST`.
 
 ### 4.9 UI hints (static, injected into the page at codegen)
@@ -480,7 +480,7 @@ Order of keys: the seven v2 keys, then the extension keys.
 | `body` | the request body shape: switch `{"value":"bool"}`, select `{"value":"string"}`, number `{"value":"number"}`, button `null` |
 | `control` | `switch` / `button` / `select` / `number` |
 | `value` | current entity state: bool (switch), string (select), number with `decimals` (number); `null` for button and for an entity without state |
-| `options` | select: list of option strings (copied at setup); else `null` |
+| `options` | select: setup-time list of option strings; else `null` |
 | `min`, `max`, `step` | number: from the number's traits, emitted with `decimals`, **always numbers, never `null`** (ESPHome number traits always carry them); every other control: `null`. The validator rejects `null` for a `number` and a non-null value for any other control (`wrong_type`) |
 | `unit` | number: unit of measurement or `null`; else `null` |
 | `result` | `null` until first invoked since boot; then the last result (5.5) |
@@ -785,6 +785,12 @@ its heap cost here.
 
 ---
 
+Codegen emits the node, series, value and action definitions as static constant tables. Entity
+bindings and provider source slots are initialized in RAM before component setup. Values use
+a separate array of readings for the request snapshot. The portal borrows a select's flash-backed
+option table and retains the setup-time entries for a runtime-owned table, since the select
+can replace that table while serving requests.
+
 ## 9. Acceptance criteria
 
 Tier legend: **py** pytest (schema/codegen/asset/tool), **host** `make -C tests/host`,
@@ -944,7 +950,7 @@ re-enables or disables every new CAN TX admission (rows (c)–(l)).
 |---|---|---|---|
 | switch action | `turn_on()` / `turn_off()` | POST with a bool | origin policy, required Digest `auth:` with URI/nonce/count checks, validation, one pending slot |
 | button action | `press()` | POST, empty body or empty JSON object | same |
-| select action | `make_call().set_option(text).perform()` | POST with an option string | same, plus option list copied at setup |
+| select action | `make_call().set_option(text).perform()` | POST with an option string | same, with the setup-time option list |
 | number action | `make_call().set_value(x).perform()` | POST with a finite number | same, plus the sampled `min`/`max` |
 | page `before[]` | the four rows above, in order | the page, before a main action | each is an ordinary POST with the same gates |
 
@@ -1134,7 +1140,7 @@ listening socket is `web_server_base`'s. *Acceptance:* a validated config regist
 `portal`. *Source:* `portal/__init__.py:1116-1119`, `:1153`.
 
 **PTL-V-7** Codegen shall emit `USE_PORTAL`, `PORTAL_MAX_NODES` (tree + root), `PORTAL_MAX_VALUES`,
-`PORTAL_MAX_SERIES`, `PORTAL_MAX_ACTIONS` (each ≥ 1), `PORTAL_TEXT_MAX` and `PORTAL_PATH_MAX` (longest
+`PORTAL_MAX_ACTIONS` (each ≥ 1), `PORTAL_TEXT_MAX` and `PORTAL_PATH_MAX` (longest
 dotted id + 1). *Acceptance:* defines match the tree; an empty category is 1.
 *Source:* `portal/__init__.py:1333-1350`.
 

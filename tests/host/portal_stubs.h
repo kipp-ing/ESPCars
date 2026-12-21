@@ -31,7 +31,6 @@
 #endif
 #define PORTAL_MAX_NODES 8
 #define PORTAL_MAX_VALUES 8
-#define PORTAL_MAX_SERIES 1
 #define PORTAL_MAX_ACTIONS 4
 #define PORTAL_TEXT_MAX 48
 #define PORTAL_PATH_MAX 96
@@ -129,6 +128,9 @@ inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
   if (portal_test_after_sample)
     portal_test_after_sample();
 }
+inline const void *portal_test_flash_options = nullptr;
+inline bool esp_ptr_in_drom(const void *ptr) { return ptr != nullptr && ptr == portal_test_flash_options; }
+inline bool esp_ptr_external_ram(const void *) { return false; }
 inline unsigned uxTaskGetStackHighWaterMark(void *) { return 4096; }
 using esp_err_t = int;
 inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1;
@@ -248,6 +250,12 @@ struct AsyncWebHandler {
 namespace esphome {
 inline uint32_t millis() { return static_cast<uint32_t>(portal_test_now_ms); }
 inline uint64_t millis_64() { return portal_test_now_ms; }
+template<typename T> using RAMUniquePtr = std::unique_ptr<T>;
+template<typename T> struct RAMAllocator {
+  enum Flags { ALLOC_INTERNAL };
+  explicit RAMAllocator(Flags) {}
+  RAMUniquePtr<T[]> make_unique_array_for_overwrite(size_t count) { return std::make_unique<T[]>(count); }
+};
 namespace setup_priority {
 inline constexpr float WIFI = 250;
 }

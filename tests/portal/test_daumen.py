@@ -556,18 +556,26 @@ def test_codegen_limits_are_static_const_and_switch_off_carries_the_action_evide
         "{{false, false, 0.0f, 0.0f}, {false, false, 0.0f, 0.0f}, false, false, true, true}",
     ]
     assert re.search(r"ui->set_limits\(ui_limits, 2\);", cpp)
-    assert re.search(r'add_value_sensor\("rec",[^;]*, 1\);', cpp)
-    assert re.search(r'add_value_binary_sensor\("off",[^;]*, 2\);', cpp)
-    assert re.search(r'add_value_sensor\("dtc",[^;]*, 0\);', cpp)
-    # one thunk for both nodes, a switch's state read; evidence = the first action on that switch
+
+    def row_for(field: str, value: str) -> str:
+        match = re.search(rf'\.{field} = "{re.escape(value)}",\n([^}}]*)', cpp)
+        assert match, (field, value)
+        return match.group(1)
+
+    assert ".limit_slot = 1," in row_for("key", "rec")
+    assert ".limit_slot = 2," in row_for("key", "off")
+    assert ".limit_slot = 0," in row_for("key", "dtc")
+    # One thunk for both switches. Flash rows hold the addresses of their RAM source slots.
     assert cpp.count("inline bool portal_prov_switch_off(void *ctx)") == 1
     assert "return source == nullptr || !source->state;" in cpp
-    bat = cpp[cpp.find('add_node("bat"') :].split(";", 1)[0]
-    # esphome writes the C string with octal-escaped quotes: "action":"dev/polling"
-    assert '"switched_off"' in bat and "portal_prov_switch_off, demo_switch," in bat
-    assert '"\\042action\\042:\\042dev/polling\\042"' in bat, bat
-    spare = cpp[cpp.find('add_node("spare"') :].split(";", 1)[0]
-    assert "switched_off" in spare and "nullptr, false)" in spare
-    # on_demand reaches add_node as its last argument
-    a = cpp[cpp.find('add_node("ecus.a"') :].split(";", 1)[0]
-    assert a.rstrip(")").rstrip().endswith("true")
+    bat = row_for("id", "bat")
+    assert '.absent_why = "switched_off",' in bat
+    assert ".absent_fn = portal_prov_switch_off," in bat
+    assert ".absent_ctx = &ui_provider_source_0," in bat
+    assert r'"\042action\042:\042dev/polling\042"' in bat, bat
+    assert "ui_provider_source_0 = static_cast<switch_::Switch *>(demo_switch);" in cpp
+    spare = row_for("id", "spare")
+    assert '.absent_why = "switched_off",' in spare
+    assert ".absent_evidence = nullptr," in spare
+    assert ".absent_ctx = &ui_provider_source_1," in spare
+    assert ".on_demand = true," in row_for("id", "ecus.a")

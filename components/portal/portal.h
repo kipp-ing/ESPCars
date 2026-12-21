@@ -19,6 +19,7 @@
 #endif
 #ifdef USE_SELECT
 #include "esphome/components/select/select.h"
+#include "esphome/core/helpers.h"
 #endif
 #ifdef USE_NUMBER
 #include "esphome/components/number/number.h"
@@ -29,8 +30,6 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
-#include <string>
-#include <vector>
 
 #include <esp_http_server.h>
 #include <freertos/FreeRTOS.h>
@@ -75,38 +74,21 @@ class Portal : public Component, public AsyncWebHandler {
     this->limit_count_ = count;
   }
 
-  /// Appends one node in pre-order (parent already added). Children reference their parent by
-  /// the index a previous call returned; Python tracks that bookkeeping at config time.
-  uint16_t add_node(const char *id, const char *kind, const char *label, uint16_t parent, uint32_t budget_ms,
-                    bool budget_known, const char *absent_why, const char *role, const char *roles_available,
-                    const char *unknown_value_key, const char *unknown_equals, const char *unknown_why,
-                    const char *trust_value_key, core::NodeAbsentFn absent_fn = nullptr, void *absent_ctx = nullptr,
-                    const char *absent_evidence = nullptr, bool on_demand = false);
-  /// The add_value_* / add_series / add_action_* calls attach to whichever node the most recent
-  /// add_node() started: codegen emits a node's own members before its children, which keeps
-  /// each node's ranges contiguous without tracking offsets.
-  /// `limit_slot` (§4.3): 1-based index into the table given to set_limits(), 0 -> no limits.
-  void add_value_sensor(const char *key, const char *label, const char *unit, int8_t decimals,
-                        sensor::Sensor *value_sensor, uint16_t limit_slot = 0);
-  void add_value_text_sensor(const char *key, const char *label, const char *unit, int8_t decimals,
-                             text_sensor::TextSensor *value_sensor);
-  void add_value_binary_sensor(const char *key, const char *label, const char *unit,
-                               binary_sensor::BinarySensor *value_sensor, uint16_t limit_slot = 0);
-  void add_series(const char *key, const char *label, const char *unit, const char *index_frame, int32_t index_base,
-                  int32_t pack_index_base, bool pack_index_known, uint16_t count, int8_t decimals,
-                  core::SeriesElementFn element = nullptr, void *ctx = nullptr);
-#ifdef USE_SWITCH
-  void add_action_switch(const char *key, const char *label, switch_::Switch *entity);
-#endif
-#ifdef USE_BUTTON
-  void add_action_button(const char *key, const char *label, button::Button *entity);
-#endif
-#ifdef USE_SELECT
-  void add_action_select(const char *key, const char *label, select::Select *entity);
-#endif
-#ifdef USE_NUMBER
-  void add_action_number(const char *key, const char *label, int8_t decimals, number::Number *entity);
-#endif
+  // Codegen supplies immutable tables and binds entity pointers before setup().
+  void set_nodes(const core::NodeDef *nodes, size_t count) {
+    this->nodes_ = nodes;
+    this->node_count_ = count;
+  }
+  void set_values(const core::ValueDef *defs, size_t count) {
+    this->value_defs_ = defs;
+    this->value_count_ = count;
+  }
+  void set_value_entity(size_t index, void *entity) { this->value_entities_[index] = entity; }
+  void set_actions(const core::ActionDef *defs, size_t count) {
+    this->action_defs_ = defs;
+    this->action_count_ = count;
+  }
+  void set_action_entity(size_t index, void *entity) { this->action_entities_[index] = entity; }
 
   void setup() override;
   void loop() override;
@@ -119,17 +101,6 @@ class Portal : public Component, public AsyncWebHandler {
   void handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) override;
 
  protected:
-  struct ValueBinding {
-    const char *key{nullptr};
-    const char *label{nullptr};
-    const char *unit{nullptr};
-    int8_t decimals{0};
-    bool is_text{false};
-    bool is_bool{false};
-    sensor::Sensor *value_sensor{nullptr};
-    text_sensor::TextSensor *value_text_sensor{nullptr};
-    binary_sensor::BinarySensor *value_binary_sensor{nullptr};
-  };
   // age_ms is the time since the entity last PUBLISHED, not since its bits last changed: stamped
   // from add_on_state_callback, which Sensor / TextSensor fire on every publish_state(). A
   // BinarySensor fast-paths out when republished unchanged, so for a boolean it is time since
@@ -139,23 +110,6 @@ class Portal : public Component, public AsyncWebHandler {
     bool ever_published{false};
   };
 
-  struct ActionBinding {
-    core::Control control{core::Control::CONTROL_SWITCH};
-#ifdef USE_SWITCH
-    switch_::Switch *sw{nullptr};
-#endif
-#ifdef USE_BUTTON
-    button::Button *button{nullptr};
-#endif
-#ifdef USE_SELECT
-    select::Select *select{nullptr};
-#endif
-#ifdef USE_NUMBER
-    number::Number *number{nullptr};
-#endif
-    std::vector<const char *> options;  // select: copied at setup
-    bool options_valid{true};
-  };
   union ActionCommand {
     float number{0};
     uint16_t option;
@@ -177,8 +131,6 @@ class Portal : public Component, public AsyncWebHandler {
     uint32_t result_ms{0};
   };
 
-  uint16_t add_action_(const char *key, const char *label, core::Control control, int8_t decimals);
-
   bool sample_();
   void sample_action_(size_t index, core::ActionSample *out);
   void run_actions_(const std::bitset<PORTAL_MAX_ACTIONS> &pending);
@@ -186,7 +138,6 @@ class Portal : public Component, public AsyncWebHandler {
   ActionCommand action_command_(size_t index, const core::ActionValue &value) const;
   void store_action_result_(size_t index, const core::ActionOutcome &outcome, ActionCommand command, uint32_t now);
   core::ActionResult action_result_(size_t index) const;
-  void mark_published_(size_t index);
   void update_seq_(core::Snapshot &snapshot);
   bool request_snapshot_(core::Snapshot *out);
   static bool flush_chunk(void *ctx, const char *data, size_t size);
@@ -234,28 +185,27 @@ class Portal : public Component, public AsyncWebHandler {
   DigestNonce &nonce_slot_for_challenge_(uint64_t now);
 #endif
 
-  core::NodeDef nodes_[PORTAL_MAX_NODES]{};
+  const core::NodeDef *nodes_{nullptr};
   size_t node_count_{0};
-  uint16_t current_node_{0};
-
-  // Fixed-size, never a std::vector: NodeDef::series points into this array, and a reallocating
-  // container would dangle every pointer already handed out.
-  core::SeriesDef series_defs_[PORTAL_MAX_SERIES]{};
-  size_t series_count_{0};
-
-  ValueBinding value_defs_[PORTAL_MAX_VALUES]{};
+  const core::ValueDef *value_defs_{nullptr};
   size_t value_count_{0};
-
-  core::ActionDef action_defs_[PORTAL_MAX_ACTIONS]{};
-  ActionBinding action_bind_[PORTAL_MAX_ACTIONS]{};
-  ActionRuntime action_rt_[PORTAL_MAX_ACTIONS]{};
+  const core::ActionDef *action_defs_{nullptr};
   size_t action_count_{0};
+
+  void *value_entities_[PORTAL_MAX_VALUES]{};
+  void *action_entities_[PORTAL_MAX_ACTIONS]{};
+#ifdef USE_SELECT
+  // Only runtime-owned trait tables need a copy to preserve the setup-time list.
+  RAMUniquePtr<const char *[]> select_options_[PORTAL_MAX_ACTIONS]{};
+  std::bitset<PORTAL_MAX_ACTIONS> invalid_select_options_;
+#endif
+  ActionRuntime action_rt_[PORTAL_MAX_ACTIONS]{};
 
   // The main loop writes these only for a new generation. The serialized httpd task
   // reads them after publication and stops using them before it requests another generation.
   bool absent_samples_[PORTAL_MAX_NODES]{};
-  core::ValueSample samples_[PORTAL_MAX_VALUES]{};
-  char sample_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
+  core::ValueReading readings_[PORTAL_MAX_VALUES]{};
+  char sample_text_[PORTAL_MAX_VALUES * PORTAL_TEXT_MAX]{};
   ValueRuntime value_runtime_[PORTAL_MAX_VALUES]{};  // entity callbacks and main loop
   core::ActionSample action_samples_[PORTAL_MAX_ACTIONS]{};
   std::bitset<PORTAL_MAX_ACTIONS> sampled_pending_;
