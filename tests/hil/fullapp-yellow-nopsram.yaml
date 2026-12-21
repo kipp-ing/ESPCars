@@ -1,0 +1,8 @@
+# Issue #311 negative control. Expected to compile and fail to boot without PSRAM.
+packages:
+  fullapp: !include fullapp-yellow.yaml
+
+esphome:
+  name: mr-yellow-fullapp-nopsram
+
+psram: !remove

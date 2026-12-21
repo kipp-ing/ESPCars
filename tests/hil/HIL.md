@@ -469,6 +469,8 @@ Run both segments together and leave segC quiet.
   forwarding route, ring cyclic sends or TX beacons. The 10 s `FULL LOAD`
   line derives each port's frames/s and utilization from RX bit deltas and
   the known frame size. The separate gateway load estimate omits stuffing.
+- [fullapp-yellow.yaml](fullapp-yellow.yaml) is the #311 acceptance image. Require boot, collection serving, zero drops after boot, and minimum internal heap above 25 KB during a pull.
+- [fullapp-yellow-nopsram.yaml](fullapp-yellow-nopsram.yaml) is the #311 negative control for the same boot, serving, drop and heap criteria. Expect compilation to succeed and boot to fail without PSRAM.
 
 Hold all three boards with the bench lock. Start with the quiet selftests
 and complete the power and topology checks. Keep Cyan and Purple in reset
