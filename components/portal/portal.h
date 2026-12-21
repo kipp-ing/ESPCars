@@ -25,6 +25,8 @@
 #endif
 
 #include <array>
+#include <atomic>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -154,23 +156,39 @@ class Portal : public Component, public AsyncWebHandler {
     std::vector<const char *> options;  // select: copied at setup
     bool options_valid{true};
   };
-  // Guarded by mutex_. One pending slot per action: while `pending`, a further POST is busy.
+  union ActionCommand {
+    float number{0};
+    uint16_t option;
+    bool boolean;
+  };
+  union ActionResultValue {
+    float number{0};
+    uint16_t option;
+    bool boolean;
+    char text[core::ACTION_TEXT_MAX];  // refused requests may echo text outside the option table
+  };
   struct ActionRuntime {
-    bool pending{false};
-    core::ActionValue pending_value;
-    core::ActionResult result;
+    ActionCommand pending_value;
+    ActionResultValue result_value;
+    core::ActionState state{core::ActionState::ACTION_STATE_NONE};
+    core::ActionCode code{core::ActionCode::ACTION_CODE_NONE};
+    core::ValueKind kind{core::ValueKind::VALUE_KIND_NONE};
+    bool option_encoded{false};
     uint32_t result_ms{0};
   };
 
   uint16_t add_action_(const char *key, const char *label, core::Control control, int8_t decimals);
 
-  void sample_();
+  bool sample_();
   void sample_action_(size_t index, core::ActionSample *out);
-  void run_actions_();
-  void perform_action_(size_t index, const core::ActionValue &value);
+  void run_actions_(const std::bitset<PORTAL_MAX_ACTIONS> &pending);
+  void perform_action_(size_t index, ActionCommand value);
+  ActionCommand action_command_(size_t index, const core::ActionValue &value) const;
+  void store_action_result_(size_t index, const core::ActionOutcome &outcome, ActionCommand command, uint32_t now);
+  core::ActionResult action_result_(size_t index) const;
   void mark_published_(size_t index);
-  void update_seq_locked_();
-  bool copy_snapshot_(core::Snapshot *out);
+  void update_seq_(core::Snapshot &snapshot);
+  bool request_snapshot_(core::Snapshot *out);
   static bool flush_chunk(void *ctx, const char *data, size_t size);
 
   bool authorized_(AsyncWebServerRequest *request);
@@ -233,21 +251,22 @@ class Portal : public Component, public AsyncWebHandler {
   ActionRuntime action_rt_[PORTAL_MAX_ACTIONS]{};
   size_t action_count_{0};
 
-  // Sampled once per loop() under mutex_. text is a pointer into sample_text_[i]; both are
-  // member-owned (never on the stack) so the mutex-protected copy is a fixed-cost memcpy per
-  // value with no allocation.
+  // The main loop writes these only for a new generation. The serialized httpd task
+  // reads them after publication and stops using them before it requests another generation.
   bool absent_samples_[PORTAL_MAX_NODES]{};
-  bool request_absent_[PORTAL_MAX_NODES]{};
   core::ValueSample samples_[PORTAL_MAX_VALUES]{};
   char sample_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
-  ValueRuntime value_runtime_[PORTAL_MAX_VALUES]{};
+  ValueRuntime value_runtime_[PORTAL_MAX_VALUES]{};  // entity callbacks and main loop
   core::ActionSample action_samples_[PORTAL_MAX_ACTIONS]{};
+  std::bitset<PORTAL_MAX_ACTIONS> sampled_pending_;
 
-  // Request-local copy-out (the httpd task works from frozen buffers, so loop()'s next sample can
-  // never mutate a response that is still streaming).
-  core::ValueSample request_values_[PORTAL_MAX_VALUES]{};
-  char request_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
-  core::ActionSample request_actions_[PORTAL_MAX_ACTIONS]{};
+  // mutex_ protects live action results and pending slots. The atomic summary allows
+  // a pass with no commands to skip locking altogether.
+  std::bitset<PORTAL_MAX_ACTIONS> pending_actions_;
+  std::atomic<bool> actions_pending_{false};
+  std::atomic<uint32_t> requested_gen_{0};
+  std::atomic<uint32_t> filled_gen_{0};
+  SemaphoreHandle_t sample_ready_{nullptr};
 
   core::State resolved_states_[PORTAL_MAX_NODES]{};
   uint32_t resolved_ages_[PORTAL_MAX_NODES]{};

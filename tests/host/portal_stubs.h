@@ -2,8 +2,10 @@
 // Hardware boundaries only; generate_portal_runtime.py compiles the complete production binding.
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <cstdarg>
 #include <cstdint>
@@ -38,8 +40,15 @@ inline std::vector<std::string> portal_test_logs;
 inline bool portal_test_mutex_failure = false;
 inline std::timed_mutex portal_test_mutex;
 inline std::vector<unsigned> portal_test_lock_timeouts;
-inline std::function<void()> portal_test_after_unlock;
-inline std::thread::id portal_test_http_thread;
+inline std::mutex portal_test_timeout_log_mutex;
+inline std::timed_mutex portal_test_binary_handle;
+inline std::mutex portal_test_binary_mutex;
+inline std::condition_variable portal_test_binary_cv;
+inline bool portal_test_binary_available = false;
+inline std::function<void()> portal_test_drive_sample;
+inline std::function<void()> portal_test_after_sample;
+inline bool portal_test_defer_sample_pass_actions = false;
+inline thread_local bool portal_test_defer_zero_wait = false;
 inline unsigned portal_test_query_copies = 0;
 inline uint64_t portal_test_now_ms = 100;
 inline void portal_test_log(const char *fmt, ...) {
@@ -65,24 +74,60 @@ template<typename... Args> inline void portal_test_ignore(const Args &...) {}
 #define LOG_STR_LITERAL(x) x
 
 using SemaphoreHandle_t = std::timed_mutex *;
+using TickType_t = unsigned;
 inline constexpr int pdTRUE = 1;
 inline constexpr unsigned portMAX_DELAY = ~0u;
 inline unsigned pdMS_TO_TICKS(unsigned x) { return x; }
+inline TickType_t xTaskGetTickCount() {
+  return static_cast<TickType_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return portal_test_mutex_failure ? nullptr : &portal_test_mutex; }
+inline SemaphoreHandle_t xSemaphoreCreateBinary() {
+  std::lock_guard<std::mutex> lock(portal_test_binary_mutex);
+  portal_test_binary_available = false;
+  return &portal_test_binary_handle;
+}
 inline int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout) {
-  portal_test_lock_timeouts.push_back(timeout);
+  {
+    std::lock_guard<std::mutex> lock(portal_test_timeout_log_mutex);
+    portal_test_lock_timeouts.push_back(timeout);
+  }
+  if (mutex == &portal_test_binary_handle) {
+    if (portal_test_drive_sample)
+      portal_test_drive_sample();
+    std::unique_lock<std::mutex> lock(portal_test_binary_mutex);
+    if (!portal_test_binary_cv.wait_for(lock, std::chrono::milliseconds(timeout),
+                                        [] { return portal_test_binary_available; }))
+      return 0;
+    portal_test_binary_available = false;
+    return pdTRUE;
+  }
   if (timeout == portMAX_DELAY) {
     mutex->lock();
     return pdTRUE;
   }
+  if (timeout == 0 && portal_test_defer_zero_wait)
+    return 0;
   // steady_clock waits use pthread_mutex_clocklock, which GCC 13's libtsan does not intercept (false "unlock of an
   // unlocked mutex").
   return mutex->try_lock_until(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout)) ? pdTRUE : 0;
 }
 inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
-  mutex->unlock();
-  if (std::this_thread::get_id() == portal_test_http_thread && portal_test_after_unlock)
-    portal_test_after_unlock();
+  if (mutex != &portal_test_binary_handle) {
+    mutex->unlock();
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(portal_test_binary_mutex);
+    portal_test_binary_available = true;
+  }
+  portal_test_binary_cv.notify_one();
+  if (portal_test_defer_sample_pass_actions)
+    portal_test_defer_zero_wait = true;
+  if (portal_test_after_sample)
+    portal_test_after_sample();
 }
 inline unsigned uxTaskGetStackHighWaterMark(void *) { return 4096; }
 using esp_err_t = int;
@@ -217,6 +262,17 @@ struct Component {
     failure_reason = reason;
   }
   void status_set_warning() { warning = true; }
+  void disable_loop() { loop_enabled = false; }
+  void enable_loop_soon_any_context() { pending_enable.store(true, std::memory_order_release); }
+  void run_enabled_loop() {
+    if (pending_enable.exchange(false, std::memory_order_acquire))
+      loop_enabled = true;
+    if (loop_enabled)
+      loop();
+    portal_test_defer_zero_wait = false;
+  }
+  bool loop_enabled{true};
+  std::atomic<bool> pending_enable{false};
   bool failed{false}, warning{false};
   const char *failure_reason{nullptr};
 };
@@ -319,7 +375,8 @@ namespace number {
 struct Number {
   struct Traits {
     float get_min_value() const { return 0; }
-    float get_max_value() const { return 10; }
+    float max{10};
+    float get_max_value() const { return max; }
     float get_step() const { return 0.5f; }
   } traits;
   float state{1}, requested{0};

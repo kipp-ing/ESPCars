@@ -13,8 +13,17 @@ using namespace esphome::portal;
 namespace {
 class TestPortal : public Portal {
  public:
-  using Portal::copy_snapshot_;
-  using Portal::sample_;
+  using Portal::request_snapshot_;
+  bool read_snapshot(core::Snapshot *out) {
+    if (!this->request_snapshot_(out))
+      return false;
+    this->update_seq_(*out);
+    return true;
+  }
+  void prime_sample() {
+    core::Snapshot snapshot{};
+    CHECK(this->read_snapshot(&snapshot));
+  }
   void clear_auth() { this->auth_enabled_ = false; }
   std::string digest(const char *uri, const char *nc = "00000001") {
     httpd_req_t challenge;
@@ -29,8 +38,12 @@ class TestPortal : public Portal {
   using Portal::serve_frontend_;
   void set_seq(uint32_t seq) { this->seq_ = seq; }
   size_t query_capacity() const { return sizeof(this->query_buf_); }
-  bool pending(size_t i = 0) const { return this->action_rt_[i].pending; }
-  const core::ActionSample &action_sample(size_t i = 0) const { return this->action_samples_[i]; }
+  bool pending(size_t i = 0) const { return this->pending_actions_[i]; }
+  core::ActionSample action_sample(size_t i = 0) const {
+    auto sample = this->action_samples_[i];
+    sample.result = this->action_result_(i);
+    return sample;
+  }
   const core::ActionDef &action_def() const { return this->action_defs_[0]; }
 };
 struct Rig {
@@ -38,8 +51,11 @@ struct Rig {
   TestPortal portal;
   Rig(const char *id = "dev", core::NodeAbsentFn absent = nullptr, void *ctx = nullptr) {
     portal_test_mutex_failure = false;
-    portal_test_after_unlock = nullptr;
-    portal_test_http_thread = {};
+    portal_test_after_sample = nullptr;
+    // The existing protocol cases control action execution explicitly. Model a
+    // slipped dispatch after giving the sample, then let the test drive a later pass.
+    portal_test_defer_sample_pass_actions = true;
+    portal_test_drive_sample = [this] { portal.run_enabled_loop(); };
     portal_test_logs.clear();
     portal_test_debug_logs.clear();
     portal_test_lock_timeouts.clear();
@@ -53,6 +69,10 @@ struct Rig {
     portal.add_node(id, "device", "Device", 0, 0, false, absent ? "switched_off" : nullptr, nullptr, nullptr, nullptr,
                     nullptr, nullptr, nullptr, absent, ctx);
   }
+  ~Rig() {
+    portal_test_drive_sample = nullptr;
+    portal_test_after_sample = nullptr;
+  }
 };
 }  // namespace
 
@@ -64,7 +84,7 @@ TEST(portal_s4_build_without_auth_support_refuses_actions) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
   request.req.uri = "/api/v1/actions/dev/power";
@@ -93,14 +113,16 @@ TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
   };
   Rig r("dev", predicate, &source);
   r.portal.setup();
-  std::thread loop([&] {
-    source.loop_thread = std::this_thread::get_id();
-    r.portal.sample_();
-  });
-  loop.join();
+  portal_test_drive_sample = [&] {
+    std::thread loop([&] {
+      source.loop_thread = std::this_thread::get_id();
+      r.portal.run_enabled_loop();
+    });
+    loop.join();
+  };
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
-  // Change the source on the loop thread after copy-out; HTTP must see the old verdict.
+  CHECK(r.portal.read_snapshot(&snap));
+  // Change the source on the loop thread after the handoff; HTTP must see the old verdict.
   std::thread change([&] { source.sw.turn_on(); });
   change.join();
   core::State states[8];
@@ -112,35 +134,16 @@ TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
   CHECK_EQ(source.outside_loop, 0u);
 }
 
-TEST(portal_b2_link_count_copied_before_mutex_release) {
+TEST(portal_b2_link_count_is_frozen_until_the_next_request) {
   Rig r;
   r.portal.setup();
-  r.portal.sample_();
-  std::mutex gate;
-  std::condition_variable cv;
-  bool released = false, done = false;
-  std::thread loop([&] {
-    std::unique_lock<std::mutex> lock(gate);
-    cv.wait(lock, [&] { return released; });
-    captive_portal::portal_test_ap.active = true;
-    r.portal.sample_();
-    done = true;
-    cv.notify_one();
-  });
-  portal_test_http_thread = std::this_thread::get_id();
-  portal_test_after_unlock = [&] {
-    std::unique_lock<std::mutex> lock(gate);
-    released = true;
-    cv.notify_one();
-    cv.wait(lock, [&] { return done; });
-  };
+  portal_test_after_sample = [&] { captive_portal::portal_test_ap.active = true; };
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
-  portal_test_after_unlock = nullptr;
-  loop.join();
+  CHECK(r.portal.read_snapshot(&snap));
+  portal_test_after_sample = nullptr;
   CHECK_EQ(snap.link_count, 0u);
   CHECK_EQ(snap.seq, 1u);
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.link_count, 1u);
   CHECK_EQ(snap.seq, 2u);
 }
@@ -150,7 +153,7 @@ TEST(portal_b2_configured_long_paths_with_after_are_served) {
   id += "." + std::string(40, 'c');
   Rig r(id.c_str());
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   for (const auto &query : {"path=" + id, "path=" + id + "&after=4294967295", "after=4294967295&path=" + id}) {
     httpd_req_t req;
     req.query = query;
@@ -169,7 +172,7 @@ TEST(portal_b2_dynamic_select_overflow_is_disabled_without_partial_utf8) {
   select.active = 1;
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(!r.portal.action_sample().has_value);
   CHECK_EQ(r.portal.action_def().option_count, 0u);
@@ -187,7 +190,7 @@ TEST(portal_b2_select_exact_byte_capacity_preserved) {
   select.traits.options = {option.c_str()};
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK(r.portal.action_sample().enabled);
   CHECK_EQ(std::string(r.portal.action_sample().text), option);
 }
@@ -198,7 +201,7 @@ TEST(portal_b2_decoded_form_nul_cannot_alias_select_option) {
   select.traits.options = {"run"};
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
   request.req.uri = "/api/v1/actions/dev/mode";
@@ -229,11 +232,11 @@ TEST(portal_b2_dynamic_select_state_overflow_is_unavailable) {
   select.traits.options = {"one"};
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK(r.portal.action_sample().enabled);
   const std::string oversized = std::string(62, 'x') + "é";
   select.traits.options[0] = oversized.c_str();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(!r.portal.action_sample().has_value);
   CHECK(r.portal.warning);
@@ -246,7 +249,7 @@ TEST(portal_b2_form_nul_preserves_busy_result) {
   select.traits.options = {"run"};
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
   request.req.uri = "/api/v1/actions/dev/mode";
@@ -294,7 +297,7 @@ std::string state(TestPortal &portal) {
 }
 uint32_t sequence(TestPortal &portal) {
   core::Snapshot snap{};
-  CHECK(portal.copy_snapshot_(&snap));
+  CHECK(portal.read_snapshot(&snap));
   return snap.seq;
 }
 // A real other task owns the mutex, so timed refusal and loop try-locks are exercised.
@@ -338,7 +341,7 @@ std::string header(const httpd_req_t &req, const char *name) {
 TEST(portal_query_and_route_failures_recover) {
   Rig r;
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   TestPortal empty;
   web_server_base::WebServerBase base;
   empty.set_base(&base);
@@ -380,7 +383,7 @@ TEST(portal_aborted_upload_cannot_supply_a_reused_request) {
     switch_::Switch sw;
     r.portal.add_action_switch("power", "Power", &sw);
     r.portal.setup();
-    r.portal.sample_();
+    r.portal.prime_sample();
     AsyncWebServerRequest req;
     req.req.method = HTTP_POST;
     req.req.uri = "/api/v1/actions/dev/power";
@@ -407,7 +410,7 @@ TEST(portal_origin_and_body_reset) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   AsyncWebServerRequest req;
   req.req.method = HTTP_POST;
   req.req.uri = "/api/v1/actions/dev/power";
@@ -453,7 +456,7 @@ TEST(portal_failed_chunk_stops_stream_and_preserves_accepted_action) {
   number::Number number;
   r.portal.add_action_number("level", "Level", 1, &number);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
   CHECK(!before.empty());
   httpd_req_t broken;
@@ -500,9 +503,9 @@ TEST(portal_sample_overflow_and_recovery) {
   r.portal.add_value_sensor("missing", "Missing", nullptr, 0, nullptr);
   r.portal.setup();
   text.publish_state(std::string(PORTAL_TEXT_MAX, 'x'));
-  r.portal.sample_();
+  r.portal.prime_sample();
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK(snap.values[0].text_overflow);
   CHECK_EQ(snap.values[1].number, 2.5f);
   CHECK_EQ(snap.values[2].number, 1.0f);
@@ -513,17 +516,176 @@ TEST(portal_sample_overflow_and_recovery) {
   reading.publish_state(2.5f);
   portal_test_now_ms += 5;
   text.publish_state(std::string(PORTAL_TEXT_MAX - 1, 'y'));
-  r.portal.sample_();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  r.portal.prime_sample();
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.values[0].age_ms, 0u);
   CHECK_EQ(snap.values[1].age_ms, 5u);
   CHECK(!snap.values[0].text_overflow);
   CHECK_EQ(std::string(snap.values[0].text), text.state);
   text.publish_state("short");
-  r.portal.sample_();
   CHECK_EQ(std::string(snap.values[0].text), std::string(PORTAL_TEXT_MAX - 1, 'y'));
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(std::string(snap.values[0].text), text.state);
+}
+
+TEST(portal_request_wakes_idle_loop_and_samples_once) {
+  unsigned samples = 0;
+  auto count_sample = +[](void *ctx) {
+    ++*static_cast<unsigned *>(ctx);
+    return false;
+  };
+  Rig r("dev", count_sample, &samples);
+  sensor::Sensor reading;
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.setup();
+  for (unsigned i = 0; i < 10; i++)
+    r.portal.run_enabled_loop();
+  CHECK_EQ(samples, 0u);
+  CHECK(!r.portal.loop_enabled);
+  CHECK(portal_test_lock_timeouts.empty());
+
+  portal_test_defer_sample_pass_actions = false;
+  std::thread loop;
+  portal_test_drive_sample = [&] {
+    if (!loop.joinable()) {
+      loop = std::thread([&] {
+        reading.publish_state(2.5f);
+        r.portal.run_enabled_loop();
+      });
+    }
+  };
+  core::Snapshot snap{};
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK(loop.joinable());
+  if (loop.joinable())
+    loop.join();
+  CHECK_EQ(samples, 1u);
+  CHECK_EQ(snap.values[0].number, 2.5f);
+  CHECK_EQ(snap.seq, 1u);
+  CHECK(!r.portal.loop_enabled);
+
+  reading.publish_state(3.0f);
+  r.portal.run_enabled_loop();
+  CHECK_EQ(samples, 1u);
+  CHECK_EQ(snap.values[0].number, 2.5f);
+}
+
+TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
+  Rig r;
+  sensor::Sensor reading;
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.setup();
+  auto drive = portal_test_drive_sample;
+  portal_test_drive_sample = nullptr;
+  httpd_req_t first;
+  r.portal.serve_state_(&first);
+  CHECK_EQ(first.status, std::string("503 Service Unavailable"));
+  CHECK(first.response.empty());
+
+  reading.publish_state(1.0f);
+  r.portal.run_enabled_loop();  // A late sample leaves a semaphore signal for the expired request.
+  httpd_req_t second;
+  r.portal.serve_state_(&second);
+  CHECK_EQ(second.status, std::string("503 Service Unavailable"));
+  CHECK(second.response.empty());
+
+  reading.publish_state(2.5f);
+  portal_test_drive_sample = drive;
+  core::Snapshot snap{};
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.values[0].number, 2.5f);
+  CHECK_EQ(snap.seq, 1u);
+}
+
+TEST(portal_post_samples_current_limits_and_availability) {
+  Rig r;
+  number::Number number;
+  r.portal.add_action_number("level", "Level", 1, &number);
+  r.portal.setup();
+  r.portal.prime_sample();
+  number.traits.max = 2.0f;
+  auto response = post(r.portal, "/api/v1/actions/dev/level", R"({"value":2.5})");
+  CHECK_EQ(response.req.status, std::string("422 Unprocessable Entity"));
+  CHECK(response.req.response.find("\"code\":\"out_of_range\"") != std::string::npos);
+
+  number.state = NAN;
+  response = post(r.portal, "/api/v1/actions/dev/level", R"({"value":1.5})");
+  CHECK_EQ(response.req.status, std::string("409 Conflict"));
+  CHECK(response.req.response.find("\"code\":\"disabled\"") != std::string::npos);
+  CHECK(!r.portal.pending());
+  CHECK_EQ(number.perform_calls, 0u);
+}
+
+TEST(portal_sequence_changes_for_sampled_staleness_but_not_unseen_flips) {
+  Rig r;
+  sensor::Sensor reading;
+  r.portal.add_node("dev.timed", "device", "Timed", 1, 50, true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    nullptr);
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.setup();
+  reading.publish_state(2.5f);
+  CHECK_EQ(sequence(r.portal), 1u);
+  reading.publish_state(3.0f);
+  r.portal.run_enabled_loop();
+  reading.publish_state(2.5f);
+  portal_test_now_ms += 25;
+  httpd_req_t unchanged;
+  unchanged.query = "after=1";
+  r.portal.serve_state_(&unchanged);
+  CHECK_EQ(unchanged.status, std::string("204 No Content"));
+
+  portal_test_now_ms += 26;
+  CHECK_EQ(sequence(r.portal), 2u);
+  CHECK(state(r.portal).find("\"state\":\"stale\"") != std::string::npos);
+  CHECK_EQ(sequence(r.portal), 2u);
+}
+
+TEST(portal_sample_precedes_pending_action_in_the_same_pass) {
+  Rig r;
+  switch_::Switch sw;
+  r.portal.add_action_switch("power", "Power", &sw);
+  r.portal.setup();
+  portal_test_defer_sample_pass_actions = false;
+  const auto queued = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
+  CHECK_EQ(queued.req.status, std::string("202 Accepted"));
+  CHECK_EQ(
+      queued.req.response,
+      std::string(
+          R"({"seq":2,"node":"dev","key":"power","result":{"state":"running","why":{"code":"queued","detail":null,"since_ms":null,"evidence":{}},"age_ms":0,"value":true}})"));
+  CHECK_EQ(sw.on_calls, 0u);
+
+  httpd_req_t get;
+  r.portal.serve_state_(&get);
+  CHECK(get.response.find("\"state\":\"running\"") != std::string::npos);
+  CHECK(get.response.find("\"seq\":2") != std::string::npos);
+  CHECK_EQ(sw.on_calls, 1u);
+  CHECK(!r.portal.loop_enabled);
+  CHECK_EQ(sequence(r.portal), 3u);
+  CHECK(state(r.portal).find("\"state\":\"accepted\"") != std::string::npos);
+
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":false})").req.status, std::string("202 Accepted"));
+  const auto busy = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
+  CHECK_EQ(busy.req.status, std::string("409 Conflict"));
+  CHECK_EQ(busy.req.response, std::string(R"({"error":"busy"})"));
+  CHECK_EQ(sw.off_calls, 1u);
+  CHECK_EQ(sw.on_calls, 1u);
+  CHECK_EQ(sequence(r.portal), 5u);
+  CHECK(!r.portal.loop_enabled);
+}
+
+TEST(portal_refused_select_text_survives_compact_action_storage) {
+  Rig r;
+  select::Select select;
+  select.traits.options = {"one", "two"};
+  r.portal.add_action_select("mode", "Mode", &select);
+  r.portal.setup();
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/mode", R"({"value":"other"})").req.status,
+           std::string("422 Unprocessable Entity"));
+  CHECK(state(r.portal).find("\"value\":\"other\"") != std::string::npos);
+  CHECK_EQ(post(r.portal, "/api/v1/actions/dev/mode", R"({"value":"two"})").req.status, std::string("202 Accepted"));
+  r.portal.run_enabled_loop();  // Action-only work leaves the previously published sample frozen.
+  CHECK_EQ(select.requested, std::string("two"));
+  CHECK(state(r.portal).find("\"value\":\"two\"") != std::string::npos);
 }
 
 TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
@@ -539,7 +701,7 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   r.portal.add_action_number("voltage", "Voltage", 2, &number);
   r.portal.setup();
   CHECK(r.base.handler != nullptr);
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto loop_thread = std::this_thread::get_id();
   unsigned probes = 0;
   const auto outside_mutex = [&] {
@@ -623,7 +785,7 @@ TEST(portal_s4_busy_preserves_first_command_and_calls_once) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})").req.status, std::string("202 Accepted"));
   const auto before = state(r.portal);
   const auto busy = post(r.portal, "/api/v1/actions/dev/power", R"({"value":false})");
@@ -645,7 +807,7 @@ TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})").req.status, std::string("202 Accepted"));
   const auto before = state(r.portal);
   {
@@ -669,7 +831,7 @@ TEST(portal_s4_action_route_requires_digest) {
   r.portal.set_auth("demo", "demo-pass");
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
   std::string previous;
   for (int attempt = 0; attempt < 2; attempt++) {
@@ -712,7 +874,7 @@ TEST(portal_s4_auth_precedes_unknown_route_as_is) {
   r.portal.set_auth("demo", "demo-pass");
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
   for (const auto *uri : {"/api/v1/actions/nope/power", "/api/v1/actions/dev/nope"}) {
     const auto response = post(r.portal, uri, R"({"value":true})", false);
@@ -731,7 +893,7 @@ TEST(portal_s4_digest_replay_is_refused) {
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto captured = r.portal.digest("/api/v1/actions/dev/power");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", true, &captured).req.status,
            std::string("202 Accepted"));
@@ -759,7 +921,7 @@ TEST(portal_digest_mismatched_uri_is_refused_before_authentication) {
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
   const auto captured = r.portal.digest("/api/v1/actions/dev/other");
   const auto response = post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured);
@@ -775,7 +937,7 @@ TEST(portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   auto captured = r.portal.digest("/api/v1/actions/dev/push");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", false, &captured).req.status,
            std::string("401 Unauthorized"));
@@ -795,7 +957,7 @@ TEST(portal_digest_unknown_expired_and_evicted_nonces_are_refused) {
     button::Button button;
     r.portal.add_action_button("push", "Push", &button);
     r.portal.setup();
-    r.portal.sample_();
+    r.portal.prime_sample();
     auto captured = r.portal.digest("/api/v1/actions/dev/push");
     if (scenario == 0)
       captured.replace(captured.find("nonce=\"") + 7, 32, 32, 'f');
@@ -860,7 +1022,7 @@ TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
       button::Button button;
       r.portal.add_action_button("push", "Push", &button);
       r.portal.setup();
-      r.portal.sample_();
+      r.portal.prime_sample();
       auto captured = r.portal.digest("/api/v1/actions/dev/push");
       const char *reason = "nonce unknown, expired or evicted";
       if (scenario == 0) {
@@ -897,7 +1059,7 @@ TEST(portal_action_rejects_oversized_headers) {
   select.traits.options = {"run"};
   r.portal.add_action_select("mode", "Mode", &select);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const char *uri = "/api/v1/actions/dev/mode";
   const std::string oversized(4096, 'x');
   const auto response = post(r.portal, uri, "{}", true, &oversized);
@@ -924,7 +1086,7 @@ TEST(portal_digest_refusals_log_their_reason) {
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto bare = post(r.portal, "/api/v1/actions/dev/push", "{}", false);
   CHECK_EQ(bare.req.status, std::string("401 Unauthorized"));
   CHECK(portal_test_debug_logs.empty());  // the header-less first handshake leg stays silent
@@ -955,7 +1117,7 @@ TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   auto in_use = r.portal.digest("/api/v1/actions/dev/push");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &in_use).req.status, std::string("202 Accepted"));
   r.portal.loop();
@@ -970,7 +1132,7 @@ TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
     Rig e;
     e.portal.add_action_button("push", "Push", &button);
     e.portal.setup();
-    e.portal.sample_();
+    e.portal.prime_sample();
     e.portal.digest("/api/v1/actions/dev/push");  // A, will expire
     portal_test_now_ms += 200000;
     const auto oldest_live = e.portal.digest("/api/v1/actions/dev/push");  // B, oldest live unused
@@ -988,7 +1150,7 @@ TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
     Rig f;
     f.portal.add_action_button("push", "Push", &button);
     f.portal.setup();
-    f.portal.sample_();
+    f.portal.prime_sample();
     std::vector<std::string> sessions;
     for (int i = 0; i < 8; i++) {
       sessions.push_back(f.portal.digest("/api/v1/actions/dev/push"));
@@ -1013,7 +1175,7 @@ TEST(portal_digest_uri_binds_the_query_string) {
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto path_only = r.portal.digest("/api/v1/actions/dev/push");
   auto response = post(r.portal, "/api/v1/actions/dev/push?x=1", "{}", true, &path_only);
   CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
@@ -1039,7 +1201,7 @@ TEST(portal_s4_button_refuses_nonempty_objects_and_forms) {
   button::Button button;
   r.portal.add_action_button("push", "Push", &button);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   for (const char *body : {R"({"value":false})", R"({"x":1})", R"({"value":null})", R"({"x":{}})"}) {
     const auto response = post(r.portal, "/api/v1/actions/dev/push", body);
     CHECK_EQ(response.req.status, std::string("400 Bad Request"));
@@ -1077,11 +1239,11 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
   number::Number number;
   r.portal.add_action_number("voltage", "Voltage", 2, &number);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
-  // POST after run_actions_ passed the slot (§6.2 Execution); that pass's sample_() sees the state loss.
+  // The next sample sees the state loss while the command is still queued.
   number.state = NAN;
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto refused = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":3})");
   CHECK_EQ(refused.req.status, std::string("409 Conflict"));
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_REFUSED,
@@ -1101,7 +1263,7 @@ TEST(portal_s4_actions_without_auth_are_refused) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", false);
   CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(response.authentication_calls, 0u);
@@ -1115,7 +1277,7 @@ TEST(portal_s4_unknown_actions_leave_tree_and_sequence_unchanged) {
   r.portal.set_auth("demo", "demo-pass");
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
   for (const auto *uri : {"/api/v1/actions/nope/power", "/api/v1/actions/dev/nope"}) {
     const auto response = post(r.portal, uri, R"({"value":true})");
@@ -1133,22 +1295,21 @@ TEST(portal_s4_mutex_timeout_records_nothing) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto before = state(r.portal);
-  {
-    HeldMutex lock;
-    portal_test_lock_timeouts.clear();
-    const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
-    CHECK_EQ(response.req.status, std::string("503 Service Unavailable"));
-    CHECK(response.req.response.empty());
-    CHECK_EQ(portal_test_lock_timeouts.back(), 200u);
-    CHECK(!r.portal.pending());
-    httpd_req_t get;
-    r.portal.serve_state_(&get);
-    CHECK_EQ(get.status, std::string("503 Service Unavailable"));
-    CHECK(get.response.empty());
-    CHECK_EQ(portal_test_lock_timeouts.back(), 100u);
-  }
+  std::unique_ptr<HeldMutex> post_lock;
+  portal_test_after_sample = [&] { post_lock = std::make_unique<HeldMutex>(); };
+  const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
+  CHECK_EQ(response.req.status, std::string("503 Service Unavailable"));
+  CHECK(response.req.response.empty());
+  CHECK_EQ(portal_test_lock_timeouts.back(), 200u);
+  CHECK(!r.portal.pending());
+  portal_test_after_sample = nullptr;
+  httpd_req_t get;
+  r.portal.serve_state_(&get);
+  CHECK_EQ(get.status, std::string("503 Service Unavailable"));
+  CHECK(get.response.empty());
+  post_lock.reset();
   CHECK_EQ(state(r.portal), before);
   r.portal.loop();
   CHECK_EQ(sw.on_calls, 0u);
@@ -1159,7 +1320,7 @@ TEST(portal_s4_post_response_matches_next_snapshot) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   const auto initial = sequence(r.portal);
   for (const bool valid : {false, true}) {
     portal_test_now_ms = 1000;
@@ -1191,7 +1352,7 @@ TEST(portal_s4_entity_ignored_call_still_reports_applied_as_is) {
   number::Number number;  // Boundary deliberately records calls without publishing a state.
   r.portal.add_action_number("voltage", "Voltage", 2, &number);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
   r.portal.loop();
   CHECK_EQ(number.perform_calls, 1u);
@@ -1223,7 +1384,7 @@ TEST(portal_s4_frontend_headers_and_bytes) {
 TEST(portal_s4_state_query_errors_and_path_precedence) {
   Rig r;
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   for (const auto &query :
        {std::string("x=1"), std::string("after=abc"), std::string("after=-1"), std::string("after=4294967296")}) {
     httpd_req_t req;
@@ -1264,7 +1425,7 @@ TEST(portal_s4_sequence_wraps_to_one) {
   switch_::Switch sw;
   r.portal.add_action_switch("power", "Power", &sw);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK_EQ(sequence(r.portal), 1u);
   r.portal.set_seq(UINT32_MAX);
   sw.state = true;
@@ -1301,7 +1462,7 @@ TEST(portal_s4_number_nan_is_disabled_with_reason) {
   number.state = NAN;
   r.portal.add_action_number("voltage", "Voltage", 2, &number);
   r.portal.setup();
-  r.portal.sample_();
+  r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(state(r.portal).find("entity_unavailable") != std::string::npos);
   const auto response = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})");
@@ -1320,7 +1481,7 @@ TEST(portal_s4_without_captive_portal_never_redirects_or_links) {
   request.req.uri = "/generate_204";
   CHECK(!r.portal.canHandle(&request));
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.link_count, 0u);
   httpd_req_t get;
   r.portal.serve_state_(&get);
@@ -1341,10 +1502,9 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   r.portal.add_value_text_sensor("mode", "Mode", nullptr, 0, &text);
   r.portal.add_value_binary_sensor("flag", "Flag", nullptr, &flag);
   r.portal.setup();
-  r.portal.loop();
 
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.value_count, 3u);
   for (size_t i = 0; i < snap.value_count; i++) {
     CHECK(!snap.values[i].has_value);
@@ -1359,8 +1519,7 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   portal_test_now_ms = 130;
   flag.publish_state(false);
   portal_test_now_ms = 140;
-  r.portal.loop();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   for (size_t i = 0; i < snap.value_count; i++) {
     CHECK(snap.values[i].has_value);
     CHECK(snap.values[i].age_known);
@@ -1385,19 +1544,16 @@ TEST(portal_unpublished_sample_resets_age_baseline) {
 
   core::Snapshot snap{};
   portal_test_now_ms = 110;
-  r.portal.loop();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK(snap.values[0].age_known);
   CHECK_EQ(snap.values[0].age_ms, 0u);
   portal_test_now_ms = 120;
-  r.portal.loop();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.values[0].age_ms, 10u);
 
   reading.set_has_state(false);
   portal_test_now_ms = 130;
-  r.portal.loop();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK(!snap.values[0].has_value);
   CHECK(!snap.values[0].age_known);
   CHECK_EQ(snap.values[0].age_ms, 0u);
@@ -1405,8 +1561,7 @@ TEST(portal_unpublished_sample_resets_age_baseline) {
   // Restore without a callback so sampling must establish a new baseline itself.
   reading.set_has_state(true);
   portal_test_now_ms = 150;
-  r.portal.loop();
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
   CHECK(snap.values[0].has_value);
   CHECK(snap.values[0].age_known);
   CHECK_EQ(snap.values[0].age_ms, 0u);
@@ -1421,10 +1576,10 @@ TEST(portal_publish_after_loop_start_is_not_stale) {
   r.portal.setup();
   App.loop_delay = 2;
   reading.publish_state(1);
-  r.portal.sample_();
-  App.loop_delay = 0;
+  r.portal.prime_sample();
   core::Snapshot snap{};
-  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(r.portal.read_snapshot(&snap));
+  App.loop_delay = 0;
   CHECK(snap.values[0].age_known);
   CHECK_EQ(snap.values[0].age_ms, 0u);
 }

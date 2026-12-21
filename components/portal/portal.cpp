@@ -178,7 +178,12 @@ void Portal::setup() {
     this->mark_failed(LOG_STR("Mutex allocation failed"));
     return;
   }
-  this->seq_ = 1;
+  this->sample_ready_ = xSemaphoreCreateBinary();
+  if (this->sample_ready_ == nullptr) {
+    this->mark_failed(LOG_STR("Sample semaphore allocation failed"));
+    return;
+  }
+  this->disable_loop();
   // Stamp last_publish_ms from the entity's own callback. value_defs_ is fully populated by
   // now: the generated add_node()/add_value_*() calls run before any Component::setup().
   for (size_t i = 0; i < this->value_count_; i++) {
@@ -236,8 +241,25 @@ void Portal::mark_published_(size_t index) {
 }
 
 void Portal::loop() {
-  this->run_actions_();
-  this->sample_();
+  const uint32_t requested = this->requested_gen_.load(std::memory_order_acquire);
+  if (requested != this->filled_gen_.load(std::memory_order_relaxed)) {
+    if (!this->sample_())
+      return;
+    this->filled_gen_.store(requested, std::memory_order_release);
+    xSemaphoreGive(this->sample_ready_);
+    if (this->sampled_pending_.any())
+      this->run_actions_(this->sampled_pending_);
+  } else if (this->actions_pending_.load(std::memory_order_acquire)) {
+    if (xSemaphoreTake(this->mutex_, 0) != pdTRUE)
+      return;
+    const auto pending = this->pending_actions_;
+    xSemaphoreGive(this->mutex_);
+    this->run_actions_(pending);
+  }
+
+  if (!this->actions_pending_.load(std::memory_order_acquire) &&
+      this->requested_gen_.load(std::memory_order_acquire) == this->filled_gen_.load(std::memory_order_relaxed))
+    this->disable_loop();
 }
 
 // ---- sampling (main loop) --------------------------------------------------------------------
@@ -299,11 +321,18 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
   }
 }
 
-void Portal::sample_() {
-  if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, 0) != pdTRUE)
-    return;
-  // The same clock as mark_published_(): the loop start time predates a publish that an action in
-  // run_actions_() triggered synchronously this pass, and `now - last_publish_ms` would wrap.
+bool Portal::sample_() {
+  if (xSemaphoreTake(this->mutex_, 0) != pdTRUE)
+    return false;
+  this->sampled_pending_ = this->pending_actions_;
+  for (size_t i = 0; i < this->action_count_; i++) {
+    auto &result = this->action_samples_[i].result;
+    result = this->action_result_(i);
+    result.age_ms = this->action_rt_[i].result_ms;  // converted to age on httpd
+  }
+  xSemaphoreGive(this->mutex_);
+
+  // Entity callbacks stamp with millis(), including publishes after the loop start time.
   const uint32_t now = millis();
   for (size_t i = 0; i < this->node_count_; i++)
     this->absent_samples_[i] = core::node_is_absent(this->nodes_[i]);
@@ -360,29 +389,14 @@ void Portal::sample_() {
       sample.age_ms = 0;
     }
   }
-  for (size_t i = 0; i < this->action_count_; i++) {
+  for (size_t i = 0; i < this->action_count_; i++)
     this->sample_action_(i, &this->action_samples_[i]);
-    this->action_samples_[i].result = this->action_rt_[i].result;
-  }
   this->link_count_ = this->ap_active_() ? 1 : 0;
-  this->update_seq_locked_();
-  xSemaphoreGive(this->mutex_);
+  return true;
 }
 
-/// Advances seq when the fingerprint of the current samples changed. Caller holds mutex_.
-void Portal::update_seq_locked_() {
-  core::Snapshot view{};
-  view.nodes = this->nodes_;
-  view.absent_samples = this->absent_samples_;
-  view.node_count = this->node_count_;
-  view.values = this->samples_;
-  view.value_count = this->value_count_;
-  view.actions = this->action_defs_;
-  view.action_samples = this->action_samples_;
-  view.action_count = this->action_count_;
-  view.links = this->links_;
-  view.link_count = this->link_count_;
-  const uint32_t fp = core::fingerprint(view);
+void Portal::update_seq_(core::Snapshot &snapshot) {
+  const uint32_t fp = core::fingerprint(snapshot);
   if (this->have_fingerprint_ && fp != this->last_fingerprint_) {
     this->seq_++;
     if (this->seq_ == 0)
@@ -390,39 +404,114 @@ void Portal::update_seq_locked_() {
   }
   this->last_fingerprint_ = fp;
   this->have_fingerprint_ = true;
+  snapshot.seq = this->seq_;
 }
 
 // ---- actions (main loop: the only place an entity is touched) --------------------------------
 
-void Portal::run_actions_() {
+Portal::ActionCommand Portal::action_command_(size_t index, const core::ActionValue &value) const {
+  ActionCommand command;
+  switch (value.kind) {
+    case core::ValueKind::VALUE_KIND_BOOL:
+      command.boolean = value.boolean;
+      break;
+    case core::ValueKind::VALUE_KIND_NUMBER:
+      command.number = value.number;
+      break;
+    case core::ValueKind::VALUE_KIND_TEXT: {
+      const auto &def = this->action_defs_[index];
+      uint16_t option = 0;
+      while (option < def.option_count && std::strcmp(def.options[option], value.text) != 0)
+        ++option;
+      command.option = option;
+      break;
+    }
+    case core::ValueKind::VALUE_KIND_NONE:
+      break;
+  }
+  return command;
+}
+
+void Portal::store_action_result_(size_t index, const core::ActionOutcome &outcome, ActionCommand command,
+                                  uint32_t now) {
+  auto &rt = this->action_rt_[index];
+  const bool accepted = outcome.verdict == core::Verdict::VERDICT_ACCEPT;
+  rt.state = accepted ? core::ActionState::ACTION_STATE_RUNNING : core::ActionState::ACTION_STATE_REFUSED;
+  rt.code = outcome.code;
+  rt.kind = outcome.value.kind;
+  rt.option_encoded = accepted && rt.kind == core::ValueKind::VALUE_KIND_TEXT;
+  rt.result_ms = now;
+  switch (rt.kind) {
+    case core::ValueKind::VALUE_KIND_BOOL:
+      rt.result_value.boolean = command.boolean;
+      break;
+    case core::ValueKind::VALUE_KIND_NUMBER:
+      rt.result_value.number = command.number;
+      break;
+    case core::ValueKind::VALUE_KIND_TEXT:
+      if (rt.option_encoded) {
+        rt.result_value.option = command.option;
+      } else {
+        rt.result_value.text[0] = '\0';  // activate the union member before copying
+        std::memcpy(rt.result_value.text, outcome.value.text, sizeof(rt.result_value.text));
+      }
+      break;
+    case core::ValueKind::VALUE_KIND_NONE:
+      break;
+  }
+}
+
+core::ActionResult Portal::action_result_(size_t index) const {
+  const auto &rt = this->action_rt_[index];
+  core::ActionResult result;
+  result.state = rt.state;
+  result.code = rt.code;
+  result.value.kind = rt.kind;
+  switch (rt.kind) {
+    case core::ValueKind::VALUE_KIND_BOOL:
+      result.value.boolean = rt.result_value.boolean;
+      break;
+    case core::ValueKind::VALUE_KIND_NUMBER:
+      result.value.number = rt.result_value.number;
+      break;
+    case core::ValueKind::VALUE_KIND_TEXT:
+      if (rt.option_encoded) {
+        const auto *option = this->action_defs_[index].options[rt.result_value.option];
+        std::memcpy(result.value.text, option, std::strlen(option) + 1);
+      } else {
+        std::memcpy(result.value.text, rt.result_value.text, sizeof(result.value.text));
+      }
+      break;
+    case core::ValueKind::VALUE_KIND_NONE:
+      break;
+  }
+  return result;
+}
+
+void Portal::run_actions_(const std::bitset<PORTAL_MAX_ACTIONS> &pending) {
   for (size_t i = 0; i < this->action_count_; i++) {
-    core::ActionValue value;
-    if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, 0) != pdTRUE)
-      return;
-    const bool pending = this->action_rt_[i].pending;
-    if (pending)
-      value = this->action_rt_[i].pending_value;
-    xSemaphoreGive(this->mutex_);
-    if (!pending)
+    if (!pending[i])
       continue;
+    if (xSemaphoreTake(this->mutex_, 0) != pdTRUE)
+      return;
+    const ActionCommand value = this->action_rt_[i].pending_value;
+    xSemaphoreGive(this->mutex_);
 
     this->perform_action_(i, value);
 
-    // Held only for short copies elsewhere, so waiting is bounded in practice; the entity call
-    // above must never repeat, so the record may not be skipped.
+    // The entity call above must never repeat, so completion cannot be skipped.
     xSemaphoreTake(this->mutex_, portMAX_DELAY);
     auto &rt = this->action_rt_[i];
-    rt.pending = false;
-    rt.result.state = core::ActionState::ACTION_STATE_ACCEPTED;
-    rt.result.code = core::ActionCode::ACTION_CODE_APPLIED;
+    rt.state = core::ActionState::ACTION_STATE_ACCEPTED;
+    rt.code = core::ActionCode::ACTION_CODE_APPLIED;
     rt.result_ms = millis();
-    this->action_samples_[i].result = rt.result;
-    this->update_seq_locked_();
+    this->pending_actions_.reset(i);
+    this->actions_pending_.store(this->pending_actions_.any(), std::memory_order_release);
     xSemaphoreGive(this->mutex_);
   }
 }
 
-void Portal::perform_action_(size_t index, const core::ActionValue &value) {
+void Portal::perform_action_(size_t index, ActionCommand value) {
   const auto &bind = this->action_bind_[index];
   ESP_LOGD(TAG, "action %s performed", this->action_defs_[index].key);
   switch (bind.control) {
@@ -446,7 +535,7 @@ void Portal::perform_action_(size_t index, const core::ActionValue &value) {
     case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
       if (bind.select != nullptr)
-        bind.select->make_call().set_option(value.text).perform();
+        bind.select->make_call().set_option(this->action_defs_[index].options[value.option]).perform();
 #endif
       break;
     case core::Control::CONTROL_NUMBER:
@@ -458,37 +547,33 @@ void Portal::perform_action_(size_t index, const core::ActionValue &value) {
   }
 }
 
-// ---- request copy-out ------------------------------------------------------------------------
+// ---- request handoff  ------------------------------------------------------------------------
 
 bool Portal::flush_chunk(void *ctx, const char *data, size_t size) {
   return httpd_resp_send_chunk(static_cast<httpd_req_t *>(ctx), data, size) == ESP_OK;
 }
 
-bool Portal::copy_snapshot_(core::Snapshot *out) {
-  if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, pdMS_TO_TICKS(100)) != pdTRUE)
+bool Portal::request_snapshot_(core::Snapshot *out) {
+  if (this->sample_ready_ == nullptr || this->node_count_ == 0)
     return false;
+
+  // A timed-out fill can signal during a later request. Only the matching generation
+  // grants access to the snapshot, and stale signals do not extend the wait.
+  const uint32_t requested = this->requested_gen_.load(std::memory_order_relaxed) + 1;
+  const TickType_t timeout = pdMS_TO_TICKS(100);
+  const TickType_t start = xTaskGetTickCount();
+  this->requested_gen_.store(requested, std::memory_order_release);
+  this->enable_loop_soon_any_context();
+  while (this->filled_gen_.load(std::memory_order_acquire) != requested) {
+    const TickType_t elapsed = xTaskGetTickCount() - start;
+    if (elapsed >= timeout || xSemaphoreTake(this->sample_ready_, timeout - elapsed) != pdTRUE)
+      return false;
+  }
+
   const uint32_t now = millis();
-  for (size_t i = 0; i < this->value_count_; i++) {
-    this->request_values_[i] = this->samples_[i];
-    if (this->samples_[i].is_text && this->samples_[i].text != nullptr) {
-      std::strncpy(this->request_text_[i], this->sample_text_[i], PORTAL_TEXT_MAX - 1);
-      this->request_text_[i][PORTAL_TEXT_MAX - 1] = '\0';
-      this->request_values_[i].text = this->request_text_[i];
-    }
-  }
-  for (size_t i = 0; i < this->action_count_; i++) {
-    this->request_actions_[i] = this->action_samples_[i];
-    this->request_actions_[i].result.age_ms = now - this->action_rt_[i].result_ms;
-  }
-  const uint32_t seq = this->seq_;
-  const size_t link_count = this->link_count_;
-  std::memcpy(this->request_absent_, this->absent_samples_, sizeof(bool) * this->node_count_);
-  xSemaphoreGive(this->mutex_);
+  for (size_t i = 0; i < this->action_count_; i++)
+    this->action_samples_[i].result.age_ms = now - this->action_samples_[i].result.age_ms;
 
-  if (this->node_count_ == 0)
-    return false;
-
-  out->seq = seq;
   out->uptime_ms = now;
   out->identity.board = this->board_;
   out->identity.node_id = this->node_id_;
@@ -499,15 +584,15 @@ bool Portal::copy_snapshot_(core::Snapshot *out) {
   out->identity.components = this->components_;
   out->identity.components_count = this->components_count_;
   out->nodes = this->nodes_;
-  out->absent_samples = this->request_absent_;
+  out->absent_samples = this->absent_samples_;
   out->node_count = this->node_count_;
-  out->values = this->request_values_;
+  out->values = this->samples_;
   out->value_count = this->value_count_;
   out->actions = this->action_defs_;
-  out->action_samples = this->request_actions_;
+  out->action_samples = this->action_samples_;
   out->action_count = this->action_count_;
   out->links = this->links_;
-  out->link_count = link_count;
+  out->link_count = this->link_count_;
   out->limits = this->limits_;
   out->limit_count = this->limit_count_;
   return true;
@@ -810,11 +895,12 @@ void Portal::send_unauthorized_(httpd_req_t *req, bool stale) {
 
 void Portal::serve_state_(httpd_req_t *req) {
   core::Snapshot snapshot{};
-  if (!this->copy_snapshot_(&snapshot)) {
+  if (!this->request_snapshot_(&snapshot)) {
     this->send_status_(req, "503 Service Unavailable");
     return;
   }
 
+  this->update_seq_(snapshot);
   const size_t query_length = httpd_req_get_url_query_len(req);
   if (query_length >= sizeof(this->query_buf_)) {
     this->send_status_(req, "400 Bad Request");
@@ -937,13 +1023,17 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
       form_text = request->arg("value");
   }
 
+  core::Snapshot snapshot{};
+  if (!this->request_snapshot_(&snapshot)) {
+    this->send_status_(req, "503 Service Unavailable");
+    return;
+  }
   if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, pdMS_TO_TICKS(200)) != pdTRUE) {
     this->send_status_(req, "503 Service Unavailable");
     return;
   }
-  auto &rt = this->action_rt_[found];
-  const core::ActionSample &sample = this->action_samples_[found];
-  const bool busy = rt.pending;
+  auto &sample = this->action_samples_[found];
+  const bool busy = this->sampled_pending_[found];
   const size_t length = request->contentLength();
   // An aborted upload can leave a valid JSON prefix and an old tail at the same address.
   const bool complete = this->body_req_ == request && this->body_total_ == length && this->body_stored_ == length;
@@ -954,6 +1044,7 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
 
   if (outcome.verdict == core::Verdict::VERDICT_BUSY) {
     xSemaphoreGive(this->mutex_);
+    this->update_seq_(snapshot);
     httpd_resp_set_status(req, "409 Conflict");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"error":"busy"})", HTTPD_RESP_USE_STRLEN);
@@ -964,21 +1055,33 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
     ESP_LOGW(TAG, "Action %s refused: invalid body; no action dispatched", def.key);
   }
 
-  rt.result.state = outcome.verdict == core::Verdict::VERDICT_ACCEPT ? core::ActionState::ACTION_STATE_RUNNING
-                                                                     : core::ActionState::ACTION_STATE_REFUSED;
-  rt.result.code = outcome.code;
-  rt.result.value = outcome.value;
-  rt.result_ms = millis();
-  if (outcome.verdict == core::Verdict::VERDICT_ACCEPT) {
-    rt.pending = true;
-    rt.pending_value = outcome.value;
+  const bool accepted = outcome.verdict == core::Verdict::VERDICT_ACCEPT;
+  ActionCommand command;
+  if (accepted || outcome.value.kind != core::ValueKind::VALUE_KIND_TEXT)
+    command = this->action_command_(found, outcome.value);
+  const uint32_t now = millis();
+  // A refusal evaluated against a pending slot can race its completion. Keep the
+  // later completion in live state while returning the verdict for this snapshot.
+  if (!busy || this->pending_actions_[found])
+    this->store_action_result_(found, outcome, command, now);
+  if (accepted) {
+    this->action_rt_[found].pending_value = command;
+    this->pending_actions_.set(found);
+    this->actions_pending_.store(true, std::memory_order_release);
   }
-  this->action_samples_[found].result = rt.result;
-  this->update_seq_locked_();
-  const uint32_t seq = this->seq_;
-  core::ActionResult result = rt.result;
-  result.age_ms = 0;
   xSemaphoreGive(this->mutex_);
+  if (accepted)
+    this->enable_loop_soon_any_context();
+
+  // A first recorded POST advances the initial no-result sequence even before a GET.
+  if (!this->have_fingerprint_)
+    this->seq_++;
+  const core::ActionResult result{
+      accepted ? core::ActionState::ACTION_STATE_RUNNING : core::ActionState::ACTION_STATE_REFUSED, outcome.code, 0,
+      outcome.value};
+  sample.result = result;
+  this->update_seq_(snapshot);
+  const uint32_t seq = snapshot.seq;
 
   const char *status = "400 Bad Request";
   switch (outcome.http) {

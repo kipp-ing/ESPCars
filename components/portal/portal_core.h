@@ -365,7 +365,7 @@ struct Snapshot {
   /// §4.3: the limits table ValueSample::limit_slot indexes (constant data, in flash).
   const ValueLimit *limits{nullptr};
   size_t limit_count{0};
-  /// Main-loop verdicts, parallel to nodes; device requests must copy these under the lock.
+  /// Frozen main-loop verdicts, parallel to nodes.
   /// nullptr supports freestanding callers whose predicates have no cross-task entity reads.
   const bool *absent_samples{nullptr};
 };
