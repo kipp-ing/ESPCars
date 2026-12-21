@@ -45,12 +45,15 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import threading
+from types import SimpleNamespace
 import urllib.error
 from urllib.parse import unquote
 import urllib.request
@@ -1988,6 +1991,214 @@ def test_print_outcome_names_the_device_and_the_failures(capsys) -> None:
     assert "1 confirmed" in out
     assert "4.0 KB off the wire" in out
     assert "L0000433.LOG" in err and "500" in err
+
+
+# ----------------------------------------------------- address pinning without sockets
+
+
+class _MemorySocket:
+    def __init__(self, request):
+        self.input = BytesIO(request)
+        self.output = BytesIO()
+
+    def makefile(self, _mode, *_args):
+        return self.input
+
+    def sendall(self, data):
+        self.output.write(data)
+
+
+@pytest.fixture
+def pin_transport(monkeypatch):
+    fake = FakeDevice()
+    connections = []
+    failures = {}
+    server = SimpleNamespace(fake=fake)
+
+    class Connection(http.client.HTTPConnection):
+        def request(self, method, url, body=None, headers=None, **_kwargs):
+            headers = dict(headers or {})
+            connections.append((self.host, method, url, headers.get("Host")))
+            if failures.get(url, 0):
+                failures[url] -= 1
+                raise ConnectionRefusedError("connection refused")
+            wire = f"{method} {url} HTTP/1.1\r\n"
+            wire += "".join(f"{key}: {value}\r\n" for key, value in headers.items())
+            client = _MemorySocket((wire + "\r\n").encode() + (body or b""))
+            _Handler(client, ("127.0.0.1", 12345), server)
+            self.response = http.client.HTTPResponse(
+                _MemorySocket(client.output.getvalue())
+            )
+            self.response.begin()
+
+        def getresponse(self):
+            return self.response
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    return fake, connections, failures
+
+
+def _address(ip, port, family=socket.AF_INET):
+    sockaddr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+    return [(family, socket.SOCK_STREAM, 0, "", sockaddr)]
+
+
+def test_local_pull_reuses_pin_and_host_for_each_run(pin_transport, dest):
+    fake, connections, _ = pin_transport
+    fake.add(431)
+    fake.add(432)
+    resolves = []
+
+    def resolve(*args):
+        resolves.append(args)
+        return _address("192.0.2.1", 8080)
+
+    pull = sdlog_collect.Collector(
+        "http://Mr-Orange.LOCAL:8080", dest, resolver=resolve, slice_bytes=400
+    )
+    assert pull.collect().confirmed == list(fake.chunks)
+    assert resolves == [("mr-orange.local", 8080, socket.AF_INET, socket.SOCK_STREAM)]
+    assert {method for _, method, _, _ in connections} == {"GET", "POST"}
+    assert {host for host, _, _, _ in connections} == {"192.0.2.1"}
+    assert {host for _, _, _, host in connections} == {"Mr-Orange.LOCAL:8080"}
+
+    assert pull.collect().failed == []
+    assert len(resolves) == 2
+
+
+@pytest.mark.parametrize("fail_ipv4", [False, True])
+def test_local_pin_falls_back_to_first_unspec_address(pin_transport, dest, fail_ipv4):
+    _, connections, _ = pin_transport
+    families = []
+
+    def resolve(_host, port, family, _type):
+        families.append(family)
+        if family == socket.AF_INET:
+            if fail_ipv4:
+                raise socket.gaierror("no IPv4")
+            return []
+        return _address("2001:db8::1", port, socket.AF_INET6) + _address(
+            "192.0.2.1", port
+        )
+
+    pull = sdlog_collect.Collector("http://mr-orange.local", dest, resolver=resolve)
+    assert pull.collect().failed == []
+    assert families == [socket.AF_INET, socket.AF_UNSPEC]
+    assert connections == [("2001:db8::1", "GET", "/sdlog/index", "mr-orange.local")]
+
+
+@pytest.mark.parametrize("slice_bytes", [0, None])
+def test_local_connection_failure_refreshes_pin_once(pin_transport, dest, slice_bytes):
+    fake, connections, failures = pin_transport
+    name = fake.add(431)
+    path = f"/sdlog/f/{name}"
+    failures[path] = 1
+    addresses = iter(["192.0.2.1", "192.0.2.2"])
+
+    def resolve(_host, port, family, _type):
+        assert family == socket.AF_INET
+        return _address(next(addresses), port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local",
+        dest,
+        resolver=resolve,
+        slice_bytes=slice_bytes,
+        retries=2,
+        backoff=0,
+    )
+    assert pull.collect().confirmed == [name]
+    assert [host for host, _, _, _ in connections] == [
+        "192.0.2.1",
+        "192.0.2.1",
+        "192.0.2.2",
+        "192.0.2.2",
+    ]
+
+
+def test_local_http_status_does_not_refresh_pin(pin_transport, dest):
+    fake, connections, _ = pin_transport
+    fake.index_faults = [503]
+    name = fake.add(431)
+    fake.confirm_status[name] = 503
+    addresses = iter(["192.0.2.1"])
+
+    def resolve(_host, port, _family, _type):
+        return _address(next(addresses), port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, retries=2, backoff=0
+    )
+    outcome = pull.collect()
+    assert outcome.fetched == [name]
+    assert outcome.confirmed == []
+    assert {host for host, _, _, _ in connections} == {"192.0.2.1"}
+    assert sum(path == "/sdlog/index" for _, _, path, _ in connections) == 2
+
+
+def test_local_resolver_failure_has_existing_offline_shape(pin_transport, dest):
+    def resolve(*_args):
+        raise socket.gaierror("no address")
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, retries=1
+    )
+    outcome = pull.collect()
+    assert pull.unreachable and pull.offline
+    assert outcome.failed == [
+        ("<index>", "index: URLError: <urlopen error no address>")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "proxy", "bypass", "pinned"),
+    [
+        ("https://mr-orange.local", {}, False, False),
+        ("http://192.0.2.1", {}, False, False),
+        ("http://[2001:db8::1]", {}, False, False),
+        ("http://logger.example", {}, False, False),
+        ("http://mr-orange.local", {"http": "http://proxy.example"}, False, False),
+        ("http://mr-orange.local", {"http": "http://proxy.example"}, True, True),
+    ],
+)
+def test_pin_scope(monkeypatch, dest, url, proxy, bypass, pinned):
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxy)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypass)
+    assert (sdlog_collect.Collector(url, dest)._pin is not None) == pinned
+
+
+def test_pull_no_pin_keeps_hostname(monkeypatch, pin_transport, dest):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+
+    def unexpected_resolve(*_args):
+        pytest.fail("the pin resolver ran despite --no-pin")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_resolve)
+    assert (
+        sdlog_collect.main(
+            ["pull", "http://mr-orange.local:8080", "--into", str(dest), "--no-pin"]
+        )
+        == 0
+    )
+    assert name in fake.confirmed
+    assert {host for host, _, _, _ in connections} == {"mr-orange.local"}
+
+
+def test_pinned_index_refuses_wrong_named_device(pin_transport, dest):
+    fake, connections, _ = pin_transport
+    fake.device = "other-node"
+    fake.add(431)
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=lambda *_: _address("192.0.2.1", 80)
+    )
+
+    outcome = pull.collect()
+
+    assert sdlog_collect.exit_status(pull, outcome) == sdlog_collect.EX_WRONG_TARGET
+    assert "calls itself 'other-node', expected 'mr-orange'" in outcome.failed[0][1]
+    assert [path for _, _, path, _ in connections] == ["/sdlog/index"]
 
 
 # ------------------------------------------------------------------- the CLI shell

@@ -64,6 +64,13 @@ WHAT IS DELIBERATE HERE
                             as a matter of course; restarting a 4 MB chunk each
                             time is how a collection run fails to converge.
 
+    pin local HTTP addresses  macOS mDNS can wait seconds for an unanswered
+                            AAAA query on each new connection. For direct HTTP
+                            to a .local name, try IPv4 first and reuse the address
+                            for the pull while keeping the original HTTP Host.
+                            A connection failure makes the next attempt resolve
+                            again. Use --no-pin for name-based connections.
+
     time-based Range slices  Issue #304: status and chunk data share one httpd
                             task, so status typically waits about one slice.
                             Slices target one second by default. The collector
@@ -152,6 +159,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -309,6 +317,57 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _PinnedHTTP(urllib.request.HTTPHandler):
+    """Connect to a cached address while urllib retains the original URL."""
+
+    def __init__(self, url, resolver):
+        super().__init__()
+        self.authority = url.netloc.rsplit("@", 1)[-1]
+        self.hostname = url.hostname
+        self.port = 80 if url.port is None else url.port
+        self.resolver = resolver
+        self.address = None
+
+    def connection(self, _host, *, timeout):
+        if self.address is None:
+            try:
+                addresses = self.resolver(
+                    self.hostname, self.port, socket.AF_INET, socket.SOCK_STREAM
+                )
+            except OSError:
+                addresses = []
+            if not addresses:
+                addresses = self.resolver(
+                    self.hostname, self.port, socket.AF_UNSPEC, socket.SOCK_STREAM
+                )
+            if not addresses:
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            family, _, _, _, sockaddr = addresses[0]
+            address = sockaddr[0]
+            if family == socket.AF_INET6:
+                if sockaddr[3] and "%" not in address:
+                    address += f"%{sockaddr[3]}"
+                address = f"[{address}]"
+            self.address = address
+        return http.client.HTTPConnection(
+            f"{self.address}:{self.port}", timeout=timeout
+        )
+
+    def http_open(self, request):
+        url = urlparse(request.full_url)
+        port = 80 if url.port is None else url.port
+        if request.has_proxy() or (url.hostname, port) != (self.hostname, self.port):
+            return super().http_open(request)
+        request.add_unredirected_header("Host", self.authority)
+        try:
+            return self.do_open(self.connection, request)
+        except (OSError, http.client.HTTPException) as err:
+            self.address = None
+            if isinstance(err, (urllib.error.URLError, http.client.HTTPException)):
+                raise
+            raise urllib.error.URLError(err) from err
 
 
 class _ArchiveError(Exception):
@@ -517,6 +576,8 @@ class Collector:
         slice_seconds: float = DEFAULT_SLICE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         on_slice: Callable[[int], None] | None = None,
+        resolver: Callable | None = None,
+        pin: bool = True,
     ) -> None:
         if slice_bytes is not None and slice_bytes < 0:
             raise ValueError("slice_bytes must be non-negative")
@@ -528,11 +589,24 @@ class Collector:
         self.on_slice = on_slice
         self.base_url = base_url.rstrip("/")
         self._token = token
-        self._opener = (
-            urllib.request.build_opener(_NoRedirect)
-            if token
-            else urllib.request.build_opener()
-        )
+        url = urlparse(self.base_url)
+        self._pin = None
+        handlers = [_NoRedirect] if token else []
+        if (
+            pin
+            and url.scheme == "http"
+            and url.hostname
+            and url.hostname.endswith(".local")
+            and (
+                not urllib.request.getproxies().get("http")
+                or urllib.request.proxy_bypass(url.netloc)
+            )
+        ):
+            self._pin = _PinnedHTTP(
+                url, socket.getaddrinfo if resolver is None else resolver
+            )
+            handlers.append(self._pin)
+        self._opener = urllib.request.build_opener(*handlers)
         self.dest = Path(dest)
         # An explicit name wins; otherwise the index says who it is; otherwise the
         # host out of the URL. The name is half the dedup key, so it has to be
@@ -571,7 +645,13 @@ class Collector:
             yield number
 
     def _open(
-        self, path: str, *, method: str = "GET", headers: dict | None = None, data=None
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        headers: dict | None = None,
+        data=None,
+        timeout: float | None = None,
     ):
         headers = dict(headers or {})
         if self._token:
@@ -580,12 +660,21 @@ class Collector:
             self.base_url + path, data=data, headers=headers, method=method
         )
         try:
-            return self._opener.open(request, timeout=self.timeout)
+            return self._opener.open(
+                request, timeout=self.timeout if timeout is None else timeout
+            )
         except urllib.error.HTTPError as err:
             if err.code not in _AUTH_STATUS:
                 raise
             err.close()
             raise _Refused(f"{method} {path}: HTTP {err.code} {err.reason}") from None
+
+    def _transport_reason(self, err: BaseException) -> str:
+        # The opener and slice connection handle failures before headers.
+        # Protocol exceptions while reading a body also discard the pin.
+        if self._pin is not None and isinstance(err, http.client.HTTPException):
+            self._pin.address = None
+        return _why(err)
 
     def _name(self) -> str:
         return self.device or urlparse(self.base_url).hostname or "device"
@@ -617,7 +706,7 @@ class Collector:
                 # Any other status is an answer; asking again will not change it.
                 raise _Unreachable(f"index: {reason}", offline=False) from err
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
             # A whole reply arrived. Whatever it is, asking again will not change
             # its shape, so say what arrived instead of leaving the operator with
@@ -643,6 +732,13 @@ class Collector:
                 f"index: the device here calls itself {named!r}, expected {self.expect!r}",
                 offline=False,
             )
+        if self.expect is None and self._pin is not None and named:
+            expected_node = self._pin.hostname.removesuffix(".local")
+            if str(named).lower() != expected_node:
+                raise _Unreachable(
+                    f"index: the device here calls itself {named!r}, expected {expected_node!r}",
+                    offline=False,
+                )
         if named and not self._device_pinned:
             self.device = str(named)
 
@@ -798,7 +894,7 @@ class Collector:
                     transient=err.code in _RACE_STATUS,
                 ) from err
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
             else:
                 return
@@ -866,7 +962,7 @@ class Collector:
             except _Interrupted as err:
                 reason = str(err)
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
             else:
                 complete = True
                 break
@@ -1030,9 +1126,13 @@ class Collector:
             if url.scheme == "https"
             else http.client.HTTPConnection
         )
-        conn = connection_type(url.hostname, url.port, timeout=self.timeout)
         target = url.path + path
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        if self._pin is None:
+            conn = connection_type(url.hostname, url.port, timeout=self.timeout)
+        else:
+            conn = self._pin.connection(url.hostname, timeout=self.timeout)
+            headers["Host"] = self._pin.authority
         adaptive = self.slice_bytes is None
         size = self.slice_bytes or INITIAL_SLICE_BYTES
         rate = None
@@ -1042,8 +1142,14 @@ class Collector:
                 length = end - start + 1
                 headers["Range"] = f"bytes={start}-{end}"
                 sent_at = self.clock() if adaptive else None
-                conn.request("GET", target, headers=headers)
-                with conn.getresponse() as response:
+                try:
+                    conn.request("GET", target, headers=headers)
+                    response = conn.getresponse()
+                except OSError:
+                    if self._pin is not None:
+                        self._pin.address = None
+                    raise
+                with response:
                     status = response.status
                     if status in _AUTH_STATUS:
                         raise _Refused(f"GET {path}: HTTP {status} {response.reason}")
@@ -1217,7 +1323,7 @@ class Collector:
                 # chunk simply comes back next run.
                 return _ChunkFailed(f"confirm: {reason}")
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
         return _ChunkFailed(f"confirm: {reason}", transient=True)
 
@@ -1231,6 +1337,8 @@ class Collector:
         partial is left exactly where the next run wants to find it.
         """
         outcome = Outcome()
+        if self._pin is not None:
+            self._pin.address = None
         self.unreachable = False
         self.offline = False
         try:
@@ -1391,6 +1499,7 @@ def cmd_pull(args) -> int:
         token=args.token,
         slice_bytes=None if args.slice_kb is None else args.slice_kb * 1024,
         slice_seconds=args.slice_seconds,
+        pin=not args.no_pin,
     )
     outcome = pull.collect()
     if outcome.refused is not None:
@@ -1508,6 +1617,9 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=DEFAULT_SLICE_SECONDS,
         help=f"target adaptive slice duration in seconds (default: {DEFAULT_SLICE_SECONDS})",
+    )
+    pull.add_argument(
+        "--no-pin", action="store_true", help="use name-based connections for .local"
     )
     pull.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     pull.add_argument("--token-file", metavar="PATH", help=TOKEN_FILE_HELP)

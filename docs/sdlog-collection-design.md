@@ -464,6 +464,9 @@ arguments:
      The collector now starts at 64 KiB and targets one second per slice
      using smoothed throughput, within 32–512 KiB. This balances status wait
      and request overhead as throughput and round-trip time vary on car WiFi.
+     For direct HTTP to a `.local` name the collector resolves IPv4 first and
+     reuses the address until a connection fails, avoiding repeated macOS mDNS
+     waits for unanswered AAAA queries.
    - `power_save_mode: none` fixes ping RTT (86-1580 ms -> 2-7 ms) but did not change
      the stall; lwIP core locking was not measured.
    - SD bus: S3 runs the card at 20 MHz; the SDSPI trace defaults to 16 slots

@@ -835,6 +835,7 @@ class Campaign:
         self.host_override = args.host
         self.host = None
         self.base = None
+        self._status_client = None
         self.begin = 0
         self.boots = {}
         self.files = {}
@@ -857,7 +858,10 @@ class Campaign:
         return self.console.lines[self.begin :]
 
     def status(self, timeout=20):
-        payload = json.loads(request(self.base, "status", timeout=timeout))
+        if self._status_client is None or self._status_client.base_url != self.base:
+            self._status_client = Collector(self.base, self.out)
+        with self._status_client._open("/sdlog/status", timeout=timeout) as response:
+            payload = json.load(response)
         if payload["device"] != NODE:
             raise Refused("collection status device name changed")
         if not all(
