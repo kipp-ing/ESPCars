@@ -562,14 +562,14 @@ function send(path, value, cb) {
     opts.headers = {"Content-Type":"application/json"};
     opts.body = JSON.stringify({value:value});
   }
-  fetch(path, opts).then(function (r) {
+  fetchRetry(path, opts).then(function (r) {
     if (r.status === 401) return cb({s:"refused", t:L.login});
     if (r.ok) return cb({s:"running"});
     return r.json().then(function (j) { cb({s:"refused", t:j && j.error === "busy" ? L.busy : wtxt(j && j.result && j.result.why) || "HTTP " + r.status}); },
       function () { cb({s:"refused", t:"HTTP " + r.status}); });
   }, function () { cb({s:"refused", t:L.net}); });
 }
-async function fetchState(url, opts, stop) {
+async function fetchRetry(url, opts, stop) {
   for (var n = 3;; n--) {
     var r = await fetch(url, opts);
     if (r.status !== 503 || !n) return r;
@@ -587,7 +587,7 @@ function waitDone(ref, cb) {
   }
   function check() {
     if (finished) return;
-    fetchState("/api/v1/state", null, () => finished).then(function (r) {
+    fetchRetry("/api/v1/state", null, () => finished).then(function (r) {
       if (!r.ok) return Promise.reject("HTTP " + r.status);
       return r.json();
     }).then(function (b) {
@@ -712,7 +712,7 @@ function poll() {
   if (Date.now() - app.busy < 8000) return;
   app.busy = Date.now();
   var fresh = Date.now() - app.fetchedAt < REFRESH_MS;
-  fetchState("/api/v1/state" + (fresh && app.seq !== null ? "?after=" + app.seq : ""), {headers:{"Accept":"application/json"}})
+  fetchRetry("/api/v1/state" + (fresh && app.seq !== null ? "?after=" + app.seq : ""), {headers:{"Accept":"application/json"}})
     .then(function (r) {
       app.link = r.ok ? "ok" : "stale";
       return r.status === 200 ? r.json() : null;
