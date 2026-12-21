@@ -341,6 +341,34 @@ that produces chunks faster than they are confirmed will still hit
 until a remount can see them. Size `max_chunks` for the longest stretch the
 device will run **without confirmations**, not for a single drive.
 
+#### ESP32-C5 with PSRAM
+
+On a board with quad PSRAM, use
+`psram: {mode: quad, speed: 80MHz, ignore_not_found: false}`. The record ring
+moves to PSRAM only when `ignore_not_found: false` guarantees PSRAM at boot.
+With the upstream default `ignore_not_found: true`, the ring stays in internal
+RAM. The boot log reports the placement. A 2,048-record ring uses 40 KiB.
+Allocation failure stops sd_logger and logs an error.
+
+Under `esp32:`, set `flash_mode: qio` only if the module's flash supports QIO.
+Set `framework.advanced.flash_chip: generic` under `esp32:` only if the boot
+log reports the generic flash driver. These settings depend on the board.
+
+Keep the writer, tap-drain, and collection HTTP stacks internal. SDSPI
+command and response buffers on an external stack require temporary DMA
+buffers per transaction. Under full load, moving the stacks cut pull rate
+by 30–40% and saturated the writer.
+
+With two CAN buses at 89.5% load each and 500 kbit/s, QIO flash and the PSRAM
+ring together kept pull rate within the run-to-run spread of about 330–350
+KiB/s and raised minimum free internal heap from about 25 to 70 KB. QIO without
+PSRAM raised pull rate by about 25%, with minimum free internal
+heap still around 25 KB. Quad PSRAM at 120 MHz measured a 16% pull-rate gain.
+Treat 120 MHz as an opt-in because the C5 tunes quad PSRAM
+once at boot, with no temperature retuning. Keep WiFi and lwIP internal for
+collection throughput. Setting `use_psram: true` under `wifi:` reduced pull
+rate by 22–24% in the same workload.
+
 ### 3.6 Profile queue and write latency (optional)
 
 Set `-DESPCARS_SD_LATENCY` in `esphome.build_flags` and enable esp_timing

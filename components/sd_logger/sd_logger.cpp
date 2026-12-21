@@ -502,6 +502,16 @@ bool append_json(char *out, size_t out_size, size_t *used, const char *format, .
 }
 
 void SdLogger::setup() {
+#ifdef USE_SD_LOGGER_PSRAM
+  // The ISR produces into the gateway's own tap rings. Only tasks access this record ring.
+  static constexpr uint32_t PSRAM_CAPS = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  this->ring_ = static_cast<LogRecord *>(heap_caps_malloc(this->buffer_depth_ * sizeof(LogRecord), PSRAM_CAPS));
+  if (this->ring_ == nullptr) {
+    ESP_LOGE(TAG, "PSRAM allocation failed for the record ring");
+    this->mark_failed(LOG_STR("SD logger PSRAM allocation failed"));
+    return;
+  }
+#endif
   if (this->stats_log_interval_ms_ != 0)
     this->set_interval(this->stats_log_interval_ms_, [this]() { this->log_stats_(); });
 #ifdef ESPT_MEMORY_GAUGE
@@ -589,6 +599,7 @@ void SdLogger::setup() {
   // coupling is what §4.3 measured as 4765 tap records lost in 6 stall-shaped bursts. Still far below
   // LIN_UART_EVT_PRIORITY, whose wire timing always wins. Static stack: see TAP_DRAIN_STACK_BYTES.
   if (this->can_tap_count_ > 0) {
+    // Keep the tap consumer internal as well to preserve drain throughput under full load.
     this->tap_drain_task_ = xTaskCreateStatic(&SdLogger::tap_drain_trampoline, "sdlog_tap", TAP_DRAIN_STACK_WORDS, this,
                                               SD_TAP_DRAIN_PRIORITY, tap_drain_stack, &tap_drain_tcb);
   }
@@ -677,6 +688,8 @@ void SdLogger::setup() {
 // A format operation parks this task and resumes it on the same static stack. Only
 // final shutdown deletes it: a self-deleted task's stack remains owned until idle reaps it.
 bool SdLogger::start_writer_() {
+  // Keep the stack internal. SDSPI command/response buffers on a PSRAM stack need a
+  // per-transaction SPI DMA bounce (IDF 5.5.6 spi_master.c:1192), which stalled the writer under load.
   static StaticTask_t writer_tcb;                          // NOLINT: FreeRTOS owns this storage
   static StackType_t writer_stack[SD_WRITER_STACK_BYTES];  // NOLINT: FreeRTOS owns this storage
   static_assert(sizeof(StackType_t) == 1, "ESP-IDF specifies task stack depth in bytes");
@@ -1250,6 +1263,12 @@ const char *SdLogger::get_recovery_state() const {
 }
 
 void SdLogger::confine_format(const std::string &confirmation) {
+#ifdef USE_SD_LOGGER_PSRAM
+  if (this->ring_ == nullptr) {
+    ESP_LOGW(TAG, "confine format refused: PSRAM record ring unavailable");
+    return;
+  }
+#endif
   // Refuse before looking at card_, stopping a task, or touching SPI. This is
   // deliberately an exact comparison: whitespace and case changes must not
   // turn a copied automation into an erase command.
@@ -4725,6 +4744,15 @@ void SdLogger::log_stats_() {
 
 void SdLogger::dump_config() {
   ESP_LOGCONFIG(TAG, "SD logger:");
+#ifdef USE_SD_LOGGER_PSRAM
+  if (this->ring_ == nullptr) {
+    ESP_LOGCONFIG(TAG, "  Record ring: unavailable (PSRAM allocation failed)");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Record ring: PSRAM");
+  }
+#else
+  ESP_LOGCONFIG(TAG, "  Record ring: internal");
+#endif
   ESP_LOGCONFIG(TAG, "  SPI: clk=%d mosi=%d miso=%d cs=%d @ %" PRIu32 " Hz; last mount kHz max=%" PRIu32 " actual=%d",
                 this->clk_pin_, this->mosi_pin_, this->miso_pin_, this->cs_pin_, this->clock_hz_,
                 this->card_max_freq_khz_.load(std::memory_order_relaxed),

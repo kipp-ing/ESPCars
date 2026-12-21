@@ -24,7 +24,7 @@ from typing import Any
 
 from esphome import automation, core, pins
 import esphome.codegen as cg
-from esphome.components import time
+from esphome.components import psram, time
 from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
@@ -1248,13 +1248,16 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_mount_point(config[CONF_MOUNT_POINT]))
     cg.add(var.set_buffer_depth(config[CONF_BUFFER_DEPTH]))
     owner = config[CONF_ID]
-    cg.add(
-        var.set_ring_storage(
-            cg.static_buffer(
-                owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+    if psram.is_guaranteed():
+        cg.add_define("USE_SD_LOGGER_PSRAM")
+    else:
+        cg.add(
+            var.set_ring_storage(
+                cg.static_buffer(
+                    owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+                )
             )
         )
-    )
     # A uint32_t array guarantees the word alignment required by SDSPI DMA.
     block = cg.static_buffer(
         owner, cg.uint32, "sd_logger::SdLogger::BLOCK_BUF_SIZE / sizeof(uint32_t)"
@@ -1325,6 +1328,9 @@ async def to_code(config: ConfigType) -> None:
             for name, value in (
                 ("CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM", 6),
                 ("CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM", 12),
+                # Cap the serving BA window at 6 with the 6/12 RX buffers.
+                # IDF wifi_init.c rejects windows above dynamic RX or twice static RX.
+                ("CONFIG_ESP_WIFI_RX_BA_WIN", 6),
                 ("CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM", 18),
                 ("CONFIG_ESP_WIFI_IRAM_OPT", False),
                 ("CONFIG_ESP_WIFI_RX_IRAM_OPT", False),

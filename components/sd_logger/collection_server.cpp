@@ -296,6 +296,7 @@ bool CollectionServer::start(uint16_t port) {
   config.recv_wait_timeout = static_cast<uint16_t>(SD_LOG_SEND_WAIT_S);
   // The handler reads the card and formats JSON on this stack. The 8 KiB budget is independently
   // measured by the completed-response high-water mark below; the staging block has static storage.
+  // Keep the default internal stack. PSRAM stacks cut pull rate by 30–40 % under full load.
   config.stack_size = SD_LOG_HTTPD_STACK_SIZE;
   // Override HTTPD_DEFAULT_CONFIG: the IDF default outranks the writer. Explicitly cap serving
   // at the writer priority so it cannot preempt logging by priority.
