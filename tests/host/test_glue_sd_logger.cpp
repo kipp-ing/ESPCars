@@ -1345,7 +1345,7 @@ TEST(sd_tap_ignores_switch) {
   CHECK_EQ(log.card_dropped_.load(), 2u);
 }
 
-// §14 acceptance tests. Boundary callbacks inspect state at the actual I/O call.
+// SDL-W and SDL-COL acceptance tests. Boundary callbacks inspect state at the actual I/O call.
 TEST(sdl_w1_open_append_and_sector_writes) {
   reset_fakes();
   SdLogger log;
