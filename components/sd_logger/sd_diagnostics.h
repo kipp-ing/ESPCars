@@ -11,6 +11,7 @@
 #endif
 
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -105,9 +106,10 @@ static_assert(SD_MOUNT_FAILURE_LINE_BYTES > SD_MOUNT_FAILURE_LINE_WORST_CASE,
 enum class WriteFailureAction : uint8_t {
   WRITE_FAILURE_ACTION_RETRY_RECOVERY,
   WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC,
+  WRITE_FAILURE_ACTION_CARD_FULL,
 };
 
-PROGMEM_STRING_TABLE(WriteFailureActionStrings, "retry_recovery", "stop_no_bus_traffic");
+PROGMEM_STRING_TABLE(WriteFailureActionStrings, "retry_recovery", "stop_no_bus_traffic", "card_full");
 
 inline const char *write_failure_action_str(WriteFailureAction action) {
   return WriteFailureActionStrings::get_progmem_str(static_cast<uint8_t>(action), 0);
@@ -119,9 +121,23 @@ inline const char *write_failure_action_str(WriteFailureAction action) {
 /// inside FatFs/VFS before the ladder's remount work can change the outcome. A real card-gone
 /// failure has to be discovered by asking the card something, so it advances the trace and remains
 /// recoverable by the existing ladder.
-inline WriteFailureAction classify_write_failure(uint32_t spi_commands_issued) {
+inline WriteFailureAction classify_write_failure(int write_errno, uint32_t spi_commands_issued) {
+  if (write_errno == ENOSPC)
+    return WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL;
   return spi_commands_issued == 0 ? WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC
                                   : WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY;
+}
+
+enum class CardFullAction : uint8_t {
+  CARD_FULL_ACTION_RETRY,
+  CARD_FULL_ACTION_HOLD,
+  CARD_FULL_ACTION_STOP,
+};
+
+inline CardFullAction card_full_action(WriteFailureAction failure, bool retaining, bool reclaimed) {
+  if (failure != WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL || !retaining)
+    return CardFullAction::CARD_FULL_ACTION_STOP;
+  return reclaimed ? CardFullAction::CARD_FULL_ACTION_RETRY : CardFullAction::CARD_FULL_ACTION_HOLD;
 }
 
 struct RawSectorRequest {

@@ -733,7 +733,24 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
     assert CORE.data.get(KEY_VFS_DIR_REQUIRED) is True
 
 
-# ------------------------------------------------------------ FATFS sdkconfig
+# --------------------------------------------------------------- IDF sdkconfig
+
+
+@pytest.fixture
+def sdkconfig_codegen(set_core_config, monkeypatch):
+    from esphome.components import sd_logger as module
+    from esphome.components.esp32.const import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
+    from esphome.core import CORE
+
+    setup_c6(set_core_config)
+    generated_options = {}
+    CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS] = generated_options
+    monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
+    monkeypatch.setattr(module.cg, "new_Pvariable", MagicMock())
+    monkeypatch.setattr(module.cg, "register_component", AsyncMock())
+    monkeypatch.setattr(module.cg, "static_buffer", MagicMock())
+    monkeypatch.setattr(module.cg, "add", MagicMock())
+    return generated_options
 
 
 @pytest.mark.parametrize(
@@ -749,27 +766,17 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
 )
 @pytest.mark.parametrize(("serve", "depth"), [(False, None), (True, None), (True, 512)])
 def test_wl_sector_size_and_spi_trace_codegen(
-    set_core_config, monkeypatch, sdkconfig_options, serve, depth
+    sdkconfig_codegen, monkeypatch, sdkconfig_options, serve, depth
 ) -> None:
     from esphome.components import sd_logger as module
-    from esphome.components.esp32.const import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
     from esphome.core import CORE
 
-    setup_c6(set_core_config)
     config = validate(
         sd_logger(collection={"serve": True} if serve else None, spi_trace_depth=depth)
     )
     monkeypatch.setattr(
         CORE, "config", _gateway_full_config(sdkconfig_options=sdkconfig_options)
     )
-    generated_options = {}
-    CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS] = generated_options
-    monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
-    monkeypatch.setattr(module.cg, "new_Pvariable", MagicMock())
-    monkeypatch.setattr(module.cg, "register_component", AsyncMock())
-    monkeypatch.setattr(module.cg, "static_buffer", MagicMock())
-    monkeypatch.setattr(module.cg, "add", MagicMock())
-
     asyncio.run(module.to_code(config))
 
     expected_options = {}
@@ -778,11 +785,57 @@ def test_wl_sector_size_and_spi_trace_codegen(
             "CONFIG_WL_SECTOR_SIZE_512": True,
             "CONFIG_WL_SECTOR_SIZE_4096": False,
         }
-    assert generated_options == expected_options
+    assert {
+        key: value
+        for key, value in sdkconfig_codegen.items()
+        if key.startswith("CONFIG_WL_SECTOR_SIZE")
+    } == expected_options
     assert any(
         define.as_macro == f"#define SD_LOGGER_SPI_TRACE_DEPTH {depth or 16}"
         for define in CORE.defines
     )
+
+
+@pytest.mark.parametrize(
+    ("collection", "user_override", "wifi_default"),
+    [
+        ({"serve": True}, False, False),
+        ({"serve": True}, False, True),
+        ({"serve": False}, False, False),
+        (None, False, False),
+        ({"serve": True}, True, False),
+    ],
+)
+def test_v36_serving_wifi_heap_codegen(
+    sdkconfig_codegen, monkeypatch, collection, user_override, wifi_default
+) -> None:
+    from esphome.components import sd_logger as module
+    from esphome.components.esp32 import RawSdkconfigValue
+    from esphome.core import CORE
+
+    key = "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM"
+    user_options = {key: "24"} if user_override else {}
+    monkeypatch.setattr(
+        CORE, "config", _gateway_full_config(sdkconfig_options=user_options, wifi={})
+    )
+    if user_override:
+        sdkconfig_codegen[key] = RawSdkconfigValue(user_options[key])
+    elif wifi_default:
+        sdkconfig_codegen[key] = 64
+
+    asyncio.run(module.to_code(validate(sd_logger(collection=collection))))
+
+    defaults = {
+        "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM": 6,
+        key: RawSdkconfigValue("24") if user_override else 12,
+        "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM": 18,
+        "CONFIG_ESP_WIFI_IRAM_OPT": False,
+        "CONFIG_ESP_WIFI_RX_IRAM_OPT": False,
+        "CONFIG_LWIP_IRAM_OPTIMIZATION": False,
+    }
+    assert {
+        name: value for name, value in sdkconfig_codegen.items() if name in defaults
+    } == (defaults if collection and collection["serve"] else {})
 
 
 @pytest.mark.parametrize(

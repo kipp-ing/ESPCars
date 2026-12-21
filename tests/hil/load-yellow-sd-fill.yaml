@@ -1,0 +1,7 @@
+# Isolated HIL bench only. Fill the card at full load for the retention restart check.
+packages:
+  load: !include load-yellow-sd-wifi.yaml
+
+sd_logger:
+  collection:
+    enabled: false

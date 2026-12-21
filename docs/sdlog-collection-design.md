@@ -268,7 +268,13 @@ the policy for what happens when collection does not keep up *is* the feature.
 **Decision: drop oldest un-collected.** Above a fill threshold, delete
 oldest-first — CONFIRMED chunks preferentially, then SEALED ones that were never
 collected. The card is a circular buffer in which collected chunks are the free
-list. Logging never stops; the oldest history loses.
+list. At mount the writer reclaims chunks until fill is below the threshold
+or no victim is available, then opens the first log. When a write hits
+`ENOSPC`, the writer discards a victim and retries the same write. If it runs
+out of victims, it holds the open file and buffered bytes
+and retries on the retention cadence. Producers keep counting ring overflows
+for the next `#drop` pass. With retention off, a full card stops logging for
+the run.
 
 **The gap must be stated in-band.** This mirrors the design already in the file
 format: `#drop` markers are emitted when a counter moves, and `card_dropped` is

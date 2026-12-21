@@ -484,30 +484,14 @@ rings fully.
 `collection.enabled: true` with `serve: true` (the default) requires a
 `wifi:` block (V22) — otherwise the server binds an interface that never
 exists and the card just fills.
+With retention on, a full card is reclaimed at mount or on demand while writing, and the writer waits if no chunk can be reclaimed. With retention off, the card fills and the writer stops for the run.
 
-**ESP32-C5 with WiFi serving needs heap headroom.** The C5 has 128 KB less SRAM
-than the C6, and lwIP/WiFi allocate a buffer per TCP segment in flight. Below
-about 25 KB free heap a chunk transfer stalls after the first segment (no error,
-just TCP retransmit backoff). Measured on the bench with two tapped CAN ports and
-the stock WiFi config: C5 about 22 KB free under load at the default
-`buffer_depth: 2048`, C6 about 124 KB. On a C5 that serves chunks, first cap the
-WiFi buffers and keep WiFi/lwIP code out of IRAM — this frees about 18 KB with no
-measured throughput loss (about 560 KB/s per chunk):
-
-```yaml
-esp32:
-  framework:
-    sdkconfig_options:
-      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
-      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "12"
-      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "18"
-      CONFIG_ESP_WIFI_IRAM_OPT: "n"
-      CONFIG_ESP_WIFI_RX_IRAM_OPT: "n"
-      CONFIG_LWIP_IRAM_OPTIMIZATION: "n"
-```
-
-If that is not enough, lower `buffer_depth` (each record is 20 B; 1024 frees
-about 20 KB). Check the free heap during a transfer either way.
+**ESP32-C5 with WiFi serving needs heap headroom.** On the C5, chunk downloads
+can stall below about 25 KB of free heap. When `collection.serve: true`, sd_logger
+defaults WiFi static RX, dynamic RX, and dynamic TX buffer counts to 6, 12, and
+18, and disables the WiFi, WiFi RX, and lwIP IRAM optimizations on all supported
+chips. Set any of these keys under `esp32.framework.sdkconfig_options` to
+override that default individually.
 
 ### Collection server endpoints (Phase B, private `esp_http_server`)
 

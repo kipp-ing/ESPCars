@@ -5,18 +5,43 @@
 #include "harness.h"
 #include "sd_diagnostics.h"
 
+using esphome::sd_logger::card_full_action;
+using esphome::sd_logger::CardFullAction;
 using esphome::sd_logger::classify_write_failure;
 using esphome::sd_logger::SdSpiTraceEntry;
 using esphome::sd_logger::SdSpiTraceRing;
 using esphome::sd_logger::WriteFailureAction;
 
 TEST(write_failure_without_spi_traffic_stops_recovery) {
-  CHECK(classify_write_failure(0) == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
+  CHECK(classify_write_failure(EIO, 0) == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
 }
 
 TEST(write_failure_with_any_spi_traffic_keeps_the_ladder) {
-  CHECK(classify_write_failure(1) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
-  CHECK(classify_write_failure(3) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(EIO, 1) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(EIO, 3) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+}
+
+TEST(write_failure_enospc_takes_precedence_over_spi_traffic) {
+  const auto full = WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL;
+  CHECK(classify_write_failure(ENOSPC, 0) == full);
+  CHECK(classify_write_failure(ENOSPC, 3) == full);
+}
+
+TEST(card_full_action_requires_retention_and_an_available_victim_to_retry) {
+  for (bool retaining : {false, true}) {
+    for (bool reclaimed : {false, true}) {
+      const auto failure = classify_write_failure(ENOSPC, 0);
+      const auto action = card_full_action(failure, retaining, reclaimed);
+      const auto expected =
+          !retaining ? CardFullAction::CARD_FULL_ACTION_STOP
+                     : (reclaimed ? CardFullAction::CARD_FULL_ACTION_RETRY : CardFullAction::CARD_FULL_ACTION_HOLD);
+      CHECK(action == expected);
+      CHECK(card_full_action(classify_write_failure(EIO, 0), retaining, reclaimed) ==
+            CardFullAction::CARD_FULL_ACTION_STOP);
+      CHECK(card_full_action(classify_write_failure(EIO, 1), retaining, reclaimed) ==
+            CardFullAction::CARD_FULL_ACTION_STOP);
+    }
+  }
 }
 
 TEST(write_failure_trace_summary_pins_the_failing_span) {

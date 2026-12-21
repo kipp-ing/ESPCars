@@ -1,0 +1,81 @@
+# Isolated HIL bench only. Offer 89.6% load on segB at 500 kbit/s.
+# Purple has no LED hardware. Console logs identify the board and its state.
+esphome:
+  name: mr-purple-load
+  on_boot:
+    - priority: -100
+      then:
+        - logger.log: "Purple load idle: waiting 10s"
+        - delay: 10s
+        - can_gateway.start_cyclic: load_a
+        - can_gateway.start_cyclic: load_b
+        - can_gateway.start_cyclic: load_c
+        - can_gateway.start_cyclic: load_d
+        - logger.log: "Purple load active on can0"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+external_components:
+  - source:
+      type: local
+      path: ../../components
+
+can_gateway:
+  id: gw
+  ports:
+    - id: can0
+      tx_order: priority
+      tx_pin: GPIO26
+      rx_pin: GPIO25
+      bit_rate: 500kbps
+      on_bus_off:
+        - lambda: ESP_LOGE("stress", "CAN bus-off");
+  # Standard data frames: 1 SOF + 12 arbitration + 6 control + 64 data
+  # + 15 CRC + 1 CRC delimiter + 2 ACK + 7 EOF + 3 IFS = 111 bits unstuffed.
+  # For the IDs below and eight 0x55 bytes, CRC-15/CAN (0x4599, init 0)
+  # in ID order is 0x4B14, 0x6778, 0x4B89, 0x1351. Stuffing SOF
+  # through CRC adds one bit per frame (after zero-based raw bits 13, 14, 14, 14).
+  # 112 bits / 500 kbit/s = 224 us per frame. Four frames per 1 ms give
+  # 448 bits/ms / 500 bits/ms = 89.6% offered load on the healthy bench.
+  cyclic_sends:
+    - id: load_a
+      enabled: false
+      port: can0
+      can_id: 0x508
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_b
+      enabled: false
+      port: can0
+      can_id: 0x50C
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_c
+      enabled: false
+      port: can0
+      can_id: 0x514
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+    - id: load_d
+      enabled: false
+      port: can0
+      can_id: 0x51C
+      interval: 1ms
+      data: [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &c = id(can0)->counters();
+          // Cumulative submit counts. Backpressure retries count as separate refused attempts.
+          ESP_LOGI("stress", "STRESS can0 sent=%u tx_dropped=%u tx_failed=%u",
+                   (unsigned) c.injected.load(std::memory_order_relaxed),
+                   (unsigned) c.inject_refused.load(std::memory_order_relaxed),
+                   (unsigned) c.tx_fail.load(std::memory_order_relaxed));

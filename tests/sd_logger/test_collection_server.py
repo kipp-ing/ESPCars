@@ -97,6 +97,18 @@ def test_the_status_route_is_served_even_though_no_client_calls_it() -> None:
     )
 
 
+def test_status_route_reads_card_full_hold_state_and_counters() -> None:
+    status = _function_body(
+        _server_source(), "esp_err_t CollectionServer::serve_status_"
+    )
+    for getter in (
+        "get_card_full_hold",
+        "get_card_full_holds",
+        "get_card_full_hold_ms",
+    ):
+        assert f"this->parent_->{getter}()" in status
+
+
 def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records() -> (
     None
 ):
@@ -104,7 +116,10 @@ def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_record
     source = _logger_source()
     sync = _function_body(source, "int SdLogger::sync_fd_")
     assert "fsync(this->fd_)" in sync
-    for signature in ("bool SdLogger::close_file_", "void SdLogger::sync_file_"):
+    for signature in (
+        "bool SdLogger::close_file_",
+        "void SdLogger::sync_existing_file_",
+    ):
         body = _function_body(source, signature)
         assert "if (this->sync_fd_() != 0)" in body
         assert 'this->enter_failed_("fsync")' in body
@@ -356,8 +371,9 @@ def test_sdl_w1_only_closing_flush_can_write_partial_sectors() -> None:
 
 
 def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
-    # sd_logger's codegen sets no IDF sdkconfig option at all, so none of its Python sources may
-    # name CONFIG_FATFS_IMMEDIATE_FSYNC or call an sdkconfig-option helper.
+    # sd_logger's codegen sets a few IDF sdkconfig defaults (WL sector size, WiFi heap when
+    # serving), but never a FATFS one: none of its Python sources may name
+    # CONFIG_FATFS_IMMEDIATE_FSYNC or pass any CONFIG_FATFS_* key to an sdkconfig helper.
     sources = sorted(_component_dir().glob("*.py"))
     assert sources
     for path in sources:
@@ -370,7 +386,13 @@ def test_sdl_w2_codegen_does_not_enable_immediate_fsync() -> None:
                 name = (
                     func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
                 )
-                assert "sdkconfig_option" not in name, (path.name, node.lineno)
+                if "sdkconfig" in name and node.args:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        assert not first.value.startswith("CONFIG_FATFS"), (
+                            path.name,
+                            node.lineno,
+                        )
 
 
 def test_sdl_w3_no_preallocation_as_is() -> None:
