@@ -206,9 +206,14 @@ inline int httpd_resp_send_err(httpd_req_t *r, int status, const char *message) 
   r->response = message;
   return ESP_OK;
 }
-inline void esp_fill_random(void *data, size_t size) {
+inline bool random_bytes(uint8_t *data, size_t size) {
   static unsigned char next = 0;
   std::memset(data, ++next, size);
+  return true;
+}
+template<size_t N> void format_hex_to(char (&out)[N], const uint8_t *bytes, size_t size) {
+  for (size_t i = 0; i < size && 2 * i + 2 < N; i++)
+    std::snprintf(out + 2 * i, 3, "%02x", static_cast<unsigned>(bytes[i]));
 }
 struct AsyncWebServerRequest {
   httpd_req_t req;
@@ -273,6 +278,7 @@ struct Component {
     failure_reason = reason;
   }
   void status_set_warning() { warning = true; }
+  void status_clear_warning() { warning = false; }
   void disable_loop() { loop_enabled = false; }
   void enable_loop_soon_any_context() { pending_enable.store(true, std::memory_order_release); }
   void run_enabled_loop() {

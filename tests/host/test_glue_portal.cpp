@@ -2,6 +2,7 @@
 #define ESP_LOGE(tag, ...) portal_test_log(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) portal_test_log(__VA_ARGS__)
 #define ESP_LOGD(tag, ...) portal_test_debug_log(__VA_ARGS__)
+#define ESP_LOGV(tag, ...) portal_test_ignore(__VA_ARGS__)
 #define ESP_LOGCONFIG(tag, ...) portal_test_ignore(__VA_ARGS__)
 #include "portal_runtime.h"
 
@@ -10,41 +11,44 @@
 using namespace esphome;
 using namespace esphome::portal;
 
-namespace {
-class TestPortal : public Portal {
+namespace esphome::portal {
+class TestPortal {
  public:
-  using Portal::request_snapshot_;
+  Portal instance;
   bool read_snapshot(core::Snapshot *out) {
-    if (!this->request_snapshot_(out))
+    if (!this->instance.request_snapshot_(out))
       return false;
-    this->update_seq_(*out);
+    this->instance.update_seq_(*out);
     return true;
   }
   void prime_sample() {
     core::Snapshot snapshot{};
     CHECK(this->read_snapshot(&snapshot));
   }
-  void clear_auth() { this->auth_enabled_ = false; }
+  void clear_auth() { this->instance.auth_enabled_ = false; }
   std::string digest(const char *uri, const char *nc = "00000001") {
     httpd_req_t challenge;
-    this->send_unauthorized_(&challenge);
+    this->instance.send_unauthorized_(&challenge);
     const auto &header = challenge.headers["WWW-Authenticate"];
     const auto start = header.find("nonce=\"") + 7;
     return "Digest username=\"demo\", realm=\"Login Required\", nonce=\"" + header.substr(start, 32) + "\", uri=\"" +
            uri + "\", qop=auth, nc=" + nc + ", cnonce=\"client\", response=\"00000000000000000000000000000000\"";
   }
   void login(AsyncWebServerRequest &request) { request.authorization = this->digest(request.req.uri); }
-  using Portal::serve_state_;
-  using Portal::serve_frontend_;
-  void set_seq(uint32_t seq) { this->seq_ = seq; }
-  size_t query_capacity() const { return sizeof(this->query_buf_); }
-  bool pending(size_t i = 0) const { return this->pending_actions_[i]; }
+  void serve_state_(httpd_req_t *req) { this->instance.serve_state_(req); }
+  void serve_frontend_(httpd_req_t *req) { this->instance.serve_frontend_(req); }
+  void set_seq(uint32_t seq) { this->instance.seq_ = seq; }
+  size_t query_capacity() const { return sizeof(this->instance.query_buf_); }
+  bool pending(size_t i = 0) const { return this->instance.pending_actions_[i]; }
   core::ActionSample action_sample(size_t i = 0) const {
-    auto sample = this->action_samples_[i];
-    sample.result = this->action_result_(i);
+    auto sample = this->instance.action_samples_[i];
+    sample.result = this->instance.action_result_(i);
     return sample;
   }
 };
+}  // namespace esphome::portal
+
+namespace {
 struct Rig {
   web_server_base::WebServerBase base;
   TestPortal portal;
@@ -68,21 +72,21 @@ struct Rig {
     node.absent_why = absent_why;
     node.absent_fn = absent;
     node.absent_ctx = ctx;
-    portal.set_nodes(nodes.data(), node_count);
+    portal.instance.set_nodes(nodes.data(), node_count);
   }
   void add_value(const char *key, const char *label, const char *unit, int8_t decimals, core::ReadingKind kind,
                  void *entity) {
     const uint16_t text_slot = kind == core::ReadingKind::READING_KIND_TEXT ? text_count++ : 0;
     values[value_count] = {key, label, unit, decimals, kind, text_slot, 0};
-    portal.set_value_entity(value_count++, entity);
+    portal.instance.set_value_entity(value_count++, entity);
     nodes[node_count - 1].value_count++;
-    portal.set_values(values.data(), value_count);
+    portal.instance.set_values(values.data(), value_count);
   }
   void add_action(const char *key, const char *label, core::Control control, int8_t decimals, void *entity) {
     actions[action_count] = {key, label, control, decimals};
-    portal.set_action_entity(action_count++, entity);
+    portal.instance.set_action_entity(action_count++, entity);
     nodes[node_count - 1].action_count++;
-    portal.set_actions(actions.data(), action_count);
+    portal.instance.set_actions(actions.data(), action_count);
   }
 
   Rig(const char *id = "dev", core::NodeAbsentFn absent = nullptr, void *ctx = nullptr) {
@@ -92,15 +96,15 @@ struct Rig {
     // The existing protocol cases control action execution explicitly. Model a
     // slipped dispatch after giving the sample, then let the test drive a later pass.
     portal_test_defer_sample_pass_actions = true;
-    portal_test_drive_sample = [this] { portal.run_enabled_loop(); };
+    portal_test_drive_sample = [this] { portal.instance.run_enabled_loop(); };
     portal_test_logs.clear();
     portal_test_debug_logs.clear();
     portal_test_lock_timeouts.clear();
     portal_test_query_copies = 0;
     portal_test_now_ms = 100;
     captive_portal::portal_test_ap.active = false;
-    portal.set_base(&base);
-    portal.set_auth("demo", "demo-pass");
+    portal.instance.set_base(&base);
+    portal.instance.set_auth("demo", "demo-pass");
     add_node("car", "car", "Vehicle", core::NO_PARENT, 0, false);
     add_node(id, "device", "Device", 0, 0, false, absent ? "switched_off" : nullptr, absent, ctx);
   }
@@ -118,7 +122,7 @@ TEST(portal_s4_build_without_auth_support_refuses_actions) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
@@ -126,11 +130,11 @@ TEST(portal_s4_build_without_auth_support_refuses_actions) {
   request.authenticated = false;
   std::string body = R"({"value":true})";
   request.form_value = body;
-  r.portal.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(request.authentication_calls, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 0u);
 }
 #elif !defined(PORTAL_TEST_NO_CAPTIVE)
@@ -147,11 +151,11 @@ TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
     return !s.sw.state;
   };
   Rig r("dev", predicate, &source);
-  r.portal.setup();
+  r.portal.instance.setup();
   portal_test_drive_sample = [&] {
     std::thread loop([&] {
       source.loop_thread = std::this_thread::get_id();
-      r.portal.run_enabled_loop();
+      r.portal.instance.run_enabled_loop();
     });
     loop.join();
   };
@@ -171,7 +175,7 @@ TEST(portal_b2_absence_snapshot_is_frozen_from_main_loop) {
 
 TEST(portal_b2_link_count_is_frozen_until_the_next_request) {
   Rig r;
-  r.portal.setup();
+  r.portal.instance.setup();
   portal_test_after_sample = [&] { captive_portal::portal_test_ap.active = true; };
   core::Snapshot snap{};
   CHECK(r.portal.read_snapshot(&snap));
@@ -187,7 +191,7 @@ TEST(portal_b2_configured_long_paths_with_after_are_served) {
   std::string id(27, 'p');
   id += "." + std::string(40, 'c');
   Rig r(id.c_str());
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   for (const auto &query : {"path=" + id, "path=" + id + "&after=4294967295", "after=4294967295&path=" + id}) {
     httpd_req_t req;
@@ -206,12 +210,12 @@ TEST(portal_b2_dynamic_select_overflow_is_disabled_without_partial_utf8) {
   select.traits.options = {"one", oversized.c_str()};
   select.active = 1;
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(!r.portal.action_sample().has_value);
   CHECK_EQ(r.portal.action_sample().option_count, 0u);
-  CHECK(r.portal.warning);
+  CHECK(r.portal.instance.warning);
   CHECK(!portal_test_logs.empty());
   if (!portal_test_logs.empty())
     CHECK(portal_test_logs.back().find("disabled: options must fit in 63 bytes") != std::string::npos);
@@ -224,7 +228,7 @@ TEST(portal_b2_select_exact_byte_capacity_preserved) {
   select::Select select;
   select.traits.options = {option.c_str()};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK(r.portal.action_sample().enabled);
   CHECK_EQ(std::string(r.portal.action_sample().text), option);
@@ -235,7 +239,7 @@ TEST(portal_b2_decoded_form_nul_cannot_alias_select_option) {
   select::Select select;
   select.traits.options = {"run"};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
@@ -243,7 +247,7 @@ TEST(portal_b2_decoded_form_nul_cannot_alias_select_option) {
   request.form = true;
   request.form_value = std::string("run\0suffix", 10);
   r.portal.login(request);
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("400 Bad Request"));
   CHECK(request.req.response.find("invalid_body") != std::string::npos);
   CHECK(!portal_test_logs.empty());
@@ -254,11 +258,11 @@ TEST(portal_b2_decoded_form_nul_cannot_alias_select_option) {
 TEST(portal_b2_mutex_failure_keeps_reason) {
   Rig r;
   portal_test_mutex_failure = true;
-  r.portal.setup();
-  CHECK(r.portal.failed);
-  CHECK(r.portal.failure_reason != nullptr);
-  if (r.portal.failure_reason != nullptr)
-    CHECK_EQ(std::string(r.portal.failure_reason), std::string("Mutex allocation failed"));
+  r.portal.instance.setup();
+  CHECK(r.portal.instance.failed);
+  CHECK(r.portal.instance.failure_reason != nullptr);
+  if (r.portal.instance.failure_reason != nullptr)
+    CHECK_EQ(std::string(r.portal.instance.failure_reason), std::string("Mutex allocation failed"));
 }
 
 TEST(portal_b2_dynamic_select_state_overflow_is_unavailable) {
@@ -266,7 +270,7 @@ TEST(portal_b2_dynamic_select_state_overflow_is_unavailable) {
   select::Select select;
   select.traits.options = {"one"};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK(r.portal.action_sample().enabled);
   const std::string oversized = std::string(62, 'x') + "é";
@@ -274,8 +278,18 @@ TEST(portal_b2_dynamic_select_state_overflow_is_unavailable) {
   r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(!r.portal.action_sample().has_value);
-  CHECK(r.portal.warning);
+  CHECK(r.portal.instance.warning);
   CHECK(!portal_test_logs.empty());
+  const size_t warnings = portal_test_logs.size();
+  r.portal.prime_sample();
+  CHECK_EQ(portal_test_logs.size(), warnings);
+  select.traits.options[0] = "one";
+  r.portal.prime_sample();
+  CHECK(r.portal.action_sample().enabled);
+  CHECK(!r.portal.instance.warning);
+  select.traits.options[0] = oversized.c_str();
+  r.portal.prime_sample();
+  CHECK_EQ(portal_test_logs.size(), warnings + 1);
 }
 
 TEST(portal_b2_form_nul_preserves_busy_result) {
@@ -283,7 +297,7 @@ TEST(portal_b2_form_nul_preserves_busy_result) {
   select::Select select;
   select.traits.options = {"run"};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   AsyncWebServerRequest request;
   request.req.method = HTTP_POST;
@@ -291,11 +305,11 @@ TEST(portal_b2_form_nul_preserves_busy_result) {
   request.form = true;
   request.form_value = "run";
   r.portal.login(request);
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("202 Accepted"));
   request.form_value = std::string("run\0suffix", 10);
   r.portal.login(request);
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("409 Conflict"));
   CHECK_EQ(r.portal.action_sample().result.state, core::ActionState::ACTION_STATE_RUNNING);
 }
@@ -312,8 +326,8 @@ AsyncWebServerRequest post(TestPortal &portal, const char *uri, std::string body
   else if (authenticated)
     portal.login(request);
   request.form_value = body;  // contentLength() at the HTTP boundary
-  portal.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
-  portal.handleRequest(&request);
+  portal.instance.handleBody(&request, reinterpret_cast<uint8_t *>(body.data()), body.size(), 0, body.size());
+  portal.instance.handleRequest(&request);
   return request;
 }
 bool is_stale(const AsyncWebServerRequest &response) {
@@ -375,12 +389,12 @@ std::string header(const httpd_req_t &req, const char *name) {
 
 TEST(portal_query_and_route_failures_recover) {
   Rig r;
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   TestPortal empty;
   web_server_base::WebServerBase base;
-  empty.set_base(&base);
-  empty.setup();
+  empty.instance.set_base(&base);
+  empty.instance.setup();
   httpd_req_t no_tree;
   empty.serve_state_(&no_tree);
   CHECK_EQ(no_tree.status, std::string("503 Service Unavailable"));
@@ -390,11 +404,11 @@ TEST(portal_query_and_route_failures_recover) {
   CHECK_EQ(unavailable.response, std::string("frontend unavailable"));
   AsyncWebServerRequest unknown;
   unknown.req.method = 99;
-  CHECK(!r.portal.canHandle(&unknown));
+  CHECK(!r.portal.instance.canHandle(&unknown));
   unknown.req.method = HTTP_GET;
   unknown.req.uri = "/missing";
-  CHECK(!r.portal.canHandle(&unknown));
-  r.portal.handleRequest(&unknown);
+  CHECK(!r.portal.instance.canHandle(&unknown));
+  r.portal.instance.handleRequest(&unknown);
   CHECK_EQ(unknown.req.status, std::string("404 Not Found"));
   for (const auto &query :
        {"path=" + std::string(PORTAL_PATH_MAX, 'x'), std::string("path=dev&after=0000000000000001")}) {
@@ -417,7 +431,7 @@ TEST(portal_aborted_upload_cannot_supply_a_reused_request) {
     Rig r;
     switch_::Switch sw;
     r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-    r.portal.setup();
+    r.portal.instance.setup();
     r.portal.prime_sample();
     AsyncWebServerRequest req;
     req.req.method = HTTP_POST;
@@ -435,7 +449,7 @@ TEST(portal_aborted_upload_cannot_supply_a_reused_request) {
     guard.handleRequest(&req);
     CHECK_EQ(req.req.status, std::string("400 Bad Request"));
     CHECK(req.req.response.find("invalid_body") != std::string::npos);
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
   }
 }
@@ -444,7 +458,7 @@ TEST(portal_origin_and_body_reset) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   AsyncWebServerRequest req;
   req.req.method = HTTP_POST;
@@ -478,11 +492,11 @@ TEST(portal_origin_and_body_reset) {
   CHECK_EQ(req.req.status, std::string("400 Bad Request"));
   CHECK(req.req.response.find("invalid_body") != std::string::npos);
   CHECK(!r.portal.pending());
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
   send(R"({"value":true})");
   CHECK_EQ(req.req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 1u);
 }
 
@@ -490,7 +504,7 @@ TEST(portal_failed_chunk_stops_stream_and_preserves_accepted_action) {
   Rig r;
   number::Number number;
   r.add_action("level", "Level", core::Control::CONTROL_NUMBER, 1, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   CHECK(!before.empty());
@@ -512,13 +526,13 @@ TEST(portal_failed_chunk_stops_stream_and_preserves_accepted_action) {
   req.form = true;
   req.form_value = "2.5";
   r.portal.login(req);
-  r.portal.handleRequest(&req);
+  r.portal.instance.handleRequest(&req);
   CHECK_EQ(req.req.status, std::string("202 Accepted"));
   CHECK_EQ(req.req.chunk_calls, 1u);
   CHECK(req.req.response.empty());
   CHECK(r.portal.pending());
-  r.portal.loop();
-  r.portal.loop();
+  r.portal.instance.loop();
+  r.portal.instance.loop();
   CHECK_EQ(number.perform_calls, 1u);
   CHECK_EQ(number.requested, 2.5f);
   CHECK(!r.portal.pending());
@@ -536,7 +550,7 @@ TEST(portal_sample_overflow_and_recovery) {
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
   r.add_value("flag", "Flag", nullptr, 0, core::ReadingKind::READING_KIND_BOOL, &flag);
   r.add_value("missing", "Missing", nullptr, 0, core::ReadingKind::READING_KIND_NUMBER, nullptr);
-  r.portal.setup();
+  r.portal.instance.setup();
   text.publish_state(std::string(PORTAL_TEXT_MAX, 'x'));
   r.portal.prime_sample();
   core::Snapshot snap{};
@@ -571,7 +585,7 @@ TEST(portal_text_slots_are_independent_across_mixed_values) {
   r.add_value("first", "First", nullptr, 0, core::ReadingKind::READING_KIND_TEXT, &first);
   r.add_value("missing", "Missing", nullptr, 0, core::ReadingKind::READING_KIND_NUMBER, nullptr);
   r.add_value("second", "Second", nullptr, 0, core::ReadingKind::READING_KIND_TEXT, &second);
-  r.portal.setup();
+  r.portal.instance.setup();
   first.publish_state("initial");
   second.publish_state("second");
   core::Snapshot snap{};
@@ -596,11 +610,11 @@ TEST(portal_request_wakes_idle_loop_and_samples_once) {
   Rig r("dev", count_sample, &samples);
   sensor::Sensor reading;
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
-  r.portal.setup();
+  r.portal.instance.setup();
   for (unsigned i = 0; i < 10; i++)
-    r.portal.run_enabled_loop();
+    r.portal.instance.run_enabled_loop();
   CHECK_EQ(samples, 0u);
-  CHECK(!r.portal.loop_enabled);
+  CHECK(!r.portal.instance.loop_enabled);
   CHECK(portal_test_lock_timeouts.empty());
 
   portal_test_defer_sample_pass_actions = false;
@@ -609,7 +623,7 @@ TEST(portal_request_wakes_idle_loop_and_samples_once) {
     if (!loop.joinable()) {
       loop = std::thread([&] {
         reading.publish_state(2.5f);
-        r.portal.run_enabled_loop();
+        r.portal.instance.run_enabled_loop();
       });
     }
   };
@@ -621,10 +635,10 @@ TEST(portal_request_wakes_idle_loop_and_samples_once) {
   CHECK_EQ(samples, 1u);
   CHECK_EQ(snap.readings[0].number, 2.5f);
   CHECK_EQ(snap.seq, 1u);
-  CHECK(!r.portal.loop_enabled);
+  CHECK(!r.portal.instance.loop_enabled);
 
   reading.publish_state(3.0f);
-  r.portal.run_enabled_loop();
+  r.portal.instance.run_enabled_loop();
   CHECK_EQ(samples, 1u);
   CHECK_EQ(snap.readings[0].number, 2.5f);
 }
@@ -633,7 +647,7 @@ TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
   Rig r;
   sensor::Sensor reading;
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
-  r.portal.setup();
+  r.portal.instance.setup();
   auto drive = portal_test_drive_sample;
   portal_test_drive_sample = nullptr;
   httpd_req_t first;
@@ -642,7 +656,7 @@ TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
   CHECK(first.response.empty());
 
   reading.publish_state(1.0f);
-  r.portal.run_enabled_loop();  // A late sample leaves a semaphore signal for the expired request.
+  r.portal.instance.run_enabled_loop();  // A late sample leaves a semaphore signal for the expired request.
   httpd_req_t second;
   r.portal.serve_state_(&second);
   CHECK_EQ(second.status, std::string("503 Service Unavailable"));
@@ -660,7 +674,7 @@ TEST(portal_post_samples_current_limits_and_availability) {
   Rig r;
   number::Number number;
   r.add_action("level", "Level", core::Control::CONTROL_NUMBER, 1, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   number.traits.max = 2.0f;
   auto response = post(r.portal, "/api/v1/actions/dev/level", R"({"value":2.5})");
@@ -680,11 +694,11 @@ TEST(portal_sequence_changes_for_sampled_staleness_but_not_unseen_flips) {
   sensor::Sensor reading;
   r.add_node("dev.timed", "device", "Timed", 1, 50, true);
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
-  r.portal.setup();
+  r.portal.instance.setup();
   reading.publish_state(2.5f);
   CHECK_EQ(sequence(r.portal), 1u);
   reading.publish_state(3.0f);
-  r.portal.run_enabled_loop();
+  r.portal.instance.run_enabled_loop();
   reading.publish_state(2.5f);
   portal_test_now_ms += 25;
   httpd_req_t unchanged;
@@ -702,7 +716,7 @@ TEST(portal_sample_precedes_pending_action_in_the_same_pass) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   portal_test_defer_sample_pass_actions = false;
   const auto queued = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
   CHECK_EQ(queued.req.status, std::string("202 Accepted"));
@@ -717,7 +731,7 @@ TEST(portal_sample_precedes_pending_action_in_the_same_pass) {
   CHECK(get.response.find("\"state\":\"running\"") != std::string::npos);
   CHECK(get.response.find("\"seq\":2") != std::string::npos);
   CHECK_EQ(sw.on_calls, 1u);
-  CHECK(!r.portal.loop_enabled);
+  CHECK(!r.portal.instance.loop_enabled);
   CHECK_EQ(sequence(r.portal), 3u);
   CHECK(state(r.portal).find("\"state\":\"accepted\"") != std::string::npos);
 
@@ -728,7 +742,7 @@ TEST(portal_sample_precedes_pending_action_in_the_same_pass) {
   CHECK_EQ(sw.off_calls, 1u);
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sequence(r.portal), 5u);
-  CHECK(!r.portal.loop_enabled);
+  CHECK(!r.portal.instance.loop_enabled);
 }
 
 TEST(portal_refused_select_text_survives_compact_action_storage) {
@@ -736,12 +750,12 @@ TEST(portal_refused_select_text_survives_compact_action_storage) {
   select::Select select;
   select.traits.options = {"one", "two"};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/mode", R"({"value":"other"})").req.status,
            std::string("422 Unprocessable Entity"));
   CHECK(state(r.portal).find("\"value\":\"other\"") != std::string::npos);
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/mode", R"({"value":"two"})").req.status, std::string("202 Accepted"));
-  r.portal.run_enabled_loop();  // Action-only work leaves the previously published sample frozen.
+  r.portal.instance.run_enabled_loop();  // Action-only work leaves the previously published sample frozen.
   CHECK_EQ(select.requested, std::string("two"));
   CHECK(state(r.portal).find("\"value\":\"two\"") != std::string::npos);
 }
@@ -755,7 +769,7 @@ TEST(portal_select_uses_flash_options_and_retains_runtime_options_after_replacem
   portal_test_flash_options = static_options.traits.options.data();
   r.add_action("static", "Static", core::Control::CONTROL_SELECT, 0, &static_options);
   r.add_action("runtime", "Runtime", core::Control::CONTROL_SELECT, 0, &runtime_options);
-  r.portal.setup();
+  r.portal.instance.setup();
   CHECK_EQ(r.portal.action_sample(0).options, static_options.traits.options.data());
   CHECK(r.portal.action_sample(1).options != runtime_options.traits.options.data());
 
@@ -765,7 +779,7 @@ TEST(portal_select_uses_flash_options_and_retains_runtime_options_after_replacem
   CHECK(json.find(R"("value":"new","options":["old","other"])") != std::string::npos);
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/runtime", R"({"value":"other"})").req.status,
            std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(runtime_options.requested, std::string("other"));
 }
 
@@ -780,7 +794,7 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
   r.add_action("voltage", "Voltage", core::Control::CONTROL_NUMBER, 2, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   CHECK(r.base.handler != nullptr);
   r.portal.prime_sample();
   const auto loop_thread = std::this_thread::get_id();
@@ -813,7 +827,7 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   CHECK(!sw.state);
   CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_RUNNING, core::ActionCode::ACTION_CODE_QUEUED);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK(sw.state);
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 0u);
@@ -823,18 +837,18 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   CHECK(r.portal.action_sample().result.value.boolean);
   request("/api/v1/actions/dev/power", R"({"value":false})");
   CHECK(sw.state);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK(!sw.state);
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 1u);
   CHECK(!r.portal.action_sample().result.value.boolean);
   request("/api/v1/actions/dev/push", "{}");
   CHECK_EQ(button.presses, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 1u);
   request("/api/v1/actions/dev/mode", R"({"value":"two"})");
   CHECK_EQ(select.make_calls, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(select.make_calls, 1u);
   CHECK_EQ(select.set_calls, 1u);
   CHECK_EQ(select.perform_calls, 1u);
@@ -842,7 +856,7 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
   CHECK_EQ(std::string(r.portal.action_sample(2).result.value.text), std::string("two"));
   request("/api/v1/actions/dev/voltage", R"({"value":2.5})");
   CHECK_EQ(number.make_calls, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(number.make_calls, 1u);
   CHECK_EQ(number.set_calls, 1u);
   CHECK_EQ(number.perform_calls, 1u);
@@ -854,7 +868,7 @@ TEST(portal_s4_declared_controls_dispatch_once_on_loop) {
     CHECK(!r.portal.pending(i));
   }
   CHECK_EQ(probes, 5u);  // switch on, switch off, button, select, number
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls + sw.off_calls, 2u);
   CHECK_EQ(button.presses, 1u);
   CHECK_EQ(select.perform_calls, 1u);
@@ -865,7 +879,7 @@ TEST(portal_s4_busy_preserves_first_command_and_calls_once) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})").req.status, std::string("202 Accepted"));
   const auto before = state(r.portal);
@@ -874,8 +888,8 @@ TEST(portal_s4_busy_preserves_first_command_and_calls_once) {
   CHECK_EQ(busy.req.response, std::string(R"({"error":"busy"})"));
   CHECK_EQ(state(r.portal), before);
   CHECK_EQ(sw.on_calls + sw.off_calls, 0u);
-  r.portal.loop();
-  r.portal.loop();
+  r.portal.instance.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 0u);
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
@@ -887,20 +901,20 @@ TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})").req.status, std::string("202 Accepted"));
   const auto before = state(r.portal);
   {
     HeldMutex lock;
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(sw.on_calls, 0u);
     CHECK(r.portal.pending());
     check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_RUNNING,
                  core::ActionCode::ACTION_CODE_QUEUED);
   }
   CHECK_EQ(state(r.portal), before);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 1u);
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
                core::ActionCode::ACTION_CODE_APPLIED);
@@ -909,9 +923,9 @@ TEST(portal_s4_contended_loop_defers_pending_command_as_is) {
 TEST(portal_s4_action_route_requires_digest) {
   Rig r;
   switch_::Switch sw;
-  r.portal.set_auth("demo", "demo-pass");
+  r.portal.instance.set_auth("demo", "demo-pass");
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   std::string previous;
@@ -930,7 +944,7 @@ TEST(portal_s4_action_route_requires_digest) {
     previous = challenge;
     CHECK_EQ(state(r.portal), before);
     CHECK(!r.portal.pending());
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(sw.on_calls, 0u);
   }
   const auto allowed = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})");
@@ -938,12 +952,12 @@ TEST(portal_s4_action_route_requires_digest) {
   CHECK_EQ(allowed.authentication_calls, 1u);
   CHECK_EQ(allowed.username, std::string("demo"));
   CHECK_EQ(allowed.password, std::string("demo-pass"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 1u);
   // GET remains open even when the authentication boundary would refuse it.
   AsyncWebServerRequest get;
   get.authenticated = false;
-  r.portal.handleRequest(&get);
+  r.portal.instance.handleRequest(&get);
   CHECK_EQ(get.req.status, std::string("200 OK"));
   CHECK_EQ(get.authentication_calls, 0u);
 }
@@ -952,9 +966,9 @@ TEST(portal_s4_auth_precedes_unknown_route_as_is) {
   // Former D7, kept and documented in docs/portal-spec.md §6.2 order (#189); do not delete
   Rig r;
   switch_::Switch sw;
-  r.portal.set_auth("demo", "demo-pass");
+  r.portal.instance.set_auth("demo", "demo-pass");
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   for (const auto *uri : {"/api/v1/actions/nope/power", "/api/v1/actions/dev/nope"}) {
@@ -973,12 +987,12 @@ TEST(portal_s4_digest_replay_is_refused) {
   button::Button button;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto captured = r.portal.digest("/api/v1/actions/dev/power");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", true, &captured).req.status,
            std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   const auto before = state(r.portal);
   for (const char *uri : {"/api/v1/actions/dev/power", "/api/v1/actions/dev/push"}) {
     const auto response = post(r.portal, uri, R"({"value":false})", true, &captured);
@@ -990,7 +1004,7 @@ TEST(portal_s4_digest_replay_is_refused) {
     CHECK_EQ(is_stale(response), same_route);
     CHECK_EQ(state(r.portal), before);
     CHECK(!r.portal.pending());
-    r.portal.loop();
+    r.portal.instance.loop();
   }
   CHECK_EQ(sw.on_calls, 1u);
   CHECK_EQ(sw.off_calls, 0u);
@@ -1001,7 +1015,7 @@ TEST(portal_digest_mismatched_uri_is_refused_before_authentication) {
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   const auto captured = r.portal.digest("/api/v1/actions/dev/other");
@@ -1009,7 +1023,7 @@ TEST(portal_digest_mismatched_uri_is_refused_before_authentication) {
   CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(response.authentication_calls, 0u);
   CHECK_EQ(state(r.portal), before);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 0u);
 }
 
@@ -1017,18 +1031,18 @@ TEST(portal_digest_nonce_count_must_increase_and_failed_auth_does_not_consume_it
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   auto captured = r.portal.digest("/api/v1/actions/dev/push");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", false, &captured).req.status,
            std::string("401 Unauthorized"));
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
            std::string("401 Unauthorized"));
   captured.replace(captured.find("nc=00000001"), 11, "nc=00000002");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 2u);
 }
 
@@ -1037,7 +1051,7 @@ TEST(portal_digest_unknown_expired_and_evicted_nonces_are_refused) {
     Rig r;
     button::Button button;
     r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-    r.portal.setup();
+    r.portal.instance.setup();
     r.portal.prime_sample();
     auto captured = r.portal.digest("/api/v1/actions/dev/push");
     if (scenario == 0)
@@ -1053,7 +1067,7 @@ TEST(portal_digest_unknown_expired_and_evicted_nonces_are_refused) {
     CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
              std::string("401 Unauthorized"));
     CHECK_EQ(state(r.portal), before);
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(button.presses, 0u);
   }
 }
@@ -1062,23 +1076,23 @@ TEST(portal_digest_malformed_or_ambiguous_replay_fields_are_refused) {
   Rig rig;
   button::Button push;
   rig.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &push);
-  rig.portal.setup();
+  rig.portal.instance.setup();
   const char *uri = "/api/v1/actions/dev/push";
   const std::string wrong_scheme = "Basic demo";
   CHECK_EQ(post(rig.portal, uri, "{}", true, &wrong_scheme).req.status, std::string("401 Unauthorized"));
   auto hex = rig.portal.digest(uri, "000000aB");
   CHECK_EQ(post(rig.portal, uri, "{}", true, &hex).req.status, std::string("202 Accepted"));
-  rig.portal.loop();
+  rig.portal.instance.loop();
   hex.replace(hex.find("000000aB"), 8, "000000Ab");
   CHECK_EQ(post(rig.portal, uri, "{}", true, &hex).req.status, std::string("401 Unauthorized"));
-  rig.portal.loop();
+  rig.portal.instance.loop();
   CHECK_EQ(push.presses, 1u);
   for (const char *suffix : {", nc=00000002", ", nonce=\"other\"", ", uri=\"/other\"", ", qop=auth", ", bad ",
                              ", x=\"open", ", x=a\\b", " ,", ", qop=other"}) {
     Rig r;
     button::Button button;
     r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-    r.portal.setup();
+    r.portal.instance.setup();
     auto captured = r.portal.digest("/api/v1/actions/dev/push") + suffix;
     CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
              std::string("401 Unauthorized"));
@@ -1087,7 +1101,7 @@ TEST(portal_digest_malformed_or_ambiguous_replay_fields_are_refused) {
     Rig r;
     button::Button button;
     r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-    r.portal.setup();
+    r.portal.instance.setup();
     const auto captured = r.portal.digest("/api/v1/actions/dev/push", nc);
     CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
              std::string("401 Unauthorized"));
@@ -1102,7 +1116,7 @@ TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
       Rig r;
       button::Button button;
       r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-      r.portal.setup();
+      r.portal.instance.setup();
       r.portal.prime_sample();
       auto captured = r.portal.digest("/api/v1/actions/dev/push");
       const char *reason = "nonce unknown, expired or evicted";
@@ -1113,7 +1127,7 @@ TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
       } else {
         CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &captured).req.status,
                  std::string("202 Accepted"));
-        r.portal.loop();
+        r.portal.instance.loop();
         reason = "nonce count not increasing";
       }
       const auto response = post(r.portal, "/api/v1/actions/dev/push", "{}", valid, &captured);
@@ -1121,7 +1135,7 @@ TEST(portal_digest_refused_nonce_with_valid_credentials_is_marked_stale) {
       CHECK_EQ(response.authentication_calls, 1u);
       CHECK_EQ(is_stale(response), valid);
       CHECK(last_debug_has(reason));
-      r.portal.loop();
+      r.portal.instance.loop();
       CHECK_EQ(button.presses, scenario == 2 ? 1u : 0u);
       // The stale challenge is an ordinary fresh challenge: answering it is accepted.
       const auto fresh = header(response.req, "WWW-Authenticate");
@@ -1139,7 +1153,7 @@ TEST(portal_action_rejects_oversized_headers) {
   select::Select select;
   select.traits.options = {"run"};
   r.add_action("mode", "Mode", core::Control::CONTROL_SELECT, 0, &select);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const char *uri = "/api/v1/actions/dev/mode";
   const std::string oversized(4096, 'x');
@@ -1155,7 +1169,7 @@ TEST(portal_action_rejects_oversized_headers) {
   request.form_value = "run";
   request.content_type = "application/x-www-form-urlencoded; charset=" + oversized;
   r.portal.login(request);
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("400 Bad Request"));
   CHECK(!r.portal.pending());
 }
@@ -1166,7 +1180,7 @@ TEST(portal_digest_refusals_log_their_reason) {
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto bare = post(r.portal, "/api/v1/actions/dev/push", "{}", false);
   CHECK_EQ(bare.req.status, std::string("401 Unauthorized"));
@@ -1187,7 +1201,7 @@ TEST(portal_digest_refusals_log_their_reason) {
   CHECK(!is_stale(response));
   CHECK(last_debug_has("credentials do not match"));
   CHECK_EQ(portal_test_debug_logs.size(), 3u);  // one line per refusal
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 0u);
 }
 
@@ -1197,22 +1211,22 @@ TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   auto in_use = r.portal.digest("/api/v1/actions/dev/push");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &in_use).req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   for (int i = 0; i < 40; i++)
     CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", false).req.status, std::string("401 Unauthorized"));
   in_use.replace(in_use.find("nc=00000001"), 11, "nc=00000002");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &in_use).req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
 
   // An expired slot is taken before the oldest live unused one.
   {
     Rig e;
     e.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-    e.portal.setup();
+    e.portal.instance.setup();
     e.portal.prime_sample();
     e.portal.digest("/api/v1/actions/dev/push");  // A, will expire
     portal_test_now_ms += 200000;
@@ -1223,28 +1237,28 @@ TEST(portal_digest_new_challenges_prefer_expired_and_unused_slots) {
     e.portal.digest("/api/v1/actions/dev/push");  // replaces A
     CHECK_EQ(post(e.portal, "/api/v1/actions/dev/push", "{}", true, &oldest_live).req.status,
              std::string("202 Accepted"));
-    e.portal.loop();
+    e.portal.instance.loop();
   }
 
   // All eight in use: the oldest in use is the one replaced, still bounded.
   {
     Rig f;
     f.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-    f.portal.setup();
+    f.portal.instance.setup();
     f.portal.prime_sample();
     std::vector<std::string> sessions;
     for (int i = 0; i < 8; i++) {
       sessions.push_back(f.portal.digest("/api/v1/actions/dev/push"));
       CHECK_EQ(post(f.portal, "/api/v1/actions/dev/push", "{}", true, &sessions.back()).req.status,
                std::string("202 Accepted"));
-      f.portal.loop();
+      f.portal.instance.loop();
     }
     f.portal.digest("/api/v1/actions/dev/push");
     for (size_t i = 0; i < sessions.size(); i++) {
       sessions[i].replace(sessions[i].find("nc=00000001"), 11, "nc=00000002");
       CHECK_EQ(post(f.portal, "/api/v1/actions/dev/push", "{}", true, &sessions[i]).req.status,
                std::string(i == 0 ? "401 Unauthorized" : "202 Accepted"));
-      f.portal.loop();
+      f.portal.instance.loop();
     }
   }
   CHECK_EQ(button.presses, 2u + 1u + 8u + 7u);
@@ -1255,24 +1269,24 @@ TEST(portal_digest_uri_binds_the_query_string) {
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto path_only = r.portal.digest("/api/v1/actions/dev/push");
   auto response = post(r.portal, "/api/v1/actions/dev/push?x=1", "{}", true, &path_only);
   CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(response.authentication_calls, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 0u);
   const auto with_query = r.portal.digest("/api/v1/actions/dev/push?x=1");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push?x=1", "{}", true, &with_query).req.status,
            std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 1u);
   // A quoted qop="auth" carries the same bytes to upstream's digest_param() and is accepted.
   auto quoted = r.portal.digest("/api/v1/actions/dev/push");
   quoted.replace(quoted.find("qop=auth"), 8, "qop=\"auth\"");
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", "{}", true, &quoted).req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(button.presses, 2u);
 }
 
@@ -1281,12 +1295,12 @@ TEST(portal_s4_button_refuses_nonempty_objects_and_forms) {
   Rig r;
   button::Button button;
   r.add_action("push", "Push", core::Control::CONTROL_BUTTON, 0, &button);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   for (const char *body : {R"({"value":false})", R"({"x":1})", R"({"value":null})", R"({"x":{}})"}) {
     const auto response = post(r.portal, "/api/v1/actions/dev/push", body);
     CHECK_EQ(response.req.status, std::string("400 Bad Request"));
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(button.presses, 0u);
     check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_REFUSED,
                  core::ActionCode::ACTION_CODE_INVALID_BODY);
@@ -1300,16 +1314,16 @@ TEST(portal_s4_button_refuses_nonempty_objects_and_forms) {
     form.form_value = form.form_has_value ? "off" : "";
     form.content_length = std::strlen(body);
     r.portal.login(form);
-    r.portal.handleRequest(&form);
+    r.portal.instance.handleRequest(&form);
     CHECK_EQ(form.req.status, std::string("400 Bad Request"));
     CHECK(form.req.response.find("invalid_body") != std::string::npos);
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(button.presses, 0u);
   }
   // The documented button bodies still queue exactly one press each.
   for (const char *body : {"", "{}", "  { } \n"}) {
     CHECK_EQ(post(r.portal, "/api/v1/actions/dev/push", body).req.status, std::string("202 Accepted"));
-    r.portal.loop();
+    r.portal.instance.loop();
   }
   CHECK_EQ(button.presses, 3u);
 }
@@ -1319,7 +1333,7 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
   Rig r;
   number::Number number;
   r.add_action("voltage", "Voltage", core::Control::CONTROL_NUMBER, 2, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
   // The next sample sees the state loss while the command is still queued.
@@ -1330,7 +1344,7 @@ TEST(portal_s4_disable_while_pending_overwrites_running_as_is) {
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_REFUSED,
                core::ActionCode::ACTION_CODE_DISABLED);
   CHECK(r.portal.pending());  // the queued call survives the recorded refusal
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(number.perform_calls, 1u);
   CHECK_EQ(number.requested, 2.5f);
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
@@ -1343,21 +1357,21 @@ TEST(portal_s4_actions_without_auth_are_refused) {
   r.portal.clear_auth();
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto response = post(r.portal, "/api/v1/actions/dev/power", R"({"value":true})", false);
   CHECK_EQ(response.req.status, std::string("401 Unauthorized"));
   CHECK_EQ(response.authentication_calls, 0u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 0u);
 }
 
 TEST(portal_s4_unknown_actions_leave_tree_and_sequence_unchanged) {
   Rig r;
   switch_::Switch sw;
-  r.portal.set_auth("demo", "demo-pass");
+  r.portal.instance.set_auth("demo", "demo-pass");
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   for (const auto *uri : {"/api/v1/actions/nope/power", "/api/v1/actions/dev/nope"}) {
@@ -1366,7 +1380,7 @@ TEST(portal_s4_unknown_actions_leave_tree_and_sequence_unchanged) {
     CHECK(response.req.response.empty());
     CHECK_EQ(state(r.portal), before);
     CHECK(!r.portal.pending());
-    r.portal.loop();
+    r.portal.instance.loop();
     CHECK_EQ(sw.on_calls, 0u);
   }
 }
@@ -1375,7 +1389,7 @@ TEST(portal_s4_mutex_timeout_records_nothing) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto before = state(r.portal);
   std::unique_ptr<HeldMutex> post_lock;
@@ -1392,7 +1406,7 @@ TEST(portal_s4_mutex_timeout_records_nothing) {
   CHECK(get.response.empty());
   post_lock.reset();
   CHECK_EQ(state(r.portal), before);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sw.on_calls, 0u);
 }
 
@@ -1400,7 +1414,7 @@ TEST(portal_s4_post_response_matches_next_snapshot) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   const auto initial = sequence(r.portal);
   for (const bool valid : {false, true}) {
@@ -1421,7 +1435,7 @@ TEST(portal_s4_post_response_matches_next_snapshot) {
              "{\"seq\":" + std::to_string(seq) + R"(,"node":"dev","key":"power","result":)" + head + "0" + tail + "}");
     CHECK(state(r.portal).find(head + "250" + tail) != std::string::npos);
   }
-  r.portal.loop();
+  r.portal.instance.loop();
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
                core::ActionCode::ACTION_CODE_APPLIED);
   CHECK(r.portal.action_sample().result.value.boolean);
@@ -1432,10 +1446,10 @@ TEST(portal_s4_entity_ignored_call_still_reports_applied_as_is) {
   Rig r;
   number::Number number;  // Boundary deliberately records calls without publishing a state.
   r.add_action("voltage", "Voltage", core::Control::CONTROL_NUMBER, 2, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK_EQ(post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})").req.status, std::string("202 Accepted"));
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(number.perform_calls, 1u);
   CHECK_EQ(number.state, 1.0f);
   check_result(r.portal.action_sample(), core::ActionState::ACTION_STATE_ACCEPTED,
@@ -1446,11 +1460,11 @@ TEST(portal_s4_entity_ignored_call_still_reports_applied_as_is) {
 TEST(portal_s4_frontend_headers_and_bytes) {
   Rig r;
   const uint8_t asset[] = {0x1f, 0x8b, 0, 0xff};
-  r.portal.set_web_asset(asset, sizeof(asset));
-  r.portal.setup();
+  r.portal.instance.set_web_asset(asset, sizeof(asset));
+  r.portal.instance.setup();
   AsyncWebServerRequest request;
   request.req.uri = "/";
-  r.portal.handleRequest(&request);
+  r.portal.instance.handleRequest(&request);
   CHECK_EQ(request.req.status, std::string("200 OK"));
   CHECK_EQ(request.req.response, std::string(reinterpret_cast<const char *>(asset), sizeof(asset)));
   CHECK_EQ(request.req.type, std::string("text/html; charset=utf-8"));
@@ -1464,7 +1478,7 @@ TEST(portal_s4_frontend_headers_and_bytes) {
 
 TEST(portal_s4_state_query_errors_and_path_precedence) {
   Rig r;
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   for (const auto &query :
        {std::string("x=1"), std::string("after=abc"), std::string("after=-1"), std::string("after=4294967296")}) {
@@ -1505,26 +1519,26 @@ TEST(portal_s4_sequence_wraps_to_one) {
   Rig r;
   switch_::Switch sw;
   r.add_action("power", "Power", core::Control::CONTROL_SWITCH, 0, &sw);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK_EQ(sequence(r.portal), 1u);
   r.portal.set_seq(UINT32_MAX);
   sw.state = true;
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sequence(r.portal), 1u);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(sequence(r.portal), 1u);
 }
 
 TEST(portal_s4_ap_redirect_response) {
   Rig r;
-  r.portal.setup();
+  r.portal.instance.setup();
   captive_portal::portal_test_ap.active = true;
   for (const auto *uri : {"/generate_204", "/hotspot-detect.html", "/connecttest.txt", "/fictional"}) {
     AsyncWebServerRequest request;
     request.req.uri = uri;
-    CHECK(r.portal.canHandle(&request));
-    r.portal.handleRequest(&request);
+    CHECK(r.portal.instance.canHandle(&request));
+    r.portal.instance.handleRequest(&request);
     CHECK_EQ(request.req.status, std::string("302 Found"));
     CHECK_EQ(header(request.req, "Location"), std::string("http://192.0.2.1/"));
     CHECK_EQ(header(request.req, "Cache-Control"), std::string("no-store"));
@@ -1533,7 +1547,7 @@ TEST(portal_s4_ap_redirect_response) {
   for (const auto *uri : {"/wifi", "/config.json", "/wifisave"}) {
     AsyncWebServerRequest request;
     request.req.uri = uri;
-    CHECK(!r.portal.canHandle(&request));
+    CHECK(!r.portal.instance.canHandle(&request));
   }
 }
 
@@ -1542,25 +1556,25 @@ TEST(portal_s4_number_nan_is_disabled_with_reason) {
   number::Number number;
   number.state = NAN;
   r.add_action("voltage", "Voltage", core::Control::CONTROL_NUMBER, 2, &number);
-  r.portal.setup();
+  r.portal.instance.setup();
   r.portal.prime_sample();
   CHECK(!r.portal.action_sample().enabled);
   CHECK(state(r.portal).find("entity_unavailable") != std::string::npos);
   const auto response = post(r.portal, "/api/v1/actions/dev/voltage", R"({"value":2.5})");
   CHECK_EQ(response.req.status, std::string("409 Conflict"));
   CHECK(response.req.response.find("\"code\":\"disabled\"") != std::string::npos);
-  r.portal.loop();
+  r.portal.instance.loop();
   CHECK_EQ(number.perform_calls, 0u);
 }
 #else
 TEST(portal_s4_without_captive_portal_never_redirects_or_links) {
   Rig r;
-  r.portal.setup();
+  r.portal.instance.setup();
   captive_portal::portal_test_ap.active = true;  // Configured source must not matter without USE_CAPTIVE_PORTAL.
-  r.portal.loop();
+  r.portal.instance.loop();
   AsyncWebServerRequest request;
   request.req.uri = "/generate_204";
-  CHECK(!r.portal.canHandle(&request));
+  CHECK(!r.portal.instance.canHandle(&request));
   core::Snapshot snap{};
   CHECK(r.portal.read_snapshot(&snap));
   CHECK_EQ(snap.link_count, 0u);
@@ -1582,7 +1596,7 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
   r.add_value("mode", "Mode", nullptr, 0, core::ReadingKind::READING_KIND_TEXT, &text);
   r.add_value("flag", "Flag", nullptr, 0, core::ReadingKind::READING_KIND_BOOL, &flag);
-  r.portal.setup();
+  r.portal.instance.setup();
 
   core::Snapshot snap{};
   CHECK(r.portal.read_snapshot(&snap));
@@ -1621,7 +1635,7 @@ TEST(portal_unpublished_sample_resets_age_baseline) {
   sensor::Sensor reading;
   reading.publish_state(2.5f);
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
-  r.portal.setup();
+  r.portal.instance.setup();
 
   core::Snapshot snap{};
   portal_test_now_ms = 110;
@@ -1654,7 +1668,7 @@ TEST(portal_publish_after_loop_start_is_not_stale) {
   Rig r;
   sensor::Sensor reading;
   r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
-  r.portal.setup();
+  r.portal.instance.setup();
   App.loop_delay = 2;
   reading.publish_state(1);
   r.portal.prime_sample();

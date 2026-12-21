@@ -43,7 +43,7 @@ namespace esphome::portal {
 /// ESPHome binding for the freestanding core (portal_core.h): an AsyncWebHandler on the shared
 /// web_server_base (docs/portal-spec.md section 8). The httpd task validates and enqueues action
 /// requests; every entity call happens in loop() (spec section 6.2).
-class Portal : public Component, public AsyncWebHandler {
+class Portal final : public Component, public AsyncWebHandler {
  public:
   void set_base(web_server_base::WebServerBase *base) { this->base_ = base; }
   void set_web_asset(const uint8_t *data, size_t size) {
@@ -101,6 +101,8 @@ class Portal : public Component, public AsyncWebHandler {
   void handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) override;
 
  protected:
+  friend class TestPortal;  // Host glue tests inspect the production instance.
+
   // age_ms is the time since the entity last PUBLISHED, not since its bits last changed: stamped
   // from add_on_state_callback, which Sensor / TextSensor fire on every publish_state(). A
   // BinarySensor fast-paths out when republished unchanged, so for a boolean it is time since
@@ -198,6 +200,7 @@ class Portal : public Component, public AsyncWebHandler {
   // Only runtime-owned trait tables need a copy to preserve the setup-time list.
   RAMUniquePtr<const char *[]> select_options_[PORTAL_MAX_ACTIONS]{};
   std::bitset<PORTAL_MAX_ACTIONS> invalid_select_options_;
+  std::bitset<PORTAL_MAX_ACTIONS> oversized_select_states_;
 #endif
   ActionRuntime action_rt_[PORTAL_MAX_ACTIONS]{};
 

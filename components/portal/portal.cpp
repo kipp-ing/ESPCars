@@ -3,8 +3,10 @@
 #include "esphome/components/network/ip_address.h"
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -12,7 +14,6 @@
 #ifdef USE_SELECT
 #include <esp_memory_utils.h>
 #endif
-#include <esp_random.h>
 #include <freertos/task.h>
 
 namespace esphome::portal {
@@ -46,7 +47,6 @@ class PortalOriginGuard final : public web_server_base::internal::GuardMiddlewar
 void Portal::setup() {
   this->mutex_ = xSemaphoreCreateMutex();
   if (this->mutex_ == nullptr) {
-    ESP_LOGE(TAG, "mutex allocation failed");
     this->mark_failed(LOG_STR("Mutex allocation failed"));
     return;
   }
@@ -107,7 +107,7 @@ void Portal::setup() {
         this->mark_failed(LOG_STR("Select options allocation failed"));
         return;
       }
-      std::memcpy(saved.get(), options.data(), options.size() * sizeof(const char *));
+      std::copy_n(options.data(), options.size(), saved.get());
       sample.options = saved.get();
     }
   }
@@ -117,11 +117,14 @@ void Portal::setup() {
 }
 
 void Portal::dump_config() {
-  ESP_LOGCONFIG(TAG, "Portal: port %u, %u nodes, %u values, %u actions, web asset %u bytes, auth: %s",
-                this->base_ != nullptr ? this->base_->get_port() : 0, static_cast<unsigned>(this->node_count_),
-                static_cast<unsigned>(this->value_count_), static_cast<unsigned>(this->action_count_),
-                static_cast<unsigned>(this->web_asset_size_),
-                this->auth_enabled_ ? LOG_STR_LITERAL("digest (POST actions only)") : LOG_STR_LITERAL("none"));
+  ESP_LOGCONFIG(TAG, "Portal:");
+  ESP_LOGCONFIG(TAG, "  Port: %u", static_cast<unsigned>(this->base_->get_port()));
+  ESP_LOGCONFIG(TAG, "  Nodes: %u", static_cast<unsigned>(this->node_count_));
+  ESP_LOGCONFIG(TAG, "  Values: %u", static_cast<unsigned>(this->value_count_));
+  ESP_LOGCONFIG(TAG, "  Actions: %u", static_cast<unsigned>(this->action_count_));
+  ESP_LOGCONFIG(TAG, "  Web asset: %u bytes", static_cast<unsigned>(this->web_asset_size_));
+  ESP_LOGCONFIG(TAG, "  Auth: %s",
+                this->auth_enabled_ ? LOG_STR_LITERAL("Digest (POST actions only)") : LOG_STR_LITERAL("None"));
 }
 
 void Portal::loop() {
@@ -165,8 +168,9 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
       break;
     case core::Control::CONTROL_BUTTON:
       break;
-    case core::Control::CONTROL_SELECT:
+    case core::Control::CONTROL_SELECT: {
 #ifdef USE_SELECT
+      bool oversized = false;
       if (entity != nullptr && !this->invalid_select_options_[index]) {
         auto *select = static_cast<select::Select *>(entity);
         auto active = select->active_index();
@@ -176,15 +180,19 @@ void Portal::sample_action_(size_t index, core::ActionSample *out) {
           if (option != nullptr && option_len < core::ACTION_TEXT_MAX) {
             std::memcpy(out->text, option, option_len + 1);
             out->has_value = true;
-          } else if (option != nullptr) {
-            ESP_LOGW(TAG, "Select action %s disabled: state exceeds 63 bytes", this->action_defs_[index].key);
-            this->status_set_warning();
+          } else {
+            oversized = option != nullptr;
           }
         }
       }
+      if (oversized && !this->oversized_select_states_[index]) {
+        ESP_LOGW(TAG, "Select action %s disabled: state exceeds 63 bytes", this->action_defs_[index].key);
+      }
+      this->oversized_select_states_.set(index, oversized);
 #endif
       out->enabled = out->has_value;
       break;
+    }
     case core::Control::CONTROL_NUMBER:
 #ifdef USE_NUMBER
       if (entity != nullptr) {
@@ -283,8 +291,18 @@ bool Portal::sample_() {
       reading.age_ms = 0;
     }
   }
+#ifdef USE_SELECT
+  const bool had_oversized_state = this->oversized_select_states_.any();
+#endif
   for (size_t i = 0; i < this->action_count_; i++)
     this->sample_action_(i, &this->action_samples_[i]);
+#ifdef USE_SELECT
+  const bool has_oversized_state = this->oversized_select_states_.any();
+  if (has_oversized_state && !had_oversized_state)
+    this->status_set_warning();
+  if (!has_oversized_state && had_oversized_state && this->invalid_select_options_.none())
+    this->status_clear_warning();
+#endif
   this->link_count_ = this->ap_active_() ? 1 : 0;
   return true;
 }
@@ -407,7 +425,7 @@ void Portal::run_actions_(const std::bitset<PORTAL_MAX_ACTIONS> &pending) {
 
 void Portal::perform_action_(size_t index, ActionCommand value) {
   [[maybe_unused]] void *entity = this->action_entities_[index];
-  ESP_LOGD(TAG, "action %s performed", this->action_defs_[index].key);
+  ESP_LOGD(TAG, "Action %s performed", this->action_defs_[index].key);
   switch (this->action_defs_[index].control) {
     case core::Control::CONTROL_SWITCH:
 #ifdef USE_SWITCH
@@ -428,11 +446,12 @@ void Portal::perform_action_(size_t index, ActionCommand value) {
       break;
     case core::Control::CONTROL_SELECT:
 #ifdef USE_SELECT
-      if (entity != nullptr)
+      if (entity != nullptr) {
         static_cast<select::Select *>(entity)
             ->make_call()
             .set_option(this->action_samples_[index].options[value.option])
             .perform();
+      }
 #endif
       break;
     case core::Control::CONTROL_NUMBER:
@@ -577,8 +596,8 @@ void Portal::send_status_(httpd_req_t *req, const char *status) {
   httpd_resp_send(req, nullptr, 0);
 }
 
-void Portal::log_stack_(const char *what) {
-  ESP_LOGD(TAG, "httpd stack high-water mark after %s: %u bytes free", what,
+void Portal::log_stack_([[maybe_unused]] const char *what) {
+  ESP_LOGV(TAG, "HTTPD stack high-water mark after %s: %u bytes free", what,
            static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 }
 
@@ -590,14 +609,14 @@ struct DigestFields {
   uint32_t nc{0};
 };
 
-enum class DigestParse : uint8_t { OK, MALFORMED, URI_MISMATCH };
+enum class DigestParse : uint8_t { DIGEST_PARSE_OK, DIGEST_PARSE_MALFORMED, DIGEST_PARSE_URI_MISMATCH };
 
 // Parse the whole list, rejecting duplicate security fields and ambiguous syntax. The accepted
 // values have exactly the same bytes as web_server_idf's digest_param() (no unescaping or trimming).
 // Views refer to the caller's Authorization header; nothing is allocated here.
 DigestParse parse_digest_fields(const char *header, size_t len, const char *uri, DigestFields *out) {
   if (len < 7 || std::memcmp(header, "Digest ", 7) != 0)
-    return DigestParse::MALFORMED;
+    return DigestParse::DIGEST_PARSE_MALFORMED;
   bool uri_mismatch = false;
   size_t pos = 7;
   unsigned seen = 0;
@@ -611,7 +630,7 @@ DigestParse parse_digest_fields(const char *header, size_t len, const char *uri,
     while (pos < len && header[pos] == ' ')
       pos++;
     if (key_len == 0 || pos == len || header[pos] != '=')
-      return DigestParse::MALFORMED;
+      return DigestParse::DIGEST_PARSE_MALFORMED;
     pos++;
     const bool quoted = pos < len && header[pos] == '"';
     if (quoted)
@@ -620,13 +639,13 @@ DigestParse parse_digest_fields(const char *header, size_t len, const char *uri,
     while (pos < len && header[pos] != (quoted ? '"' : ',')) {
       // Escaped quotes are not understood by the upstream parser. Refuse rather than disagree.
       if (header[pos] == '\\' || static_cast<unsigned char>(header[pos]) < 0x20)
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
       pos++;
     }
     const size_t value_len = pos - value_start;
     if (quoted) {
       if (pos == len || header[pos] != '"')
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
       pos++;
     }
     const char *key = header + key_start;
@@ -643,7 +662,7 @@ DigestParse parse_digest_fields(const char *header, size_t len, const char *uri,
     } else if (key_len == 2 && std::memcmp(key, "nc", 2) == 0) {
       field = 4;
       if (value_len != 8)
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
       for (size_t i = 0; i < value_len; i++) {
         const char ch = value[i];
         uint32_t digit;
@@ -654,31 +673,31 @@ DigestParse parse_digest_fields(const char *header, size_t len, const char *uri,
         } else if (ch >= 'A' && ch <= 'F') {
           digit = ch - 'A' + 10;
         } else {
-          return DigestParse::MALFORMED;
+          return DigestParse::DIGEST_PARSE_MALFORMED;
         }
         out->nc = (out->nc << 4) | digit;
       }
       if (out->nc == 0)
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
     } else if (key_len == 3 && std::memcmp(key, "qop", 3) == 0) {
       field = 8;
       if (value_len != 4 || std::memcmp(value, "auth", 4) != 0)
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
     }
     if ((seen & field) != 0)
-      return DigestParse::MALFORMED;
+      return DigestParse::DIGEST_PARSE_MALFORMED;
     seen |= field;
     while (pos < len && header[pos] == ' ')
       pos++;
     if (pos < len) {
       if (header[pos] != ',' || pos + 1 == len)  // a trailing comma is malformed too
-        return DigestParse::MALFORMED;
+        return DigestParse::DIGEST_PARSE_MALFORMED;
       pos++;
     }
   }
   if (seen != 15 || out->nonce_len != 32)
-    return DigestParse::MALFORMED;
-  return uri_mismatch ? DigestParse::URI_MISMATCH : DigestParse::OK;
+    return DigestParse::DIGEST_PARSE_MALFORMED;
+  return uri_mismatch ? DigestParse::DIGEST_PARSE_URI_MISMATCH : DigestParse::DIGEST_PARSE_OK;
 }
 }  // namespace
 #endif
@@ -695,21 +714,21 @@ bool Portal::authorized_(AsyncWebServerRequest *request) {
     const size_t len = request->get_header_to("Authorization", this->chunk_buf_);
     bool stale = false;
     if (len == SIZE_MAX) {
-      ESP_LOGD(TAG, "action refused: Authorization header too large or unreadable");
+      ESP_LOGD(TAG, "Action refused: Authorization header too large or unreadable");
     } else if (len != 0) {
       DigestFields fields;
       const DigestParse parsed = parse_digest_fields(this->chunk_buf_, len, req->uri, &fields);
-      if (parsed == DigestParse::MALFORMED) {
-        ESP_LOGD(TAG, "action refused: Authorization is not a well-formed Digest qop=auth response");
-      } else if (parsed == DigestParse::URI_MISMATCH) {
-        ESP_LOGD(TAG, "action refused: Digest uri differs from the request target (path-rewriting proxy?)");
+      if (parsed == DigestParse::DIGEST_PARSE_MALFORMED) {
+        ESP_LOGD(TAG, "Action refused: Authorization is not a well-formed Digest qop=auth response");
+      } else if (parsed == DigestParse::DIGEST_PARSE_URI_MISMATCH) {
+        ESP_LOGD(TAG, "Action refused: Digest uri differs from the request target (path-rewriting proxy?)");
       } else {
         DigestNonce *nonce = this->find_live_nonce_(fields.nonce, millis_64());
         if (nonce == nullptr || fields.nc <= nonce->nc) {
           // RFC 7616 §3.3: stale=TRUE only for a valid digest on a refused nonce, so the browser
           // retries with the fresh nonce instead of discarding the user's credentials.
           stale = request->authenticate(this->auth_username_, this->auth_password_);
-          ESP_LOGD(TAG, "action refused: %s%s",
+          ESP_LOGD(TAG, "Action refused: %s%s",
                    nonce == nullptr ? LOG_STR_LITERAL("nonce unknown, expired or evicted")
                                     : LOG_STR_LITERAL("nonce count not increasing"),
                    stale ? LOG_STR_LITERAL("; challenge marked stale") : LOG_STR_LITERAL(""));
@@ -717,7 +736,7 @@ bool Portal::authorized_(AsyncWebServerRequest *request) {
           nonce->nc = fields.nc;  // failed credentials must not consume a counter
           return true;
         } else {
-          ESP_LOGD(TAG, "action refused: Digest credentials do not match");
+          ESP_LOGD(TAG, "Action refused: Digest credentials do not match");
         }
       }
     }
@@ -743,7 +762,7 @@ Portal::DigestNonce *Portal::find_live_nonce_(const char *value, uint64_t now) {
 /// until every slot holds a nonce that has already granted an action.
 Portal::DigestNonce &Portal::nonce_slot_for_challenge_(uint64_t now) {
   DigestNonce *unused = nullptr;
-  DigestNonce *used = nullptr;
+  DigestNonce *used = &this->nonces_[0];
   for (auto &slot : this->nonces_) {
     if (slot.value[0] == '\0' || now - slot.issued_ms >= NONCE_LIFETIME_MS)
       return slot;
@@ -752,10 +771,8 @@ Portal::DigestNonce &Portal::nonce_slot_for_challenge_(uint64_t now) {
     if (oldest == nullptr || this->nonce_serial_ - slot.serial > this->nonce_serial_ - oldest->serial)
       oldest = &slot;
   }
-  // The array is never empty, so one of the two is set; nonces_[0] only satisfies the analyzer.
-  if (unused != nullptr)
-    return *unused;
-  return used != nullptr ? *used : this->nonces_[0];
+  // Every slot is occupied. Prefer an unused challenge to an active nonce.
+  return unused != nullptr ? *unused : *used;
 }
 #endif
 
@@ -763,19 +780,23 @@ void Portal::send_unauthorized_(httpd_req_t *req, bool stale) {
   // Match web_server_idf's challenge, but remember the nonce and send an empty body.
   static constexpr char STALE[] = ", stale=TRUE";
   static constexpr char FORMAT[] = R"(Digest realm="Login Required", qop="auth", nonce="%s", opaque="%s"%s)";
-  uint8_t random_bytes[16];
+  uint8_t bytes[16];
   char nonce[33];
   char opaque[33];
   char header[160];
-  // Format minus its three %s, plus both 32-digit values, the stale marker and the terminator.
-  static_assert(sizeof(FORMAT) - 6 + 32 + 32 + sizeof(STALE) - 1 <= sizeof(header), "challenge must fit");
-  static const char HEX[] = "0123456789abcdef";
-  esp_fill_random(random_bytes, sizeof(random_bytes));
-  for (size_t i = 0; i < sizeof(random_bytes); i++) {
-    nonce[2 * i] = HEX[random_bytes[i] >> 4];
-    nonce[2 * i + 1] = HEX[random_bytes[i] & 0x0F];
+  // Format minus its three %s, plus both hex strings and the stale marker.
+  static_assert(sizeof(FORMAT) - 6 + sizeof(nonce) - 1 + sizeof(opaque) - 1 + sizeof(STALE) - 1 <= sizeof(header));
+
+  if (!random_bytes(bytes, sizeof(bytes))) {
+    this->send_status_(req, "503 Service Unavailable");
+    return;
   }
-  nonce[32] = '\0';
+  format_hex_to(nonce, bytes, sizeof(bytes));
+  if (!random_bytes(bytes, sizeof(bytes))) {
+    this->send_status_(req, "503 Service Unavailable");
+    return;
+  }
+  format_hex_to(opaque, bytes, sizeof(bytes));
 #ifdef USE_WEBSERVER_AUTH
   const uint64_t now = millis_64();
   auto &slot = this->nonce_slot_for_challenge_(now);
@@ -784,12 +805,6 @@ void Portal::send_unauthorized_(httpd_req_t *req, bool stale) {
   slot.serial = ++this->nonce_serial_;
   slot.nc = 0;
 #endif
-  esp_fill_random(random_bytes, sizeof(random_bytes));
-  for (size_t i = 0; i < sizeof(random_bytes); i++) {
-    opaque[2 * i] = HEX[random_bytes[i] >> 4];
-    opaque[2 * i + 1] = HEX[random_bytes[i] & 0x0F];
-  }
-  opaque[32] = '\0';
   snprintf(header, sizeof(header), FORMAT, nonce, opaque, stale ? STALE : "");
   httpd_resp_set_status(req, "401 Unauthorized");
   httpd_resp_set_hdr(req, "Connection", "keep-alive");
@@ -919,6 +934,7 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
     return;
   }
   const bool is_form = type_len != 0 && std::strstr(this->chunk_buf_, "application/x-www-form-urlencoded") != nullptr;
+  // web_server_idf consumes form bodies before dispatch. Only raw bodies reach handleBody().
   std::string form_text;
   bool form_has_value = false;
   if (is_form) {
@@ -932,10 +948,6 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
     this->send_status_(req, "503 Service Unavailable");
     return;
   }
-  if (this->mutex_ == nullptr || xSemaphoreTake(this->mutex_, pdMS_TO_TICKS(200)) != pdTRUE) {
-    this->send_status_(req, "503 Service Unavailable");
-    return;
-  }
   auto &sample = this->action_samples_[found];
   const bool busy = this->sampled_pending_[found];
   const size_t length = request->contentLength();
@@ -946,6 +958,16 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
           ? core::evaluate_action_text(def, sample, busy, form_has_value, form_text.c_str(), length, form_text.size())
           : core::evaluate_action_json(def, sample, busy, complete ? this->body_buf_ : nullptr, length);
 
+  const bool accepted = outcome.verdict == core::Verdict::VERDICT_ACCEPT;
+  ActionCommand command;
+  if (accepted || outcome.value.kind != core::ValueKind::VALUE_KIND_TEXT)
+    command = this->action_command_(found, outcome.value);
+
+  // The evaluator reads only frozen data. Keep the existing lock-timeout precedence.
+  if (xSemaphoreTake(this->mutex_, pdMS_TO_TICKS(200)) != pdTRUE) {
+    this->send_status_(req, "503 Service Unavailable");
+    return;
+  }
   if (outcome.verdict == core::Verdict::VERDICT_BUSY) {
     xSemaphoreGive(this->mutex_);
     this->update_seq_(snapshot);
@@ -955,14 +977,6 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
     return;
   }
 
-  if (outcome.verdict == core::Verdict::VERDICT_REFUSE && outcome.code == core::ActionCode::ACTION_CODE_INVALID_BODY) {
-    ESP_LOGW(TAG, "Action %s refused: invalid body; no action dispatched", def.key);
-  }
-
-  const bool accepted = outcome.verdict == core::Verdict::VERDICT_ACCEPT;
-  ActionCommand command;
-  if (accepted || outcome.value.kind != core::ValueKind::VALUE_KIND_TEXT)
-    command = this->action_command_(found, outcome.value);
   const uint32_t now = millis();
   // A refusal evaluated against a pending slot can race its completion. Keep the
   // later completion in live state while returning the verdict for this snapshot.
@@ -976,6 +990,10 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
   xSemaphoreGive(this->mutex_);
   if (accepted)
     this->enable_loop_soon_any_context();
+
+  if (outcome.verdict == core::Verdict::VERDICT_REFUSE && outcome.code == core::ActionCode::ACTION_CODE_INVALID_BODY) {
+    ESP_LOGW(TAG, "Action %s refused: invalid body; no action dispatched", def.key);
+  }
 
   // A first recorded POST advances the initial no-result sequence even before a GET.
   if (!this->have_fingerprint_)

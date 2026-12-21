@@ -476,7 +476,7 @@ class ChunkWriter {
           if (!this->literal("\\t"))
             return false;
         } else if (c < 0x20) {
-          static const char HEX[] = "0123456789abcdef";
+          static constexpr char HEX[] = "0123456789abcdef";
           const char escaped[6] = {'\\', 'u', '0', '0', HEX[c >> 4], HEX[c & 0x0F]};
           if (!this->write(escaped, 6))
             return false;
@@ -512,7 +512,7 @@ class ChunkWriter {
       decimals = 0;
     if (decimals > 6)
       decimals = 6;
-    static const uint32_t POW10[7] = {1, 10, 100, 1000, 10000, 100000, 1000000};
+    static constexpr uint32_t POW10[7] = {1, 10, 100, 1000, 10000, 100000, 1000000};
     const uint32_t scale = POW10[decimals];
     bool negative = false;
     if (value < 0) {
@@ -2408,7 +2408,7 @@ inline RouteMatch match_route(bool is_post, const char *path, bool has_actions, 
     }
     return m;
   }
-  static const char PREFIX[] = "/api/v1/actions/";
+  static constexpr char PREFIX[] = "/api/v1/actions/";
   const size_t prefix_len = sizeof(PREFIX) - 1;
   if (!has_actions || len <= prefix_len || std::memcmp(path, PREFIX, prefix_len) != 0)
     return m;
