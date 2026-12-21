@@ -1,14 +1,7 @@
 # portal — Local portal
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. The compile fixtures use ESP32-C6 and ESP32-C5. This component has no independent TWAI/C5 restriction.
-
-With guaranteed `psram:` (`ignore_not_found: false`, with PSRAM enabled), the
-portal allocates its value samples, text storage, request copies and 4 KiB
-HTTP chunk buffer in PSRAM at setup. The total depends on the configured value
-count and `text_max` (36,096 bytes in the full-app C5 fixture). The
-`Value buffers` line in `dump_config` reports placement and size, or reports an
-allocation failure if the portal could not start.
+targets are rejected during config validation. The compile fixtures use ESP32-C6. This component has no independent TWAI/C5 restriction.
 
 Worked configurations are in `tests/components/portal/common*.yaml`. Validate
 or compile them with `script/test_build_components.py` and the corresponding

@@ -30,7 +30,6 @@ from esphome.components import (
     binary_sensor,
     button,
     number,
-    psram,
     select,
     sensor,
     socket,
@@ -1365,8 +1364,6 @@ inline bool {name}(void *ctx, uint16_t index, esphome::portal::core::SeriesEleme
 
 async def to_code(config: ConfigType) -> None:
     cg.add_define("USE_PORTAL")
-    if psram.is_guaranteed():
-        cg.add_define("USE_PORTAL_PSRAM")
 
     nodes = list(_iter_tree(config[CONF_TREE], ""))
     cg.add_define("PORTAL_MAX_NODES", len(nodes) + 1)  # +1 for the synthetic root

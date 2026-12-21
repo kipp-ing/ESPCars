@@ -325,22 +325,3 @@ def test_minimal_compile_fixture_has_no_captive_portal(tmp_path: Path) -> None:
     assert gen.returncode == 0, gen.output
     assert not _define(gen.defines_h, "USE_CAPTIVE_PORTAL")
     assert "captive_portal::" not in gen.main_cpp
-
-
-@pytest.mark.parametrize(
-    ("psram_config", "enabled"),
-    [
-        ("", False),
-        ("psram: {mode: quad, ignore_not_found: true}\n", False),
-        ("psram: {mode: quad, ignore_not_found: false}\n", True),
-        ("psram: {mode: quad, disabled: true, ignore_not_found: false}\n", False),
-    ],
-)
-def test_psram_value_buffers_codegen(tmp_path, psram_config, enabled) -> None:
-    config = portal_yaml(extra=psram_config).replace(
-        "  board: esp32-c6-devkitc-1\n  variant: esp32c6",
-        "  variant: esp32c5\n  flash_mode: qio",
-    )
-    gen = generate(tmp_path, config)
-    assert gen.returncode == 0, gen.output
-    assert bool(_define(gen.defines_h, "USE_PORTAL_PSRAM")) is enabled

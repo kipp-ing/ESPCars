@@ -497,7 +497,7 @@ def test_invalid_database_is_never_skipped(tree, monkeypatch, capsys, strict):
 def test_ci_targets_and_blocking_wiring(capsys):
     assert tidy.main(["--list-targets"]) == 0
     assert capsys.readouterr().out.splitlines() == list(tidy.DEFAULT_TARGETS)
-    assert len(tidy.DEFAULT_TARGETS) == 28
+    assert len(tidy.DEFAULT_TARGETS) == 27
     assert list(tidy.DEFAULT_TARGETS) == tidy.component_tests.list_targets()
     assert all((REPO / target).is_file() for target in tidy.DEFAULT_TARGETS)
     jobs = yaml.safe_load(
