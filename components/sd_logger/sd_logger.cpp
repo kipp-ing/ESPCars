@@ -178,8 +178,10 @@ static constexpr uint32_t TAP_DRAIN_STACK_BYTES = 3072;
 // so the byte depth also equals the number of array entries on both targets.
 static constexpr uint32_t TAP_DRAIN_STACK_WORDS = TAP_DRAIN_STACK_BYTES / sizeof(StackType_t);
 static_assert(sizeof(StackType_t) == 1, "ESP-IDF stack depth must equal the backing array length");
-static StaticTask_t tap_drain_tcb;                          // NOLINT
-static StackType_t tap_drain_stack[TAP_DRAIN_STACK_WORDS];  // NOLINT
+static StaticTask_t tap_drain_tcb;  // NOLINT
+#ifndef USE_SD_LOGGER_PSRAM
+static StackType_t tap_drain_stack[TAP_DRAIN_STACK_WORDS];  // NOLINT: FreeRTOS owns this storage
+#endif
 #endif
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
 // `confirm <seq, mount_generation>` intents waiting for the writer to do the rename (design §8). Four is generous:
@@ -502,6 +504,32 @@ bool append_json(char *out, size_t out_size, size_t *used, const char *format, .
 }
 
 void SdLogger::setup() {
+#ifdef USE_SD_LOGGER_PSRAM
+  // The ISR produces into the gateway's own tap rings. Only tasks access this record ring.
+  static constexpr uint32_t PSRAM_CAPS = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  this->ring_ = static_cast<LogRecord *>(heap_caps_malloc(this->buffer_depth_ * sizeof(LogRecord), PSRAM_CAPS));
+  this->writer_stack_ = static_cast<StackType_t *>(heap_caps_malloc(SD_WRITER_STACK_BYTES, PSRAM_CAPS));
+  bool allocation_failed = this->ring_ == nullptr || this->writer_stack_ == nullptr;
+#ifdef USE_SD_LOGGER_CAN_TAP
+  StackType_t *tap_drain_stack = nullptr;
+  if (this->can_tap_count_ > 0) {
+    tap_drain_stack = static_cast<StackType_t *>(heap_caps_malloc(TAP_DRAIN_STACK_BYTES, PSRAM_CAPS));
+    allocation_failed |= tap_drain_stack == nullptr;
+  }
+#endif
+  if (allocation_failed) {
+    ESP_LOGE(TAG, "PSRAM allocation failed for the record ring or SD task stacks");
+#ifdef USE_SD_LOGGER_CAN_TAP
+    heap_caps_free(tap_drain_stack);
+#endif
+    heap_caps_free(this->writer_stack_);
+    this->writer_stack_ = nullptr;
+    heap_caps_free(this->ring_);
+    this->ring_ = nullptr;
+    this->mark_failed(LOG_STR("SD logger PSRAM allocation failed"));
+    return;
+  }
+#endif
   if (this->stats_log_interval_ms_ != 0)
     this->set_interval(this->stats_log_interval_ms_, [this]() { this->log_stats_(); });
 #ifdef ESPT_MEMORY_GAUGE
@@ -570,6 +598,9 @@ void SdLogger::setup() {
     // A missing/failed card must NOT take down the buses: keep the component alive so producers
     // just drop, counted as `card` rather than silently.
     if (!this->recovery_.enabled()) {
+#if defined(USE_SD_LOGGER_PSRAM) && defined(USE_SD_LOGGER_CAN_TAP)
+      heap_caps_free(tap_drain_stack);
+#endif
       ESP_LOGW(TAG, "SD card not available and recovery is off — logging disabled, buses unaffected");
       return;
     }
@@ -579,6 +610,9 @@ void SdLogger::setup() {
 
   this->publish_runtime_status_();
   if (!this->start_writer_()) {
+#if defined(USE_SD_LOGGER_PSRAM) && defined(USE_SD_LOGGER_CAN_TAP)
+    heap_caps_free(tap_drain_stack);
+#endif
     this->mark_failed(LOG_STR("SD writer task creation failed"));
     return;
   }
@@ -591,6 +625,15 @@ void SdLogger::setup() {
   if (this->can_tap_count_ > 0) {
     this->tap_drain_task_ = xTaskCreateStatic(&SdLogger::tap_drain_trampoline, "sdlog_tap", TAP_DRAIN_STACK_WORDS, this,
                                               SD_TAP_DRAIN_PRIORITY, tap_drain_stack, &tap_drain_tcb);
+#ifdef USE_SD_LOGGER_PSRAM
+    if (this->tap_drain_task_ == nullptr) {
+      heap_caps_free(tap_drain_stack);
+      ESP_LOGE(TAG, "Tap drain task creation failed with a PSRAM stack");
+      this->request_emergency_close("tap-start-failed");
+      this->mark_failed(LOG_STR("SD tap drain task creation failed"));
+      return;
+    }
+#endif
   }
 #endif
 
@@ -677,8 +720,14 @@ void SdLogger::setup() {
 // A format operation parks this task and resumes it on the same static stack. Only
 // final shutdown deletes it: a self-deleted task's stack remains owned until idle reaps it.
 bool SdLogger::start_writer_() {
-  static StaticTask_t writer_tcb;                          // NOLINT: FreeRTOS owns this storage
+  static StaticTask_t writer_tcb;  // NOLINT: FreeRTOS owns this storage
+#ifdef USE_SD_LOGGER_PSRAM
+  auto *writer_stack = this->writer_stack_;
+  if (writer_stack == nullptr)
+    return false;
+#else
   static StackType_t writer_stack[SD_WRITER_STACK_BYTES];  // NOLINT: FreeRTOS owns this storage
+#endif
   static_assert(sizeof(StackType_t) == 1, "ESP-IDF specifies task stack depth in bytes");
   this->writer_stopped_.store(false, std::memory_order_release);
   TaskHandle_t writer_task = xTaskCreateStatic(&SdLogger::writer_trampoline, "sdlog_wr", SD_WRITER_STACK_BYTES, this,
@@ -1250,6 +1299,12 @@ const char *SdLogger::get_recovery_state() const {
 }
 
 void SdLogger::confine_format(const std::string &confirmation) {
+#ifdef USE_SD_LOGGER_PSRAM
+  if (this->is_failed()) {
+    ESP_LOGW(TAG, "confine format refused: SD logger setup failed");
+    return;
+  }
+#endif
   // Refuse before looking at card_, stopping a task, or touching SPI. This is
   // deliberately an exact comparison: whitespace and case changes must not
   // turn a copied automation into an erase command.
@@ -4595,6 +4650,10 @@ void SdLogger::loop() {
         if (this->dying_.load(std::memory_order_acquire))
           this->collection_server_.stop();
       } else {
+#ifdef USE_SD_LOGGER_PSRAM
+        if (this->is_failed())
+          return;
+#endif
         this->collection_server_failed_ms_ = now_ms;
         this->collection_server_backoff_ms_ =
             this->collection_server_backoff_ms_ == 0
@@ -4725,6 +4784,22 @@ void SdLogger::log_stats_() {
 
 void SdLogger::dump_config() {
   ESP_LOGCONFIG(TAG, "SD logger:");
+#ifdef USE_SD_LOGGER_PSRAM
+  static constexpr const char *STORAGE = "PSRAM";
+#else
+  static constexpr const char *STORAGE = "internal";
+#endif
+  ESP_LOGCONFIG(TAG, "  Record ring: %s; writer stack: %s", STORAGE, STORAGE);
+#ifdef USE_SD_LOGGER_CAN_TAP
+  if (this->can_tap_count_ > 0) {
+    ESP_LOGCONFIG(TAG, "  Tap drain stack: %s", STORAGE);
+  }
+#endif
+#ifdef USE_SD_LOGGER_COLLECTION_SERVER
+  if (this->collection_serve_) {
+    ESP_LOGCONFIG(TAG, "  Collection HTTP stack: %s", STORAGE);
+  }
+#endif
   ESP_LOGCONFIG(TAG, "  SPI: clk=%d mosi=%d miso=%d cs=%d @ %" PRIu32 " Hz; last mount kHz max=%" PRIu32 " actual=%d",
                 this->clk_pin_, this->mosi_pin_, this->miso_pin_, this->cs_pin_, this->clock_hz_,
                 this->card_max_freq_khz_.load(std::memory_order_relaxed),

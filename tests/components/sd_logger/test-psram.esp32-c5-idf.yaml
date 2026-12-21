@@ -1,0 +1,20 @@
+packages:
+  sd_logger: !include test.esp32-c5-idf.yaml
+
+psram:
+  mode: quad
+  speed: 80MHz
+  ignore_not_found: false
+
+can_gateway:
+  allow_unverified_hal: true
+  ports:
+    - id: psram_tap_port
+      rx_pin: GPIO0
+      tx_pin: GPIO8
+      bit_rate: 125kbps
+      log_tap: true
+
+sd_logger:
+  can_ports:
+    - psram_tap_port

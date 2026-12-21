@@ -274,6 +274,7 @@ class SdLogger final : public Component {
   // Producer entry point. Non-blocking and safe to call from any task context
   // (guarded by a short critical section); returns false and counts a drop when
   // the ring is full — it never blocks the producer (spec D4).
+  // Task context only: the record ring may be in PSRAM.
   bool push_record(const LogRecord &rec);
 
   // Convenience for the action / future native taps.
@@ -700,6 +701,11 @@ class SdLogger final : public Component {
   std::atomic<int> card_real_freq_khz_{0};
   std::string mount_point_{"/sdcard"};
   bool format_if_mount_failed_{false};
+
+#ifdef USE_SD_LOGGER_PSRAM
+  // Kept for the run, including a writer restart after a manual format.
+  StackType_t *writer_stack_{nullptr};
+#endif
 
   // Ring
   LogRecord *ring_{nullptr};

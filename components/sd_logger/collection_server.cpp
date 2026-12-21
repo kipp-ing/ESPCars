@@ -25,6 +25,9 @@
 #include "freertos/task.h"
 
 #include "esp_timer.h"
+#ifdef USE_SD_LOGGER_PSRAM
+#include "esp_heap_caps.h"
+#endif
 
 // `serve_chunk_()` has to measure the httpd-owned task from inside its handler. Require the
 // FreeRTOS facilities that make both the measurement and a detected overflow actionable: IDF's
@@ -297,6 +300,9 @@ bool CollectionServer::start(uint16_t port) {
   // The handler reads the card and formats JSON on this stack. The 8 KiB budget is independently
   // measured by the completed-response high-water mark below; the staging block has static storage.
   config.stack_size = SD_LOG_HTTPD_STACK_SIZE;
+#ifdef USE_SD_LOGGER_PSRAM
+  config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#endif
   // Override HTTPD_DEFAULT_CONFIG: the IDF default outranks the writer. Explicitly cap serving
   // at the writer priority so it cannot preempt logging by priority.
   static_assert(SD_COLLECTION_HTTPD_PRIORITY <= SD_WRITER_PRIORITY,
@@ -307,6 +313,14 @@ bool CollectionServer::start(uint16_t port) {
   httpd_handle_t handle = nullptr;
   const esp_err_t err = httpd_start(&handle, &config);
   if (err != ESP_OK) {
+#ifdef USE_SD_LOGGER_PSRAM
+    if (err == ESP_ERR_HTTPD_TASK) {
+      ESP_LOGE(TAG, "Collection HTTP task creation failed with a PSRAM stack");
+      this->parent_->request_emergency_close("http-start-failed");
+      this->parent_->mark_failed(LOG_STR("SD collection HTTP task creation failed"));
+      return false;
+    }
+#endif
     ESP_LOGE(TAG, "httpd_start on port %u failed (%s) — chunks can only be collected by hand", port,
              esp_err_to_name(err));
     return false;

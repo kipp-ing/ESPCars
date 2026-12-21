@@ -739,10 +739,15 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
 @pytest.fixture
 def sdkconfig_codegen(set_core_config, monkeypatch):
     from esphome.components import sd_logger as module
-    from esphome.components.esp32.const import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
+    from esphome.components.esp32.const import (
+        KEY_ESP32,
+        KEY_IDF_VERSION,
+        KEY_SDKCONFIG_OPTIONS,
+    )
     from esphome.core import CORE
 
     setup_c6(set_core_config)
+    CORE.data[KEY_ESP32][KEY_IDF_VERSION] = cv.Version(5, 5, 6)
     generated_options = {}
     CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS] = generated_options
     monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
@@ -794,6 +799,75 @@ def test_wl_sector_size_and_spi_trace_codegen(
         define.as_macro == f"#define SD_LOGGER_SPI_TRACE_DEPTH {depth or 16}"
         for define in CORE.defines
     )
+
+
+@pytest.mark.parametrize("psram_config", [None, {"disabled": True}, {}])
+def test_psram_ring_and_task_stack_codegen(
+    sdkconfig_codegen, monkeypatch, psram_config
+) -> None:
+    from esphome.components import sd_logger as module
+    from esphome.core import CORE
+
+    full = _gateway_full_config(wifi={})
+    if psram_config is not None:
+        full["psram"] = psram_config
+    monkeypatch.setattr(CORE, "config", full)
+
+    asyncio.run(module.to_code(validate(sd_logger(collection={"serve": True}))))
+
+    enabled = psram_config == {}
+    var = module.cg.new_Pvariable.return_value
+    var.set_buffer_depth.assert_called_once_with(2048)
+    if enabled:
+        var.set_ring_storage.assert_not_called()
+    else:
+        var.set_ring_storage.assert_called_once()
+    assert module.cg.static_buffer.call_count == (1 if enabled else 2)
+    assert (
+        "#define USE_SD_LOGGER_PSRAM" in {d.as_macro for d in CORE.defines}
+    ) is enabled
+    assert sdkconfig_codegen.get("CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM") is (
+        True if enabled else None
+    )
+    assert "CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP" not in sdkconfig_codegen
+
+
+@pytest.mark.parametrize(
+    ("serve", "wifi_psram", "override"),
+    [(True, True, None), (True, True, "10"), (True, False, None), (False, True, None)],
+)
+def test_serving_wifi_psram_ba_window_codegen(
+    sdkconfig_codegen, monkeypatch, serve, wifi_psram, override
+) -> None:
+    from esphome.components import sd_logger as module
+    from esphome.components.esp32 import RawSdkconfigValue
+    from esphome.core import CORE
+
+    key = "CONFIG_ESP_WIFI_RX_BA_WIN"
+    full = _gateway_full_config(
+        sdkconfig_options={} if override is None else {key: override},
+        wifi={"use_psram": wifi_psram},
+    )
+    full["psram"] = {"ignore_not_found": False}
+    monkeypatch.setattr(CORE, "config", full)
+    if override is not None:
+        sdkconfig_codegen[key] = RawSdkconfigValue(override)
+
+    asyncio.run(module.to_code(validate(sd_logger(collection={"serve": serve}))))
+
+    if not (serve and wifi_psram):
+        assert key not in sdkconfig_codegen
+    elif override is not None:
+        assert sdkconfig_codegen[key] == RawSdkconfigValue(override)
+    else:
+        assert (
+            2
+            <= sdkconfig_codegen[key]
+            <= min(
+                sdkconfig_codegen["CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM"],
+                2 * sdkconfig_codegen["CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM"],
+            )
+        )
 
 
 @pytest.mark.parametrize(

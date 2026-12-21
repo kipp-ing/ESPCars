@@ -24,8 +24,13 @@ from typing import Any
 
 from esphome import automation, core, pins
 import esphome.codegen as cg
-from esphome.components import time
-from esphome.components.const import CONF_ENABLED, CONF_LABEL, CONF_SOURCES
+from esphome.components import psram, time
+from esphome.components.const import (
+    CONF_ENABLED,
+    CONF_LABEL,
+    CONF_SOURCES,
+    CONF_USE_PSRAM,
+)
 from esphome.components.esp32 import (
     CONF_SDKCONFIG_OPTIONS,
     add_idf_sdkconfig_option,
@@ -52,6 +57,7 @@ from esphome.const import (
     CONF_CLK_PIN,
     CONF_CS_PIN,
     CONF_DATA,
+    CONF_DISABLED,
     CONF_ESPHOME,
     CONF_FRAMEWORK,
     CONF_ID,
@@ -1248,13 +1254,18 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_mount_point(config[CONF_MOUNT_POINT]))
     cg.add(var.set_buffer_depth(config[CONF_BUFFER_DEPTH]))
     owner = config[CONF_ID]
-    cg.add(
-        var.set_ring_storage(
-            cg.static_buffer(
-                owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+    psram_config = CORE.config.get(psram.DOMAIN)
+    if psram_config is not None and not psram_config.get(CONF_DISABLED, False):
+        cg.add_define("USE_SD_LOGGER_PSRAM")
+        psram.request_external_task_stack()
+    else:
+        cg.add(
+            var.set_ring_storage(
+                cg.static_buffer(
+                    owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
+                )
             )
         )
-    )
     # A uint32_t array guarantees the word alignment required by SDSPI DMA.
     block = cg.static_buffer(
         owner, cg.uint32, "sd_logger::SdLogger::BLOCK_BUF_SIZE / sizeof(uint32_t)"
@@ -1322,14 +1333,18 @@ async def to_code(config: ConfigType) -> None:
             # Keep enough heap for TCP segments during chunk downloads (design §9.5).
             # WiFi's earlier COMMUNICATION job can already have set buffer counts.
             generated_sdkconfig = CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS]
-            for name, value in (
+            defaults = [
                 ("CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM", 6),
                 ("CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM", 12),
                 ("CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM", 18),
                 ("CONFIG_ESP_WIFI_IRAM_OPT", False),
                 ("CONFIG_ESP_WIFI_RX_IRAM_OPT", False),
                 ("CONFIG_LWIP_IRAM_OPTIMIZATION", False),
-            ):
+            ]
+            if CORE.config.get(CONF_WIFI, {}).get(CONF_USE_PSRAM):
+                # PSRAM WiFi can default to 16, above both RX buffer limits.
+                defaults.append(("CONFIG_ESP_WIFI_RX_BA_WIN", 6))
+            for name, value in defaults:
                 if name in yaml_sdkconfig:
                     continue
                 if name in generated_sdkconfig:
