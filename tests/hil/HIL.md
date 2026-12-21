@@ -83,9 +83,11 @@ start, boards/names, host, PID (liveness only on this host), and the `left` map.
 There is no TTL or automatic liveness break. `break` requires a reason and
 removes the whole holding entry, recording `unknown`, the reason and the PID
 state for every board in it. A dead local PID needs no prompt. A live or unknown
-PID requires a person on a TTY to type the full board MAC. A PID on another host
-or a nonpositive PID is unknown. A manual `take` records the terminal session
-leader's PID, and `run` records the wrapper process's PID.
+PID requires a person on a stdin TTY to type the full board MAC, in upper or
+lower case. A PID on another host or a nonpositive PID is unknown. Manual `take` records
+the terminal session leader, or its parent if it leads its own session. An
+agent keeping a token across Claude Code Bash calls should pass `--pid $PPID`
+to record the live Claude process. `run` records the wrapper process's PID.
 
 Every upload first invalidates its session record to `unknown`. A successful
 upload records the repo-relative YAML, `ESPCars@<commit>` (`+dirty` for tracked

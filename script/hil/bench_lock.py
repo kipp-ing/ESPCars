@@ -35,6 +35,10 @@ class LockError(Exception):
     """Ownership or lock data refusal; CLI exit code 3."""
 
 
+class _LineRefusal(LockError):
+    """The contract specifies the complete stderr line for this refusal."""
+
+
 def cli_guard(function):
     """Keep lock refusals distinct from reach and evidence failures."""
 
@@ -42,6 +46,9 @@ def cli_guard(function):
     def guarded(*args, **kwargs):
         try:
             return function(*args, **kwargs)
+        except _LineRefusal as exc:
+            print(exc, file=sys.stderr)
+            return 3
         except LockError as exc:
             print(f"bench lock: {exc}\nUse: {RUN_HINT}", file=sys.stderr)
             return 3
@@ -79,6 +86,10 @@ def announce():
 
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _one_line(text):
+    return "".join(" " if unicodedata.category(char) == "Cc" else char for char in text)
 
 
 def board_id(board):
@@ -231,7 +242,7 @@ def take(boards, *, owner="espcars/bench", purpose, pid=None):
             overlap = set(boards).intersection(entry["boards"])
             if overlap:
                 raise LockError(
-                    f"{directory() / 'bench.lock'}: {min(overlap)} held by {entry['owner']}"
+                    f"{directory() / 'bench.lock'}: {min(overlap)} held by {_one_line(entry['owner'])}"
                 )
         token = secrets.token_hex(8)
         data["held"].append(
@@ -286,7 +297,7 @@ def require_held(*boards):
     for mac in macs:
         entry = next((e for e in data["held"] if mac in e["boards"]), None)
         if entry is None or not token or entry["token"] != token:
-            detail = f"held by {entry['owner']}; " if entry else ""
+            detail = f"held by {_one_line(entry['owner'])}; " if entry else ""
             raise _token_refusal(
                 data,
                 token,
@@ -343,6 +354,26 @@ def _pid_state(entry, host):
     return "alive"
 
 
+def _take_pid(value):
+    if value is None:
+        session = os.getsid(0)
+        return os.getppid() if session == os.getpid() else session
+
+    host = socket.gethostname()
+    if re.fullmatch(r"[0-9]+", value):
+        try:
+            pid = int(value.lstrip("0") or "0")
+        except ValueError:
+            pass  # Too many digits to represent a live PID.
+        else:
+            if _pid_state({"host": host, "pid": pid}, host) == "alive":
+                return pid
+    raise _LineRefusal(
+        f"bench lock: --pid {_one_line(value)} is not a live process on {host}; "
+        "nothing taken. Pass the pid of the process that keeps the token."
+    )
+
+
 def _record_break(data, entry, reason, pid_state, host):
     record = {
         "owner": entry["owner"],
@@ -369,9 +400,7 @@ def break_board(board, reason):
     mac = names.get(board.lower(), board.upper())
     if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
         raise LockError(f"{board}: break requires a board MAC or known rig name")
-    reason = "".join(
-        " " if unicodedata.category(char) == "Cc" else char for char in reason
-    )
+    reason = _one_line(reason)
     if not reason.strip():
         raise LockError("break requires a reason")
     host = socket.gethostname()
@@ -384,35 +413,59 @@ def break_board(board, reason):
         if pid_state == "dead":
             _record_break(data, entry, reason, pid_state, host)
             _write(root, data)
+        elif not os.isatty(0):
+            owner = _one_line(entry["owner"])
+            purpose = _one_line(entry["purpose"])
+            raise _LineRefusal(
+                f"{mac}: not broken: held by {owner} ({purpose}) since {entry['started_utc']}, "
+                f"and its pid {entry['pid']} on {entry['host']} is {pid_state}, "
+                f"so only a person may break it. Wait until {owner} releases it, "
+                f"or ask a person to run break at a terminal and type {mac} to confirm."
+            )
 
     if pid_state != "dead":
-        if not sys.stdin.isatty():
-            state = "live" if pid_state == "alive" else "of unknown liveness"
-            raise LockError(f"{mac}: entry is {state}; a person must break it on a TTY")
-        # Never hold the mutex while waiting for input. The one liveness
-        # decision applies only to the exact entry the operator approved.
+        token = entry["token"]
         print(
-            f"Type {mac} to break the whole holding entry: ",
+            f"{mac} is held by {_one_line(entry['owner'])} ({_one_line(entry['purpose'])}) "
+            f"since {entry['started_utc']}; its pid {entry['pid']} on {entry['host']} "
+            f"is {pid_state}. Type {mac} to break the whole entry: ",
             end="",
             flush=True,
             file=sys.stderr,
         )
         try:
             confirmation = input()
-        except EOFError as exc:
-            raise LockError("MAC confirmation did not match") from exc
-        if confirmation.strip() != mac:
-            raise LockError("MAC confirmation did not match")
+        except EOFError:
+            confirmation = ""
+        if confirmation.strip().upper() != mac:
+            raise _LineRefusal(
+                f"{mac}: not broken: the typed text did not match {mac}."
+            )
         with update() as data:
-            if entry not in data["held"]:
-                raise LockError(f"{mac}: holding entry changed during MAC confirmation")
+            entry = next((e for e in data["held"] if mac in e["boards"]), None)
+            if entry is None or entry["token"] != token:
+                raise _LineRefusal(
+                    f"{mac}: not broken: the entry holding it changed or was released "
+                    "while you confirmed. Run break again."
+                )
+            pid_state = _pid_state(entry, host)
             _record_break(data, entry, reason, pid_state, host)
 
     print(
-        f"broke {entry['owner']} ({entry['purpose']}) since {entry['started_utc']}: "
-        f"boards {','.join(entry['boards'])} left unknown; its pid {entry['pid']} "
-        f"on {entry['host']} was {pid_state} ({reason})"
+        f"broke {_one_line(entry['owner'])} ({_one_line(entry['purpose'])}) "
+        f"since {entry['started_utc']}: boards {','.join(entry['boards'])} left unknown; "
+        f"its pid {entry['pid']} on {entry['host']} was {pid_state} ({reason})"
     )
+
+
+def _public_record(record, token_field):
+    return {
+        key: _one_line(value)
+        if key in {"owner", "purpose"} and isinstance(value, str)
+        else value
+        for key, value in record.items()
+        if key != token_field
+    }
 
 
 def status():
@@ -422,7 +475,7 @@ def status():
     entries = []
     host = socket.gethostname()
     for entry in data["held"]:
-        public = {key: value for key, value in entry.items() if key != "token"}
+        public = _public_record(entry, "token")
         public["board_names"] = {
             b: KNOWN_MACS.get(b, "unknown") for b in entry["boards"]
         }
@@ -431,7 +484,7 @@ def status():
             public["pid_alive"] = pid_state == "alive"
         entries.append(public)
     left = {
-        board: {key: value for key, value in record.items() if key != "break_token"}
+        board: _public_record(record, "break_token")
         for board, record in data["left"].items()
     }
     return {"schema": SCHEMA, "held": entries, "left": left}
@@ -491,6 +544,10 @@ def main(argv=None):
         sub = commands.add_parser(action)
         sub.add_argument("--owner", default="espcars/bench")
         sub.add_argument("--purpose", required=True)
+        if action == "take":
+            sub.add_argument(
+                "--pid", metavar="N", help="live PID of the process keeping the token"
+            )
         sub.add_argument("boards", nargs="+")
     commands.add_parser("release")
     check = commands.add_parser("check", help="check ownership without touching USB")
@@ -516,10 +573,11 @@ def main(argv=None):
                     else "Nothing held; no left records"
                 )
         elif args.action == "take":
-            # Use the session leader because bash and sh can give take a
-            # short-lived command-substitution parent.
             token = take(
-                args.boards, owner=args.owner, purpose=args.purpose, pid=os.getsid(0)
+                args.boards,
+                owner=args.owner,
+                purpose=args.purpose,
+                pid=_take_pid(args.pid),
             )
             print(f"export BENCH_LOCK_TOKEN={token}")
         elif args.action == "check":
