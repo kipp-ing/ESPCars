@@ -90,6 +90,9 @@ CXXFLAGS := $(CXXSTD) $(WARN) $(OPT) $(SAN) $(COVERAGE_FLAGS) -pthread -MMD -MP 
             -I$(LOGGER_DIR) -I$(UDS_DIR) -I$(ISOTP_DIR) -I$(CCP_DIR) -I$(PORTAL_DIR) -DSD_LOGGER_HOST_TEST
 LDFLAGS  := $(SAN) $(COVERAGE_FLAGS) -pthread
 
+# isotp's PSRAM buffers, with an allocator the test can make fail; the stubs stand in for two IDF headers.
+$(BUILD)/test_glue_isotp_psram.o: CXXFLAGS += -DUSE_ISOTP_PSRAM -Iisotp_psram_stubs
+
 # Exercise the filter-enabled decoder branch with protected entity filter storage.
 $(BUILD)/test_glue_gateway_decode.o: CXXFLAGS += -DUSE_SENSOR_FILTER -DUSE_BINARY_SENSOR_FILTER -DUSE_TEXT_SENSOR_FILTER
 
@@ -212,7 +215,7 @@ $(BUILD)/test_glue_portal.o $(BUILD)/test_glue_portal_no_ap.o $(BUILD)/test_glue
 $(BUILD)/portal_runtime.h: generate_portal_runtime.py coverage_mapping.py $(PORTAL_DIR)/portal.h $(PORTAL_DIR)/portal.cpp | $(BUILD)
 	@python3 generate_portal_runtime.py "$(BUILD)"
 
-$(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
+$(BUILD)/test_glue_transport_runtime.o $(BUILD)/test_glue_isotp_spec.o $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_ccp_no_write.o $(BUILD)/test_glue_isotp_psram.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
 $(BUILD)/test_glue_isotp_latency_rx.o $(BUILD)/test_glue_isotp_latency_tx.o: $(BUILD)/transport_runtime.h $(BUILD)/transport_ccp_runtime.h $(BUILD)/transport_isotp_runtime.h
 
 $(BUILD)/test_glue_ccp_spec.o $(BUILD)/test_glue_isotp_spec.o: $(BUILD)/transport_observe_drain.inc

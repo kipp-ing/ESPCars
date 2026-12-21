@@ -14,18 +14,35 @@
 #include <vector>
 
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
+#define ESP_LOGE(...) esphome::transport_log_level('E', __VA_ARGS__)
 #define ESP_LOGW(...) esphome::transport_log_level('W', __VA_ARGS__)
 #define ESP_LOGD(...) esphome::transport_log_level('D', __VA_ARGS__)
 #define ESP_LOGI(...) esphome::transport_log_level('I', __VA_ARGS__)
 #define ESP_LOGV(...) esphome::transport_log_level('V', __VA_ARGS__)
 #define ESP_LOGCONFIG(...) esphome::transport_log_level('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(value) value
+#define LOG_STR(value) value
 
 constexpr unsigned MALLOC_CAP_DEFAULT = 1;
 inline size_t transport_largest_block = SIZE_MAX;
 inline size_t heap_caps_get_largest_free_block(unsigned caps) {
   return caps == MALLOC_CAP_DEFAULT ? transport_largest_block : SIZE_MAX;
 }
+
+#ifdef USE_ISOTP_PSRAM
+#include <cstdlib>
+constexpr unsigned MALLOC_CAP_SPIRAM = 2;
+constexpr unsigned MALLOC_CAP_8BIT = 4;
+inline unsigned transport_psram_allocations_left = ~0U;  // then heap_caps_calloc() fails
+inline void *heap_caps_calloc(size_t count, size_t size, unsigned /*caps*/) {
+  if (transport_psram_allocations_left == 0)
+    return nullptr;
+  --transport_psram_allocations_left;
+  return std::calloc(count, size);
+}
+inline void heap_caps_free(void *ptr) { std::free(ptr); }
+inline bool esp_ptr_external_ram(const void * /*ptr*/) { return true; }
+#endif
 
 namespace esphome {
 inline std::vector<std::string> transport_logs;
@@ -97,6 +114,8 @@ class Component {
   virtual void loop() {}
   virtual void dump_config() {}
   virtual float get_setup_priority() const { return setup_priority::DATA; }
+  void mark_failed(const char * /*reason*/) { failed = true; }
+  bool failed{false};
   void status_set_warning() { warning = true; }
   void status_clear_warning() { warning = false; }
   bool warning{false};
