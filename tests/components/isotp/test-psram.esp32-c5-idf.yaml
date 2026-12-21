@@ -1,0 +1,24 @@
+packages:
+  isotp: !include common.yaml
+
+esp32:
+  flash_mode: qio
+  framework:
+    advanced:
+      flash_chip: generic
+
+psram:
+  mode: quad
+  speed: 80MHz
+  ignore_not_found: false
+
+can_gateway:
+  allow_unverified_hal: true
+  ports:
+    - id: !extend diag_bus
+      rx_pin: GPIO0
+      tx_pin: GPIO8
+      listen_only: true
+
+esphome:
+  on_boot: !remove

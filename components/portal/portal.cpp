@@ -9,6 +9,12 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef USE_PORTAL_PSRAM
+#include <new>
+
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#endif
 #include <esp_random.h>
 #include <freertos/task.h>
 
@@ -77,9 +83,11 @@ uint16_t Portal::add_node(const char *id, const char *kind, const char *label, u
 
 void Portal::add_value_sensor(const char *key, const char *label, const char *unit, int8_t decimals,
                               sensor::Sensor *value_sensor, uint16_t limit_slot) {
-  // The slot lives in the sample itself (sample_() never rewrites it) and so reaches every
-  // request copy without a field of its own in the binding.
-  this->samples_[this->value_count_].limit_slot = limit_slot;
+#ifdef USE_PORTAL_PSRAM
+  this->value_runtime_[this->value_count_].limit_slot = limit_slot;
+#else
+  this->samples_buffer_()[this->value_count_].limit_slot = limit_slot;
+#endif
   auto &def = this->value_defs_[this->value_count_];
   def.key = key;
   def.label = label;
@@ -105,7 +113,11 @@ void Portal::add_value_text_sensor(const char *key, const char *label, const cha
 
 void Portal::add_value_binary_sensor(const char *key, const char *label, const char *unit,
                                      binary_sensor::BinarySensor *value_sensor, uint16_t limit_slot) {
-  this->samples_[this->value_count_].limit_slot = limit_slot;
+#ifdef USE_PORTAL_PSRAM
+  this->value_runtime_[this->value_count_].limit_slot = limit_slot;
+#else
+  this->samples_buffer_()[this->value_count_].limit_slot = limit_slot;
+#endif
   auto &def = this->value_defs_[this->value_count_];
   def.key = key;
   def.label = label;
@@ -172,6 +184,18 @@ void Portal::add_action_number(const char *key, const char *label, int8_t decima
 // ---- lifecycle -------------------------------------------------------------------------------
 
 void Portal::setup() {
+#ifdef USE_PORTAL_PSRAM
+  static constexpr uint32_t PSRAM_CAPS = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  void *storage = heap_caps_malloc(sizeof(ValueBuffers), PSRAM_CAPS);
+  if (storage == nullptr) {
+    ESP_LOGE(TAG, "PSRAM allocation failed for the value buffers");
+    this->mark_failed(LOG_STR("Portal PSRAM allocation failed"));
+    return;
+  }
+  this->value_buffers_ = new (storage) ValueBuffers{};
+  for (size_t i = 0; i < this->value_count_; i++)
+    this->samples_buffer_()[i].limit_slot = this->value_runtime_[i].limit_slot;
+#endif
   this->mutex_ = xSemaphoreCreateMutex();
   if (this->mutex_ == nullptr) {
     ESP_LOGE(TAG, "mutex allocation failed");
@@ -228,6 +252,19 @@ void Portal::dump_config() {
                 static_cast<unsigned>(this->value_count_), static_cast<unsigned>(this->action_count_),
                 static_cast<unsigned>(this->web_asset_size_),
                 this->auth_enabled_ ? LOG_STR_LITERAL("digest (POST actions only)") : LOG_STR_LITERAL("none"));
+#ifdef USE_PORTAL_PSRAM
+  if (this->value_buffers_ == nullptr) {
+    ESP_LOGCONFIG(TAG, "  Value buffers: unavailable (PSRAM allocation failed)");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Value buffers: %s (%zu B)",
+                  esp_ptr_external_ram(this->value_buffers_) ? LOG_STR_LITERAL("PSRAM") : LOG_STR_LITERAL("internal"),
+                  sizeof(ValueBuffers));
+  }
+#else
+  ESP_LOGCONFIG(TAG, "  Value buffers: internal (%zu B)",
+                sizeof(this->samples_) + sizeof(this->sample_text_) + sizeof(this->request_values_) +
+                    sizeof(this->request_text_) + sizeof(this->chunk_buf_));
+#endif
 }
 
 void Portal::mark_published_(size_t index) {
@@ -236,6 +273,10 @@ void Portal::mark_published_(size_t index) {
 }
 
 void Portal::loop() {
+#ifdef USE_PORTAL_PSRAM
+  if (this->value_buffers_ == nullptr)
+    return;
+#endif
   this->run_actions_();
   this->sample_();
 }
@@ -309,7 +350,7 @@ void Portal::sample_() {
     this->absent_samples_[i] = core::node_is_absent(this->nodes_[i]);
   for (size_t i = 0; i < this->value_count_; i++) {
     const auto &def = this->value_defs_[i];
-    core::ValueSample &sample = this->samples_[i];
+    core::ValueSample &sample = this->samples_buffer_()[i];
     sample.key = def.key;
     sample.label = def.label;
     sample.unit = def.unit;
@@ -332,9 +373,9 @@ void Portal::sample_() {
         const std::string &state = def.value_text_sensor->state;
         const size_t max_len = PORTAL_TEXT_MAX - 1;
         sample.text_overflow = state.size() > max_len;
-        std::strncpy(this->sample_text_[i], state.c_str(), max_len);
-        this->sample_text_[i][max_len] = '\0';
-        sample.text = this->sample_text_[i];
+        std::strncpy(this->sample_text_buffer_()[i], state.c_str(), max_len);
+        this->sample_text_buffer_()[i][max_len] = '\0';
+        sample.text = this->sample_text_buffer_()[i];
       }
     } else {
       if (def.value_sensor != nullptr && def.value_sensor->has_state()) {
@@ -375,7 +416,7 @@ void Portal::update_seq_locked_() {
   view.nodes = this->nodes_;
   view.absent_samples = this->absent_samples_;
   view.node_count = this->node_count_;
-  view.values = this->samples_;
+  view.values = this->samples_buffer_();
   view.value_count = this->value_count_;
   view.actions = this->action_defs_;
   view.action_samples = this->action_samples_;
@@ -469,11 +510,11 @@ bool Portal::copy_snapshot_(core::Snapshot *out) {
     return false;
   const uint32_t now = millis();
   for (size_t i = 0; i < this->value_count_; i++) {
-    this->request_values_[i] = this->samples_[i];
-    if (this->samples_[i].is_text && this->samples_[i].text != nullptr) {
-      std::strncpy(this->request_text_[i], this->sample_text_[i], PORTAL_TEXT_MAX - 1);
-      this->request_text_[i][PORTAL_TEXT_MAX - 1] = '\0';
-      this->request_values_[i].text = this->request_text_[i];
+    this->request_values_buffer_()[i] = this->samples_buffer_()[i];
+    if (this->samples_buffer_()[i].is_text && this->samples_buffer_()[i].text != nullptr) {
+      std::strncpy(this->request_text_buffer_()[i], this->sample_text_buffer_()[i], PORTAL_TEXT_MAX - 1);
+      this->request_text_buffer_()[i][PORTAL_TEXT_MAX - 1] = '\0';
+      this->request_values_buffer_()[i].text = this->request_text_buffer_()[i];
     }
   }
   for (size_t i = 0; i < this->action_count_; i++) {
@@ -501,7 +542,7 @@ bool Portal::copy_snapshot_(core::Snapshot *out) {
   out->nodes = this->nodes_;
   out->absent_samples = this->request_absent_;
   out->node_count = this->node_count_;
-  out->values = this->request_values_;
+  out->values = this->request_values_buffer_();
   out->value_count = this->value_count_;
   out->actions = this->action_defs_;
   out->action_samples = this->request_actions_;
@@ -703,13 +744,13 @@ bool Portal::authorized_(AsyncWebServerRequest *request) {
   if (this->auth_enabled_) {
     httpd_req_t *req = *request;
     // The serialized httpd task has no active response writer during header parsing.
-    const size_t len = request->get_header_to("Authorization", this->chunk_buf_);
+    const size_t len = request->get_header_to("Authorization", this->chunk_buffer_());
     bool stale = false;
     if (len == SIZE_MAX) {
       ESP_LOGD(TAG, "action refused: Authorization header too large or unreadable");
     } else if (len != 0) {
       DigestFields fields;
-      const DigestParse parsed = parse_digest_fields(this->chunk_buf_, len, req->uri, &fields);
+      const DigestParse parsed = parse_digest_fields(this->chunk_buffer_(), len, req->uri, &fields);
       if (parsed == DigestParse::MALFORMED) {
         ESP_LOGD(TAG, "action refused: Authorization is not a well-formed Digest qop=auth response");
       } else if (parsed == DigestParse::URI_MISMATCH) {
@@ -870,7 +911,7 @@ void Portal::serve_state_(httpd_req_t *req) {
   core::resolve(snapshot, resolved);
 
   core::ChunkWriter writer;
-  writer.init(this->chunk_buf_, sizeof(this->chunk_buf_), &Portal::flush_chunk, req);
+  writer.init(this->chunk_buffer_(), sizeof(this->chunk_buffer_()), &Portal::flush_chunk, req);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   if (!core::write_envelope(writer, snapshot, resolved, path) || !writer.finish())
@@ -923,12 +964,13 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
 
   const core::ActionDef &def = this->action_defs_[found];
   // Digest views have expired, so the same httpd scratch buffer is free again.
-  const size_t type_len = request->get_header_to("Content-Type", this->chunk_buf_);
+  const size_t type_len = request->get_header_to("Content-Type", this->chunk_buffer_());
   if (type_len == SIZE_MAX) {
     this->send_status_(req, "400 Bad Request");
     return;
   }
-  const bool is_form = type_len != 0 && std::strstr(this->chunk_buf_, "application/x-www-form-urlencoded") != nullptr;
+  const bool is_form =
+      type_len != 0 && std::strstr(this->chunk_buffer_(), "application/x-www-form-urlencoded") != nullptr;
   std::string form_text;
   bool form_has_value = false;
   if (is_form) {
@@ -998,7 +1040,7 @@ void Portal::serve_action_(AsyncWebServerRequest *request, const core::RouteMatc
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   core::ChunkWriter writer;
-  writer.init(this->chunk_buf_, sizeof(this->chunk_buf_), &Portal::flush_chunk, req);
+  writer.init(this->chunk_buffer_(), sizeof(this->chunk_buffer_()), &Portal::flush_chunk, req);
   if (!core::detail::write_action_response(writer, seq, found_node->id, def.key, result, def.decimals) ||
       !writer.finish())
     return;

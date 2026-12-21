@@ -1,0 +1,13 @@
+packages:
+  portal: !include common.yaml
+
+esp32:
+  flash_mode: qio
+  framework:
+    advanced:
+      flash_chip: generic
+
+psram:
+  mode: quad
+  speed: 80MHz
+  ignore_not_found: false

@@ -135,6 +135,9 @@ class Portal : public Component, public AsyncWebHandler {
   struct ValueRuntime {
     uint32_t last_publish_ms{0};
     bool ever_published{false};
+#ifdef USE_PORTAL_PSRAM
+    uint16_t limit_slot{0};  // Set by codegen before the sample storage exists.
+#endif
   };
 
   struct ActionBinding {
@@ -238,15 +241,19 @@ class Portal : public Component, public AsyncWebHandler {
   // value with no allocation.
   bool absent_samples_[PORTAL_MAX_NODES]{};
   bool request_absent_[PORTAL_MAX_NODES]{};
+#ifndef USE_PORTAL_PSRAM
   core::ValueSample samples_[PORTAL_MAX_VALUES]{};
   char sample_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
+#endif
   ValueRuntime value_runtime_[PORTAL_MAX_VALUES]{};
   core::ActionSample action_samples_[PORTAL_MAX_ACTIONS]{};
 
   // Request-local copy-out (the httpd task works from frozen buffers, so loop()'s next sample can
   // never mutate a response that is still streaming).
+#ifndef USE_PORTAL_PSRAM
   core::ValueSample request_values_[PORTAL_MAX_VALUES]{};
   char request_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
+#endif
   core::ActionSample request_actions_[PORTAL_MAX_ACTIONS]{};
 
   core::State resolved_states_[PORTAL_MAX_NODES]{};
@@ -262,7 +269,9 @@ class Portal : public Component, public AsyncWebHandler {
   bool have_fingerprint_{false};
 
   SemaphoreHandle_t mutex_{nullptr};
+#ifndef USE_PORTAL_PSRAM
   char chunk_buf_[core::CHUNK_BYTES]{};  // httpd task only
+#endif
   char path_buf_[PORTAL_PATH_MAX]{};
   // Longest configured path plus both parameter names, separator, uint32 after, and NUL.
   char query_buf_[PORTAL_PATH_MAX + sizeof("path=&after=4294967295") - 1]{};
@@ -271,6 +280,28 @@ class Portal : public Component, public AsyncWebHandler {
   size_t body_total_{0};
   size_t body_stored_{0};
   const AsyncWebServerRequest *body_req_{nullptr};  // request that streamed body_buf_
+
+#ifdef USE_PORTAL_PSRAM
+  struct ValueBuffers {
+    core::ValueSample samples_[PORTAL_MAX_VALUES]{};
+    char sample_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
+    core::ValueSample request_values_[PORTAL_MAX_VALUES]{};
+    char request_text_[PORTAL_MAX_VALUES][PORTAL_TEXT_MAX]{};
+    char chunk_buf_[core::CHUNK_BYTES]{};  // httpd task only
+  };
+  ValueBuffers *value_buffers_{nullptr};  // Firmware lifetime.
+  auto &samples_buffer_() { return this->value_buffers_->samples_; }
+  auto &sample_text_buffer_() { return this->value_buffers_->sample_text_; }
+  auto &request_values_buffer_() { return this->value_buffers_->request_values_; }
+  auto &request_text_buffer_() { return this->value_buffers_->request_text_; }
+  auto &chunk_buffer_() { return this->value_buffers_->chunk_buf_; }
+#else
+  auto &samples_buffer_() { return this->samples_; }
+  auto &sample_text_buffer_() { return this->sample_text_; }
+  auto &request_values_buffer_() { return this->request_values_; }
+  auto &request_text_buffer_() { return this->request_text_; }
+  auto &chunk_buffer_() { return this->chunk_buf_; }
+#endif
 };
 
 }  // namespace esphome::portal

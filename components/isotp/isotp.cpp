@@ -6,6 +6,11 @@
 
 #include <cinttypes>
 
+#ifdef USE_ISOTP_PSRAM
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#endif
+
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -47,6 +52,10 @@ static const char *error_to_string(IsoTpError error) {
   return "unknown";
 }
 
+#ifdef USE_ISOTP_PSRAM
+void IsoTpProtocol::PsramDeleter::operator()(uint8_t *buffer) const { heap_caps_free(buffer); }
+#endif
+
 void IsoTpProtocol::setup() {
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("itp_setup_begin");
@@ -57,10 +66,28 @@ void IsoTpProtocol::setup() {
 #endif
   // One allocation each, here and never again, so a long diagnostic session cannot fragment the heap.
   this->cfg_.cf_wire_us = frame_wire_us(this->extended_, 8, this->port_->bit_rate());  // a full CF (ITP-TX-6)
+#ifdef USE_ISOTP_PSRAM
+  const auto allocate = [size = this->cfg_.max_message_size]() {
+    return PsramBuffer{static_cast<uint8_t *>(heap_caps_calloc(size, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))};
+  };
+  const bool needs_delivery = !this->message_callback_.empty();
+  auto tx = allocate();
+  auto rx = allocate();
+  auto delivery = needs_delivery ? allocate() : PsramBuffer{};
+  if (!tx || !rx || (needs_delivery && !delivery)) {
+    ESP_LOGE(TAG, "%s: PSRAM allocation failed for the transport buffers", this->log_name_);
+    this->mark_failed(LOG_STR("ISO-TP PSRAM allocation failed"));
+    return;
+  }
+  this->tx_buffer_ = std::move(tx);
+  this->rx_buffer_ = std::move(rx);
+  this->delivery_buffer_ = std::move(delivery);
+#else
   this->tx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   this->rx_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
   if (!this->message_callback_.empty())
     this->delivery_buffer_ = std::make_unique<uint8_t[]>(this->cfg_.max_message_size);
+#endif
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);
   this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
   const esp_timer_create_args_t timer_args{
@@ -80,6 +107,10 @@ void IsoTpProtocol::setup() {
 }
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
+#ifdef USE_ISOTP_PSRAM
+  if (!this->tx_buffer_)
+    return;
+#endif
   // An RTR carries no payload, whatever its DLC (ITP-RX-9); ring frames cannot restart work during an outage.
   const auto state = this->port_->tx_state();
   if (view.rtr || (state != can_gateway::PortHealth::UP && state != can_gateway::PortHealth::TX_OFF))
@@ -173,6 +204,10 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
 }
 
 void IsoTpProtocol::loop() {
+#ifdef USE_ISOTP_PSRAM
+  if (!this->tx_buffer_)
+    return;
+#endif
   // Snapshot before any callbacks: re-entrant refusals belong to the next pass.
   const uint32_t refusals = this->pending_refusals_;
   this->pending_refusals_ = 0;
@@ -292,6 +327,12 @@ void IsoTpProtocol::stop_pacing_timer_() {
 }
 
 bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
+#ifdef USE_ISOTP_PSRAM
+  if (!this->tx_buffer_) {
+    this->sends_refused_++;
+    return false;
+  }
+#endif
   const auto state = this->port_->tx_state();
   const bool listen_only = this->port_->is_listen_only();
   if (state != can_gateway::PortHealth::UP || listen_only) {
@@ -429,6 +470,18 @@ void IsoTpProtocol::dispatch_error_() {
 void IsoTpProtocol::dump_config() {
   ESP_LOGCONFIG(TAG, "ISO-TP '%s': request 0x%03" PRIX32 ", response 0x%03" PRIX32 " (%s)", this->log_name_,
                 this->tx_id_, this->rx_id_, this->extended_ ? LOG_STR_LITERAL("29-bit") : LOG_STR_LITERAL("11-bit"));
+#ifdef USE_ISOTP_PSRAM
+  if (!this->tx_buffer_) {
+    ESP_LOGCONFIG(TAG, "  Transport buffers: unavailable (PSRAM allocation failed)");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Transport buffers: %s (%u B)",
+                  esp_ptr_external_ram(this->tx_buffer_.get()) ? LOG_STR_LITERAL("PSRAM") : LOG_STR_LITERAL("internal"),
+                  this->cfg_.max_message_size * (this->delivery_buffer_ ? 3U : 2U));
+  }
+#else
+  ESP_LOGCONFIG(TAG, "  Transport buffers: internal (%u B)",
+                this->cfg_.max_message_size * (this->delivery_buffer_ ? 3U : 2U));
+#endif
   if (this->cfg_.address_extension_len != 0) {
     ESP_LOGCONFIG(TAG, "  Extended addressing, target 0x%02X", this->cfg_.target_address);
   }
