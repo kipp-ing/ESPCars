@@ -1,2 +1,4 @@
 # Pins Home Assistant 2026.10.4. Bump both together, deliberately.
 pytest-homeassistant-custom-component==0.13.375
+# habluetooth 10 dropped util.recover_adapter, which the HA 2026.10.4 test plugin still patches; drop with the next HA bump.
+habluetooth==9.0.0
