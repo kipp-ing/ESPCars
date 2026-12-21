@@ -29,7 +29,7 @@ relative to `components/can_gateway/`, with these short forms:
 | port | one `GatewayPort` = one on-chip TWAI controller (TWAI0, TWAI1) |
 | route | `from` → `to` with a rule table; at most one outbound route per port |
 | forwarding | the RX ISR of the route's source sends the received frame on the destination port (TX matrix row (c)) |
-| inject | `GatewayPort::inject()`, the loop-side TX entry point (rows (d)–(l)) |
+| inject | `GatewayPort::inject()`, the loop-side TX entry point (rows (d)–(l); cyclic sends, row (e), enter its body `inject_task_()`, CG-TX-1) |
 | admission | a frame handed to `twai_node_transmit` and accepted; from then on the driver owns it until `on_tx_done` |
 | shed | a frame rejected by an early forwarding gate: switch off, destination bus-off, or no route TX slot |
 | switch | `CanGateway::enabled_`, written by `switch: platform: can_gateway` or `set_enabled()` |
