@@ -77,6 +77,7 @@ parts = [
         "void SdLogger::drain_confirms_()",
         "SdLogger::ConfirmResult SdLogger::collection_confirm(",
         "bool SdLogger::push_record(",
+        "bool SdLogger::try_push_record_(",
         "bool SdLogger::pop_record_(",
         "bool SdLogger::pop_text_(",
         "void SdLogger::capture_write_failure_(",
