@@ -441,13 +441,17 @@ with route publication, so `NOT_RUNNING` covers the whole bring-up and any faile
 `start_()` never ran on that port, else `NOT_RUNNING`) and never reaches the driver.
 *Source:* `can_gateway/can_gateway.cpp:1067-1074`.
 
-**CG-HLT-9** Dependents shall poll health in loop context; the gateway has no health callback: isotp,
-ccp and uds (through `IsoTpProtocol::port_health()`) read `tx_state()`; the sd_logger tap reads
-`health()`; each keeps its own `HealthWatch` and reports a cause once per transition.
+**CG-HLT-9** Dependents shall read health in loop context and keep their own `HealthWatch`, reporting a
+cause once per transition: isotp, ccp and uds (through `IsoTpProtocol::port_health()`) read `tx_state()`;
+the sd_logger tap reads `health()`. So that a dependent may disable its loop, the gateway loop shall
+compare each port's `tx_state()` up/not-up once per pass and call the port's `PortHealthListener`s on an
+edge; no setter calls them. The listener list is sized by codegen (`request_health_listener`) and compiled
+out without a request.
 *Acceptance:* each dependent logs one line per down/up transition and none while healthy; the sd
-tap ignores the switch; isotp on a listen-only port is not paused by the switch.
-*Source:* `isotp/isotp.h:102`; `isotp/isotp.cpp:46-55`, `:103-123`; `ccp/ccp.cpp:31-45`;
-`uds/uds.cpp:278-301`; `sd_logger/sd_logger.cpp:3077-3089`.
+tap ignores the switch; isotp on a listen-only port is not paused by the switch; a switch write alone
+calls no listener, the next gateway loop calls each once.
+*Source:* `can_gateway/gateway_core.h` `PortHealthNotifier`; `can_gateway/can_gateway.cpp`
+`CanGateway::loop`.
 
 ### 4.2 TX gating (CG-GATE)
 
@@ -1191,7 +1195,7 @@ part of it; the GAP line names the rest), **GAP (host|compile|bench)**.
 | CG-HLT-6 | `tests/host/test_backoff.cpp: backoff_constants_match_the_documented_schedule`, `backoff_doubles_then_saturates_at_the_cap`, `backoff_should_attempt_fires_exactly_once`, `backoff_stable_tick_resets_only_after_the_full_window`, `backoff_bus_off_inside_the_window_voids_the_measurement`, `backoff_full_dead_bus_settles_at_the_cap`, `backoff_due_time_is_millis_wrap_safe`, `backoff_stable_window_is_millis_wrap_safe`; `tests/host/test_glue_gateway_port.cpp: gateway_loop_attempts_recovery_only_when_bus_off_and_due` | covered |
 | CG-HLT-7 | `tests/host/test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` | covered |
 | CG-HLT-8 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` | covered |
-| CG-HLT-9 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `tests/host/test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines` | covered (against a stub port; CG-HLT-2 covers the real accessor) |
+| CG-HLT-9 | `tests/host/test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `tests/host/test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `tests/host/test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines`; `tests/host/test_port_health.cpp: port_health_notifier_tells_listeners_edges_only_and_ignores_overflow`; `tests/host/test_glue_gateway_statistics.cpp: gateway_loop_reports_port_health_edges_to_listeners` | covered (against a stub port; CG-HLT-2 covers the real accessor) |
 | CG-GATE-1 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `tests/host/test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` | covered |
 | CG-GATE-2 | `tests/host/test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` | covered |
 | CG-GATE-3 | `tests/host/test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `tests/host/test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | partial: inject and forwarding host gates and RX taps. **GAP (bench)**: no frame on the wire beyond the admitted residue after switch-off, under traffic. |

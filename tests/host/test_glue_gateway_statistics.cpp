@@ -2,9 +2,40 @@
 #define USE_CAN_GATEWAY_STATS
 #define USE_CAN_GATEWAY_TX_PRIORITY
 #define USE_CAN_GATEWAY_ID_STATS
+#define CAN_GATEWAY_HEALTH_LISTENER_COUNT 2
 #include "gateway_diagnostics_test.inc"
 
 namespace gateway_diagnostics_test {
+TEST(gateway_loop_reports_port_health_edges_to_listeners) {
+  struct Listener : PortHealthListener {
+    unsigned edges{0};
+    void on_port_health_edge() override { edges++; }
+  } first, second;
+  Port port;
+  CanGateway gateway(2);
+  gateway.add_port(&port);
+  port.running_.store(1);
+  port.gateway_enabled_ = &gateway.enabled_;
+  port.add_health_listener(&first);
+  port.add_health_listener(&second);
+  gateway.loop();
+  CHECK(port.reported_up());
+  CHECK_EQ(first.edges, 0u);
+  gateway.set_enabled(false);
+  CHECK_EQ(first.edges, 0u);  // the setter only writes the switch
+  CHECK(port.reported_up());
+  gateway.loop();
+  gateway.loop();
+  CHECK(!port.reported_up());
+  CHECK_EQ(first.edges, 1u);
+  CHECK_EQ(second.edges, 1u);
+  gateway.set_enabled(true);
+  gateway.loop();
+  CHECK(port.reported_up());
+  CHECK_EQ(first.edges, 2u);
+  CHECK_EQ(second.edges, 2u);
+}
+
 TEST(gateway_switch_drop_sensor_publishes_held_losses) {
   Port port;
   sensor::Sensor drops;

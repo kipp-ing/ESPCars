@@ -1253,6 +1253,11 @@ void CanGateway::loop() {
   uint32_t now = millis();
   for (auto *port : this->ports_)
     port->loop_(now);
+#ifdef CAN_GATEWAY_HEALTH_LISTENER_COUNT
+  // Detected here, not in set_enabled(): the switch may be written from any task.
+  for (auto *port : this->ports_)
+    port->health_notifier_.update(port->tx_state());
+#endif
 #ifdef USE_CAN_GATEWAY_STATS
   if (this->stats_log_interval_ms_ > 0) {
     const size_t port_count = this->ports_.size();

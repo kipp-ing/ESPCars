@@ -158,6 +158,8 @@ CONFLICTS_WITH = ["esp32_can"]
 
 can_gateway_ns = cg.esphome_ns.namespace("can_gateway")
 CanGateway = can_gateway_ns.class_("CanGateway", cg.Component)
+# Called once per component that registers a PortHealthListener from C++, keyed by port id.
+request_health_listener = cg.slot_counter("CAN_GATEWAY_HEALTH_LISTENER_COUNT")
 GatewayPort = can_gateway_ns.class_("GatewayPort")
 GatewayRoute = can_gateway_ns.class_("GatewayRoute")
 CanGatewayFrameData = can_gateway_ns.class_("CanGatewayFrameData")
