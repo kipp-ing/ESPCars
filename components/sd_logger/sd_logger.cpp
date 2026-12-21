@@ -4745,7 +4745,11 @@ void SdLogger::log_stats_() {
 void SdLogger::dump_config() {
   ESP_LOGCONFIG(TAG, "SD logger:");
 #ifdef USE_SD_LOGGER_PSRAM
-  ESP_LOGCONFIG(TAG, "  Record ring: PSRAM");
+  if (this->ring_ == nullptr) {
+    ESP_LOGCONFIG(TAG, "  Record ring: unavailable (PSRAM allocation failed)");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Record ring: PSRAM");
+  }
 #else
   ESP_LOGCONFIG(TAG, "  Record ring: internal");
 #endif

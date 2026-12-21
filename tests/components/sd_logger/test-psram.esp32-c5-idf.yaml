@@ -13,6 +13,9 @@ psram:
   speed: 80MHz
   ignore_not_found: false
 
+wifi:
+  use_psram: true
+
 can_gateway:
   allow_unverified_hal: true
   ports:
