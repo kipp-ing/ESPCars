@@ -369,6 +369,35 @@ once at boot, with no temperature retuning. Keep WiFi and lwIP internal for
 collection throughput. Setting `use_psram: true` under `wifi:` reduced pull
 rate by 22–24% in the same workload.
 
+#### ESP32-C5 with a full application
+
+The internal heap on a C5, measured after each setup phase on an image with
+two logged CAN ports, the PSRAM ring, WiFi with collection serving, `api`,
+`ota`, the `portal`, `captive_portal` and `mdns`:
+
+| Setup step | Internal heap |
+|---|---:|
+| `can_gateway` (tap ring of 1,024 records per logged port, observation and TWAI) | 46.7 KB |
+| `sd_logger` | 3.1 KB |
+| `network` (lwIP and its task) | 10.4 KB |
+| `wifi` | 36.7 KB |
+| `portal` HTTP server | 8.8 KB |
+| `api`, `ota`, `captive_portal` | ~1 KB |
+| `mdns` | 5.1 KB |
+| After WiFi connects (collection HTTP server, sockets) | ~12 KB |
+
+Internal heap ends at about 75 KB free, with a minimum of 59 KB. `isotp` adds
+three `max_message_size` buffers per instance. Every other component's
+static RAM counts on top of the table above.
+
+When this runs short, set `log_tap_queue_depth: 256` under `can_gateway`. It
+saves 15 KB per logged port. The tap interrupt fills that ring, so it stays
+in internal RAM. With two buses at 89% load at 500 kbit/s, a 256-record ring
+dropped no records in steady state. It drops while the flash is written,
+for example when WiFi stores its connection after connecting (328 records in
+the test). `tap_dropped` counts every drop, and the file records the gap.
+`wifi: use_psram: true` does not reduce the heap that WiFi takes at setup.
+
 ### 3.6 Profile queue and write latency (optional)
 
 Set `-DESPCARS_SD_LATENCY` in `esphome.build_flags` and enable esp_timing
