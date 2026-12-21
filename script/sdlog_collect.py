@@ -64,6 +64,23 @@ WHAT IS DELIBERATE HERE
                             as a matter of course; restarting a 4 MB chunk each
                             time is how a collection run fails to converge.
 
+    pin local HTTP addresses  macOS mDNS can wait seconds for an unanswered
+                            AAAA query on each new connection. For direct HTTP
+                            to a .local name, try IPv4 first and reuse the address
+                            for the pull while keeping the original HTTP Host.
+                            A connection failure makes the next attempt resolve
+                            again. Use --no-pin for name-based connections.
+
+    time-based Range slices  Issue #304: status and chunk data share one httpd
+                            task, so status typically waits about one slice.
+                            Slices target one second by default. The collector
+                            starts at 64 KiB, then adjusts within 32–512 KiB
+                            using smoothed throughput that includes request
+                            latency. Fixed byte sizes can block status on slow
+                            links or spend too much time on request round trips.
+                            Resume still checks the head and seam. Set a fixed
+                            size or choose 0 for the original unsliced requests.
+
     dedup on (device, seq)  A re-served chunk is neither stored twice nor fetched
                             twice — the second cost is the one that matters over
                             WiFi. Only the identity windows above cross the wire
@@ -138,9 +155,11 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -166,6 +185,10 @@ def _load_reader():
 sdlog = _load_reader()
 
 DEFAULT_TIMEOUT = 10.0
+DEFAULT_SLICE_SECONDS = 1.0
+INITIAL_SLICE_BYTES = 64 * 1024
+MIN_SLICE_BYTES = 32 * 1024
+MAX_SLICE_BYTES = 512 * 1024
 DEFAULT_RETRIES = 4  # attempts per chunk per run, not retries *after* the first
 DEFAULT_BACKOFF = 0.5  # seconds before the second attempt; grows from there
 PART_SUFFIX = ".part"
@@ -296,6 +319,96 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _PinnedHTTP(urllib.request.HTTPHandler):
+    """Connect to a cached address while urllib retains the original URL."""
+
+    def __init__(self, url, resolver, *, expect, token):
+        super().__init__()
+        self.authority = url.netloc.rsplit("@", 1)[-1]
+        self.hostname = url.hostname
+        self.port = 80 if url.port is None else url.port
+        self.resolver = resolver
+        self.index_path = url.path + "/sdlog/index"
+        self.expect = expect
+        self.token = token
+        self.address = None
+        self.verified_address = None
+
+    def connection(self, _host, *, timeout):
+        if self.address is None:
+            try:
+                addresses = self.resolver(
+                    self.hostname, self.port, socket.AF_INET, socket.SOCK_STREAM
+                )
+            except OSError:
+                addresses = []
+            if not addresses:
+                addresses = self.resolver(
+                    self.hostname, self.port, socket.AF_UNSPEC, socket.SOCK_STREAM
+                )
+            if not addresses:
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            family, _, _, _, sockaddr = addresses[0]
+            address = sockaddr[0]
+            if family == socket.AF_INET6:
+                if sockaddr[3] and "%" not in address:
+                    address += f"%{sockaddr[3]}"
+                address = f"[{address}]"
+            if self.verified_address is not None and address != self.verified_address:
+                self._verify_address(address, timeout)
+                self.verified_address = address
+            self.address = address
+        return http.client.HTTPConnection(
+            f"{self.address}:{self.port}", timeout=timeout
+        )
+
+    def identity_problem(self, named):
+        expected_node = self.hostname.removesuffix(".local")
+        if not isinstance(named, str) or named.lower() != expected_node:
+            return f"index: the device here calls itself {named!r}, expected {expected_node!r}"
+        if self.expect is not None and named != self.expect:
+            return f"index: the device here calls itself {named!r}, expected {self.expect!r}"
+        return None
+
+    def _verify_address(self, address, timeout):
+        conn = http.client.HTTPConnection(f"{address}:{self.port}", timeout=timeout)
+        headers = {"Host": self.authority}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            conn.request("GET", self.index_path, headers=headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise ConnectionError(
+                        f"index: HTTP {response.status} {response.reason}"
+                    )
+                payload = json.load(response)
+            named = payload.get("device") if isinstance(payload, dict) else None
+            if problem := self.identity_problem(named):
+                raise ConnectionError(problem)
+        except (OSError, http.client.HTTPException, ValueError) as err:
+            raise ConnectionError(f"could not verify address {address}: {err}") from err
+        finally:
+            conn.close()
+
+    def matches_origin(self, url):
+        url = urlparse(url)
+        port = 80 if url.port is None else url.port
+        return (url.scheme, url.hostname, port) == ("http", self.hostname, self.port)
+
+    def http_open(self, request):
+        if request.has_proxy() or not self.matches_origin(request.full_url):
+            return super().http_open(request)
+        request.add_unredirected_header("Host", self.authority)
+        try:
+            return self.do_open(self.connection, request)
+        except (OSError, http.client.HTTPException) as err:
+            self.address = None
+            if isinstance(err, (urllib.error.URLError, http.client.HTTPException)):
+                raise
+            raise urllib.error.URLError(err) from err
+
+
 class _ArchiveError(Exception):
     """The local disk refused a write. Not a chunk's problem and not the
     network's: every later chunk would meet the same disk, so the pass stops.
@@ -304,8 +417,7 @@ class _ArchiveError(Exception):
 
 
 class _Interrupted(Exception):
-    """The body stopped short of the promised Content-Length — a cut connection,
-    which has no HTTP status of its own."""
+    """An incomplete or invalid transfer that can be retried without dropping the partial."""
 
 
 class _Mismatch(Exception):
@@ -480,7 +592,11 @@ def _read_json(path: Path) -> dict | None:
 
 
 class Collector:
-    """One device, one archive directory, one pass per :meth:`collect` call."""
+    """One device, one archive directory, one pass per :meth:`collect` call.
+
+    If supplied, ``on_slice`` receives the byte length of each completed Range
+    slice, including any seam bytes and the final short slice.
+    """
 
     def __init__(
         self,
@@ -494,14 +610,45 @@ class Collector:
         backoff: float = DEFAULT_BACKOFF,
         sleeper: Callable[[float], None] = time.sleep,
         token: str | None = None,
+        slice_bytes: int | None = None,
+        slice_seconds: float = DEFAULT_SLICE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        on_slice: Callable[[int], None] | None = None,
+        resolver: Callable | None = None,
+        pin: bool = True,
     ) -> None:
+        if slice_bytes is not None and slice_bytes < 0:
+            raise ValueError("slice_bytes must be non-negative")
+        if not math.isfinite(slice_seconds) or slice_seconds <= 0:
+            raise ValueError("slice_seconds must be finite and positive")
+        self.slice_bytes = slice_bytes
+        self.slice_seconds = slice_seconds
+        self.clock = clock
+        self.on_slice = on_slice
         self.base_url = base_url.rstrip("/")
         self._token = token
-        self._opener = (
-            urllib.request.build_opener(_NoRedirect)
-            if token
-            else urllib.request.build_opener()
+        url = urlparse(self.base_url)
+        self._pin = None
+        handlers = [_NoRedirect] if token else []
+        self._proxied = bool(
+            urllib.request.getproxies().get(url.scheme)
+            and not urllib.request.proxy_bypass(url.netloc)
         )
+        if (
+            pin
+            and url.scheme == "http"
+            and url.hostname
+            and url.hostname.endswith(".local")
+            and not self._proxied
+        ):
+            self._pin = _PinnedHTTP(
+                url,
+                socket.getaddrinfo if resolver is None else resolver,
+                expect=expect,
+                token=token,
+            )
+            handlers.append(self._pin)
+        self._opener = urllib.request.build_opener(*handlers)
         self.dest = Path(dest)
         # An explicit name wins; otherwise the index says who it is; otherwise the
         # host out of the URL. The name is half the dedup key, so it has to be
@@ -540,7 +687,13 @@ class Collector:
             yield number
 
     def _open(
-        self, path: str, *, method: str = "GET", headers: dict | None = None, data=None
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        headers: dict | None = None,
+        data=None,
+        timeout: float | None = None,
     ):
         headers = dict(headers or {})
         if self._token:
@@ -549,12 +702,36 @@ class Collector:
             self.base_url + path, data=data, headers=headers, method=method
         )
         try:
-            return self._opener.open(request, timeout=self.timeout)
+            return self._opener.open(
+                request, timeout=self.timeout if timeout is None else timeout
+            )
         except urllib.error.HTTPError as err:
             if err.code not in _AUTH_STATUS:
                 raise
             err.close()
             raise _Refused(f"{method} {path}: HTTP {err.code} {err.reason}") from None
+
+    def _drop_pin(self):
+        if self._pin is not None:
+            self._pin.address = None
+
+    def _read_body(self, response, *args):
+        try:
+            return response.read(*args)
+        except (OSError, http.client.HTTPException):
+            self._drop_pin()
+            raise
+
+    def _short_body(self, message):
+        self._drop_pin()
+        return _Interrupted(message)
+
+    def _transport_reason(self, err: BaseException) -> str:
+        # The opener and slice connection handle failures before headers.
+        # Protocol exceptions while reading a body also discard the pin.
+        if isinstance(err, http.client.HTTPException):
+            self._drop_pin()
+        return _why(err)
 
     def _name(self) -> str:
         return self.device or urlparse(self.base_url).hostname or "device"
@@ -577,7 +754,8 @@ class Collector:
         for _ in self._attempts():
             try:
                 with self._open("/sdlog/index") as response:
-                    body = response.read()
+                    body = self._read_body(response)
+                    answer_url = response.geturl() if self._pin is not None else None
             except urllib.error.HTTPError as err:
                 reason = f"HTTP {err.code} {err.reason}"
                 if _retryable(err.code):
@@ -586,7 +764,7 @@ class Collector:
                 # Any other status is an answer; asking again will not change it.
                 raise _Unreachable(f"index: {reason}", offline=False) from err
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
             # A whole reply arrived. Whatever it is, asking again will not change
             # its shape, so say what arrived instead of leaving the operator with
@@ -607,7 +785,12 @@ class Collector:
             raise _Unreachable(f"index: {reason}", offline=True)
 
         named = payload.get("device")
-        if self.expect is not None and named != self.expect:
+        if self._pin is not None:
+            if problem := self._pin.identity_problem(named):
+                raise _Unreachable(problem, offline=False)
+            if self._pin.matches_origin(answer_url):
+                self._pin.verified_address = self._pin.address
+        elif self.expect is not None and named != self.expect:
             raise _Unreachable(
                 f"index: the device here calls itself {named!r}, expected {self.expect!r}",
                 offline=False,
@@ -674,7 +857,7 @@ class Collector:
             promised = response.headers.get("Content-Length")
             promised = int(promised) if promised is not None else None
             while len(data) < count:
-                block = response.read(count - len(data))
+                block = self._read_body(response, count - len(data))
                 if not block:
                     break
                 data += block
@@ -683,7 +866,7 @@ class Collector:
         # window; only what was asked for counts as owed.
         owed = count if promised is None else min(promised, count)
         if len(data) < owed:
-            raise _Interrupted(
+            raise self._short_body(
                 f"identity window ended after {len(data)} of {owed} bytes"
             )
         return data
@@ -767,7 +950,7 @@ class Collector:
                     transient=err.code in _RACE_STATUS,
                 ) from err
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
             else:
                 return
@@ -835,7 +1018,7 @@ class Collector:
             except _Interrupted as err:
                 reason = str(err)
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
             else:
                 complete = True
                 break
@@ -971,75 +1154,197 @@ class Collector:
         headers = {}
         if offset:
             headers["Range"] = f"bytes={start}-"
-        with self._open(f"/sdlog/f/{quote(chunk.name)}", headers=headers) as response:
-            promised = response.headers.get("Content-Length")
-            promised = int(promised) if promised is not None else None
-            mode = "ab"
+        path = f"/sdlog/f/{quote(chunk.name)}"
+        if self.slice_bytes != 0 and chunk.size > 0 and not self._proxied:
+            self._download_slices(chunk, partial, path, start, offset, transfer)
+            return
+        with self._open(path, headers=headers) as response:
             if offset and response.status != 206:
-                # The device ignored the Range and is resending the whole chunk.
-                # Splicing that onto the partial would corrupt it silently, so the
-                # partial is abandoned instead — by the truncating 'wb' open,
-                # which still only happens once a first byte has arrived.
-                mode = "wb"
-                overlap = 0
-                start = offset = 0
-            elif offset:
-                transfer.resumed = True
-            expect = _read_at(partial, start, overlap)
-            # Opened lazily so a response that carries no body — a refusal, a cut
-            # before the first byte — never leaves an empty `.part` in the archive
-            # and never truncates one that is already there.
-            handle = None
-            got = 0
-            seen = b""
-            try:
-                while True:
-                    block = response.read(BLOCK)
-                    if not block:
-                        break
-                    transfer.wire += len(block)
-                    got += len(block)
-                    if len(seen) < overlap:
-                        want = overlap - len(seen)
-                        seen += block[:want]
-                        block = block[want:]
-                        if len(seen) == overlap and seen != expect:
-                            raise _Mismatch(
-                                "the bytes under the resume point are not the ones held locally"
-                            )
-                    if not block:
-                        continue
-                    # The disk's errors are not the socket's. Both are OSError,
-                    # and the attempt loop retries OSError as a WiFi stumble.
-                    try:
-                        if handle is None:
-                            handle = partial.open(mode)
-                        handle.write(block)
-                    except OSError as err:
-                        raise _ArchiveError(
-                            f"cannot write {partial.name}: {err}"
-                        ) from err
-                    transfer.stored += len(block)
-            finally:
-                if handle is not None:
-                    try:
-                        handle.close()
-                    except OSError as err:
-                        # A buffered write that only fails at the flush.
-                        raise _ArchiveError(
-                            f"cannot write {partial.name}: {err}"
-                        ) from err
+                # A full response replaces the partial once bytes arrive.
+                self._write_body(response, partial, 0, 0, transfer, mode="wb")
+            else:
+                transfer.resumed |= bool(offset)
+                self._write_body(response, partial, start, overlap, transfer)
+
+    def _download_slices(
+        self,
+        chunk: Chunk,
+        partial: Path,
+        path: str,
+        start: int,
+        offset: int,
+        transfer: _Transfer,
+    ) -> None:
+        """Fetch bounded ranges, comparing only the overlap of a real resume."""
+        url = urlparse(self.base_url)
+        connection_type = (
+            http.client.HTTPSConnection
+            if url.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        target = url.path + path
+        headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        if self._pin is None:
+            conn = connection_type(url.hostname, url.port, timeout=self.timeout)
+        else:
+            conn = self._pin.connection(url.hostname, timeout=self.timeout)
+            headers["Host"] = self._pin.authority
+        adaptive = self.slice_bytes is None
+        size = self.slice_bytes or INITIAL_SLICE_BYTES
+        rate = None
+        try:
+            while start < chunk.size:
+                end = min(start + size, chunk.size) - 1
+                length = end - start + 1
+                headers["Range"] = f"bytes={start}-{end}"
+                sent_at = self.clock() if adaptive else None
+                try:
+                    conn.request("GET", target, headers=headers)
+                    response = conn.getresponse()
+                except OSError:
+                    self._drop_pin()
+                    raise
+                with response:
+                    status = response.status
+                    if status in _AUTH_STATUS:
+                        raise _Refused(f"GET {path}: HTTP {status} {response.reason}")
+                    if status == 200:
+                        # The server ignored Range. Consume the full file as a
+                        # replacement, even if it honored earlier slices.
+                        if start or offset:
+                            transfer.restarted = True
+                        self._write_body(
+                            response,
+                            partial,
+                            0,
+                            0,
+                            transfer,
+                            mode="wb",
+                            length=chunk.size,
+                        )
+                        return
+                    if status != 206:
+                        raise urllib.error.HTTPError(
+                            self.base_url + path,
+                            status,
+                            response.reason,
+                            response.headers,
+                            None,
+                        )
+                    received_range = response.headers.get("Content-Range")
+                    if received_range != f"bytes {start}-{end}/{chunk.size}":
+                        raise _Interrupted(
+                            f"unexpected Content-Range {received_range!r} for {headers['Range']}"
+                        )
+                    overlap = max(0, min(offset, end + 1) - start)
+                    received_at = self._write_body(
+                        response,
+                        partial,
+                        start,
+                        overlap,
+                        transfer,
+                        length=length,
+                        timed=adaptive,
+                    )
+                    transfer.resumed |= bool(overlap)
+                if self.on_slice is not None:
+                    self.on_slice(length)
+                if (
+                    sent_at is not None
+                    and received_at is not None
+                    and received_at > sent_at
+                ):
+                    sample = length / (received_at - sent_at)
+                    rate = sample if rate is None else 0.5 * rate + 0.5 * sample
+                    size = int(
+                        min(
+                            MAX_SLICE_BYTES,
+                            max(MIN_SLICE_BYTES, rate * self.slice_seconds),
+                        )
+                    )
+                start = end + 1
+        finally:
+            conn.close()
+
+    def _write_body(
+        self,
+        response,
+        partial: Path,
+        start: int,
+        overlap: int,
+        transfer: _Transfer,
+        *,
+        mode: str = "ab",
+        length: int | None = None,
+        timed: bool = False,
+    ) -> float | None:
+        promised = response.headers.get("Content-Length")
+        if length is None:
+            promised = int(promised) if promised is not None else None
+        else:
+            if promised is not None and promised != str(length):
+                raise _Interrupted(
+                    f"unexpected Content-Length: {promised}, expected {length}"
+                )
+            promised = length
+        expect = _read_at(partial, start, overlap)
+        # Opened lazily so a response that carries no body — a refusal, a cut
+        # before the first byte — never leaves an empty `.part` in the archive
+        # and never truncates one that is already there.
+        handle = None
+        received_at = None
+        got = 0
+        seen = b""
+        try:
+            while True:
+                block = self._read_body(response, BLOCK)
+                if not block:
+                    break
+                transfer.wire += len(block)
+                got += len(block)
+                if timed and got == length:
+                    received_at = self.clock()
+                if length is not None and got > length:
+                    raise _Interrupted(f"body exceeded the requested {length} bytes")
+                if len(seen) < overlap:
+                    want = overlap - len(seen)
+                    seen += block[:want]
+                    block = block[want:]
+                    if len(seen) == overlap and seen != expect:
+                        raise _Mismatch(
+                            "the bytes under the resume point are not the ones held locally"
+                        )
+                if not block:
+                    continue
+                # The disk's errors are not the socket's. Both are OSError,
+                # and the attempt loop retries OSError as a WiFi stumble.
+                try:
+                    if handle is None:
+                        handle = partial.open(mode)
+                    handle.write(block)
+                except OSError as err:
+                    raise _ArchiveError(f"cannot write {partial.name}: {err}") from err
+                transfer.stored += len(block)
+        finally:
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError as err:
+                    # A buffered write that only fails at the flush.
+                    raise _ArchiveError(f"cannot write {partial.name}: {err}") from err
         if overlap and len(seen) < overlap:
             # Cut inside the overlap window: nothing was appended and nothing was
             # proved, which is a failed attempt like any other short body.
-            raise _Interrupted(
+            raise self._short_body(
                 f"body ended after {got} bytes, inside the resume window"
             )
         if promised is not None and got < promised:
             # No status code says this happened. The car drove out of range.
-            raise _Interrupted(
+            raise self._short_body(
                 f"body ended after {start + got} of {start + promised} bytes"
             )
+
+        return received_at
 
     def confirm(self, name: str) -> bool:
         """``POST /sdlog/done/<name>``. Idempotent; only ever called on a chunk
@@ -1071,7 +1376,7 @@ class Collector:
                 # chunk simply comes back next run.
                 return _ChunkFailed(f"confirm: {reason}")
             except (OSError, http.client.HTTPException) as err:
-                reason = _why(err)
+                reason = self._transport_reason(err)
                 continue
         return _ChunkFailed(f"confirm: {reason}", transient=True)
 
@@ -1085,6 +1390,9 @@ class Collector:
         partial is left exactly where the next run wants to find it.
         """
         outcome = Outcome()
+        if self._pin is not None:
+            self._pin.address = None
+            self._pin.verified_address = None
         self.unreachable = False
         self.offline = False
         try:
@@ -1243,6 +1551,9 @@ def cmd_pull(args) -> int:
         retries=args.retries,
         backoff=args.backoff,
         token=args.token,
+        slice_bytes=None if args.slice_kb is None else args.slice_kb * 1024,
+        slice_seconds=args.slice_seconds,
+        pin=not args.no_pin,
     )
     outcome = pull.collect()
     if outcome.refused is not None:
@@ -1350,6 +1661,20 @@ def main(argv: list[str] | None = None) -> int:
     pull.add_argument(
         "--backoff", type=float, default=DEFAULT_BACKOFF, help="seconds, doubling"
     )
+    pull.add_argument(
+        "--slice-kb",
+        type=int,
+        help="fixed Range slice size in KiB (0: unsliced, omitted: adaptive)",
+    )
+    pull.add_argument(
+        "--slice-seconds",
+        type=float,
+        default=DEFAULT_SLICE_SECONDS,
+        help=f"target adaptive slice duration in seconds (default: {DEFAULT_SLICE_SECONDS})",
+    )
+    pull.add_argument(
+        "--no-pin", action="store_true", help="use name-based connections for .local"
+    )
     pull.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     pull.add_argument("--token-file", metavar="PATH", help=TOKEN_FILE_HELP)
     pull.set_defaults(func=cmd_pull)
@@ -1364,6 +1689,11 @@ def main(argv: list[str] | None = None) -> int:
     index.set_defaults(func=cmd_index)
 
     args = parser.parse_args(argv)
+    if args.command == "pull":
+        if args.slice_kb is not None and args.slice_kb < 0:
+            parser.error("--slice-kb must be non-negative")
+        if not math.isfinite(args.slice_seconds) or args.slice_seconds <= 0:
+            parser.error("--slice-seconds must be finite and positive")
     args.token = None
     if args.token_file is not None:
         try:

@@ -74,17 +74,21 @@ script/hil/flash.sh
 .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
 .venv/bin/python script/hil/bench_lock.py release
 unset BENCH_LOCK_TOKEN
-# Human-only recovery: requires a TTY, a reason and typing the full board MAC.
+# Break a holding entry with a reason.
 .venv/bin/python script/hil/bench_lock.py break --board cyan --reason "previous session stopped"
 ```
 
 Owners must start with `espcars/`. Status hides tokens and shows owner, purpose,
 start, boards/names, host, PID (liveness only on this host), and the `left` map.
-There is no TTL or automatic liveness break. Breaking removes the whole holding
-entry and records `unknown` plus the reason for every board in that entry.
-`pid_alive` is meaningful for `run`; a manual `take` records the exiting take
-process, so `false` is expected — judge by owner/purpose/started and ask before
-`break`.
+There is no TTL or automatic liveness break. `break` requires a reason and
+removes the whole holding entry, recording `unknown`, the reason and the PID
+state for every board in it. A dead local PID needs no prompt. A live or unknown
+PID requires a person on a stdin TTY to type the full board MAC, in upper or
+lower case. The TTY check prevents accidental breaks but can be deliberately bypassed.
+A PID on another host or a nonpositive PID is unknown. Manual `take` records
+the terminal session leader, or its parent if it leads its own session. An
+agent keeping a token across Claude Code Bash calls should pass `--pid $PPID`
+to record the live Claude process. `run` records the wrapper process's PID.
 
 Every upload first invalidates its session record to `unknown`. A successful
 upload records the repo-relative YAML, `ESPCars@<commit>` (`+dirty` for tracked
@@ -528,17 +532,21 @@ images use the fictional MINI address pair (request `0x7E7`, response `0x7EF`)
 and have separate build directories from the ISO-TP diagnostic images.
 Hold both boards in one existing bench session for flash and capture.
 
-From the ESPCars worktree, inside that session and with `esp_timing` on PATH:
+From the ESPCars worktree, inside that session. `R` is the read-only esp_timing
+clone; every `profile` run, `--untraced` included, builds through its wrapper
+`$R/scripts/esphome.sh`, because plain ESPHome fails for lack of esp_timing's
+launch index ([#96](https://github.com/kipp-ing/ESPCars/issues/96)):
 
 ```bash
+R=$HOME/.local/state/kipp-bench/esp_timing-ro
 .venv/bin/python script/hil/hil_flash.py yellow tests/hil/diag-yellow-uds.yaml
-esp_timing profile tests/hil/diag-cyan-uds.yaml --board A0:F2:62:45:E0:C0 \
-  --esphome .venv/bin/esphome --untraced --seconds 30 \
+$R/.venv/bin/python $R/scripts/esp_timing.py profile "$PWD/tests/hil/diag-cyan-uds.yaml" \
+  --board A0:F2:62:45:E0:C0 --esphome "sh $R/scripts/esphome.sh" --untraced --seconds 30 \
   --latency cg_fwd cg_obs uds_rtt uds_gap --memory-tasks loopTask
 ```
 
 For publish latency, replace `uds_gap` with `uds_pub` and pass
-`--esphome '.venv/bin/esphome -s uds_followup_flag -DESPCARS_UDS_LATENCY_PUB'`
+`--esphome "sh $R/scripts/esphome.sh -s uds_followup_flag -DESPCARS_UDS_LATENCY_PUB"`
 using `-DESPCARS_UDS_LATENCY_PUB` as the build flag value. The ESPHome interval
 substitution is `uds_interval` (default `1ms`).
 

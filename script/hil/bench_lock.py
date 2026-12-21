@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import threading
+import unicodedata
 
 SCHEMA = "kipp-bench-lock/1"
 OVERRIDE = "ESPCARS_TEST_BENCH_LOCK_DIR"
@@ -34,6 +35,10 @@ class LockError(Exception):
     """Ownership or lock data refusal; CLI exit code 3."""
 
 
+class _LineRefusal(LockError):
+    """The contract specifies the complete stderr line for this refusal."""
+
+
 def cli_guard(function):
     """Keep lock refusals distinct from reach and evidence failures."""
 
@@ -41,6 +46,9 @@ def cli_guard(function):
     def guarded(*args, **kwargs):
         try:
             return function(*args, **kwargs)
+        except _LineRefusal as exc:
+            print(exc, file=sys.stderr)
+            return 3
         except LockError as exc:
             print(f"bench lock: {exc}\nUse: {RUN_HINT}", file=sys.stderr)
             return 3
@@ -78,6 +86,10 @@ def announce():
 
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _one_line(text):
+    return "".join(" " if unicodedata.category(char) == "Cc" else char for char in text)
 
 
 def board_id(board):
@@ -134,7 +146,7 @@ def validate(data):
         started = datetime.fromisoformat(entry["started_utc"])
         if started.utcoffset() is None:
             raise ValueError("held entry started_utc has no offset")
-        if type(entry.get("pid")) is not int or entry["pid"] <= 0:
+        if type(entry.get("pid")) is not int:
             raise ValueError("held entry invalid pid")
         boards = entry.get("boards")
         if (
@@ -181,32 +193,42 @@ def read():
 
 
 @contextmanager
-def update():
+def _mutex():
     root = directory()
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (root / "bench.lock.mutex").open("a", encoding="utf-8") as mutex:
             fcntl.flock(mutex, fcntl.LOCK_EX)
             try:
-                data = read()
-                yield data
-                temporary = root / f"bench.lock.tmp.{os.getpid()}"
-                try:
-                    with temporary.open("w", encoding="utf-8") as stream:
-                        json.dump(data, stream, indent=2)
-                        stream.write("\n")
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    Path(temporary).replace(root / "bench.lock")
-                finally:
-                    temporary.unlink(missing_ok=True)
+                yield root
             finally:
                 fcntl.flock(mutex, fcntl.LOCK_UN)
     except OSError as exc:
         raise LockError(f"{root / 'bench.lock'}: {exc}") from exc
 
 
-def take(boards, *, owner="espcars/bench", purpose):
+def _write(root, data):
+    temporary = root / f"bench.lock.tmp.{os.getpid()}"
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(root / "bench.lock")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def update():
+    with _mutex() as root:
+        data = read()
+        yield data
+        _write(root, data)
+
+
+def take(boards, *, owner="espcars/bench", purpose, pid=None):
     announce()
     if not owner.startswith("espcars/"):
         raise LockError("owner must start with espcars/")
@@ -220,7 +242,7 @@ def take(boards, *, owner="espcars/bench", purpose):
             overlap = set(boards).intersection(entry["boards"])
             if overlap:
                 raise LockError(
-                    f"{directory() / 'bench.lock'}: {min(overlap)} held by {entry['owner']}"
+                    f"{directory() / 'bench.lock'}: {min(overlap)} held by {_one_line(entry['owner'])}"
                 )
         token = secrets.token_hex(8)
         data["held"].append(
@@ -231,10 +253,29 @@ def take(boards, *, owner="espcars/bench", purpose):
                 "started_utc": now(),
                 "boards": boards,
                 "host": socket.gethostname(),
-                "pid": os.getpid(),
+                "pid": os.getpid() if pid is None else pid,
             }
         )
     return token
+
+
+def _token_refusal(data, token, message):
+    if token and not any(entry["token"] == token for entry in data["held"]):
+        broken = {
+            board: record
+            for board, record in data["left"].items()
+            if record.get("break_token") == token
+        }
+        if broken:
+            first = next(iter(broken.values()))
+            boards = ",".join(sorted(broken))
+            message += (
+                f" Your entry was broken by {first.get('break_by', 'unknown')} "
+                f"at {first.get('released_utc', 'unknown')}: "
+                f"{first.get('break_reason', 'unknown')} (boards {boards} left unknown; "
+                f"its pid was {first.get('break_pid_state', 'unknown')})."
+            )
+    return LockError(message)
 
 
 def holder(data, token=None):
@@ -242,7 +283,9 @@ def holder(data, token=None):
     for entry in data["held"]:
         if token and entry["token"] == token:
             return entry
-    raise LockError(f"{directory() / 'bench.lock'}: no entry held by BENCH_LOCK_TOKEN")
+    raise _token_refusal(
+        data, token, f"{directory() / 'bench.lock'}: no entry held by BENCH_LOCK_TOKEN"
+    )
 
 
 def require_held(*boards):
@@ -254,9 +297,11 @@ def require_held(*boards):
     for mac in macs:
         entry = next((e for e in data["held"] if mac in e["boards"]), None)
         if entry is None or not token or entry["token"] != token:
-            detail = f"held by {entry['owner']}; " if entry else ""
-            raise LockError(
-                f"{directory() / 'bench.lock'}: {mac} {detail}not held by BENCH_LOCK_TOKEN"
+            detail = f"held by {_one_line(entry['owner'])}; " if entry else ""
+            raise _token_refusal(
+                data,
+                token,
+                f"{directory() / 'bench.lock'}: {mac} {detail}not held by BENCH_LOCK_TOKEN",
             )
         records[mac] = entry.get("x_espcars", {}).get("flashed", {}).get(mac, {})
     return records
@@ -295,6 +340,59 @@ def release(token=None):
         data["held"].remove(entry)
 
 
+def _pid_state(entry, host):
+    if entry["host"] != host or entry["pid"] <= 0:
+        return "unknown"
+    try:
+        os.kill(entry["pid"], 0)
+    except ProcessLookupError:
+        return "dead"
+    except PermissionError:
+        return "alive"
+    except (OverflowError, OSError):
+        return "unknown"
+    return "alive"
+
+
+def _take_pid(value):
+    if value is None:
+        session = os.getsid(0)
+        return os.getppid() if session == os.getpid() else session
+
+    host = socket.gethostname()
+    if re.fullmatch(r"[0-9]+", value):
+        try:
+            pid = int(value.lstrip("0") or "0")
+        except ValueError:
+            pass  # Too many digits to represent a live PID.
+        else:
+            if _pid_state({"host": host, "pid": pid}, host) == "alive":
+                return pid
+    raise _LineRefusal(
+        f"bench lock: --pid {_one_line(value)} is not a live process on {host}; "
+        "nothing taken. Pass the pid of the process that keeps the token."
+    )
+
+
+def _record_break(data, entry, reason, pid_state, host):
+    record = {
+        "owner": entry["owner"],
+        "released_utc": now(),
+        "image": "unknown",
+        "sha256": None,
+        "commit": None,
+        "break_reason": reason,
+        "break_pid_state": pid_state,
+        "break_host": entry["host"],
+        "break_pid": entry["pid"],
+        "break_by": f"{host} pid {os.getppid()}",
+        "break_token": entry["token"],
+    }
+    data["held"].remove(entry)
+    for mac in entry["boards"]:
+        data["left"][mac] = dict(record)
+
+
 def break_board(board, reason):
     from ports import FOREIGN_MACS, KNOWN_MACS
 
@@ -302,26 +400,72 @@ def break_board(board, reason):
     mac = names.get(board.lower(), board.upper())
     if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
         raise LockError(f"{board}: break requires a board MAC or known rig name")
-    if not sys.stdin.isatty():
-        raise LockError("break is human-only: stdin must be a TTY")
+    reason = _one_line(reason)
     if not reason.strip():
         raise LockError("break requires a reason")
-    if input(f"Type {mac} to break the whole holding entry: ").strip() != mac:
-        raise LockError("MAC confirmation did not match")
-    with update() as data:
+    host = socket.gethostname()
+    with _mutex() as root:
+        data = read()
         entry = next((e for e in data["held"] if mac in e["boards"]), None)
         if entry is None:
             raise LockError(f"{mac}: no holder to break")
-        for held_mac in entry["boards"]:
-            data["left"][held_mac] = {
-                "owner": entry["owner"],
-                "released_utc": now(),
-                "image": "unknown",
-                "sha256": None,
-                "commit": None,
-                "reason": reason,
-            }
-        data["held"].remove(entry)
+        pid_state = _pid_state(entry, host)
+        if pid_state == "dead":
+            _record_break(data, entry, reason, pid_state, host)
+            _write(root, data)
+        elif not os.isatty(0):
+            owner = _one_line(entry["owner"])
+            purpose = _one_line(entry["purpose"])
+            raise _LineRefusal(
+                f"{mac}: not broken: held by {owner} ({purpose}) since {entry['started_utc']}, "
+                f"and its pid {entry['pid']} on {entry['host']} is {pid_state}, "
+                f"so only a person may break it. Wait until {owner} releases it, "
+                f"or ask a person to run break at a terminal and type {mac} to confirm."
+            )
+
+    if pid_state != "dead":
+        token = entry["token"]
+        print(
+            f"{mac} is held by {_one_line(entry['owner'])} ({_one_line(entry['purpose'])}) "
+            f"since {entry['started_utc']}; its pid {entry['pid']} on {entry['host']} "
+            f"is {pid_state}. Type {mac} to break the whole entry: ",
+            end="",
+            flush=True,
+            file=sys.stderr,
+        )
+        try:
+            confirmation = input()
+        except EOFError:
+            confirmation = ""
+        if confirmation.strip().upper() != mac:
+            raise _LineRefusal(
+                f"{mac}: not broken: the typed text did not match {mac}."
+            )
+        with update() as data:
+            entry = next((e for e in data["held"] if mac in e["boards"]), None)
+            if entry is None or entry["token"] != token:
+                raise _LineRefusal(
+                    f"{mac}: not broken: the entry holding it changed or was released "
+                    "while you confirmed. Run break again."
+                )
+            pid_state = _pid_state(entry, host)
+            _record_break(data, entry, reason, pid_state, host)
+
+    print(
+        f"broke {_one_line(entry['owner'])} ({_one_line(entry['purpose'])}) "
+        f"since {entry['started_utc']}: boards {','.join(entry['boards'])} left unknown; "
+        f"its pid {entry['pid']} on {entry['host']} was {pid_state} ({reason})"
+    )
+
+
+def _public_record(record, token_field):
+    return {
+        key: _one_line(value)
+        if key in {"owner", "purpose"} and isinstance(value, str)
+        else value
+        for key, value in record.items()
+        if key != token_field
+    }
 
 
 def status():
@@ -329,21 +473,21 @@ def status():
 
     data = read()
     entries = []
+    host = socket.gethostname()
     for entry in data["held"]:
-        public = {key: value for key, value in entry.items() if key != "token"}
+        public = _public_record(entry, "token")
         public["board_names"] = {
             b: KNOWN_MACS.get(b, "unknown") for b in entry["boards"]
         }
-        if entry["host"] == socket.gethostname():
-            try:
-                os.kill(entry["pid"], 0)
-                public["pid_alive"] = True
-            except ProcessLookupError:
-                public["pid_alive"] = False
-            except PermissionError:
-                public["pid_alive"] = True
+        pid_state = _pid_state(entry, host)
+        if pid_state != "unknown":
+            public["pid_alive"] = pid_state == "alive"
         entries.append(public)
-    return {"schema": SCHEMA, "held": entries, "left": data["left"]}
+    left = {
+        board: _public_record(record, "break_token")
+        for board, record in data["left"].items()
+    }
+    return {"schema": SCHEMA, "held": entries, "left": left}
 
 
 def run(boards, command, *, owner, purpose):
@@ -400,6 +544,10 @@ def main(argv=None):
         sub = commands.add_parser(action)
         sub.add_argument("--owner", default="espcars/bench")
         sub.add_argument("--purpose", required=True)
+        if action == "take":
+            sub.add_argument(
+                "--pid", metavar="N", help="live PID of the process keeping the token"
+            )
         sub.add_argument("boards", nargs="+")
     commands.add_parser("release")
     check = commands.add_parser("check", help="check ownership without touching USB")
@@ -425,9 +573,13 @@ def main(argv=None):
                     else "Nothing held; no left records"
                 )
         elif args.action == "take":
-            print(
-                f"export BENCH_LOCK_TOKEN={take(args.boards, owner=args.owner, purpose=args.purpose)}"
+            token = take(
+                args.boards,
+                owner=args.owner,
+                purpose=args.purpose,
+                pid=_take_pid(args.pid),
             )
+            print(f"export BENCH_LOCK_TOKEN={token}")
         elif args.action == "check":
             require_held(*args.boards)
         elif args.action == "release":

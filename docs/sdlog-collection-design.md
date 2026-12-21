@@ -456,10 +456,17 @@ arguments:
      ~565 KB/s; 0 drops in every variant. The bench image takes both and keeps the
      default ring: load heap >= 36 KB, 1.23 MB in ~2.2 s, ring gate green with the
      WiFi image (RTT mean 3132 us, p99 5860 us, 0 lost).
-   - **Status during a pull** (item 2 of #84): `/sdlog/status` answers after
-     ~1.7-2.0 s while a 1.2 MB chunk is served, because one httpd task serves both.
-     A second server task would cost another 8 KB stack, the scarce resource on the
-     C5; recorded, not built.
+   - **Status during a pull** (#304): on the Yellow C5 under full load, a 16 MB
+     pull over a good link ran at 308–342 KiB/s unsliced and blocked status for
+     the whole body. Range slices of 64, 256 and 512 KiB ran at 289, 305 and
+     331 KiB/s, with status p50s of 0.29, 1.1 and 2.0 s respectively. Status
+     waited about one slice, and each request cost the device roughly 20 ms.
+     The collector now starts at 64 KiB and targets one second per slice
+     using smoothed throughput, within 32–512 KiB. This balances status wait
+     and request overhead as throughput and round-trip time vary on car WiFi.
+     For direct HTTP to a `.local` name the collector resolves IPv4 first and
+     reuses the address until a connection fails, avoiding repeated macOS mDNS
+     waits for unanswered AAAA queries.
    - `power_save_mode: none` fixes ping RTT (86-1580 ms -> 2-7 ms) but did not change
      the stall; lwIP core locking was not measured.
    - SD bus: S3 runs the card at 20 MHz; the SDSPI trace defaults to 16 slots

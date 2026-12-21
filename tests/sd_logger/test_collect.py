@@ -45,12 +45,15 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import threading
+from types import SimpleNamespace
 import urllib.error
 from urllib.parse import unquote
 import urllib.request
@@ -119,9 +122,9 @@ def sealed_chunk(
     base = seq * 1000 if stamp is None else stamp
     lines = [f"#sdlog,{version},{seq},@{base:X},2026.7.0", *HEADER]
     for i in range(records):
-        data = f"00112233445566{i:02X}"
+        data = f"00112233445566{i % 256:02X}"
         if vary_from is not None and i >= vary_from:
-            data = f"{mark}112233445566{i:02X}"
+            data = f"{mark}112233445566{i % 256:02X}"
         # The first line anchors, the rest step 1 µs — the shape a real chunk has.
         lines.append(f"C1x,{f'@{base:X}' if i == 0 else '1'},1A2,{data}")
     if close:
@@ -134,7 +137,9 @@ def v1_chunk(seq: int) -> bytes:
     is — which is the point: only the `#sdlog` version says so."""
     base = seq * 1000
     lines = [f"#sdlog,1,{seq},{base},2026.7.0", *HEADER]
-    lines.extend(f"C,{base + i},seg1,1A2,x,8,00112233445566{i:02X}" for i in range(20))
+    lines.extend(
+        f"C,{base + i},seg1,1A2,x,8,00112233445566{i % 256:02X}" for i in range(20)
+    )
     lines.append(f"#close,{base + 20},rotate")
     return ("\n".join(lines) + "\n").encode("latin-1")
 
@@ -172,6 +177,7 @@ class Request:
     path: str
     range: str | None = None
     auth: str | None = None  # the Authorization header, as sent
+    client_port: int | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -219,7 +225,15 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         dev = self._dev
         rng = self.headers.get("Range")
-        dev.record(Request("GET", self.path, rng, self.headers.get("Authorization")))
+        dev.record(
+            Request(
+                "GET",
+                self.path,
+                rng,
+                self.headers.get("Authorization"),
+                self.client_address[1],
+            )
+        )
         if self._gatekeeper():
             return
         if self.path == "/sdlog/index":
@@ -263,7 +277,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         start = 0
         end = len(data) - 1
-        honour = rng is not None and not dev.ignore_range
+        honour = rng is not None and not (
+            dev.ignore_range or rng == dev.ignore_range_at
+        )
         if honour:
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
             if match is None:
@@ -392,6 +408,7 @@ class FakeDevice:
         self.index_override: dict | None = None
         self.index_raw: bytes | None = None
         self.ignore_range = False
+        self.ignore_range_at: str | None = None
         self.report_bytes = True
         self.token: str | None = None
         self.refuse_after: int | None = None
@@ -847,7 +864,7 @@ def test_a_cut_transfer_resumes_at_the_byte_offset(
     data = device.chunks[name]
     device.cut(name, 400)
 
-    outcome = collector(device, dest).collect()
+    outcome = collector(device, dest, slice_bytes=0).collect()
 
     assert [r.range for r in device.gets(name)] == [
         None,
@@ -873,7 +890,7 @@ def test_a_partial_waits_on_disk_and_resumes_on_the_next_run(
     data = device.chunks[name]
     device.cut(name, 400)
 
-    first = collector(device, dest, retries=1).collect()
+    first = collector(device, dest, retries=1, slice_bytes=0).collect()
 
     assert first.confirmed == []
     assert [n for n, _ in first.failed] == [name]
@@ -881,7 +898,7 @@ def test_a_partial_waits_on_disk_and_resumes_on_the_next_run(
     assert (dest / "mr-orange" / (name + ".part")).read_bytes() == data[:400]
     assert device.confirms(name) == []
 
-    second = collector(device, dest, retries=1).collect()
+    second = collector(device, dest, retries=1, slice_bytes=0).collect()
 
     assert [r.range for r in device.gets(name)] == [
         None,
@@ -960,6 +977,195 @@ def test_a_device_that_ignores_range_restarts_instead_of_splicing(
     assert stored(dest, "mr-orange") == [name]
 
 
+# ---------------------------------------------------------------- Range slices
+
+
+@pytest.mark.parametrize("shape", ["exact", "tail", "small", "empty"])
+def test_sliced_chunk_boundaries(device: FakeDevice, dest: Path, shape: str) -> None:
+    data = b"" if shape == "empty" else sealed_chunk(431, records=21)
+    name = device.add(431, data)
+    length = len(data)
+    if shape == "exact":
+        assert length % 2 == 0
+        size = length // 2
+        expected = [f"bytes=0-{size - 1}", f"bytes={size}-{length - 1}"]
+    elif shape == "tail":
+        size = length - 1
+        expected = [f"bytes=0-{size - 1}", f"bytes={size}-{size}"]
+    else:
+        size = length + 1
+        expected = [f"bytes=0-{length - 1}"] if length else [None]
+
+    outcome = collector(device, dest, slice_bytes=size).collect()
+
+    requests = device.gets(name)
+    assert [r.range for r in requests] == expected
+    assert len({r.client_port for r in requests}) == 1
+    if data:
+        assert outcome.confirmed == [name]
+        assert outcome.resumed == []
+        assert outcome.bytes_wire == length
+        assert (dest / "mr-orange" / name).read_bytes() == data
+    else:
+        assert outcome.confirmed == []
+        assert [n for n, _ in outcome.failed] == [name]
+        assert stored(dest, "mr-orange") == []
+
+
+def test_sliced_resume_checks_the_seam_once(device: FakeDevice, dest: Path) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    pull = collector(device, dest, slice_bytes=200, retries=1, device=device.device)
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(data[:400])
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        f"bytes=0-{HEAD - 1}",
+        "bytes=144-343",
+        "bytes=344-543",
+        f"bytes=544-{len(data) - 1}",
+    ]
+    assert outcome.resumed == [name]
+    assert outcome.confirmed == [name]
+    assert outcome.bytes_wire == len(data) - 400 + SEAM + HEAD
+    assert pull.archive_path(name).read_bytes() == data
+
+
+def test_range_ignored_mid_slice_replaces_the_partial(
+    device: FakeDevice, dest: Path
+) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    device.ignore_range_at = "bytes=300-599"
+    pull = collector(device, dest, slice_bytes=300)
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-299",
+        "bytes=300-599",
+    ]
+    assert outcome.confirmed == [name]
+    assert outcome.resumed == []
+    assert pull.archive_path(name).read_bytes() == data
+
+
+def test_short_slice_leaves_a_resumable_partial(device: FakeDevice, dest: Path) -> None:
+    name = device.add(431)
+    data = device.chunks[name]
+    device.cut(name, 300)
+    pull = collector(device, dest, slice_bytes=400, retries=1)
+
+    first = pull.collect()
+
+    assert first.confirmed == []
+    assert pull.partial_path(name).read_bytes() == data[:300]
+    assert device.confirms(name) == []
+
+    second = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-399",
+        f"bytes=0-{HEAD - 1}",
+        "bytes=44-443",
+        f"bytes=444-{len(data) - 1}",
+    ]
+    assert second.resumed == [name]
+    assert second.confirmed == [name]
+    assert pull.archive_path(name).read_bytes() == data
+
+
+def test_unsliced_request_sequence_is_unchanged(device: FakeDevice, dest: Path) -> None:
+    name = device.add(431)
+    device.cut(name, 400)
+    outcome = collector(device, dest, slice_bytes=0).collect()
+
+    assert [(r.method, r.path, r.range) for r in device.requests] == [
+        ("GET", "/sdlog/index", None),
+        ("GET", f"/sdlog/f/{name}", None),
+        ("GET", f"/sdlog/f/{name}", f"bytes=0-{HEAD - 1}"),
+        ("GET", f"/sdlog/f/{name}", f"bytes={400 - SEAM}-"),
+        ("POST", f"/sdlog/done/{name}", None),
+    ]
+    assert outcome.confirmed == [name]
+
+
+def test_adaptive_slices_follow_smoothed_throughput(
+    device: FakeDevice, dest: Path
+) -> None:
+    data = sealed_chunk(431, records=12000)
+    name = device.add(431, data)
+    clock = iter([0, 0.5, 1, 3, 4, 5, 6, 7])
+    sizes = []
+    pull = collector(device, dest, clock=clock.__next__, on_slice=sizes.append)
+
+    outcome = pull.collect()
+
+    # 64 KiB in 0.5 s gives 128 KiB/s. The next 128 KiB in 2 s
+    # averages to 96 KiB/s with the previous sample.
+    assert sizes == [65536, 131072, 98304, len(data) - 294912]
+    assert [r.range for r in device.gets(name)] == [
+        "bytes=0-65535",
+        "bytes=65536-196607",
+        "bytes=196608-294911",
+        f"bytes=294912-{len(data) - 1}",
+    ]
+    assert outcome.confirmed == [name]
+    assert pull.archive_path(name).read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "second_size", "records"),
+    [(0.125, 512 * 1024, 25000), (4.0, 32 * 1024, 4000)],
+)
+def test_adaptive_slice_sizes_are_clamped(
+    device: FakeDevice, dest: Path, elapsed, second_size, records
+) -> None:
+    data = sealed_chunk(431, records=records)
+    name = device.add(431, data)
+    clock = iter([0, elapsed, 5, 6, 7, 8, 9, 10])
+    sizes = []
+    # A 2 s target requests 1024 KiB from the fast sample. A 0.5 s
+    # target requests 8 KiB from the slow sample.
+    target = 2.0 if elapsed < 1 else 0.5
+    pull = collector(
+        device, dest, slice_seconds=target, clock=clock.__next__, on_slice=sizes.append
+    )
+
+    assert pull.collect().confirmed == [name]
+    assert sizes[:2] == [65536, second_size]
+    assert sum(sizes) == len(data)
+
+
+def test_adaptive_resume_uses_the_head_and_seam_once(
+    device: FakeDevice, dest: Path
+) -> None:
+    data = sealed_chunk(431, records=6000)
+    name = device.add(431, data)
+    offset = 40000
+    start = offset - SEAM
+    clock = iter(range(8))
+    pull = collector(device, dest, clock=clock.__next__, device=device.device)
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(data[:offset])
+
+    outcome = pull.collect()
+
+    assert [r.range for r in device.gets(name)] == [
+        f"bytes=0-{HEAD - 1}",
+        f"bytes={start}-{start + 65535}",
+        f"bytes={start + 65536}-{len(data) - 1}",
+    ]
+    assert outcome.resumed == [name]
+    assert outcome.confirmed == [name]
+    assert outcome.bytes_wire == HEAD + len(data) - start
+    assert pull.archive_path(name).read_bytes() == data
+
+
 # ---------------------------------------------------------------- the open file
 
 
@@ -1001,8 +1207,8 @@ def test_a_re_served_chunk_is_neither_stored_nor_fetched_twice(
     name = device.add(431)
     device.confirm_sticks = False
 
-    first = collector(device, dest).collect()
-    second = collector(device, dest).collect()
+    first = collector(device, dest, slice_bytes=0).collect()
+    second = collector(device, dest, slice_bytes=0).collect()
 
     assert first.confirmed == [name]
     assert second.skipped == [name]
@@ -1787,14 +1993,391 @@ def test_print_outcome_names_the_device_and_the_failures(capsys) -> None:
     assert "L0000433.LOG" in err and "500" in err
 
 
+# ----------------------------------------------------- address pinning without sockets
+
+
+class _MemorySocket:
+    def __init__(self, request):
+        self.input = BytesIO(request)
+        self.output = BytesIO()
+
+    def makefile(self, _mode, *_args):
+        return self.input
+
+    def sendall(self, data):
+        self.output.write(data)
+
+
+@pytest.fixture
+def pin_transport(monkeypatch):
+    fake = FakeDevice()
+    connections = []
+    failures = {}
+    server = SimpleNamespace(fake=fake)
+
+    class Connection(http.client.HTTPConnection):
+        def request(self, method, url, body=None, headers=None, **_kwargs):
+            headers = dict(headers or {})
+            connections.append((self.host, method, url, headers.get("Host")))
+            failure = failures.get(url, 0)
+            if callable(failure):
+                failures.pop(url)
+                failure()
+                raise ConnectionRefusedError("connection refused")
+            if failure:
+                failures[url] -= 1
+                raise ConnectionRefusedError("connection refused")
+            if url.startswith("http://"):
+                url = urllib.parse.urlsplit(url).path
+            wire = f"{method} {url} HTTP/1.1\r\n"
+            wire += "".join(f"{key}: {value}\r\n" for key, value in headers.items())
+            client = _MemorySocket((wire + "\r\n").encode() + (body or b""))
+            _Handler(client, ("127.0.0.1", 12345), server)
+            self.response = http.client.HTTPResponse(
+                _MemorySocket(client.output.getvalue())
+            )
+            self.response.begin()
+
+        def getresponse(self):
+            return self.response
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    return fake, connections, failures
+
+
+def _address(ip, port, family=socket.AF_INET):
+    sockaddr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+    return [(family, socket.SOCK_STREAM, 0, "", sockaddr)]
+
+
+def test_local_pull_reuses_pin_and_host_for_each_run(pin_transport, dest):
+    fake, connections, _ = pin_transport
+    fake.add(431)
+    fake.add(432)
+    resolves = []
+
+    def resolve(*args):
+        resolves.append(args)
+        return _address("192.0.2.1", 8080)
+
+    pull = sdlog_collect.Collector(
+        "http://Mr-Orange.LOCAL:8080", dest, resolver=resolve, slice_bytes=400
+    )
+    assert pull.collect().confirmed == list(fake.chunks)
+    assert resolves == [("mr-orange.local", 8080, socket.AF_INET, socket.SOCK_STREAM)]
+    assert {method for _, method, _, _ in connections} == {"GET", "POST"}
+    assert {host for host, _, _, _ in connections} == {"192.0.2.1"}
+    assert {host for _, _, _, host in connections} == {"Mr-Orange.LOCAL:8080"}
+
+    assert pull.collect().failed == []
+    assert len(resolves) == 2
+
+
+@pytest.mark.parametrize("fail_ipv4", [False, True])
+def test_local_pin_falls_back_to_first_unspec_address(pin_transport, dest, fail_ipv4):
+    _, connections, _ = pin_transport
+    families = []
+
+    def resolve(_host, port, family, _type):
+        families.append(family)
+        if family == socket.AF_INET:
+            if fail_ipv4:
+                raise socket.gaierror("no IPv4")
+            return []
+        return _address("2001:db8::1", port, socket.AF_INET6) + _address(
+            "192.0.2.1", port
+        )
+
+    pull = sdlog_collect.Collector("http://mr-orange.local", dest, resolver=resolve)
+    assert pull.collect().failed == []
+    assert families == [socket.AF_INET, socket.AF_UNSPEC]
+    assert connections == [("2001:db8::1", "GET", "/sdlog/index", "mr-orange.local")]
+
+
+@pytest.mark.parametrize("slice_bytes", [0, None])
+def test_local_connection_failure_refreshes_pin_once(pin_transport, dest, slice_bytes):
+    fake, connections, failures = pin_transport
+    name = fake.add(431)
+    path = f"/sdlog/f/{name}"
+    failures[path] = 1
+    addresses = iter(["192.0.2.1", "192.0.2.2"])
+
+    def resolve(_host, port, family, _type):
+        assert family == socket.AF_INET
+        return _address(next(addresses), port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local",
+        dest,
+        resolver=resolve,
+        slice_bytes=slice_bytes,
+        retries=2,
+        backoff=0,
+    )
+    assert pull.collect().confirmed == [name]
+    assert [(host, route) for host, _, route, _ in connections] == [
+        ("192.0.2.1", "/sdlog/index"),
+        ("192.0.2.1", path),
+        ("192.0.2.2", "/sdlog/index"),
+        ("192.0.2.2", path),
+        ("192.0.2.2", f"/sdlog/done/{name}"),
+    ]
+
+
+@pytest.mark.parametrize("new_device", ["mr-orange", "other-node", None])
+def test_local_confirm_verifies_new_address(pin_transport, dest, new_device):
+    fake, connections, failures = pin_transport
+    name = fake.add(431)
+    confirm = f"/sdlog/done/{name}"
+
+    def change_device():
+        if new_device is None:
+            fake.index_faults = [503]
+        else:
+            fake.device = new_device
+
+    failures[confirm] = change_device
+    addresses = iter(["192.0.2.1", "192.0.2.2"])
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local:8080",
+        dest,
+        resolver=lambda _, port, *_args: _address(next(addresses), port),
+        retries=2,
+        backoff=0,
+    )
+
+    outcome = pull.collect()
+
+    second_address = [
+        (method, route, host)
+        for address, method, route, host in connections
+        if address == "192.0.2.2"
+    ]
+    assert second_address[0] == ("GET", "/sdlog/index", "mr-orange.local:8080")
+    if new_device == "mr-orange":
+        assert second_address[1:] == [("POST", confirm, "mr-orange.local:8080")]
+        assert outcome.confirmed == [name]
+    else:
+        assert len(second_address) == 1
+        assert outcome.confirmed == []
+        assert outcome.transient == [name]
+        assert pull._pin.address is None
+
+
+@pytest.mark.parametrize("problem", ["short", "read error", "metadata"])
+def test_local_body_transport_failure_drops_pin(
+    pin_transport, dest, monkeypatch, problem
+):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+    if problem == "short":
+        fake.cut(name, 300)
+    begin = http.client.HTTPResponse.begin
+    read = http.client.HTTPResponse.read
+    inject = True
+
+    def begin_response(response):
+        nonlocal inject
+        begin(response)
+        if inject and problem == "metadata" and response.status == 206:
+            response.headers.replace_header("Content-Range", "bytes 5-9/10")
+            inject = False
+
+    def read_response(response, count=None):
+        nonlocal inject
+        if inject and problem == "read error" and response.status == 206:
+            inject = False
+            raise TimeoutError("read timed out")
+        return read(response, count)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "begin", begin_response)
+    monkeypatch.setattr(http.client.HTTPResponse, "read", read_response)
+    resolves = []
+
+    def resolve(host, port, *_args):
+        resolves.append(host)
+        return _address("192.0.2.1", port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, slice_bytes=400, retries=1
+    )
+    first = pull.collect()
+    assert first.confirmed == []
+    assert pull.confirm(
+        name
+    )  # Exercise the next request without resetting for a new run.
+    assert sum(route == "/sdlog/index" for _, _, route, _ in connections) == 1
+    assert len(resolves) == (1 if problem == "metadata" else 2)
+    if problem == "metadata":
+        assert "unexpected Content-Range 'bytes 5-9/10'" in first.failed[0][1]
+
+
+def test_oversized_slice_keeps_proved_partial(pin_transport, dest, monkeypatch):
+    fake, _, _ = pin_transport
+    name = fake.add(431)
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local",
+        dest,
+        resolver=lambda *_: _address("192.0.2.1", 80),
+        slice_bytes=400,
+        retries=1,
+        device=fake.device,
+    )
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    proved = fake.chunks[name][:300]
+    partial.write_bytes(proved)
+    read = http.client.HTTPResponse.read
+
+    def read_response(response, count=None):
+        data = read(response, count)
+        if response.headers.get("Content-Range", "").startswith("bytes 44-"):
+            return data + b"x"
+        return data
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", read_response)
+
+    outcome = pull.collect()
+
+    assert outcome.confirmed == []
+    assert "body exceeded the requested 400 bytes" in outcome.failed[0][1]
+    assert partial.read_bytes() == proved
+    assert pull._pin.address == "192.0.2.1"
+
+
+def test_proxy_uses_unsliced_opener(pin_transport, dest, monkeypatch):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+    monkeypatch.setattr(
+        urllib.request, "getproxies", lambda: {"http": "http://proxy.example"}
+    )
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _: False)
+    pull = sdlog_collect.Collector("http://mr-orange.local", dest)
+
+    assert pull.collect().confirmed == [name]
+    assert {host for host, _, _, _ in connections} == {"proxy.example"}
+    assert [request.range for request in fake.gets(name)] == [None]
+
+
+def test_local_http_status_does_not_refresh_pin(pin_transport, dest):
+    fake, connections, _ = pin_transport
+    fake.index_faults = [503]
+    name = fake.add(431)
+    fake.confirm_status[name] = 503
+    addresses = iter(["192.0.2.1"])
+
+    def resolve(_host, port, _family, _type):
+        return _address(next(addresses), port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, retries=2, backoff=0
+    )
+    outcome = pull.collect()
+    assert outcome.fetched == [name]
+    assert outcome.confirmed == []
+    assert {host for host, _, _, _ in connections} == {"192.0.2.1"}
+    assert sum(path == "/sdlog/index" for _, _, path, _ in connections) == 2
+
+
+def test_local_resolver_failure_has_existing_offline_shape(pin_transport, dest):
+    def resolve(*_args):
+        raise socket.gaierror("no address")
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, retries=1
+    )
+    outcome = pull.collect()
+    assert pull.unreachable and pull.offline
+    assert outcome.failed == [
+        ("<index>", "index: URLError: <urlopen error no address>")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "proxy", "bypass", "pinned"),
+    [
+        ("https://mr-orange.local", {}, False, False),
+        ("http://192.0.2.1", {}, False, False),
+        ("http://[2001:db8::1]", {}, False, False),
+        ("http://logger.example", {}, False, False),
+        ("http://mr-orange.local", {"http": "http://proxy.example"}, False, False),
+        ("http://mr-orange.local", {"http": "http://proxy.example"}, True, True),
+    ],
+)
+def test_pin_scope(monkeypatch, dest, url, proxy, bypass, pinned):
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxy)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypass)
+    assert (sdlog_collect.Collector(url, dest)._pin is not None) == pinned
+
+
+def test_pull_no_pin_keeps_hostname(monkeypatch, pin_transport, dest):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+
+    def unexpected_resolve(*_args):
+        pytest.fail("the pin resolver ran despite --no-pin")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_resolve)
+    assert (
+        sdlog_collect.main(
+            ["pull", "http://mr-orange.local:8080", "--into", str(dest), "--no-pin"]
+        )
+        == 0
+    )
+    assert name in fake.confirmed
+    assert {host for host, _, _, _ in connections} == {"mr-orange.local"}
+
+
+@pytest.mark.parametrize(
+    ("named", "expect", "expected_node"),
+    [
+        ("other-node", None, "mr-orange"),
+        ("other-node", "other-node", "mr-orange"),
+        ("mr-orange", "other-node", "other-node"),
+        (None, None, "mr-orange"),
+    ],
+)
+def test_pinned_index_requires_hostname_identity(
+    pin_transport, dest, named, expect, expected_node
+):
+    fake, connections, _ = pin_transport
+    fake.add(431)
+    if named is None:
+        fake.index_override = {"chunks": fake.index_entries()}
+    else:
+        fake.device = named
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local",
+        dest,
+        expect=expect,
+        resolver=lambda *_: _address("192.0.2.1", 80),
+    )
+
+    outcome = pull.collect()
+
+    assert sdlog_collect.exit_status(pull, outcome) == sdlog_collect.EX_WRONG_TARGET
+    assert f"calls itself {named!r}, expected {expected_node!r}" in outcome.failed[0][1]
+    assert [path for _, _, path, _ in connections] == ["/sdlog/index"]
+
+
 # ------------------------------------------------------------------- the CLI shell
 
 
+@pytest.mark.parametrize(
+    ("options", "first_range"),
+    [
+        ([], "bytes=0-65535"),
+        (["--slice-kb", "0"], None),
+        (["--slice-kb", "1"], "bytes=0-1023"),
+    ],
+)
 def test_pull_exits_zero_when_everything_was_collected(
-    device: FakeDevice, dest: Path
+    device: FakeDevice, dest: Path, options, first_range
 ) -> None:
-    device.add(431)
-    assert sdlog_collect.main(["pull", device.url, "--into", str(dest)]) == 0
+    name = device.add(431, sealed_chunk(431, records=2500))
+    assert sdlog_collect.main(["pull", device.url, "--into", str(dest), *options]) == 0
+    assert device.gets(name)[0].range == first_range
     assert stored(dest, "mr-orange") == ["L0000431.LOG"]
 
 
