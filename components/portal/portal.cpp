@@ -56,6 +56,7 @@ void Portal::setup() {
     return;
   }
   this->disable_loop();
+  const uint32_t setup_ms = millis();
   for (size_t i = 0; i < this->value_count_; i++) {
     auto *entity = this->value_entities_[i];
     if (entity == nullptr)
@@ -64,15 +65,20 @@ void Portal::setup() {
       rt->last_publish_ms = millis();
       rt->ever_published = true;
     };
+    const auto bind = [this, i, setup_ms, &on_publish](auto *source) {
+      if (source->has_state())
+        this->value_runtime_[i] = {setup_ms, true};
+      source->add_on_state_callback(on_publish);
+    };
     switch (this->value_defs_[i].kind) {
       case core::ReadingKind::READING_KIND_BOOL:
-        static_cast<binary_sensor::BinarySensor *>(entity)->add_on_state_callback(on_publish);
+        bind(static_cast<binary_sensor::BinarySensor *>(entity));
         break;
       case core::ReadingKind::READING_KIND_TEXT:
-        static_cast<text_sensor::TextSensor *>(entity)->add_on_state_callback(on_publish);
+        bind(static_cast<text_sensor::TextSensor *>(entity));
         break;
       case core::ReadingKind::READING_KIND_NUMBER:
-        static_cast<sensor::Sensor *>(entity)->add_on_state_callback(on_publish);
+        bind(static_cast<sensor::Sensor *>(entity));
         break;
     }
   }
@@ -482,8 +488,12 @@ bool Portal::request_snapshot_(core::Snapshot *out) {
   this->enable_loop_soon_any_context();
   while (this->filled_gen_.load(std::memory_order_acquire) != requested) {
     const TickType_t elapsed = xTaskGetTickCount() - start;
-    if (elapsed >= timeout || xSemaphoreTake(this->sample_ready_, timeout - elapsed) != pdTRUE)
-      return false;
+    if (elapsed >= timeout || xSemaphoreTake(this->sample_ready_, timeout - elapsed) != pdTRUE) {
+      // The loop can publish the generation before it signals the semaphore.
+      if (this->filled_gen_.load(std::memory_order_acquire) != requested)
+        return false;
+      break;
+    }
   }
 
   const uint32_t now = millis();

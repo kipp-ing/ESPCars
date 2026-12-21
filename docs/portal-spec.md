@@ -767,6 +767,9 @@ the pinned ESPHome 2026.7.0 (`esphome/components/web_server_idf/web_server_idf.{
 6. The raw path skips `init_response_()`, so the base's default
    `Access-Control-Allow-Origin: *` header is not sent: same-origin, as before.
 
+Series element providers still run on the httpd task during rendering. The generation handoff
+freezes sampled values, absence verdicts, links and actions. Series readings are evaluated on demand.
+
 **Risk: httpd task stack.** `web_server_idf` starts httpd with the IDF default stack
 (4096) + 256 = 4352 bytes; the previous own httpd used 6144. Mitigation required: no buffer
 >= 256 bytes on the stack in the request path (the 4096-byte chunk buffer and the per-series
@@ -1253,8 +1256,9 @@ answer 503 with an empty body. *Acceptance:* with the sampler stalled, GET → 5
 
 **PTL-HTTP-6** The state body shall stream chunked JSON (`Cache-Control: no-store`) in frames of
 at most 4096 bytes from the snapshot for that request's generation. The next request can replace
-the snapshot once the serialized httpd task finishes streaming. A failed chunk send ends the
-response. *Acceptance:* a > 4096-byte tree spans frames and validates, a flush failure propagates,
+the snapshot once the serialized httpd task finishes streaming. Series providers still supply
+elements on the httpd task during rendering, outside the generation handoff. A failed chunk
+send ends the response. *Acceptance:* a > 4096-byte tree spans frames and validates, a flush failure propagates,
 and changes to the source entities do not affect the frozen verdicts and links.
 *Source:* `Portal::request_snapshot_()`, `Portal::serve_state_()`; `core::ChunkWriter`.
 

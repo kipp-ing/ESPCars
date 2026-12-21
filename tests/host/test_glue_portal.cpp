@@ -7,6 +7,7 @@
 #include "portal_runtime.h"
 
 #include <condition_variable>
+#include <cstdlib>
 
 using namespace esphome;
 using namespace esphome::portal;
@@ -93,6 +94,9 @@ struct Rig {
     portal_test_mutex_failure = false;
     portal_test_flash_options = nullptr;
     portal_test_after_sample = nullptr;
+    portal_test_before_sample_give = nullptr;
+    portal_test_sample_wait_times_out = nullptr;
+    portal_test_before_disable = nullptr;
     // The existing protocol cases control action execution explicitly. Model a
     // slipped dispatch after giving the sample, then let the test drive a later pass.
     portal_test_defer_sample_pass_actions = true;
@@ -111,6 +115,9 @@ struct Rig {
   ~Rig() {
     portal_test_drive_sample = nullptr;
     portal_test_after_sample = nullptr;
+    portal_test_before_sample_give = nullptr;
+    portal_test_sample_wait_times_out = nullptr;
+    portal_test_before_disable = nullptr;
   }
 };
 }  // namespace
@@ -641,6 +648,129 @@ TEST(portal_request_wakes_idle_loop_and_samples_once) {
   r.portal.instance.run_enabled_loop();
   CHECK_EQ(samples, 1u);
   CHECK_EQ(snap.readings[0].number, 2.5f);
+}
+
+namespace {
+struct SnapshotPhases {
+  std::mutex mutex;
+  std::condition_variable changed;
+  int phase{0};
+
+  void advance(int next) {
+    std::lock_guard<std::mutex> lock(mutex);
+    phase = next;
+    changed.notify_all();
+  }
+
+  void wait(int target) {
+    std::unique_lock<std::mutex> lock(mutex);
+    if (!changed.wait_for(lock, std::chrono::seconds(1), [&] { return phase >= target; })) {
+      std::fprintf(stderr, "Snapshot handoff stalled at phase %d while waiting for %d\n", phase, target);
+      std::abort();
+    }
+  }
+};
+}  // namespace
+
+TEST(portal_snapshot_timeout_accepts_a_published_generation_before_its_signal) {
+  Rig r;
+  r.portal.instance.setup();
+  SnapshotPhases phases;
+  std::thread loop;
+  portal_test_before_sample_give = [&] {
+    phases.advance(1);
+    phases.wait(2);
+  };
+  portal_test_drive_sample = [&] {
+    loop = std::thread([&] { r.portal.instance.run_enabled_loop(); });
+    phases.wait(1);
+  };
+
+  httpd_req_t get;
+  r.portal.serve_state_(&get);
+  phases.advance(2);
+  loop.join();
+  CHECK_EQ(get.status, std::string("200 OK"));
+  CHECK(!get.response.empty());
+}
+
+TEST(portal_snapshot_handoff_ignores_late_signal_and_preserves_wake_during_disable) {
+  struct Source {
+    SnapshotPhases phases;
+    int base{0};
+    int pass{0};
+  } source;
+  const auto absent = +[](void *ctx) {
+    auto &source = *static_cast<Source *>(ctx);
+    if (source.pass == 0) {
+      // The loop has captured the old generation but has yet to fill it.
+      source.phases.advance(source.base + 2);
+      source.phases.wait(source.base + 3);
+    }
+    return false;
+  };
+  Rig r("dev", absent, &source);
+  sensor::Sensor reading;
+  r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
+  r.portal.instance.setup();
+  portal_test_drive_sample = nullptr;
+  portal_test_defer_sample_pass_actions = false;
+  portal_test_before_disable = [&] {
+    if (source.pass == 1) {
+      // Inject the wake after Portal chose to disable, before ESPHome marks it disabled.
+      source.phases.advance(source.base + 5);
+      source.phases.wait(source.base + 6);
+    }
+  };
+
+  constexpr int iterations = 300;
+  std::thread loop([&] {
+    for (int i = 0; i < iterations; ++i) {
+      source.base = 6 * i;
+      for (int pass = 0; pass < 3; ++pass) {
+        source.pass = pass;
+        if (pass < 2)
+          source.phases.wait(source.base + (pass == 0 ? 1 : 4));
+        reading.publish_state(static_cast<float>(pass));
+        r.portal.instance.run_enabled_loop();
+      }
+    }
+  });
+  std::thread request([&] {
+    core::Snapshot snap{};
+    int base = 0;
+    int waits = 0;
+    portal_test_sample_wait_times_out = [&] {
+      ++waits;
+      if (waits == 1) {
+        source.phases.advance(base + 1);
+        source.phases.wait(base + 2);
+        return true;
+      }
+      // Enter the next wait, re-enter after the old signal, then wake during disable.
+      constexpr int WAIT_PHASES[] = {3, 4, 6};
+      if (waits <= 4)
+        source.phases.advance(base + WAIT_PHASES[waits - 2]);
+      return false;
+    };
+    for (int i = 0; i < iterations; ++i) {
+      base = 6 * i;
+      waits = 0;
+      CHECK(!r.portal.read_snapshot(&snap));
+      const bool filled_after_late_signal = r.portal.read_snapshot(&snap);
+      CHECK(filled_after_late_signal);
+      if (filled_after_late_signal)
+        CHECK_EQ(snap.readings[0].number, 1.0f);
+      source.phases.wait(base + 5);
+      const bool filled_after_disable = r.portal.read_snapshot(&snap);
+      CHECK(filled_after_disable);
+      if (filled_after_disable)
+        CHECK_EQ(snap.readings[0].number, 2.0f);
+      CHECK_EQ(waits, 4);
+    }
+  });
+  request.join();
+  loop.join();
 }
 
 TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
@@ -1630,6 +1760,23 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   CHECK_EQ(flag_calls, 1u);
 }
 
+TEST(portal_value_published_before_setup_can_be_stale_on_first_get) {
+  Rig r;
+  sensor::Sensor reading;
+  r.nodes[1].budget_known = true;
+  r.nodes[1].budget_ms = 500;
+  r.add_value("level", "Level", "V", 1, core::ReadingKind::READING_KIND_NUMBER, &reading);
+  reading.publish_state(2.5f);
+  r.portal.instance.setup();
+
+  portal_test_now_ms += 600;
+  httpd_req_t get;
+  r.portal.serve_state_(&get);
+  CHECK_EQ(get.status, std::string("200 OK"));
+  CHECK(get.response.find("\"state\":\"stale\"") != std::string::npos);
+  CHECK(get.response.find("\"age_ms\":600") != std::string::npos);
+}
+
 TEST(portal_unpublished_sample_resets_age_baseline) {
   Rig r;
   sensor::Sensor reading;
@@ -1641,10 +1788,10 @@ TEST(portal_unpublished_sample_resets_age_baseline) {
   portal_test_now_ms = 110;
   CHECK(r.portal.read_snapshot(&snap));
   CHECK(snap.readings[0].age_known);
-  CHECK_EQ(snap.readings[0].age_ms, 0u);
+  CHECK_EQ(snap.readings[0].age_ms, 10u);
   portal_test_now_ms = 120;
   CHECK(r.portal.read_snapshot(&snap));
-  CHECK_EQ(snap.readings[0].age_ms, 10u);
+  CHECK_EQ(snap.readings[0].age_ms, 20u);
 
   reading.set_has_state(false);
   portal_test_now_ms = 130;

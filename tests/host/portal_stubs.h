@@ -49,6 +49,9 @@ inline std::condition_variable portal_test_binary_cv;
 inline bool portal_test_binary_available = false;
 inline std::function<void()> portal_test_drive_sample;
 inline std::function<void()> portal_test_after_sample;
+inline std::function<void()> portal_test_before_sample_give;
+inline std::function<bool()> portal_test_sample_wait_times_out;
+inline std::function<void()> portal_test_before_disable;
 inline bool portal_test_defer_sample_pass_actions = false;
 inline thread_local bool portal_test_defer_zero_wait = false;
 inline unsigned portal_test_query_copies = 0;
@@ -100,6 +103,8 @@ inline int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout) {
     if (portal_test_drive_sample)
       portal_test_drive_sample();
     std::unique_lock<std::mutex> lock(portal_test_binary_mutex);
+    if (portal_test_sample_wait_times_out && portal_test_sample_wait_times_out())
+      return 0;
     if (!portal_test_binary_cv.wait_for(lock, std::chrono::milliseconds(timeout),
                                         [] { return portal_test_binary_available; }))
       return 0;
@@ -121,6 +126,8 @@ inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
     mutex->unlock();
     return;
   }
+  if (portal_test_before_sample_give)
+    portal_test_before_sample_give();
   {
     std::lock_guard<std::mutex> lock(portal_test_binary_mutex);
     portal_test_binary_available = true;
@@ -279,10 +286,15 @@ struct Component {
   }
   void status_set_warning() { warning = true; }
   void status_clear_warning() { warning = false; }
-  void disable_loop() { loop_enabled = false; }
+  void disable_loop() {
+    if (portal_test_before_disable)
+      portal_test_before_disable();
+    // ESPHome's active-to-disabled transition leaves pending_enable_loop_ set.
+    loop_enabled = false;
+  }
   void enable_loop_soon_any_context() { pending_enable.store(true, std::memory_order_release); }
   void run_enabled_loop() {
-    if (pending_enable.exchange(false, std::memory_order_acquire))
+    if (!loop_enabled && pending_enable.exchange(false, std::memory_order_acquire))
       loop_enabled = true;
     if (loop_enabled)
       loop();
