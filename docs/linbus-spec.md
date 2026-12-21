@@ -188,7 +188,7 @@ Cross-check with [ARCHITECTURE.md §TX gate matrix, LIN](ARCHITECTURE.md#lin):
 | Row | Spec | Agrees? |
 |---|---|---|
 | (a) commander headers | LIN-TX-3, LIN-TX-4 | yes; the row's cites match the code |
-| (b) response publishing | LIN-TX-5 | yes; the row omits that a commander answers foreign headers and that a failed write counts a send failure |
+| (b) response publishing | LIN-TX-5 | yes; a failed write counts a send failure |
 | (c) `linbus.update_response` | LIN-TX-6 | yes; configured IDs only (#155) |
 | (d) self-test | LIN-TX-7, LIN-TX-8 | yes; the config gates are `linbus/__init__.py:222` (`self_test:`) and `:497-507` (`linbus.run_self_test`), the runtime gate `linbus/lin_communication.cpp:483` |
 | "`mode: listener` transmits nothing" | LIN-TX-2 | yes |
