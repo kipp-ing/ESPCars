@@ -861,7 +861,7 @@ class Campaign:
         if self._status_client is None or self._status_client.base_url != self.base:
             self._status_client = Collector(self.base, self.out)
         with self._status_client._open("/sdlog/status", timeout=timeout) as response:
-            payload = json.load(response)
+            payload = json.loads(self._status_client._read_body(response))
         if payload["device"] != NODE:
             raise Refused("collection status device name changed")
         if not all(

@@ -2019,9 +2019,16 @@ def pin_transport(monkeypatch):
         def request(self, method, url, body=None, headers=None, **_kwargs):
             headers = dict(headers or {})
             connections.append((self.host, method, url, headers.get("Host")))
-            if failures.get(url, 0):
+            failure = failures.get(url, 0)
+            if callable(failure):
+                failures.pop(url)
+                failure()
+                raise ConnectionRefusedError("connection refused")
+            if failure:
                 failures[url] -= 1
                 raise ConnectionRefusedError("connection refused")
+            if url.startswith("http://"):
+                url = urllib.parse.urlsplit(url).path
             wire = f"{method} {url} HTTP/1.1\r\n"
             wire += "".join(f"{key}: {value}\r\n" for key, value in headers.items())
             client = _MemorySocket((wire + "\r\n").encode() + (body or b""))
@@ -2109,12 +2116,148 @@ def test_local_connection_failure_refreshes_pin_once(pin_transport, dest, slice_
         backoff=0,
     )
     assert pull.collect().confirmed == [name]
-    assert [host for host, _, _, _ in connections] == [
-        "192.0.2.1",
-        "192.0.2.1",
-        "192.0.2.2",
-        "192.0.2.2",
+    assert [(host, route) for host, _, route, _ in connections] == [
+        ("192.0.2.1", "/sdlog/index"),
+        ("192.0.2.1", path),
+        ("192.0.2.2", "/sdlog/index"),
+        ("192.0.2.2", path),
+        ("192.0.2.2", f"/sdlog/done/{name}"),
     ]
+
+
+@pytest.mark.parametrize("new_device", ["mr-orange", "other-node", None])
+def test_local_confirm_verifies_new_address(pin_transport, dest, new_device):
+    fake, connections, failures = pin_transport
+    name = fake.add(431)
+    confirm = f"/sdlog/done/{name}"
+
+    def change_device():
+        if new_device is None:
+            fake.index_faults = [503]
+        else:
+            fake.device = new_device
+
+    failures[confirm] = change_device
+    addresses = iter(["192.0.2.1", "192.0.2.2"])
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local:8080",
+        dest,
+        resolver=lambda _, port, *_args: _address(next(addresses), port),
+        retries=2,
+        backoff=0,
+    )
+
+    outcome = pull.collect()
+
+    second_address = [
+        (method, route, host)
+        for address, method, route, host in connections
+        if address == "192.0.2.2"
+    ]
+    assert second_address[0] == ("GET", "/sdlog/index", "mr-orange.local:8080")
+    if new_device == "mr-orange":
+        assert second_address[1:] == [("POST", confirm, "mr-orange.local:8080")]
+        assert outcome.confirmed == [name]
+    else:
+        assert len(second_address) == 1
+        assert outcome.confirmed == []
+        assert outcome.transient == [name]
+        assert pull._pin.address is None
+
+
+@pytest.mark.parametrize("problem", ["short", "read error", "metadata"])
+def test_local_body_transport_failure_drops_pin(
+    pin_transport, dest, monkeypatch, problem
+):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+    if problem == "short":
+        fake.cut(name, 300)
+    begin = http.client.HTTPResponse.begin
+    read = http.client.HTTPResponse.read
+    inject = True
+
+    def begin_response(response):
+        nonlocal inject
+        begin(response)
+        if inject and problem == "metadata" and response.status == 206:
+            response.headers.replace_header("Content-Range", "bytes 5-9/10")
+            inject = False
+
+    def read_response(response, count=None):
+        nonlocal inject
+        if inject and problem == "read error" and response.status == 206:
+            inject = False
+            raise TimeoutError("read timed out")
+        return read(response, count)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "begin", begin_response)
+    monkeypatch.setattr(http.client.HTTPResponse, "read", read_response)
+    resolves = []
+
+    def resolve(host, port, *_args):
+        resolves.append(host)
+        return _address("192.0.2.1", port)
+
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local", dest, resolver=resolve, slice_bytes=400, retries=1
+    )
+    first = pull.collect()
+    assert first.confirmed == []
+    assert pull.confirm(
+        name
+    )  # Exercise the next request without resetting for a new run.
+    assert sum(route == "/sdlog/index" for _, _, route, _ in connections) == 1
+    assert len(resolves) == (1 if problem == "metadata" else 2)
+    if problem == "metadata":
+        assert "unexpected Content-Range 'bytes 5-9/10'" in first.failed[0][1]
+
+
+def test_oversized_slice_keeps_proved_partial(pin_transport, dest, monkeypatch):
+    fake, _, _ = pin_transport
+    name = fake.add(431)
+    pull = sdlog_collect.Collector(
+        "http://mr-orange.local",
+        dest,
+        resolver=lambda *_: _address("192.0.2.1", 80),
+        slice_bytes=400,
+        retries=1,
+        device=fake.device,
+    )
+    partial = pull.partial_path(name)
+    partial.parent.mkdir(parents=True)
+    proved = fake.chunks[name][:300]
+    partial.write_bytes(proved)
+    read = http.client.HTTPResponse.read
+
+    def read_response(response, count=None):
+        data = read(response, count)
+        if response.headers.get("Content-Range", "").startswith("bytes 44-"):
+            return data + b"x"
+        return data
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", read_response)
+
+    outcome = pull.collect()
+
+    assert outcome.confirmed == []
+    assert "body exceeded the requested 400 bytes" in outcome.failed[0][1]
+    assert partial.read_bytes() == proved
+    assert pull._pin.address == "192.0.2.1"
+
+
+def test_proxy_uses_unsliced_opener(pin_transport, dest, monkeypatch):
+    fake, connections, _ = pin_transport
+    name = fake.add(431)
+    monkeypatch.setattr(
+        urllib.request, "getproxies", lambda: {"http": "http://proxy.example"}
+    )
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _: False)
+    pull = sdlog_collect.Collector("http://mr-orange.local", dest)
+
+    assert pull.collect().confirmed == [name]
+    assert {host for host, _, _, _ in connections} == {"proxy.example"}
+    assert [request.range for request in fake.gets(name)] == [None]
 
 
 def test_local_http_status_does_not_refresh_pin(pin_transport, dest):
@@ -2186,18 +2329,35 @@ def test_pull_no_pin_keeps_hostname(monkeypatch, pin_transport, dest):
     assert {host for host, _, _, _ in connections} == {"mr-orange.local"}
 
 
-def test_pinned_index_refuses_wrong_named_device(pin_transport, dest):
+@pytest.mark.parametrize(
+    ("named", "expect", "expected_node"),
+    [
+        ("other-node", None, "mr-orange"),
+        ("other-node", "other-node", "mr-orange"),
+        ("mr-orange", "other-node", "other-node"),
+        (None, None, "mr-orange"),
+    ],
+)
+def test_pinned_index_requires_hostname_identity(
+    pin_transport, dest, named, expect, expected_node
+):
     fake, connections, _ = pin_transport
-    fake.device = "other-node"
     fake.add(431)
+    if named is None:
+        fake.index_override = {"chunks": fake.index_entries()}
+    else:
+        fake.device = named
     pull = sdlog_collect.Collector(
-        "http://mr-orange.local", dest, resolver=lambda *_: _address("192.0.2.1", 80)
+        "http://mr-orange.local",
+        dest,
+        expect=expect,
+        resolver=lambda *_: _address("192.0.2.1", 80),
     )
 
     outcome = pull.collect()
 
     assert sdlog_collect.exit_status(pull, outcome) == sdlog_collect.EX_WRONG_TARGET
-    assert "calls itself 'other-node', expected 'mr-orange'" in outcome.failed[0][1]
+    assert f"calls itself {named!r}, expected {expected_node!r}" in outcome.failed[0][1]
     assert [path for _, _, path, _ in connections] == ["/sdlog/index"]
 
 

@@ -322,13 +322,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class _PinnedHTTP(urllib.request.HTTPHandler):
     """Connect to a cached address while urllib retains the original URL."""
 
-    def __init__(self, url, resolver):
+    def __init__(self, url, resolver, *, expect, token):
         super().__init__()
         self.authority = url.netloc.rsplit("@", 1)[-1]
         self.hostname = url.hostname
         self.port = 80 if url.port is None else url.port
         self.resolver = resolver
+        self.index_path = url.path + "/sdlog/index"
+        self.expect = expect
+        self.token = token
         self.address = None
+        self.verified_address = None
 
     def connection(self, _host, *, timeout):
         if self.address is None:
@@ -350,15 +354,50 @@ class _PinnedHTTP(urllib.request.HTTPHandler):
                 if sockaddr[3] and "%" not in address:
                     address += f"%{sockaddr[3]}"
                 address = f"[{address}]"
+            if self.verified_address is not None and address != self.verified_address:
+                self._verify_address(address, timeout)
+                self.verified_address = address
             self.address = address
         return http.client.HTTPConnection(
             f"{self.address}:{self.port}", timeout=timeout
         )
 
-    def http_open(self, request):
-        url = urlparse(request.full_url)
+    def identity_problem(self, named):
+        expected_node = self.hostname.removesuffix(".local")
+        if not isinstance(named, str) or named.lower() != expected_node:
+            return f"index: the device here calls itself {named!r}, expected {expected_node!r}"
+        if self.expect is not None and named != self.expect:
+            return f"index: the device here calls itself {named!r}, expected {self.expect!r}"
+        return None
+
+    def _verify_address(self, address, timeout):
+        conn = http.client.HTTPConnection(f"{address}:{self.port}", timeout=timeout)
+        headers = {"Host": self.authority}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            conn.request("GET", self.index_path, headers=headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise ConnectionError(
+                        f"index: HTTP {response.status} {response.reason}"
+                    )
+                payload = json.load(response)
+            named = payload.get("device") if isinstance(payload, dict) else None
+            if problem := self.identity_problem(named):
+                raise ConnectionError(problem)
+        except (OSError, http.client.HTTPException, ValueError) as err:
+            raise ConnectionError(f"could not verify address {address}: {err}") from err
+        finally:
+            conn.close()
+
+    def matches_origin(self, url):
+        url = urlparse(url)
         port = 80 if url.port is None else url.port
-        if request.has_proxy() or (url.hostname, port) != (self.hostname, self.port):
+        return (url.scheme, url.hostname, port) == ("http", self.hostname, self.port)
+
+    def http_open(self, request):
+        if request.has_proxy() or not self.matches_origin(request.full_url):
             return super().http_open(request)
         request.add_unredirected_header("Host", self.authority)
         try:
@@ -378,8 +417,7 @@ class _ArchiveError(Exception):
 
 
 class _Interrupted(Exception):
-    """The body stopped short of the promised Content-Length — a cut connection,
-    which has no HTTP status of its own."""
+    """An incomplete or invalid transfer that can be retried without dropping the partial."""
 
 
 class _Mismatch(Exception):
@@ -592,18 +630,22 @@ class Collector:
         url = urlparse(self.base_url)
         self._pin = None
         handlers = [_NoRedirect] if token else []
+        self._proxied = bool(
+            urllib.request.getproxies().get(url.scheme)
+            and not urllib.request.proxy_bypass(url.netloc)
+        )
         if (
             pin
             and url.scheme == "http"
             and url.hostname
             and url.hostname.endswith(".local")
-            and (
-                not urllib.request.getproxies().get("http")
-                or urllib.request.proxy_bypass(url.netloc)
-            )
+            and not self._proxied
         ):
             self._pin = _PinnedHTTP(
-                url, socket.getaddrinfo if resolver is None else resolver
+                url,
+                socket.getaddrinfo if resolver is None else resolver,
+                expect=expect,
+                token=token,
             )
             handlers.append(self._pin)
         self._opener = urllib.request.build_opener(*handlers)
@@ -669,11 +711,26 @@ class Collector:
             err.close()
             raise _Refused(f"{method} {path}: HTTP {err.code} {err.reason}") from None
 
+    def _drop_pin(self):
+        if self._pin is not None:
+            self._pin.address = None
+
+    def _read_body(self, response, *args):
+        try:
+            return response.read(*args)
+        except (OSError, http.client.HTTPException):
+            self._drop_pin()
+            raise
+
+    def _short_body(self, message):
+        self._drop_pin()
+        return _Interrupted(message)
+
     def _transport_reason(self, err: BaseException) -> str:
         # The opener and slice connection handle failures before headers.
         # Protocol exceptions while reading a body also discard the pin.
-        if self._pin is not None and isinstance(err, http.client.HTTPException):
-            self._pin.address = None
+        if isinstance(err, http.client.HTTPException):
+            self._drop_pin()
         return _why(err)
 
     def _name(self) -> str:
@@ -697,7 +754,8 @@ class Collector:
         for _ in self._attempts():
             try:
                 with self._open("/sdlog/index") as response:
-                    body = response.read()
+                    body = self._read_body(response)
+                    answer_url = response.geturl() if self._pin is not None else None
             except urllib.error.HTTPError as err:
                 reason = f"HTTP {err.code} {err.reason}"
                 if _retryable(err.code):
@@ -727,18 +785,16 @@ class Collector:
             raise _Unreachable(f"index: {reason}", offline=True)
 
         named = payload.get("device")
-        if self.expect is not None and named != self.expect:
+        if self._pin is not None:
+            if problem := self._pin.identity_problem(named):
+                raise _Unreachable(problem, offline=False)
+            if self._pin.matches_origin(answer_url):
+                self._pin.verified_address = self._pin.address
+        elif self.expect is not None and named != self.expect:
             raise _Unreachable(
                 f"index: the device here calls itself {named!r}, expected {self.expect!r}",
                 offline=False,
             )
-        if self.expect is None and self._pin is not None and named:
-            expected_node = self._pin.hostname.removesuffix(".local")
-            if str(named).lower() != expected_node:
-                raise _Unreachable(
-                    f"index: the device here calls itself {named!r}, expected {expected_node!r}",
-                    offline=False,
-                )
         if named and not self._device_pinned:
             self.device = str(named)
 
@@ -801,7 +857,7 @@ class Collector:
             promised = response.headers.get("Content-Length")
             promised = int(promised) if promised is not None else None
             while len(data) < count:
-                block = response.read(count - len(data))
+                block = self._read_body(response, count - len(data))
                 if not block:
                     break
                 data += block
@@ -810,7 +866,7 @@ class Collector:
         # window; only what was asked for counts as owed.
         owed = count if promised is None else min(promised, count)
         if len(data) < owed:
-            raise _Interrupted(
+            raise self._short_body(
                 f"identity window ended after {len(data)} of {owed} bytes"
             )
         return data
@@ -1099,7 +1155,7 @@ class Collector:
         if offset:
             headers["Range"] = f"bytes={start}-"
         path = f"/sdlog/f/{quote(chunk.name)}"
-        if self.slice_bytes != 0 and chunk.size > 0:
+        if self.slice_bytes != 0 and chunk.size > 0 and not self._proxied:
             self._download_slices(chunk, partial, path, start, offset, transfer)
             return
         with self._open(path, headers=headers) as response:
@@ -1146,8 +1202,7 @@ class Collector:
                     conn.request("GET", target, headers=headers)
                     response = conn.getresponse()
                 except OSError:
-                    if self._pin is not None:
-                        self._pin.address = None
+                    self._drop_pin()
                     raise
                 with response:
                     status = response.status
@@ -1176,12 +1231,10 @@ class Collector:
                             response.headers,
                             None,
                         )
-                    if (
-                        response.headers.get("Content-Range")
-                        != f"bytes {start}-{end}/{chunk.size}"
-                    ):
+                    received_range = response.headers.get("Content-Range")
+                    if received_range != f"bytes {start}-{end}/{chunk.size}":
                         raise _Interrupted(
-                            f"unexpected Content-Range for {headers['Range']}"
+                            f"unexpected Content-Range {received_range!r} for {headers['Range']}"
                         )
                     overlap = max(0, min(offset, end + 1) - start)
                     received_at = self._write_body(
@@ -1244,7 +1297,7 @@ class Collector:
         seen = b""
         try:
             while True:
-                block = response.read(BLOCK)
+                block = self._read_body(response, BLOCK)
                 if not block:
                     break
                 transfer.wire += len(block)
@@ -1252,7 +1305,7 @@ class Collector:
                 if timed and got == length:
                     received_at = self.clock()
                 if length is not None and got > length:
-                    raise _Mismatch(f"body exceeded the requested {length} bytes")
+                    raise _Interrupted(f"body exceeded the requested {length} bytes")
                 if len(seen) < overlap:
                     want = overlap - len(seen)
                     seen += block[:want]
@@ -1282,12 +1335,12 @@ class Collector:
         if overlap and len(seen) < overlap:
             # Cut inside the overlap window: nothing was appended and nothing was
             # proved, which is a failed attempt like any other short body.
-            raise _Interrupted(
+            raise self._short_body(
                 f"body ended after {got} bytes, inside the resume window"
             )
         if promised is not None and got < promised:
             # No status code says this happened. The car drove out of range.
-            raise _Interrupted(
+            raise self._short_body(
                 f"body ended after {start + got} of {start + promised} bytes"
             )
 
@@ -1339,6 +1392,7 @@ class Collector:
         outcome = Outcome()
         if self._pin is not None:
             self._pin.address = None
+            self._pin.verified_address = None
         self.unreachable = False
         self.offline = False
         try:
