@@ -162,6 +162,11 @@ message in [#96](https://github.com/kipp-ing/ESPCars/issues/96).
   hold. `serve: true` sets the WiFi heap options at codegen (SDL-V36). One ring instead of two: dropped (no RAM
   gain, tap task 3 % CPU). Open: writer pass gap up to 578 ms vs ~510 ms buffer reserve; status during a pull
   (#304); retention-off full card stops serving (#307).
+- **2026-12-21 (C5 PSRAM round, #310):** Yellow has 8 MB in-package PSRAM. With guaranteed `psram:` sd_logger puts
+  its record ring there; min free internal heap during a full-load pull 13–29 → 70–74 KB, pull rate unchanged
+  within the session spread. Measured and left internal: task stacks (SDSPI buffers on a PSRAM stack bounce per
+  SPI transaction: −30..40 %, writer saturated) and WiFi/lwIP (−22..24 %). Yellow flash now QIO + generic driver
+  (QIO alone +25 %). 120 MHz flash/PSRAM +16 % but tuned once at boot with no temperature re-tuning: opt-in.
 
 Baseline numbers and the ranked candidates are in [#243](https://github.com/kipp-ing/ESPCars/issues/243).
 
