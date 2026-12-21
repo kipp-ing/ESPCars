@@ -71,9 +71,18 @@ void Portal::setup() {
       source->add_on_state_callback(on_publish);
     };
     switch (this->value_defs_[i].kind) {
-      case core::ReadingKind::READING_KIND_BOOL:
-        bind(static_cast<binary_sensor::BinarySensor *>(entity));
+      case core::ReadingKind::READING_KIND_BOOL: {
+        // ESPHome skips the plain state callback for a binary sensor's first state (also after an
+        // invalidation); the full one sees every change.
+        auto *source = static_cast<binary_sensor::BinarySensor *>(entity);
+        if (source->has_state())
+          this->value_runtime_[i] = {setup_ms, true};
+        source->add_full_state_callback([rt = &this->value_runtime_[i]](const auto &, const auto &current) {
+          rt->last_publish_ms = millis();
+          rt->ever_published = current.has_value();
+        });
         break;
+      }
       case core::ReadingKind::READING_KIND_TEXT:
         bind(static_cast<text_sensor::TextSensor *>(entity));
         break;

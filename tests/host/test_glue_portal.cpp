@@ -1757,7 +1757,38 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   CHECK_EQ(snap.readings[2].number, 0.0f);
   CHECK_EQ(reading_calls, 1u);
   CHECK_EQ(text_calls, 1u);
-  CHECK_EQ(flag_calls, 1u);
+  CHECK_EQ(flag_calls, 0u);  // ESPHome suppresses the first-state callback
+}
+
+TEST(portal_binary_sensor_age_counts_from_first_publish_and_republish) {
+  Rig r;
+  binary_sensor::BinarySensor flag;
+  r.add_value("flag", "Flag", nullptr, 0, core::ReadingKind::READING_KIND_BOOL, &flag);
+  r.portal.instance.setup();
+
+  core::Snapshot snap{};
+  portal_test_now_ms = 110;
+  flag.publish_state(true);
+  portal_test_now_ms = 140;
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 30u);
+  flag.publish_state(true);  // unchanged: not a new publication
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 30u);
+
+  // Invalidated and republished between two requests: the old stamp must not survive.
+  portal_test_now_ms = 150;
+  flag.invalidate_state();
+  portal_test_now_ms = 160;
+  flag.publish_state(true);
+  portal_test_now_ms = 200;
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 40u);
+
+  flag.invalidate_state();
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK(!snap.readings[0].has_value);
+  CHECK(!snap.readings[0].age_known);
 }
 
 TEST(portal_value_published_before_setup_can_be_stale_on_first_get) {

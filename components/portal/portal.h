@@ -105,8 +105,8 @@ class Portal final : public Component, public AsyncWebHandler {
 
   // age_ms is the time since the entity last PUBLISHED, not since its bits last changed: stamped
   // from add_on_state_callback, which Sensor / TextSensor fire on every publish_state(). A
-  // BinarySensor fast-paths out when republished unchanged, so for a boolean it is time since
-  // the last change (the config layer forbids a budget on such nodes).
+  // BinarySensor drops an unchanged state and is bound through add_full_state_callback, so for a
+  // boolean it is time since the last change (the config layer forbids a budget on such nodes).
   struct ValueRuntime {
     uint32_t last_publish_ms{0};
     bool ever_published{false};
