@@ -35,12 +35,12 @@ TEST(isotp_latency_rx_initial_fc_retry_and_message_dispatch_share_key) {
   tp.set_block_size(1);
   port.accept = false;
   receive(tp, {0x10, 14, 1, 2, 3, 4, 5, 6});
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 1u);
   CHECK(events.at(0).start);
   CHECK_EQ(events.at(0).endpoint, 2u);
   port.accept = true;
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 2u);
   CHECK(!events.at(1).start);
   CHECK_EQ(events.at(1).endpoint, 2u);
@@ -51,7 +51,7 @@ TEST(isotp_latency_rx_initial_fc_retry_and_message_dispatch_share_key) {
   receive(tp, {0x22, 14});
   CHECK(!delivered);
   CHECK_EQ(events.size(), 3u);
-  tp.loop();
+  tp.call_loop();
   CHECK(delivered);
   CHECK(events.at(2).start);
   CHECK_EQ(events.at(2).endpoint, 3u);
@@ -72,7 +72,7 @@ TEST(isotp_latency_rx_replacement_and_counter_wrap_keep_keys_scoped) {
   receive(first, {0x01, 42});
   receive(second, {0x01, 43});
   port.accept = true;
-  first.loop();
+  first.call_loop();
   CHECK_EQ(events.size(), 5u);  // old FC never ends
   const auto original = events.at(0).key;
   CHECK_EQ(events.at(1).key, original + 1);
@@ -103,7 +103,7 @@ TEST(isotp_latency_rx_back_to_back_messages_end_with_their_own_keys) {
   CHECK_EQ(events.at(2).key, events.at(0).key);
   CHECK(events.at(0).key != events.at(1).key);
 
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 4u);
   CHECK(!events.at(3).start);
   CHECK_EQ(events.at(3).key, events.at(1).key);

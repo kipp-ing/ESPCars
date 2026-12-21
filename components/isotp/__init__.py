@@ -19,6 +19,7 @@ from esphome.components.can_gateway import (
     CONF_OBSERVE_QUEUE_DEPTH,
     GatewayPort,
     find_port_config,
+    request_health_listener,
     walk_action_paths,
 )
 import esphome.config_validation as cv
@@ -374,6 +375,8 @@ async def to_code(config: ConfigType) -> None:
     if psram.is_guaranteed():
         cg.add_define("USE_ISOTP_PSRAM")
 
+    # setup() registers for port health edges, so the loop may stay disabled between transfers.
+    request_health_listener(str(config[CONF_PORT_ID]))
     port = await cg.get_variable(config[CONF_PORT_ID])
     var = cg.new_Pvariable(
         config[CONF_ID],

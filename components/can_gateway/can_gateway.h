@@ -325,6 +325,12 @@ class GatewayPort {
   }
   /// Loop-only: tx_state() == UP. inject() still refuses a listen-only port (CANNOT_TRANSMIT).
   bool tx_ready() const { return this->tx_state() == PortHealth::UP; }
+#ifdef CAN_GATEWAY_HEALTH_LISTENER_COUNT
+  /// Loop-only: call `listener` from the gateway loop whenever tx_state() goes up or not-up.
+  void add_health_listener(PortHealthListener *listener) { this->health_notifier_.add(listener); }
+  /// The up/not-up state the listeners were last told.
+  bool reported_up() const { return this->health_notifier_.reported_up(); }
+#endif
   uint8_t index() const { return this->index_; }
   const PortCounters &counters() const { return this->counters_; }
   uint32_t tx_switch_drops() const {
@@ -401,6 +407,10 @@ class GatewayPort {
   friend class CanGateway;
   friend class GatewayRoute;
   friend class CyclicSend;
+
+#ifdef CAN_GATEWAY_HEALTH_LISTENER_COUNT
+  PortHealthNotifier<CAN_GATEWAY_HEALTH_LISTENER_COUNT> health_notifier_;
+#endif
 
   /// Node bring-up: create, filter-offload, register callbacks, enable.
   /// `route_out` is the port's future outbound route, passed in because

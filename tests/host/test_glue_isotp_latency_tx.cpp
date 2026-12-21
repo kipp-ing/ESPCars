@@ -25,7 +25,7 @@ TEST(isotp_latency_tx_one_sample_per_accepted_cts_and_transfer) {
   CHECK(tp.send(payload, sizeof(payload)));
   CHECK(!tp.send(payload, sizeof(payload)));
   flow_control(tp, 0x30);  // still offering FF
-  tp.loop();
+  tp.call_loop();
   flow_control(tp, 0x31);  // WAIT
   CHECK_EQ(events.size(), 1u);
   CHECK(events.at(0).start);
@@ -33,13 +33,13 @@ TEST(isotp_latency_tx_one_sample_per_accepted_cts_and_transfer) {
   flow_control(tp, 0x30);
   flow_control(tp, 0x30);  // duplicate CTS cannot re-arm
   port.accept = false;
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 2u);
   port.accept = true;
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 3u);
   flow_control(tp, 0x30);
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 6u);
   CHECK_EQ(tp.messages_sent(), 1u);
   for (unsigned i = 1; i < 5; ++i) {
@@ -60,16 +60,16 @@ TEST(isotp_latency_tx_stalled_block_does_not_end_on_next_send) {
   events.clear();
   const uint8_t payload[14]{};
   CHECK(tp.send(payload, sizeof(payload)));
-  tp.loop();
+  tp.call_loop();
   flow_control(tp, 0x30);
   port.accept = false;
-  tp.loop();
+  tp.call_loop();
   transport_now = 1000;
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(tp.transfers_failed(), 1u);
   port.accept = true;
   CHECK(tp.send(payload, 1));
-  tp.loop();
+  tp.call_loop();
   CHECK_EQ(events.size(), 4u);
   CHECK_EQ(events.at(2).endpoint, 3u);
   CHECK_EQ(events.at(3).endpoint, 3u);

@@ -13,6 +13,7 @@
 // acquire/release atomics where contexts exchange ownership. Plain seqlock/banked payloads
 // still require this same-core execution model; atomics alone do not make them multi-core-safe.
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -110,9 +111,42 @@ class HealthWatch {
     this->up_ = up;
     return edge;
   }
+  bool is_up() const { return this->up_; }
 
  protected:
   bool up_{true};
+};
+
+/// Told on the main loop that a port's transmit health changed between up and not-up, so a component may
+/// disable its own loop while it has nothing to do. It only says "look again": the listener reads the state.
+class PortHealthListener {
+ public:
+  virtual void on_port_health_edge() = 0;
+
+ protected:
+  ~PortHealthListener() = default;
+};
+
+/// One port's edge detector and its codegen-sized listener list.
+template<size_t N> class PortHealthNotifier {
+ public:
+  void add(PortHealthListener *listener) {
+    if (this->count_ < N)
+      this->listeners_[this->count_++] = listener;
+  }
+  void update(PortHealth health) {
+    if (this->watch_.update(health) == HealthWatch::NONE)
+      return;
+    for (size_t i = 0; i < this->count_; i++)
+      this->listeners_[i]->on_port_health_edge();
+  }
+  /// The up/not-up state the listeners were last told. A listener that sees otherwise must keep looping.
+  bool reported_up() const { return this->watch_.is_up(); }
+
+ protected:
+  HealthWatch watch_;
+  std::array<PortHealthListener *, N> listeners_{};
+  size_t count_{0};
 };
 
 /// Classic CAN payload limit (ISO 11898-1); CAN FD is out of scope.

@@ -5,13 +5,16 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "transport_timer_stubs.h"
 namespace esphome {
+inline void uds_loop_wakes_any_context() { transport_loop_wakes++; }
 inline uint32_t uds_test_now = 0;
 inline std::vector<std::string> uds_test_logs;
 inline std::vector<char> uds_test_log_levels;
@@ -28,6 +31,7 @@ inline void uds_test_log(char level, const char *, const char *fmt, ...) {
 namespace setup_priority {
 inline constexpr float DATA = 600;
 }
+void uds_gateway_pass();
 class Component {
  public:
   virtual ~Component() = default;
@@ -35,6 +39,24 @@ class Component {
   virtual void loop() {}
   virtual void dump_config() {}
   virtual float get_setup_priority() const { return setup_priority::DATA; }
+  // ESPHome's loop partition: a disabled component's loop() is not called.
+  void enable_loop() { this->loop_enabled = !this->failed || this->loop_enabled; }
+  void disable_loop() { this->loop_enabled = false; }
+  void enable_loop_soon_any_context() {
+    this->enable_pending = true;
+    uds_loop_wakes_any_context();
+  }
+  // One main-loop pass for this component: the gateway's loop first, then this loop() if enabled.
+  void call_loop() {
+    uds_gateway_pass();
+    if (this->enable_pending)
+      this->enable_loop();
+    this->enable_pending = false;
+    if (this->loop_enabled)
+      this->loop();
+  }
+  bool loop_enabled{true};
+  bool enable_pending{false};
   void mark_failed(const char *) { failed = true; }
   void status_set_error(const char *) { error = true; }
   void status_set_warning() {
@@ -120,8 +142,18 @@ class IsoTpConsumer {
   virtual void on_error(IsoTpError) = 0;
   virtual void on_sent() {}
 };
+class IsoTpProtocol;
+inline std::vector<IsoTpProtocol *> test_transports;
+// The transport and, behind it, the gateway's per-port detection.
 class IsoTpProtocol {
  public:
+  IsoTpProtocol() { test_transports.push_back(this); }
+  IsoTpProtocol(const IsoTpProtocol &) = delete;
+  ~IsoTpProtocol() { test_transports.erase(std::find(test_transports.begin(), test_transports.end(), this)); }
+  can_gateway::PortHealthNotifier<1> notifier;
+  void set_port_edge_listener(can_gateway::PortHealthListener *l) { this->notifier.add(l); }
+  bool reported_port_up() const { return this->notifier.reported_up(); }
+  void gateway_pass() { this->notifier.update(this->port_health()); }
   can_gateway::PortHealth health{can_gateway::PortHealth::UP};
   bool tx_enabled{true};
   bool listen_only{false};
@@ -156,6 +188,10 @@ class IsoTpProtocol {
   std::vector<std::vector<uint8_t>> sent;
 };
 }  // namespace isotp
+inline void uds_gateway_pass() {
+  for (auto *tp : isotp::test_transports)
+    tp->gateway_pass();
+}
 }  // namespace esphome
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
 #define ESP_LOGE(...) esphome::uds_test_log('E', __VA_ARGS__)

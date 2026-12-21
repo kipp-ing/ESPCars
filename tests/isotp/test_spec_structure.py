@@ -32,10 +32,12 @@ def test_inject_has_one_choke_point_and_three_callers():
     )
     assert len(re.findall(r"this->inject_frame_\s*\(", all_code)) == 3
     assert (
-        _body(source, "void IsoTpProtocol::on_frame(").count("this->inject_frame_(out)")
+        _body(source, "void IsoTpProtocol::handle_frame_(").count(
+            "this->inject_frame_(out)"
+        )
         == 1
     )
-    loop = _body(source, "void IsoTpProtocol::loop(")
+    loop = _body(source, "void IsoTpProtocol::process_(")
     assert loop.count("this->inject_frame_(this->pending_fc_)") == 1
     assert loop.count("this->inject_frame_(frame)") == 1
 
