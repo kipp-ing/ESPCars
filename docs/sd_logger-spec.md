@@ -614,7 +614,7 @@ eras apart on a card that holds both, without sniffing.
 
 - **F1f — Ordering: the file is not strictly time-sorted.** The writer drains the
   logger ring, then each gateway tap ring, then the text ring, once per pass, so
-  skew is bounded by the writer poll period (`WRITER_POLL_MS`, 20 ms). Every line
+  skew is bounded by one writer pass. Every line
   carries `t_us`, so a bounded-window sort recovers exact order. Documented
   rather than fixed: a merge across ring heads would couple the writer to every
   producer for no operational gain.
@@ -1635,7 +1635,9 @@ sector-aligned end to end.
 buffer, `#pad`).
 
 **SDL-W-2** — The writer shall `fsync()` the open file when `sync_interval` has elapsed since the
-last sync, checked once per writer pass (poll ≤ 20 ms). Between syncs, steady logging flushes
+last sync, checked once per writer pass. A pass drains at most the records and text lines queued at
+its start, so a busy producer cannot postpone the check; the writer waits its 20 ms poll only when
+nothing it can write is queued. Between syncs, steady logging flushes
 whole sectors when eight (4 KiB) are pending or, at the end of a pass, when the oldest pending full
 sector is older than 100 ms. Time spent filling the first sector does not count towards its age.
 A line may cross the eight-sector boundary and leave a partial sector buffered. A full drop-marker
@@ -1778,7 +1780,8 @@ next to a healthy card.
 *Acceptance:* one call produces exactly one writer notification and no card access.
 *Source:* `sd_logger.h:288-292`.
 
-**SDL-W-19** — On `dying_`, the writer shall run `emergency_close_()`: stop accepting records, add
+**SDL-W-19** — On `dying_`, the writer shall leave a running drain before the next record, skip the
+pass's housekeeping and run `emergency_close_()`: stop accepting records, add
 the tap rings' remaining entries to `shutdown_lost`, close the collection gate, disable recovery,
 and, only if a file is open, fsync its existing bytes before draining the record and text rings
 — for the `emergency` reason under one 50 ms budget measured from before that sync, for any other
@@ -1992,7 +1995,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-W-16 | `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples`, `sdl_w16_monitor_start_uses_sd_vcc_monitor_priority`; `sdl_w16_monitor_failed_read_breaks_the_low_streak_and_is_counted`, `sdl_w16_monitor_blind_after_failed_reads_warns_logs_once_and_recovers` (D14, fixed) | partial. **GAP (bench)**: a real sag ends the file in `#close,…,emergency` (needs hold-up, #86). |
 | SDL-W-17 | `tests/host/test_glue_sd_logger.cpp: sdc12_monitor_task_creation_failure_visible`, `sdc12_monitor_warning_survives_healthy_card`; `tests/host/test_glue_sd_logger.cpp: sdl_w17_adc_initialization_failures_disable_monitor_visibly` | covered |
 | SDL-W-18 | `tests/host/test_glue_sd_logger.cpp: sdc5_emergency_notifies_frozen_writer`, `sdc3_task_retirement_cannot_overlap_notification`; `tests/host/test_glue_sd_logger.cpp: sdl_w18_request_only_notifies_without_card_access` | covered |
-| SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_clean_close_drains_the_whole_ring_without_the_budget`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain`, `sdl_card_full_syncs_at_entry_on_cadence_and_at_emergency_close` | partial. **GAP (bench)**: sag test with hold-up (#86). |
+| SDL-W-19 | `tests/host/test_glue_sd_logger.cpp: sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_w19_emergency_syncs_before_a_bounded_ring_drain`, `sdl_w19_clean_close_drains_the_whole_ring_without_the_budget`, `sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget`, `sdl_w19_emergency_initial_sync_failure_skips_the_drain`, `sdl_w19_writer_pass_leaves_the_drain_on_dying`, `sdl_card_full_syncs_at_entry_on_cadence_and_at_emergency_close` | partial. **GAP (bench)**: sag test with hold-up (#86). |
 | SDL-W-20 | `tests/host/test_glue_sd_logger.cpp: sdl_w20_dying_blocks_rotation_retention_and_recovery`, `sdl_w20_dying_refuses_latched_idle_probe` | covered |
 | SDL-W-21 | `tests/host/test_glue_sd_logger.cpp: sdc3_teardown_waits_for_close`; `tests/host/test_glue_sd_logger.cpp: sdl_w21_shutdown_requests_clean_without_blocking` | covered |
 | SDL-W-22 | `tests/host/test_glue_sd_logger.cpp: sdl_stats_report_port_and_record_high_water_after_drain` | covered |
@@ -2013,7 +2016,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | S11 | Each writer stall warning emits at most once per second and reports suppressed events on its next emission. `tests/host/test_glue_sd_logger.cpp: sd_stall_warning_reports_suppressed_events_after_one_second` | Host covered. |
 | S12 | VCC sag logs use integer millivolts. `tests/host/test_glue_sd_logger.cpp: sdl_w16_monitor_requires_two_consecutive_low_samples` | Host covered. Stack usage on a real sag requires a bench check. |
 | S13 | The HTTP staging block and writer stack use fixed storage. The writer seals and parks during format, then resumes on the same task. `tests/host/test_glue_sd_logger.cpp: sd_format_parks_and_resumes_the_same_static_writer`, `sd_failed_format_restarts_recovery` | Host covered. Format handoff and server retry under memory pressure require a bench check. |
-| S14 | Record and text rings and the write block are sized at code generation. Stats use the component interval scheduler and server retry uses the loop start time. `tests/host/test_glue_sd_logger.cpp: sd_stats_registers_only_a_nonzero_interval`, `sdl_w2_writer_sync_cadence`, `tests/sd_logger/test_schema.py` | Stats scheduling, writer sync and validation covered. Firmware fixtures exercise generated storage and the format action. |
+| S14 | Record and text rings and the write block are sized at code generation. Stats use the component interval scheduler and server retry uses the loop start time. `tests/host/test_glue_sd_logger.cpp: sd_stats_registers_only_a_nonzero_interval`, `sdl_w2_writer_sync_cadence`, `sdl_w2_writer_pass_is_bounded_under_an_endless_producer`, `sdl_w2_writer_waits_on_a_backlog_it_cannot_write`, `tests/sd_logger/test_schema.py` | Stats scheduling, writer sync and validation covered. Firmware fixtures exercise generated storage and the format action. |
 | S15 | Schema extraction exposes the existing primitive and gateway port types. Protocol bytes and rendered names retain their existing formats. `tests/sd_logger/test_schema.py::test_language_schema_validator_types`, `tests/host/test_card_reset.cpp: card_reset_crc7_matches_the_spec_vectors`, `tests/host/test_clock_basis.cpp`, `tests/host/test_status_json.cpp` | Host and schema validator coverage. |
 | S16 | Index waits are checked every second. Each stalled acquisition increments `index_lock_stalls` and emits one warning. A timed-out HTTP acquisition returns 503 before sending the response. Writer updates and transfer cleanup wait until they acquire the lock. The debug freeze loop checks every writer poll period. `tests/host/test_glue_sd_logger.cpp: sd_index_stall_returns_busy_and_writer_keeps_waiting`, `sd_collection_snapshot_and_status_share_the_sealed_index`, `sd_debug_freeze_polls_for_shutdown_without_notification`, `tests/host/test_status_json.cpp` | Host covered with a contending thread. |
 | S17 | Retry state precedes stale failure causes and each attempt starts with the cause cleared. The route table size is checked at compile time. `tests/host/test_glue_sd_logger.cpp: sd_retrying_clears_previous_scan_failure`, `sd_failed_format_restarts_recovery` | Host covered. |

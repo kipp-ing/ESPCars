@@ -1495,6 +1495,87 @@ TEST(sdl_w2_writer_sync_cadence) {
   CHECK(log.writer_stopped_);
 }
 
+// The writer's pass is bounded by what was queued at its start, so a producer that keeps the rings
+// non-empty cannot postpone fsync, the text ring, or the empty-ring wait.
+TEST(sdl_w2_writer_pass_is_bounded_under_an_endless_producer) {
+  reset_fakes();
+  SdLogger log;
+  log.sync_interval_ms_ = 2000;
+  unsigned waits = 0, calls = 0;
+  file_ok_hook = [&] {
+    calls++;
+    if (log.dying_ || timer_us >= 10000000)
+      return;
+    timer_us += 1000;
+    if (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+      CHECK(log.push_record(LogRecord{}));
+    log.texts[log.text_head_].t_us = 0;
+    if (((log.text_head_ + 1) & log.text_mask_) != log.text_tail_)
+      log.text_head_ = (log.text_head_ + 1) & log.text_mask_;
+  };
+  wait_hook = [&] {
+    // The only wait is the one with nothing left to write.
+    CHECK_EQ(log.head_.load(), log.tail_.load());
+    CHECK_EQ(log.text_head_, log.text_tail_);
+    waits++;
+    log.dying_ = true;
+  };
+  log.writer_loop_();
+  CHECK_EQ(waits, 1u);
+  // Four cadence syncs at least (pass granularity), plus the two of the close.
+  CHECK(std::count(events.begin(), events.end(), "fsync") >= 6);
+  CHECK(calls > 0u);
+  reset_fakes();
+}
+
+TEST(sdl_w2_writer_waits_on_a_backlog_it_cannot_write) {
+  reset_fakes();
+  SdLogger log;
+  log.held_write_len_ = 1;  // card-full hold: the file is open, nothing may drain
+  CHECK(log.push_record(LogRecord{}));
+  unsigned waits = 0, calls = 0;
+  wait_hook = [&] {
+    waits++;
+    log.dying_ = true;
+  };
+  file_ok_hook = [&] {
+    if (++calls > 1000)
+      log.dying_ = true;  // a spinning writer ends the test instead of hanging it
+  };
+  log.writer_loop_();
+  CHECK_EQ(waits, 1u);
+  reset_fakes();
+}
+
+TEST(sdl_w19_writer_pass_leaves_the_drain_on_dying) {
+  // The hold-up budget starts at the first fsync, so the running pass may not empty the rings first.
+  for (bool text_only : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    if (!text_only) {
+      while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+        CHECK(log.push_record(LogRecord{}));
+    }
+    log.text_head_ = 3;
+    file_ok_hook = [&] {
+      if (text_only ? log.text_tail_ == 1 : log.records_written_.load() == 1)
+        log.dying_ = true;
+    };
+    unsigned syncs = 0;
+    sync_hook = [&] {
+      if (syncs++ != 0)
+        return;
+      CHECK_EQ(log.records_written_.load() <= 1u, true);
+      CHECK_EQ(log.text_tail_, text_only ? 1 : 0);
+    };
+    wait_hook = [&] { log.dying_ = true; };
+    log.writer_loop_();
+    CHECK(syncs >= 1u);
+    CHECK(log.writer_stopped_);
+  }
+  reset_fakes();
+}
+
 TEST(sdl_w4_close_orders_flush_sync_close_seal) {
   for (const char *reason : {"rotate", "clean", "emergency"}) {
     reset_fakes();

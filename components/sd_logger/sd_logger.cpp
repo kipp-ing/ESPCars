@@ -4272,9 +4272,9 @@ void SdLogger::writer_loop_() {
 
     // The writer's own outage meter. §4.3 had to infer 220-360 ms writer stalls from tap burst
     // sizes because nothing measured the gap between passes; now a pass that starts late says so
-    // and by how much. Late means: more than the poll period plus a generous scheduling allowance
-    // — anything past that is time spent inside a card call or preempted, which is exactly the
-    // window every ring in the system has to be sized against.
+    // and by how much. Late means: more than the poll period plus a generous scheduling allowance.
+    // A pass is bounded by what was queued at its start (at most one ring), so a late one spent
+    // that time inside a card call, preempted, or writing out a deep backlog.
     if (this->last_pass_us_ != 0) {
       const int64_t gap_us = static_cast<int64_t>(now64) - this->last_pass_us_;
       uint32_t suppressed;
@@ -4292,26 +4292,38 @@ void SdLogger::writer_loop_() {
       // record/text delta chain.
       this->write_utc_marker_();
 
-      // Drain everything currently queued. All sources feed the same file; t_us
-      // (stamped by the producer, in the RX ISR for a tap) is what puts the
-      // interleaved records back in order on read-out. Skew is bounded by this
-      // poll period, which is what F1f documents rather than fixes.
+      // Drain what is queued now, and no more: producers keep running, and a pass that chased them
+      // would postpone fsync, confirms, retention and status for as long as the bus is busy. What
+      // arrives meanwhile is the next pass's, which starts without the poll wait. All sources feed
+      // the same file; t_us (stamped by the producer, in the RX ISR for a tap) is what puts the
+      // interleaved records back in order on read-out. Skew is bounded by one pass, which is what
+      // F1f documents rather than fixes.
       //
-      // Recheck after each record: a write may enter a hold or take the file down mid-pass.
+      // Recheck after each record: a write may enter a hold or take the file down mid-pass, and
+      // dying_ hands the rest to emergency_close_() and its hold-up budget.
       // The byte bound of the `#clock` restatement is checked per line, not per pass: one pass can
       // drain a whole ring, and the boot tail scan relies on a restatement every 32 KiB (C5).
+      uint32_t records_queued = (this->head_ - this->tail_) & this->ring_mask_;
+      uint32_t texts_queued = static_cast<uint32_t>(this->text_head_ - this->text_tail_) & this->text_mask_;
       LogRecord rec;
-      while (this->writable_pass_() && this->pop_record_(rec)) {
+      while (records_queued != 0 && this->writable_pass_() && !this->dying_.load(std::memory_order_acquire) &&
+             this->pop_record_(rec)) {
+        records_queued--;
         this->write_record_(rec, this->record_sample_us_);
         if (this->writable_pass_() && this->clock_bytes_since_ >= SD_LOG_CLOCK_RESTATE_BYTES)
           this->write_clock_line_(now64);
       }
       TextRecord text;
-      while (this->writable_pass_() && this->pop_text_(text)) {
+      while (texts_queued != 0 && this->writable_pass_() && !this->dying_.load(std::memory_order_acquire) &&
+             this->pop_text_(text)) {
+        texts_queued--;
         this->write_text_(text, this->text_sample_us_);
         if (this->writable_pass_() && this->clock_bytes_since_ >= SD_LOG_CLOCK_RESTATE_BYTES)
           this->write_clock_line_(now64);
       }
+      // No housekeeping on hold-up energy: emergency_close_() syncs first.
+      if (this->dying_.load(std::memory_order_acquire))
+        continue;
 
       if (this->writable_pass_())
         this->write_drop_markers_(now64);
@@ -4402,7 +4414,10 @@ void SdLogger::writer_loop_() {
     // normal 20 ms poll deadline. Nothing else relies on the notification, so
     // consuming its count here is safe.
     this->publish_runtime_status_();
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
+    // A backlog the writer can write skips the wait. The equal-priority main loop and httpd still
+    // get their time slices; with no writable file the wait always happens.
+    if (!this->writable_pass_() || (this->head_ == this->tail_ && this->text_head_ == this->text_tail_))
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WRITER_POLL_MS));
   }
 }
 
