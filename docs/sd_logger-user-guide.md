@@ -172,7 +172,8 @@ line is the thing to watch on a bench:
 The four drop counters name **different bottlenecks and different fixes** —
 never sum them: `dropped` is a producer that found the logger's own ring
 full (raise `buffer_depth`), `tap_dropped` is the gateway's RX ISR finding a
-tap ring full (raise `can_gateway`'s `log_tap_queue_depth`), `text_dropped`
+tap ring full (raise `can_gateway`'s `log_tap_queue_depth`, or `buffer_depth` if
+`ring_hw` is at its top: the tap rings hold what a full record ring cannot take), `text_dropped`
 is a captured log line finding the text ring full (raise
 `esphome_logs.buffer_depth`), `card_dropped` is everything lost because
 there was no writable file at all — the card is gone, not merely slow, and

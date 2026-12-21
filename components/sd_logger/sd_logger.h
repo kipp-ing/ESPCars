@@ -300,9 +300,9 @@ class SdLogger final : public Component {
   // and `label` is how that tag reads in the file and in its `#src` line.
   void add_can_tap(can_gateway::GatewayPort *port, uint8_t source, const char *label);
   // Frames the gateway's RX ISR had to drop because this logger fell behind and
-  // a tap ring filled up. Reported apart from dropped_records_ on purpose: the
-  // two counters name different bottlenecks (ISR->ring vs producer->ring), and
-  // telling them apart is the whole diagnostic value when a run falls behind.
+  // a tap ring filled up, either on its own or behind a full record ring. Reported apart from dropped_records_ on
+  // purpose: the two counters name different bottlenecks (ISR->ring vs producer->ring), and telling them apart is the
+  // whole diagnostic value when a run falls behind.
   uint32_t get_tap_dropped_records() const;
   uint32_t get_tap_high_water() const;
 #endif

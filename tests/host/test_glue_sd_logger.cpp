@@ -1552,6 +1552,7 @@ TEST(sdl_w19_writer_pass_leaves_the_drain_on_dying) {
   for (bool text_only : {false, true}) {
     reset_fakes();
     SdLogger log;
+    log.sync_interval_ms_ = 0;  // a cadence sync is always due: housekeeping must not take it
     if (!text_only) {
       while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
         CHECK(log.push_record(LogRecord{}));
@@ -1565,6 +1566,7 @@ TEST(sdl_w19_writer_pass_leaves_the_drain_on_dying) {
     sync_hook = [&] {
       if (syncs++ != 0)
         return;
+      CHECK(!log.mounted_);  // the first sync is emergency_close_()'s own
       CHECK_EQ(log.records_written_.load() <= 1u, true);
       CHECK_EQ(log.text_tail_, text_only ? 1 : 0);
     };

@@ -4360,9 +4360,11 @@ void SdLogger::writer_loop_() {
         this->sample_writer_stack_();
       }
 
-      if (this->file_ok_() && now - this->last_sync_ms_ >= this->sync_interval_ms_) {
+      // Not the pass clock: a rotation inside this pass has already stamped a later sync.
+      const uint32_t sync_now = millis();
+      if (this->file_ok_() && sync_now - this->last_sync_ms_ >= this->sync_interval_ms_) {
         this->sync_file_();
-        this->last_sync_ms_ = now;
+        this->last_sync_ms_ = sync_now;
       } else if (this->writable_pass_()) {
         this->flush_batch_if_due_();
       }
