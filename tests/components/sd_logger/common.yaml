@@ -1,7 +1,7 @@
 # Standalone sd_logger: SD-card datalogger fed by the generic sd_logger.log
 # action (source S1). No CAN/LIN here — this config exercises every sd_logger
 # config key and action so CI compiles them. On real hardware a card must be
-# wired to the SPI pins below (see docs/sd_logger-spec.md, M0).
+# wired to the SPI pins below (see docs/sd_logger-spec.md §3 H3).
 substitutions:
   # Prefixed, because this file is pulled in as a package and substitutions merge
   # into one namespace with whatever else the including config brings.
