@@ -311,46 +311,202 @@ def test_release_derivation(held, source):
     assert left["owner"] == "espcars/bench" and left["released_utc"] != "old"
 
 
-def test_break_refuses_without_tty(monkeypatch):
-    lock.take(["cyan"], purpose="test")
-    before = (lock.directory() / "bench.lock").read_bytes()
+@pytest.mark.parametrize(
+    ("host", "pid", "kill_error", "state"),
+    [
+        ("local", 123, None, "live"),
+        ("local", 123, PermissionError, "live"),
+        ("foreign", 123, None, "unknown"),
+        ("local", 0, None, "unknown"),
+        ("local", -1, None, "unknown"),
+        ("local", 123, OverflowError, "unknown"),
+        ("local", 123, OSError, "unknown"),
+    ],
+)
+def test_break_refuses_without_tty(monkeypatch, capsys, host, pid, kill_error, state):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
+    with lock.update() as data:
+        entry = example()["held"][0]
+        entry.update(host=host, pid=pid)
+        data["held"].append(entry)
+    path = lock.directory() / "bench.lock"
+    before = path.read_bytes()
+    kill = Mock(side_effect=kill_error)
+    monkeypatch.setattr(lock.os, "kill", kill)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert lock.main(["break", "--board", "cyan", "--reason", "human decision"]) == 3
-    assert (lock.directory() / "bench.lock").read_bytes() == before
+    prompt = Mock()
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert lock.main(["break", "--board", "cyan", "--reason", "operator decision"]) == 3
+    error = capsys.readouterr().err
+    assert state in error and "a person must break it on a TTY" in error
+    assert path.read_bytes() == before
+    prompt.assert_not_called()
+    if host == "local" and pid > 0:
+        kill.assert_called_once_with(pid, 0)
+    else:
+        kill.assert_not_called()
 
 
-def test_break_writes_unknown_for_whole_entry(monkeypatch):
-    lock.take(["cyan", "purple"], purpose="break")
+def test_dead_break_writes_unknown_for_whole_entry(monkeypatch, capsys):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
+    token = lock.take(["cyan", "purple"], purpose="break")
+    entry = lock.read()["held"][0]
     lock.take(["yellow"], purpose="other")
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda _prompt: CYAN)
-    assert (
-        lock.main(["break", "--board", "cyan", "--reason", "operator stopped session"])
-        == 0
-    )
+    monkeypatch.setattr(lock.os, "getppid", lambda: 42)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    prompt = Mock()
+    monkeypatch.setattr("builtins.input", prompt)
+    flock = lock.fcntl.flock
+    locked = False
+
+    def track_mutex(fd, operation):
+        nonlocal locked
+        flock(fd, operation)
+        locked = operation == lock.fcntl.LOCK_EX
+
+    def dead(pid, signal):
+        assert locked
+        assert entry in lock.read()["held"]
+        raise ProcessLookupError
+
+    kill = Mock(side_effect=dead)
+    monkeypatch.setattr(lock.fcntl, "flock", track_mutex)
+    monkeypatch.setattr(lock.os, "kill", kill)
+    reason = " operator\nstop\t\x00\x7f\x85 "
+    expected_reason = " operator stop     "
+
+    assert lock.main(["break", "--board", CYAN.lower(), "--reason", reason]) == 0
+    kill.assert_called_once_with(entry["pid"], 0)
+    prompt.assert_not_called()
     data = lock.read()
     assert len(data["held"]) == 1 and data["held"][0]["boards"] == [YELLOW]
     assert set(data["left"]) == {CYAN, PURPLE}
+    released = data["left"][CYAN]["released_utc"]
+    assert datetime.fromisoformat(released).utcoffset() is not None
     for record in data["left"].values():
-        assert (
-            record["image"] == "unknown"
-            and record["sha256"] is None
-            and record["commit"] is None
-        )
-        assert record["reason"] == "operator stopped session"
+        assert record == {
+            "owner": entry["owner"],
+            "released_utc": released,
+            "image": "unknown",
+            "sha256": None,
+            "commit": None,
+            "break_reason": expected_reason,
+            "break_pid_state": "dead",
+            "break_host": "local",
+            "break_pid": entry["pid"],
+            "break_by": "local pid 42",
+            "break_token": token,
+        }
+    assert capsys.readouterr().out == (
+        f"broke {entry['owner']} (break) since {entry['started_utc']}: "
+        f"boards {','.join(entry['boards'])} left unknown; its pid {entry['pid']} "
+        f"on local was dead ({expected_reason})\n"
+    )
+    kill.side_effect = None
+    assert "break_token" not in lock.status()["left"][CYAN]
 
 
-def test_release_after_break_drops_reason(monkeypatch):
-    lock.take(["cyan"], purpose="broken")
+def test_live_break_accepts_typed_mac(monkeypatch, capsys):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
+    lock.take(["cyan"], purpose="live")
+    kill = Mock()
+    monkeypatch.setattr(lock.os, "kill", kill)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda _prompt: CYAN)
+    prompt = Mock(return_value=CYAN)
+    monkeypatch.setattr("builtins.input", prompt)
+
     lock.break_board("cyan", "operator stopped session")
-    assert lock.read()["left"][CYAN]["reason"] == "operator stopped session"
+
+    prompt.assert_called_once_with()
+    output = capsys.readouterr()
+    assert f"Type {CYAN} to break the whole holding entry: " in output.err
+    assert len(output.out.splitlines()) == 1
+    kill.assert_called_once_with(os.getpid(), 0)
+    data = lock.read()
+    assert data["held"] == []
+    assert data["left"][CYAN]["break_pid_state"] == "alive"
+
+
+def test_break_refuses_changed_entry_after_tty_prompt(monkeypatch):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
+    lock.take(["cyan"], purpose="live")
+    kill = Mock()
+    monkeypatch.setattr(lock.os, "kill", kill)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    path = lock.directory() / "bench.lock"
+    changed = None
+
+    def replace_entry():
+        nonlocal changed
+        # The prompt must run outside the mutex.
+        with (lock.directory() / "bench.lock.mutex").open("a") as mutex:
+            lock.fcntl.flock(mutex, lock.fcntl.LOCK_EX | lock.fcntl.LOCK_NB)
+            data = lock.read()
+            data["held"][0]["purpose"] = "changed"
+            write(data)
+            changed = path.read_bytes()
+        return CYAN
+
+    monkeypatch.setattr("builtins.input", replace_entry)
+    with pytest.raises(lock.LockError, match="holding entry changed"):
+        lock.break_board("cyan", "operator stopped session")
+
+    assert changed is not None and path.read_bytes() == changed
+    kill.assert_called_once_with(os.getpid(), 0)
+
+
+@pytest.mark.parametrize(
+    ("reason", "refusal"), [("\n\t\x00 ", "requires a reason"), ("valid", "no holder")]
+)
+def test_break_refuses_blank_reason_or_no_holder(monkeypatch, reason, refusal):
+    write({"schema": lock.SCHEMA, "held": [], "left": {}})
+    path = lock.directory() / "bench.lock"
+    before = path.read_bytes()
+    prompt = Mock()
+    kill = Mock()
+    monkeypatch.setattr("builtins.input", prompt)
+    monkeypatch.setattr(lock.os, "kill", kill)
+
+    with pytest.raises(lock.LockError, match=refusal):
+        lock.break_board("cyan", reason)
+
+    assert path.read_bytes() == before
+    prompt.assert_not_called()
+    kill.assert_not_called()
+
+
+@pytest.mark.parametrize("command", [["release"], ["check", "cyan"]])
+def test_broken_token_refusal_names_the_break(monkeypatch, capsys, command):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
+    token = lock.take(["cyan", "purple"], purpose="broken")
+    monkeypatch.setattr(lock.os, "kill", Mock(side_effect=ProcessLookupError))
+    monkeypatch.setattr(lock.os, "getppid", lambda: 42)
+    lock.break_board("cyan", "operator stopped session")
+    released = lock.read()["left"][CYAN]["released_utc"]
+    monkeypatch.setenv(lock.TOKEN_ENV, token)
+    path = lock.directory() / "bench.lock"
+    before = path.read_bytes()
+
+    assert lock.main(command) == 3
+
+    assert (
+        f"Your entry was broken by local pid 42 at {released}: operator stopped session "
+        f"(boards {PURPLE},{CYAN} left unknown; its pid was dead)."
+    ) in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_release_after_break_drops_break_fields(monkeypatch):
+    lock.take(["cyan"], purpose="broken")
+    monkeypatch.setattr(lock.os, "kill", Mock(side_effect=ProcessLookupError))
+    lock.break_board("cyan", "operator stopped session")
+    assert lock.read()["left"][CYAN]["break_reason"] == "operator stopped session"
     monkeypatch.setenv(lock.TOKEN_ENV, lock.take(["cyan"], purpose="after break"))
     lock.record_flash("cyan", image="tests/hil/ring-cyan.yaml")
     lock.release()
     left = lock.read()["left"][CYAN]
-    assert "reason" not in left
+    assert not any(key.startswith("break_") for key in left)
     assert left["image"] == "tests/hil/ring-cyan.yaml"
 
 
@@ -466,7 +622,8 @@ def test_sigkill_leaves_entry(tmp_path):
     try:
         process.kill()
         process.wait(timeout=10)
-        assert len(lock.read()["held"]) == 1
+        [entry] = lock.read()["held"]
+        assert entry["pid"] == process.pid
     finally:
         os.kill(child, signal.SIGTERM)
         process.communicate(timeout=10)
@@ -507,6 +664,29 @@ def test_take_prints_export_line(capsys, monkeypatch):
     assert lock.main(["release"]) == 0
 
 
+def test_manual_take_records_live_session_leader_and_requires_tty_to_break(
+    monkeypatch, capsys
+):
+    session_leader = os.getpid() + 1
+    getsid = Mock(return_value=session_leader)
+    monkeypatch.setattr(lock.os, "getsid", getsid)
+    kill = Mock()
+    monkeypatch.setattr(lock.os, "kill", kill)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    assert lock.main(["take", "--purpose", "manual", "cyan"]) == 0
+    [entry] = lock.read()["held"]
+    getsid.assert_called_once_with(0)
+    assert entry["pid"] == session_leader
+    path = lock.directory() / "bench.lock"
+    before = path.read_bytes()
+
+    assert lock.main(["break", "--board", "cyan", "--reason", "operator decision"]) == 3
+    assert "entry is live; a person must break it on a TTY" in capsys.readouterr().err
+    kill.assert_called_once_with(session_leader, 0)
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "owner,code", [("espcars/test", 0), ("esp_timing/test", 3), ("espcars", 3)]
 )
@@ -532,9 +712,10 @@ def test_no_test_touches_real_lock(tmp_path, monkeypatch, held):
 
 def test_break_requires_exact_mac(monkeypatch):
     lock.take(["cyan"], purpose="confirm")
+    monkeypatch.setattr(lock.os, "kill", Mock())
     before = (lock.directory() / "bench.lock").read_bytes()
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "cyan")
+    monkeypatch.setattr("builtins.input", lambda: "cyan")
     assert (
         lock.main(["break", "--board", "cyan", "--reason", "operator stopped session"])
         == 3
@@ -543,9 +724,10 @@ def test_break_requires_exact_mac(monkeypatch):
 
 
 def test_human_break_can_recover_foreign_entry(monkeypatch):
+    monkeypatch.setattr(lock.socket, "gethostname", lambda: "local")
     write(example())
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "DC:54:75:E1:B2:8C")
+    monkeypatch.setattr("builtins.input", lambda: "DC:54:75:E1:B2:8C")
     lock.break_board("white", "human recovery")
     assert lock.read()["held"] == [example()["held"][0]]
     for mac in example()["held"][1]["boards"]:

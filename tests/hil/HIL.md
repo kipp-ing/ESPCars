@@ -74,17 +74,18 @@ script/hil/flash.sh
 .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
 .venv/bin/python script/hil/bench_lock.py release
 unset BENCH_LOCK_TOKEN
-# Human-only recovery: requires a TTY, a reason and typing the full board MAC.
+# Break a holding entry with a reason.
 .venv/bin/python script/hil/bench_lock.py break --board cyan --reason "previous session stopped"
 ```
 
 Owners must start with `espcars/`. Status hides tokens and shows owner, purpose,
 start, boards/names, host, PID (liveness only on this host), and the `left` map.
-There is no TTL or automatic liveness break. Breaking removes the whole holding
-entry and records `unknown` plus the reason for every board in that entry.
-`pid_alive` is meaningful for `run`; a manual `take` records the exiting take
-process, so `false` is expected — judge by owner/purpose/started and ask before
-`break`.
+There is no TTL or automatic liveness break. `break` requires a reason and
+removes the whole holding entry, recording `unknown`, the reason and the PID
+state for every board in it. A dead local PID needs no prompt. A live or unknown
+PID requires a person on a TTY to type the full board MAC. A PID on another host
+or a nonpositive PID is unknown. A manual `take` records the terminal session
+leader's PID, and `run` records the wrapper process's PID.
 
 Every upload first invalidates its session record to `unknown`. A successful
 upload records the repo-relative YAML, `ESPCars@<commit>` (`+dirty` for tracked
