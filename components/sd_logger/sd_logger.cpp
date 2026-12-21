@@ -166,9 +166,9 @@ static constexpr uint8_t SD_WRITE_LATENCY_ENDPOINT = 3;  // sd_wr
 #endif
 
 #ifdef USE_SD_LOGGER_CAN_TAP
-// Tap-drain task cadence. At 7000 f/s (two segments saturated at 500 kbit/s) one pass moves ~35
-// records; a 1024-slot tap ring gives ~146 ms of slack, so 5 ms of drain latency leaves a wide
-// margin even against preemption by lwip/WiFi bursts.
+// Tap-drain task cadence. One pass moves (frame rate x poll period) records. A tap ring holds one
+// port and direction, so its slack is depth / that ring's frame rate; the poll period and any
+// preemption by lwip/WiFi bursts have to fit inside it.
 static constexpr uint32_t TAP_DRAIN_POLL_MS = 5;
 // Statically allocated (.bss, where RAM sits at ~34 %) rather than heap: §4.3 measured the free
 // heap's min-since-boot at 1668 B under load, and a task stack taken from the heap at setup would
@@ -2675,11 +2675,18 @@ bool SdLogger::push_record(const LogRecord &rec) {
     this->card_dropped_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
+  if (this->try_push_record_(rec))
+    return true;
+  this->dropped_records_.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+
+bool SdLogger::try_push_record_(const LogRecord &rec) {
+  // Room check and store are one step: the drain task, log_frame() and actions all produce.
   taskENTER_CRITICAL(&this->ring_mux_);
   uint32_t next = (this->head_ + 1) & this->ring_mask_;
   if (next == this->tail_) {
     taskEXIT_CRITICAL(&this->ring_mux_);
-    this->dropped_records_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
   if (this->head_ == this->tail_)
@@ -3354,23 +3361,22 @@ void SdLogger::tap_drain_loop_() {
         auto drain_one = [&](auto *ring, uint64_t &observed) {
           can_gateway::TapRecord tap;
           LogRecord rec;
-          if (ring == nullptr || !this->mounted_ || !ring->pop(tap))
+          if (ring == nullptr || !this->mounted_ || !ring->peek(tap))
             return false;
-          // Consumer progress refreshes this ring even if backpressure leaves it nonempty.
-          observed = static_cast<uint64_t>(esp_timer_get_time());
-          this->can_taps_[i].drained.fetch_add(1, std::memory_order_relaxed);
           // Field by field, never a memcpy — see tap_translate.h for why, and
           // tests/host/test_tap_translate.cpp for the cases that hold it there.
           tap_to_log_record(tap, this->can_taps_[i].source, rec);
-          if (this->push_record(rec)) {
-            this->can_taps_[i].record_ring_accepted.fetch_add(1, std::memory_order_relaxed);
-            return true;
+          if (!this->try_push_record_(rec)) {
+            // Record ring full: the record stays in its tap ring, which buffers on top of the
+            // record ring. Loss starts only once both are full, and then in tap_dropped alone.
+            record_ring_full = true;
+            return false;
           }
-          // Record ring full (writer stalled long enough to fill ~585 ms of it). Stop the whole
-          // pass: records left in the tap rings are another ~146 ms of buffer, whereas popping
-          // them now would feed them straight into the full ring's drop counter. The one record
-          // already popped is lost and was counted by push_record().
-          record_ring_full = true;
+          ring->commit();
+          // Only real progress refreshes this ring's expiry clock.
+          observed = static_cast<uint64_t>(esp_timer_get_time());
+          this->can_taps_[i].drained.fetch_add(1, std::memory_order_relaxed);
+          this->can_taps_[i].record_ring_accepted.fetch_add(1, std::memory_order_relaxed);
           return true;
         };
         bool progressed = true;

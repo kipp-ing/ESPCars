@@ -526,6 +526,7 @@ class SdLogger {
   void header_baselines();
   void publish_runtime_status_();
   bool push_record(const LogRecord &);
+  bool try_push_record_(const LogRecord &);
   bool pop_record_(LogRecord &);
   bool pop_text_(TextRecord &);
   void capture_write_failure_(int32_t, int, uint32_t, uint32_t, uint32_t, int, uint32_t, int64_t, uint32_t, uint32_t);
@@ -1116,6 +1117,100 @@ TEST(sdc10_text_stream_stays_nonempty_without_expiry) {
   }
   CHECK(log.card_dropped_ == 0);
   CHECK(logs.empty());
+}
+
+// A full record ring must leave the record in its tap ring: nothing is lost while either ring holds it.
+static std::vector<uint32_t> run_tap_drain(SdLogger &log, unsigned passes, std::function<void(unsigned)> between) {
+  std::vector<uint32_t> seen;
+  unsigned pass = 0;
+  delay_hook = [&] {
+    between(++pass);
+    if (pass == passes)
+      log.dying_ = true;
+  };
+  std::thread drain([&] { log.tap_drain_loop_(); });
+  drain.join();
+  delay_hook = {};
+  return seen;
+}
+
+TEST(sdl_tap_full_record_ring_keeps_records_until_the_writer_resumes) {
+  reset_fakes();
+  SdLogger log;
+  LogRecord filler{};
+  filler.t_us = 1;
+  uint32_t fillers = 0;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_) {
+    CHECK(log.push_record(filler));
+    fillers++;
+  }
+  can_gateway::TapRecord tap{};
+  for (uint32_t i = 0; i < 4; i++) {
+    tap.t_us = 100 + i;
+    CHECK(log.port.rx.push(tap));
+    tap.t_us = 200 + i;
+    CHECK(log.port.tx.push(tap));
+  }
+  std::vector<uint32_t> rx, tx;
+  run_tap_drain(log, 20, [&](unsigned pass) {
+    if (pass <= 5) {
+      // Writer stalled: the tap rings fill behind it.
+      tap.t_us = 103 + pass;
+      if (pass <= 4)
+        CHECK(log.port.rx.push(tap));
+      CHECK_EQ(log.dropped_records_.load(), 0u);
+      CHECK_EQ(log.can_taps_[0].drained.load(), 0u);
+      return;
+    }
+    LogRecord out{};
+    while (log.pop_record_(out)) {
+      if (out.t_us >= 200)
+        tx.push_back(out.t_us);
+      else if (out.t_us >= 100)
+        rx.push_back(out.t_us);
+    }
+  });
+  CHECK(fillers > 0u);
+  CHECK_EQ(rx.size(), 8u);
+  CHECK_EQ(tx.size(), 4u);
+  for (uint32_t i = 0; i < rx.size(); i++)
+    CHECK_EQ(rx[i], 100 + i);
+  for (uint32_t i = 0; i < tx.size(); i++)
+    CHECK_EQ(tx[i], 200 + i);
+  CHECK_EQ(log.dropped_records_.load(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.can_taps_[0].drained.load(), 12u);
+  CHECK_EQ(log.can_taps_[0].record_ring_accepted.load(), 12u);
+}
+
+TEST(sdl_tap_both_rings_full_only_the_tap_ring_drops) {
+  reset_fakes();
+  SdLogger log;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+    CHECK(log.push_record(LogRecord{}));
+  can_gateway::TapRecord tap{};
+  while (log.port.rx.size() < log.port.rx.capacity())
+    CHECK(log.port.rx.push(tap));
+  run_tap_drain(log, 5, [&](unsigned) { CHECK(!log.port.rx.push(tap)); });
+  CHECK_EQ(log.dropped_records_.load(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.port.rx.size(), log.port.rx.capacity());
+  // Every other producer still counts its own refusal.
+  CHECK(!log.push_record(LogRecord{}));
+  CHECK_EQ(log.dropped_records_.load(), 1u);
+}
+
+TEST(sdl_tap_expiry_clock_refreshes_only_on_progress) {
+  reset_fakes();
+  SdLogger log;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+    CHECK(log.push_record(LogRecord{}));
+  CHECK(log.port.rx.push({}));
+  CHECK(log.port.rx.push({}));
+  run_tap_drain(log, 6, [&](unsigned) { timer_us += SdLogger::QUEUE_MAX_AGE_US / 4; });
+  CHECK(log.port.rx.empty());
+  CHECK_EQ(log.card_dropped_.load(), 2u);
+  CHECK_EQ(log.dropped_records_.load(), 0u);
 }
 
 static void check_continuous_tap_stream(bool tx) {

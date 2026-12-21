@@ -611,7 +611,7 @@ precedence over the reason.
 | `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
 | `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` to see the cost |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
-| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key |
+| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth` |
 | `text_dropped` climbing | the captured-log ring is full — raise `esphome_logs.buffer_depth`, or the board is logging faster than the writer can drain |
 | `card_dropped` climbing | there was no writable file at all for that stretch — the card is gone, not merely slow; look at `mounted` for why |
 | `write_lost` / `write_lost_text` (stats line when nonzero, `/sdlog/status`) | frame records / captured log lines already formatted into the write block when the card failed, lost with that block. `records` counts formatted frame records, so it includes `write_lost`: what reached the card is `records - write_lost` |

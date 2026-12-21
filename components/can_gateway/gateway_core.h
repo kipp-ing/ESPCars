@@ -920,9 +920,9 @@ template<uint16_t N, typename RecordT = FrameRecord> class ObserveRing {
     return true;
   }
 
-  /// Consumer (loop): dequeue the oldest record into `out`. Returns false when empty. The slot is
-  /// freed for the producer as soon as head_ advances, so the copy-out happens first.
-  bool pop(RecordT &out) {
+  /// Consumer: copy the oldest record into `out` without dequeuing it. Returns false when empty.
+  /// The slot stays owned by the consumer until commit().
+  bool peek(RecordT &out) const {
     uint32_t head = this->head_.load(std::memory_order_relaxed);
     uint32_t tail = this->tail_.load(std::memory_order_acquire);
     if (head == tail)
@@ -930,11 +930,24 @@ template<uint16_t N, typename RecordT = FrameRecord> class ObserveRing {
     if constexpr ((N & (N - 1)) == 0) {
       out = this->entries_[head % N];
     } else {
-      uint16_t index = this->read_index_;
-      this->read_index_ = index == N - 1 ? 0 : index + 1;
-      out = this->entries_[index];
+      out = this->entries_[this->read_index_];
     }
-    this->head_.store(head + 1, std::memory_order_release);
+    return true;
+  }
+
+  /// Consumer: dequeue the record the last successful peek() returned; only valid after one. The
+  /// slot is freed for the producer as soon as head_ advances, so the copy-out happens first.
+  void commit() {
+    if constexpr ((N & (N - 1)) != 0)
+      this->read_index_ = this->read_index_ == N - 1 ? 0 : this->read_index_ + 1;
+    this->head_.store(this->head_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+  }
+
+  /// Consumer: dequeue the oldest record into `out`. Returns false when empty.
+  bool pop(RecordT &out) {
+    if (!this->peek(out))
+      return false;
+    this->commit();
     return true;
   }
 

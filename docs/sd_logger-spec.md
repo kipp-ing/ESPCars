@@ -1832,6 +1832,15 @@ bytes. A held block stays buffered until a retry succeeds, with the hold flag cl
 and emergency close syncing the open fd before unmount.
 *Source:* `retention_at_mount_()`, `discard_retention_victim_()`, `flush_block_()`, and `writer_loop_()`.
 
+**SDL-W-25** — The tap drain shall take a record from a tap ring only once the record ring has
+accepted it. A full record ring ends the pass for all taps and counts nothing; the record stays in
+its tap ring, so a tap record is lost only when both rings are full, in `tap_dropped`. The other
+producers of the record ring still count their refusals in `dropped`. A tap ring's expiry clock
+restarts only when the drain takes a record or finds the ring empty.
+*Acceptance:* with the record ring full, any number of passes leave the queued tap records in place
+and in order, and they all reach the record ring once it has room.
+*Source:* `tap_drain_loop_`, `try_push_record_`; `can_gateway/gateway_core.h` `ObserveRing::peek`, `commit`.
+
 ### 14.4 Collection contract (SDL-COL)
 
 The M6 contract is designed in [sdlog-collection-design.md](sdlog-collection-design.md) (§2 invariant,
@@ -1989,6 +1998,7 @@ bench items wait for an SD-capable board on rig v2 ([#75](https://github.com/kip
 | SDL-W-22 | `tests/host/test_glue_sd_logger.cpp: sdl_stats_report_port_and_record_high_water_after_drain` | covered |
 | SDL-W-23 | `tests/host/test_glue_sd_logger.cpp: sdl_writer_runs_at_loop_priority`; `tests/ci_custom/test_task_priorities.py` | covered for priority wiring |
 | SDL-W-24 | `tests/host/test_glue_sd_logger.cpp: sdl_mount_discards_before_opening_the_first_log`, `sdl_mount_retention_keeps_newest_indexed_chunk`, `sdl_retention_skips_failed_unlink_within_tier`, `sdl_card_full_retries_same_block_after_discard`, `sdl_card_full_holds_final_rotation_flush_until_retention_cadence`, `sdl_card_full_syncs_at_entry_on_cadence_and_at_emergency_close`, `sdl_card_full_hold_updates_status_and_warning`; `tests/host/test_write_failure_recovery.cpp: card_full_action_requires_retention_and_an_available_victim_to_retry`; `tests/host/test_status_json.cpp: status_json_reports_active_card_full_hold`; `tests/sd_logger/test_collection_server.py::test_status_route_reads_card_full_hold_state_and_counters` | partial. **GAP (bench)**: full-card hold and resume on hardware. |
+| SDL-W-25 | `tests/host/test_glue_sd_logger.cpp: sdl_tap_full_record_ring_keeps_records_until_the_writer_resumes`, `sdl_tap_both_rings_full_only_the_tap_ring_drops`, `sdl_tap_expiry_clock_refreshes_only_on_progress`; `tests/host/test_observe.cpp: observe_ring_peek_leaves_the_record_until_commit` | covered |
 | SDL-COL-1 | `tests/host/test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `tests/host/test_glue_sd_logger.cpp: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |
 | SDL-COL-2 | `tests/host/test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `tests/host/test_glue_sd_logger.cpp: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
 | SDL-COL-3 | `tests/host/test_glue_sd_logger.cpp: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `tests/host/test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |
