@@ -492,14 +492,14 @@ TEST(portal_sample_overflow_and_recovery) {
   text_sensor::TextSensor text;
   sensor::Sensor reading;
   binary_sensor::BinarySensor flag;
-  flag.state = true;
-  reading.state = 2.5f;
+  flag.publish_state(true);
+  reading.publish_state(2.5f);
   r.portal.add_value_text_sensor("mode", "Mode", nullptr, 0, &text);
   r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
   r.portal.add_value_binary_sensor("flag", "Flag", nullptr, &flag);
   r.portal.add_value_sensor("missing", "Missing", nullptr, 0, nullptr);
   r.portal.setup();
-  text.state.assign(PORTAL_TEXT_MAX, 'x');
+  text.publish_state(std::string(PORTAL_TEXT_MAX, 'x'));
   r.portal.sample_();
   core::Snapshot snap{};
   CHECK(r.portal.copy_snapshot_(&snap));
@@ -510,17 +510,16 @@ TEST(portal_sample_overflow_and_recovery) {
   CHECK_EQ(snap.values[0].age_ms, 0u);
   CHECK(state(r.portal).find(std::string(PORTAL_TEXT_MAX - 1, 'x')) == std::string::npos);
   portal_test_now_ms += 25;
-  CHECK(reading.publish);
-  reading.publish(reading.state);
+  reading.publish_state(2.5f);
   portal_test_now_ms += 5;
-  text.state.assign(PORTAL_TEXT_MAX - 1, 'y');
+  text.publish_state(std::string(PORTAL_TEXT_MAX - 1, 'y'));
   r.portal.sample_();
   CHECK(r.portal.copy_snapshot_(&snap));
-  CHECK_EQ(snap.values[0].age_ms, 30u);
+  CHECK_EQ(snap.values[0].age_ms, 0u);
   CHECK_EQ(snap.values[1].age_ms, 5u);
   CHECK(!snap.values[0].text_overflow);
   CHECK_EQ(std::string(snap.values[0].text), text.state);
-  text.state = "short";
+  text.publish_state("short");
   r.portal.sample_();
   CHECK_EQ(std::string(snap.values[0].text), std::string(PORTAL_TEXT_MAX - 1, 'y'));
   CHECK(r.portal.copy_snapshot_(&snap));
@@ -1329,6 +1328,90 @@ TEST(portal_s4_without_captive_portal_never_redirects_or_links) {
 }
 #endif
 
+TEST(portal_unpublished_values_gain_age_on_publish) {
+  Rig r;
+  sensor::Sensor reading;
+  text_sensor::TextSensor text;
+  binary_sensor::BinarySensor flag;
+  unsigned reading_calls = 0, text_calls = 0, flag_calls = 0;
+  reading.add_on_state_callback([&](float) { ++reading_calls; });
+  text.add_on_state_callback([&](const std::string &) { ++text_calls; });
+  flag.add_on_state_callback([&](bool) { ++flag_calls; });
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.add_value_text_sensor("mode", "Mode", nullptr, 0, &text);
+  r.portal.add_value_binary_sensor("flag", "Flag", nullptr, &flag);
+  r.portal.setup();
+  r.portal.loop();
+
+  core::Snapshot snap{};
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK_EQ(snap.value_count, 3u);
+  for (size_t i = 0; i < snap.value_count; i++) {
+    CHECK(!snap.values[i].has_value);
+    CHECK(!snap.values[i].age_known);
+    CHECK_EQ(snap.values[i].age_ms, 0u);
+  }
+
+  portal_test_now_ms = 110;
+  reading.publish_state(2.5f);
+  portal_test_now_ms = 120;
+  text.publish_state("ready");
+  portal_test_now_ms = 130;
+  flag.publish_state(false);
+  portal_test_now_ms = 140;
+  r.portal.loop();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  for (size_t i = 0; i < snap.value_count; i++) {
+    CHECK(snap.values[i].has_value);
+    CHECK(snap.values[i].age_known);
+  }
+  CHECK_EQ(snap.values[0].age_ms, 30u);
+  CHECK_EQ(snap.values[1].age_ms, 20u);
+  CHECK_EQ(snap.values[2].age_ms, 10u);
+  CHECK_EQ(snap.values[0].number, 2.5f);
+  CHECK(snap.values[1].text != nullptr && std::strcmp(snap.values[1].text, "ready") == 0);
+  CHECK_EQ(snap.values[2].number, 0.0f);
+  CHECK_EQ(reading_calls, 1u);
+  CHECK_EQ(text_calls, 1u);
+  CHECK_EQ(flag_calls, 1u);
+}
+
+TEST(portal_unpublished_sample_resets_age_baseline) {
+  Rig r;
+  sensor::Sensor reading;
+  reading.publish_state(2.5f);
+  r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
+  r.portal.setup();
+
+  core::Snapshot snap{};
+  portal_test_now_ms = 110;
+  r.portal.loop();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(snap.values[0].age_known);
+  CHECK_EQ(snap.values[0].age_ms, 0u);
+  portal_test_now_ms = 120;
+  r.portal.loop();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK_EQ(snap.values[0].age_ms, 10u);
+
+  reading.set_has_state(false);
+  portal_test_now_ms = 130;
+  r.portal.loop();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(!snap.values[0].has_value);
+  CHECK(!snap.values[0].age_known);
+  CHECK_EQ(snap.values[0].age_ms, 0u);
+
+  // Restore without a callback so sampling must establish a new baseline itself.
+  reading.set_has_state(true);
+  portal_test_now_ms = 150;
+  r.portal.loop();
+  CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(snap.values[0].has_value);
+  CHECK(snap.values[0].age_known);
+  CHECK_EQ(snap.values[0].age_ms, 0u);
+}
+
 TEST(portal_publish_after_loop_start_is_not_stale) {
   // #265 item 7: an action can make a bound sensor publish after this loop pass started. Stamping
   // with millis() but sampling against the loop start time wrapped age_ms to ~4.29e9 (STALE).
@@ -1337,11 +1420,12 @@ TEST(portal_publish_after_loop_start_is_not_stale) {
   r.portal.add_value_sensor("level", "Level", "V", 1, &reading);
   r.portal.setup();
   App.loop_delay = 2;
-  reading.publish(1);
+  reading.publish_state(1);
   r.portal.sample_();
   App.loop_delay = 0;
   core::Snapshot snap{};
   CHECK(r.portal.copy_snapshot_(&snap));
+  CHECK(snap.values[0].age_known);
   CHECK_EQ(snap.values[0].age_ms, 0u);
 }
 

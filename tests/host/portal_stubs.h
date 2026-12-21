@@ -225,26 +225,36 @@ inline struct Application {
   uint32_t get_loop_component_start_time() const { return millis() - loop_delay; }
   uint32_t loop_delay{0};
 } App;
-namespace sensor {
-struct Sensor {
-  float state{0};
-  bool has_state() const { return true; }
-  std::function<void(float)> publish;
-  template<typename F> void add_on_state_callback(F callback) { publish = callback; }
+template<typename State, typename CallbackArg = State> class PortalTestEntity {
+ public:
+  State state{};
+  bool has_state() const { return this->has_state_; }
+  void set_has_state(bool has_state) { this->has_state_ = has_state; }
+  template<typename F> void add_on_state_callback(F callback) { this->callbacks_.emplace_back(callback); }
+  void publish_state(CallbackArg value) {
+    this->state = value;
+    this->set_has_state(true);
+    for (const auto &callback : this->callbacks_)
+      callback(this->state);
+  }
+
+ private:
+  bool has_state_{false};
+  std::vector<std::function<void(CallbackArg)>> callbacks_;
 };
+
+namespace sensor {
+struct Sensor : PortalTestEntity<float> {};
 }  // namespace sensor
 namespace text_sensor {
-struct TextSensor {
-  std::string state;
-  bool has_state() const { return true; }
-  template<typename F> void add_on_state_callback(F) {}
-};
+struct TextSensor : PortalTestEntity<std::string, const std::string &> {};
 }  // namespace text_sensor
 namespace binary_sensor {
-struct BinarySensor {
-  bool state{false};
-  bool has_state() const { return true; }
-  template<typename F> void add_on_state_callback(F) {}
+struct BinarySensor : PortalTestEntity<bool> {
+  void publish_state(bool value) {
+    if (!this->has_state() || this->state != value)
+      PortalTestEntity<bool>::publish_state(value);
+  }
 };
 }  // namespace binary_sensor
 namespace switch_ {
