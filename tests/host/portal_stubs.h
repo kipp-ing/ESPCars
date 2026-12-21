@@ -1,5 +1,6 @@
 #pragma once
 // Hardware boundaries only; generate_portal_runtime.py compiles the complete production binding.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
