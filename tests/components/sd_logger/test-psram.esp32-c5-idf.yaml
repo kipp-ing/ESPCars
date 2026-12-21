@@ -1,6 +1,13 @@
 packages:
   sd_logger: !include test.esp32-c5-idf.yaml
 
+esp32:
+  flash_mode: qio
+  framework:
+    advanced:
+      flash_chip: generic
+
+# Exercise a PSRAM record ring with the tap, writer and HTTP stacks in internal RAM.
 psram:
   mode: quad
   speed: 80MHz

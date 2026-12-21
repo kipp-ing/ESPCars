@@ -1257,7 +1257,6 @@ async def to_code(config: ConfigType) -> None:
     psram_config = CORE.config.get(psram.DOMAIN)
     if psram_config is not None and not psram_config.get(CONF_DISABLED, False):
         cg.add_define("USE_SD_LOGGER_PSRAM")
-        psram.request_external_task_stack()
     else:
         cg.add(
             var.set_ring_storage(

@@ -739,15 +739,10 @@ def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
 @pytest.fixture
 def sdkconfig_codegen(set_core_config, monkeypatch):
     from esphome.components import sd_logger as module
-    from esphome.components.esp32.const import (
-        KEY_ESP32,
-        KEY_IDF_VERSION,
-        KEY_SDKCONFIG_OPTIONS,
-    )
+    from esphome.components.esp32.const import KEY_ESP32, KEY_SDKCONFIG_OPTIONS
     from esphome.core import CORE
 
     setup_c6(set_core_config)
-    CORE.data[KEY_ESP32][KEY_IDF_VERSION] = cv.Version(5, 5, 6)
     generated_options = {}
     CORE.data[KEY_ESP32][KEY_SDKCONFIG_OPTIONS] = generated_options
     monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
@@ -802,9 +797,7 @@ def test_wl_sector_size_and_spi_trace_codegen(
 
 
 @pytest.mark.parametrize("psram_config", [None, {"disabled": True}, {}])
-def test_psram_ring_and_task_stack_codegen(
-    sdkconfig_codegen, monkeypatch, psram_config
-) -> None:
+def test_psram_ring_codegen(sdkconfig_codegen, monkeypatch, psram_config) -> None:
     from esphome.components import sd_logger as module
     from esphome.core import CORE
 
@@ -826,9 +819,7 @@ def test_psram_ring_and_task_stack_codegen(
     assert (
         "#define USE_SD_LOGGER_PSRAM" in {d.as_macro for d in CORE.defines}
     ) is enabled
-    assert sdkconfig_codegen.get("CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM") is (
-        True if enabled else None
-    )
+    assert "CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM" not in sdkconfig_codegen
     assert "CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP" not in sdkconfig_codegen
 
 

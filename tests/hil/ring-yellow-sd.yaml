@@ -8,6 +8,11 @@ esphome:
   build_flags:
     - -DESPCARS_SD_LATENCY
 
+psram:
+  mode: quad
+  speed: 80MHz
+  ignore_not_found: false
+
 can_gateway:
   log_tap_queue_depth: 1024
   ports:

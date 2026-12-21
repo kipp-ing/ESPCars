@@ -702,11 +702,6 @@ class SdLogger final : public Component {
   std::string mount_point_{"/sdcard"};
   bool format_if_mount_failed_{false};
 
-#ifdef USE_SD_LOGGER_PSRAM
-  // Kept for the run, including a writer restart after a manual format.
-  StackType_t *writer_stack_{nullptr};
-#endif
-
   // Ring
   LogRecord *ring_{nullptr};
   uint32_t buffer_depth_{2048};
