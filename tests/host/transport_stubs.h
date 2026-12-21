@@ -34,13 +34,19 @@ inline size_t heap_caps_get_largest_free_block(unsigned caps) {
 constexpr unsigned MALLOC_CAP_SPIRAM = 2;
 constexpr unsigned MALLOC_CAP_8BIT = 4;
 inline unsigned transport_psram_allocations_left = ~0U;  // then heap_caps_calloc() fails
+inline int transport_psram_live = 0;                     // allocations not yet freed
 inline void *heap_caps_calloc(size_t count, size_t size, unsigned /*caps*/) {
   if (transport_psram_allocations_left == 0)
     return nullptr;
   --transport_psram_allocations_left;
+  ++transport_psram_live;
   return std::calloc(count, size);
 }
-inline void heap_caps_free(void *ptr) { std::free(ptr); }
+inline void heap_caps_free(void *ptr) {
+  if (ptr != nullptr)
+    --transport_psram_live;
+  std::free(ptr);
+}
 inline bool esp_ptr_external_ram(const void * /*ptr*/) { return true; }
 #endif
 

@@ -1495,6 +1495,25 @@ TEST(sdl_w2_writer_sync_cadence) {
   CHECK(log.writer_stopped_);
 }
 
+TEST(sdl_w2_sync_cadence_reads_the_clock_after_the_drain) {
+  reset_fakes();
+  SdLogger log;
+  log.sync_interval_ms_ = 2000;
+  timer_us = 1999000;
+  CHECK(log.push_record(LogRecord{}));
+  file_ok_hook = [&] {
+    if (log.tail_ != 0 && timer_us == 1999000)
+      timer_us = 2001000;  // the drain crosses the interval
+  };
+  wait_hook = [&] {
+    CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 1);
+    CHECK_EQ(log.last_sync_ms_, 2001u);
+    log.dying_ = true;
+  };
+  log.writer_loop_();
+  reset_fakes();
+}
+
 // The writer's pass is bounded by what was queued at its start, so a producer that keeps the rings
 // non-empty cannot postpone fsync, the text ring, or the empty-ring wait.
 TEST(sdl_w2_writer_pass_is_bounded_under_an_endless_producer) {

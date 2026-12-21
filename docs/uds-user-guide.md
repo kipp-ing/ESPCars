@@ -305,8 +305,8 @@ refusing to transmit at all):
   nothing is read without one being declared somewhere.
 
 If the catalog or selected ECU cannot be resolved at setup, the hub fails closed:
-entities become unavailable and the hub sets an error status. It keeps looping to report
-refusals, while every action returns false without transmission. With the CAN port up,
+entities become unavailable and the hub sets an error status. Its loop sleeps and each
+refusal wakes it to report, while every action returns false without transmission. With the CAN port up,
 `on_error` reports "catalog or ECU unavailable; request refused, no transmission" on the
 next loop pass. With the port down or its transmit switch off, the port check refuses first
 and reports its own error on the next pass. An `on_error` action that retries is deferred

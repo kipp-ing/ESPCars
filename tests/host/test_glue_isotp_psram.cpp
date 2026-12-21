@@ -31,6 +31,8 @@ TEST(isotp_psram_buffers_allow_a_transfer_when_allocation_succeeds) {
   tp.setup();
   CHECK(!tp.failed);
   CHECK(tp.port_health() == can_gateway::PortHealth::UP);
+  port.health_pass();
+  CHECK(tp.reported_port_up());
   const uint8_t payload[1]{0x3E};
   CHECK(tp.send(payload, sizeof(payload)));
   tp.loop();
@@ -53,8 +55,11 @@ TEST(isotp_psram_allocation_failure_fails_the_instance_and_stays_inert) {
 
     CHECK(tp.failed);
     CHECK(tp.port_health() == can_gateway::PortHealth::NOT_RUNNING);  // what uds sees, though the port is up
-    CHECK(!transport_logs.empty());
-    CHECK_EQ(transport_log_levels.front(), 'E');
+    CHECK_EQ(std::count(transport_log_levels.begin(), transport_log_levels.end(), 'E'), 1);
+    CHECK_EQ(transport_psram_live, 0);  // the buffers that did allocate are released
+    port.health_pass();
+    CHECK(port.reported_up());
+    CHECK(!tp.reported_port_up());
 
     const uint8_t payload[20]{};
     CHECK(!tp.send(payload, 1));

@@ -449,7 +449,7 @@ compiles on every change.
 | `clock` | default `20MHz`; SD-over-SPI is capped there (400kHz–20MHz) — start lower with long/flying leads |
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
-| `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Raise it on a config that taps a busy bus — the burst it must absorb is one SD latency spike |
+| `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Size it for records/s × the longest card stall, twice that with `collection`: 8000/s × 0.24 s × 2 = 3840, so at least 4096 |
 | `spi_trace_depth` | SDSPI command trace entries, default 16 in every image. Must be a power of two from 16 to 512 (V35) |
 | `sync_interval` | default `2s`; bounded `f_sync` cadence — the maximum data loss on a hard cut is one batch, this is the knob |
 | `max_file_size` | default `16MB`; rotation threshold, 64KB–1GB. 1–4MB is the collection sweet spot (§3.5) |

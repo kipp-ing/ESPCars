@@ -773,6 +773,26 @@ TEST(portal_snapshot_handoff_ignores_late_signal_and_preserves_wake_during_disab
   loop.join();
 }
 
+TEST(portal_state_errors_apply_in_order_503_400_404) {
+  Rig r;
+  r.portal.instance.setup();
+  r.portal.prime_sample();
+  httpd_req_t both;
+  both.query = "path=nope&after=abc";
+  r.portal.serve_state_(&both);
+  CHECK_EQ(both.status, std::string("400 Bad Request"));
+
+  auto drive = portal_test_drive_sample;
+  portal_test_drive_sample = nullptr;
+  for (const auto &query : {std::string(r.portal.query_capacity(), 'x'), std::string("after=abc")}) {
+    httpd_req_t req;
+    req.query = query;
+    r.portal.serve_state_(&req);
+    CHECK_EQ(req.status, std::string("503 Service Unavailable"));
+  }
+  portal_test_drive_sample = drive;
+}
+
 TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
   Rig r;
   sensor::Sensor reading;

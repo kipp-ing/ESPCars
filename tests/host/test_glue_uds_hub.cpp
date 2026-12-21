@@ -863,6 +863,20 @@ TEST(uds_hub_busy_due_poll_does_not_wake_each_pass) {
   CHECK_EQ(r.tp.sent.size(), 1u);
 }
 
+TEST(uds_hub_wake_timer_listen_only_polled_hub_arms_none) {
+  Rig r;
+  r.tp.listen_only = true;
+  r.hub.setup();
+  const auto wakes = transport_loop_wakes;
+  const auto arms = transport_timer_arm_attempts;
+  for (uint32_t t = 0; t <= 5000; t += 500)
+    r.tick(t);
+  CHECK_EQ(r.tp.attempts, 0u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+  CHECK_EQ(transport_timer_arm_attempts, arms);
+  CHECK(!r.hub.loop_enabled);
+}
+
 TEST(uds_hub_wake_timer_stops_on_port_down_and_disable) {
   for (bool disable : {false, true}) {
     Rig r;
