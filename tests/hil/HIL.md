@@ -536,6 +536,21 @@ timer. No SD stress/retention/format procedure is part of R1, and no retired
 Orange SD config is silently mapped to Yellow. See `P9-RUNBOOK.md` for current
 supported roles and deferred evidence.
 
+## can_gateway check (#74, #140)
+
+`gateway_check.py` grades the `gw-*` images (they transmit). Run it in one held
+session and restore the ring images afterwards; logs go outside the repo.
+
+```sh
+for b in cyan yellow purple; do
+  .venv/bin/python script/hil/hil_flash.py $b tests/hil/gw-$b.yaml || exit 1
+done
+.venv/bin/python script/hil/gateway_check.py capture "$LOGS"   # 100 s, exit 0 = all rows
+# verify.py with the #74 rule loaded:
+script/hil/flash.sh cyan purple && .venv/bin/python script/hil/hil_flash.py yellow tests/hil/ring-yellow-e2e.yaml &&
+.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+```
+
 ## UDS timing on segA
 
 Use the isolated Cyan–Yellow pair at 125 kbit/s. Build and flash Yellow's
