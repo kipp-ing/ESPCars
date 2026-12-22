@@ -9,7 +9,7 @@ namespace esphome::sd_logger {
 inline constexpr uint8_t LIN_UART_EVT_PRIORITY = 18;
 inline constexpr uint8_t SD_VCC_MONITOR_PRIORITY = 17;
 inline constexpr uint8_t SD_TAP_DRAIN_PRIORITY = 7;
-// Mirror of ESPHome 2026.11.0 components/esp32/core.cpp:42; ESPHome sets this,
+// Mirror of ESPHome 2026.12.2 components/esp32/core.cpp:42; ESPHome sets this,
 // not ESPCars. Recheck the mirror when the pinned ESPHome version changes.
 inline constexpr uint8_t ESPHOME_LOOP_TASK_PRIORITY = 1;
 inline constexpr uint8_t SD_WRITER_PRIORITY = ESPHOME_LOOP_TASK_PRIORITY;

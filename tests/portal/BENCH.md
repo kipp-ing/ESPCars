@@ -28,9 +28,9 @@ failed, 2: no evidence.
 | `heap`, `stack` | largest block shrinks by 1 KB at most over 600 state requests; httpd stack high-water >= 1024 B (#83, M2-07) |
 | `no-reboot`, `restart-load` | no unexpected reboot; restart under a POST loop gives exactly one software reset (B1) |
 
-## Last automated run: 2026-12-22, Yellow (ESP32-C5), ESPHome 2026.11.0 (c76414a)
+## Last automated run: 2026-12-22, Yellow (ESP32-C5), ESPHome 2026.12.2 (0075824)
 
-23 of 24 rows green. **`utf8-nul` fails on `nul_form`** ([#324](https://github.com/kipp-ing/ESPCars/issues/324)): a form body `value=run%00` answers 202 and
+22 of 23 rows green, the same as on 2026.11.0 (c76414a) the same day. **`utf8-nul` fails on `nul_form`** ([#324](https://github.com/kipp-ing/ESPCars/issues/324)): a form body `value=run%00` answers 202 and
 sets `run` instead of 400 `invalid_body` (PTL-ACT-10); ESPHome's `web_server_idf` hands the portal
 the decoded value cut at the NUL. httpd stack high-water 1412 B free; largest free block unchanged
 (131072 B) over 600 state requests. Ring `verify.py` green afterwards.

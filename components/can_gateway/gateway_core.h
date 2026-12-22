@@ -463,7 +463,7 @@ template<uint8_t N> class SlotPool {
 ///    AllComplete=true therefore forbids eager reclaim and removes only `done`;
 ///    submission order within a batch is NOT assumed. Earlier entries cannot be
 ///    inferred to be orphans: missing callbacks retain ownership, visible at idle.
-/// Sources (pinned by ESPHome 2026.11):
+/// Sources (ESP-IDF 5.5.6, pinned in the repo's configs):
 /// https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
 /// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
 /// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c

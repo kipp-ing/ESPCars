@@ -31,7 +31,8 @@
 // bus-off would turn the eager head reclaim into a double release. Re-verify
 // the contract points listed on OutstandingTracker before raising this bound.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
-#error "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x"
+#error \
+    "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x; set esp32: framework: version: 5.5.6"
 #endif
 
 // IDF 5.5.6: v1 (C6/classic ESP32) has one mounted frame, halted silently at

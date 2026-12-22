@@ -18,7 +18,7 @@ static void info(const char *, const char *text) {
 }
 template<typename T> using optional = std::optional<T>;
 namespace switch_ {
-// Mirrors ESPHome 2026.11.0 esphome/components/switch/switch.h and switch.cpp:
+// Mirrors ESPHome 2026.12.2 esphome/components/switch/switch.h and switch.cpp:
 // restore -> get_initial_state_with_restore_mode -> control -> turn_on/off.
 // Only restore-mode selection, inversion and logical publication/persistence
 // are modeled. Storage backends, callbacks and publish deduplication are omitted.

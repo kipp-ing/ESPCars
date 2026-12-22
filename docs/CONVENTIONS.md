@@ -355,8 +355,10 @@ to match.
   never widen a default that causes transmission.
 - Pin esphome and every direct test dependency exactly (`==`) in
   `requirements_test.txt`; `tests/ci_custom/test_tooling.py` rejects any other
-  specifier. The esphome pin also fixes PlatformIO, esptool and the ESP-IDF
-  version (no platform base sets one). Transitive deps of the test tools are not
+  specifier. The esphome pin also fixes PlatformIO and esptool. The ESP-IDF
+  version is pinned separately: every ESP32 config sets `framework: version: 5.5.6`,
+  because `can_gateway` rejects a newer IDF until its TWAI driver contract is
+  revalidated (ESPHome 2026.12 defaults to 6.1.1). Transitive deps of the test tools are not
   locked. The esphome pin is **bumped regularly**: every esphome release, in its
   own PR, with the full compile matrix (decided 2026-11-22). That PR also runs
   `clang-tidy` n/n, updates README's tested version, and needs `verify.py` exit 0
@@ -417,8 +419,8 @@ The standard, as read from esphome `dev` on 2026-11-22:
 - https://github.com/esphome/esphome/blob/dev/.pre-commit-config.yaml — tool versions
 - https://github.com/esphome/esphome/blob/dev/requirements_test.txt — tool pins
 
-Pinned upstream versions on that date: ruff 0.17.5, pyupgrade 3.22.0 (`--py312-plus`),
-yamllint 1.38.0, clang-format 23.1.3, pylint 4.1.4, prek 0.5.11. Re-read the
+Pinned upstream versions on 2026-12-22 (tag 2026.12.2): ruff 0.17.6, pyupgrade 3.22.0 (`--py312-plus`),
+yamllint 1.38.0, clang-format 23.1.3, pylint 4.1.4, prek 0.5.12. Re-read the
 sources at the start of each work package, because upstream moves.
 
 On every esphome bump (see Hard rules), re-read these sources and update the
