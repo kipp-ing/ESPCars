@@ -161,7 +161,7 @@ retained bench evidence. The checked-in file is a pending-measurement marker.
 | Gate, in dependency order | Evidence |
 |---|---|
 | `reach` | upload accepted; identity/probe/upload/reset failure retains its own row and does not erase other boards |
-| `rail` | Cyan/Purple measured ≥11V; Yellow n/a for the explicit USB-only supply, after AWAKE initialization |
+| `rail` | Cyan/Purple measured ≥11V; Yellow n/a (no rail measurement; it kept running with its USB cable out on 2026-12-22, second source not measured), after AWAKE initialization |
 | `xcvr.<port>` | native TWAI: idle-window GPIO TXD→RXD dominant/recessive echo; Purple SPI port: bounded fault-confinement probe below |
 | `bus` | native error-counter movement plus current TEC/REC; Purple also reads MCP2515 status; first/missing measurements are unproven |
 | topology | fresh beacons in both directions for every target segment, only from ports whose rail/xcvr gates qualify |
@@ -239,7 +239,9 @@ are refused TX. These generic catcher fixtures are not the ring/selftest images.
    load (#282).
 2. Yellow's `can_gateway` forwards can1→can2, exercising the C5 v2 HAL.
 3. Purple receives through native TWAI, echoes a new N at once on stock MCP2515,
-   and restages N every 50ms there and in its LIN0 `0x30` response.
+   and restages N every 50ms there and in its LIN0 `0x30` response. ESPHome 2026.12's
+   mcp2515 can refuse the echo with buffers free; it is then retried every 1ms, and
+   `echo refused` in the relay line counts the refusals.
 4. Cyan receives N on bus1 and polls the LIN response. **Both must equal N**
    before it closes the lap and advances. A stale echo cannot close a new lap.
 
