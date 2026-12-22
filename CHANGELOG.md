@@ -1,0 +1,35 @@
+# Changelog
+
+Releases are git tags. Pin one with `github://kipp-ing/ESPCars@v0.1`; `main` can change at any time.
+A config or behaviour change that can break an existing setup is listed under "Breaking".
+
+## v0.1
+
+First release. Before it, `external_components` could only follow `main`.
+
+**Tested with** ESPHome 2026.12.2 and ESP-IDF 5.5.6 on ESP32, ESP32-C6 and ESP32-C5. Minimum ESPHome is 2026.11.0.
+ESPHome 2026.12 defaults to ESP-IDF 6.1, which `can_gateway` refuses: set `esp32: framework: version: 5.5.6`.
+
+**Components:** `can_gateway`, `linbus`, `isotp`, `uds`, `ccp`, `sd_logger`, `portal`.
+
+### If you followed `main` before
+
+Breaking:
+
+- `isotp.send`: a quoted `data: "0x22"` is now sent as text, not as one byte. Write byte lists as `[0x22]` (#301).
+- `can_gateway`: the ESP32-C5 works without an opt-in. Delete `allow_unverified_hal: true` (#70).
+
+Changed:
+
+- `sd_logger`: with the record ring in PSRAM the defaults are `buffer_depth: 8192` and `log_tap_queue_depth: 256`.
+- `can_gateway`: after a bus-off a port recovers on all three chips; fixed are a mute port, duplicate frames and a
+  bus-off that never ended (#298, #328, #330). A C5 port with a stuck RXD waits and reports it instead of blocking
+  the boot (#329).
+
+### Known limits
+
+- Classic ESP32: a driver workaround that hits a bus-off can stop a port from sending. Seen once (#331).
+- `portal`: a form value with an encoded NUL is cut short and accepted (#324).
+- `ccp`: a DAQ stop is not sent again after a timeout (#322).
+- ESP-IDF 6.1 is not supported yet (#326).
+- Bus faults were injected on the bench, not made with a real short circuit or a dead transceiver.

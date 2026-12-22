@@ -131,9 +131,11 @@ LIN transceiver (e.g. TJA1021) works.
 
 ## Quick start
 
+Pin a release: `main` can change at any time. What changed is in the [changelog](CHANGELOG.md).
+
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars
+  - source: github://kipp-ing/ESPCars@v0.1
     components: [can_gateway]
 
 can_gateway:

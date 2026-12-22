@@ -5,7 +5,7 @@
 1. Bus-off round: `script/hil/busoff_check.py` is the gate for every change to the bus-off path
    (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331).
    The C5 passed it and is accepted by default ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
-2. Then v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)).
+2. v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)): changes go into `CHANGELOG.md` with the PR that makes them.
 3. IDF 6.1 ([#326](https://github.com/kipp-ing/ESPCars/issues/326)), gated by the same script.
 
 ## How we work
