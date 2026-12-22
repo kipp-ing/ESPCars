@@ -929,6 +929,11 @@ Behaviour pinned by tests without a requirement of its own:
   `emergency_close_()` takes its snapshot, it can be counted as a shutdown loss and also be written or counted
   again. At most one per stop; by reading only, not reproduced
   ([#317](https://github.com/kipp-ing/ESPCars/issues/317)). Documented limit.
+- **Boot limit with WiFi on a single core** ([#318](https://github.com/kipp-ing/ESPCars/issues/318)). From CAN
+  start until the log opens nothing drains the taps, and `esp_wifi_start()` then keeps the core for about 0.6 s,
+  mostly in PHY calibration, so neither the tap drain nor the writer runs. A tap ring overflows meanwhile and
+  counts in `tap_dropped`. ESP32-C5, two ports, about 8000 frames/s: 6100-6700 records once per boot, about
+  1700 of them before the log opens; none after that. Starting CAN after WiFi would lose the same frames uncounted.
 - **S15** has no test for the schema-extraction half.
 - **Bench gaps** of §10 (power cut, sag with hold-up, card inserted after boot, latched card, full card).
 
