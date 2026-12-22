@@ -1,0 +1,233 @@
+# Isolated HIL rig only: CCP master, Cyan bus0 -> Yellow can1 on 125 kbit/s segA (#142, #322).
+# Talks only to the simulated slave in diag-yellow-ccp.yaml, with a fictional station and data.
+# Graded by script/hil/ccp_check.py.
+substitutions:
+  node_name: mr-cyan-ccp
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+
+esphome:
+  on_boot:
+    - priority: 700  # CAN is up (rail_guard held setup until the rail passed): listening starts.
+      then:
+        - lambda: id(listen_start) = millis();
+    - priority: -100
+      then:
+        - delay: 12s
+        - lambda: |-
+            const uint32_t listened = millis() - id(listen_start);
+            const bool clean = id(foreign) == 0 && id(rail_ok) && id(bus0)->tx_ready() && listened >= 5000;
+            ESP_LOGI("ccpc", "CCPC READY clean=%u rail=%u foreign=%u listen_ms=%u", clean, id(rail_ok),
+                     (unsigned) id(foreign), (unsigned) listened);
+            if (clean) {
+              id(led_health).execute();
+              id(run).execute();
+            } else {
+              id(gw).set_enabled(false);
+              id(led_fault).execute();
+            }
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components:
+      - rail_guard
+
+rail_guard:
+  setup_priority: 798
+  ready: !lambda return id(rail_ok);
+
+globals:
+  - id: listen_start
+    type: uint32_t
+  - id: foreign
+    type: uint32_t
+  - id: step
+    type: uint8_t
+  - id: blocking
+    type: bool
+  - id: read_hex
+    type: std::string
+
+can_gateway:
+  id: gw
+  setup_priority: 797
+  ports:
+    - id: bus0
+      tx_pin: GPIO2
+      rx_pin: GPIO3
+      bit_rate: 125kbps
+      observe_queue_depth: 128
+      on_frame:
+        - lambda: |-
+            // Listen phase (step 0): nothing at all may be on the segment. Afterwards: the slave only
+            // (0x001 is its bus blocker from step 9 on).
+            const bool ours = id(step) != 0 && !extended && !rtr &&
+                              (can_id == 0x6f1 || can_id == 0x6f2 || (can_id == 0x001 && id(step) >= 9));
+            if (ours)
+              return;
+            if (id(foreign)++ == 0)
+              ESP_LOGE("ccpc", "CCPC FOREIGN n=%u id=%x", (unsigned) id(step), (unsigned) can_id);
+            id(gw).set_enabled(false);
+
+ccp:
+  id: hub
+  can_gateway_id: bus0
+  command_id: 0x6F0
+  response_id: 0x6F1
+  daq_ids: [0x6F2]
+  station_address: 0x5A17
+  response_timeout: 100ms
+  allow_write: true
+  daq_anchor:
+    address: 0xC0DE40
+    expect: [0xC3, 0xCA, 0xD1]
+  on_response:
+    - lambda: |-
+        ESP_LOGI("ccpc", "CCPC RSP n=%u cmd=%02x rc=%u", (unsigned) id(step), command, return_code);
+        if (id(step) == 1 && command == 0x04) {
+          char hex[3];
+          for (unsigned i = 0; i < data.size() && i < 5; i++) {
+            snprintf(hex, sizeof(hex), "%02x", data[i]);
+            id(read_hex) += hex;
+          }
+        }
+  on_error:
+    - lambda: ESP_LOGI("ccpc", "CCPC ERR n=%u cmd=%02x rc=%02x", (unsigned) id(step), command, return_code);
+  on_daq_read:
+    - lambda: |-
+        std::string hex;
+        char byte[3];
+        for (const auto &value : values)
+          for (const uint8_t b : value) {
+            snprintf(byte, sizeof(byte), "%02x", b);
+            hex += byte;
+          }
+        ESP_LOGI("ccpc", "CCPC DAQ n=%u ok=%u anchor=%u frames=%u values=%s warn=%u", (unsigned) id(step), ok,
+                 anchor_ok, frames_seen, hex.empty() ? "-" : hex.c_str(), id(hub).status_has_warning());
+
+interval:
+  # #322-4: keep the TX queue full while the slave blocks the bus. Runs before the hub's loop().
+  - interval: 1ms
+    then:
+      - lambda: |-
+          if (!id(blocking))
+            return;
+          const uint8_t fill[8]{};
+          unsigned n = 0;
+          while (n < 64 && id(bus0)->inject(0x6f4, false, false, fill, sizeof(fill)))
+            n++;
+          if (n != 0)
+            ESP_LOGI("ccpc", "CCPC FILL n=%u frames=%u", (unsigned) id(step), n);
+
+script:
+  - id: ctl  # Control frame to the simulated slave.
+    parameters:
+      op: int
+      arg: int
+    then:
+      - lambda: |-
+          const uint8_t frame[2]{static_cast<uint8_t>(op), static_cast<uint8_t>(arg)};
+          if (!id(bus0)->inject(0x6f3, false, false, frame, sizeof(frame)))
+            ESP_LOGE("ccpc", "CCPC FAULT what=ctl_refused");
+  - id: mark
+    parameters:
+      n: int
+    then:
+      - lambda: |-
+          id(step) = n;
+          ESP_LOGI("ccpc", "CCPC STEP n=%d", n);
+          id(ctl).execute(0xf0, n);
+  - id: daq  # One templated DAQ read on the predeclared DTO ID.
+    then:
+      - ccp.daq_read:
+          id: hub
+          dto_id: !lambda return 0x6F2;
+          fields:
+            - {address: 0xC0DE50, size: 2}
+            - {address: 0xC0DE60, size: 1}
+          samples: 5
+          collect_timeout: 1000
+  - id: read_step  # A DAQ read under slave fault mode `mode` (0 = healthy).
+    parameters:
+      n: int
+      mode: int
+    then:
+      - script.execute:
+          id: mark
+          n: !lambda return n;
+      - script.execute:
+          id: ctl
+          op: 1
+          arg: !lambda return mode;
+      - delay: 50ms
+      - script.execute: daq
+      - delay: 1500ms
+      - lambda: |-
+          ESP_LOGI("ccpc", "CCPC END n=%d warn=%u", n, id(hub).status_has_warning());
+  - id: run
+    then:
+      - script.execute: {id: mark, n: 1}
+      - ccp.connect: {id: hub}
+      - delay: 300ms
+      - ccp.read_memory: {id: hub, ext: 0, address: 0xC0DE00, length: 12}
+      - delay: 700ms
+      - lambda: |-
+          ESP_LOGI("ccpc", "CCPC READ n=1 connected=%u data=%s warn=%u", id(hub).is_connected(),
+                   id(read_hex).c_str(), id(hub).status_has_warning());
+      - script.execute: {id: read_step, n: 2, mode: 0}
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 3, mode: 1}  # negative stop reply
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 4, mode: 0}
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 5, mode: 2}  # negative status reply
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 6, mode: 0}
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 7, mode: 3}  # stop lost: not obeyed, not answered (#322-1)
+      - script.wait: read_step
+      - script.execute: {id: read_step, n: 8, mode: 0}
+      - script.wait: read_step
+      # 9: teardown from loop() (collect timeout) while inject keeps refusing (#322-4).
+      - script.execute: {id: mark, n: 9}
+      - ccp.daq_read:
+          id: hub
+          dto_id: !lambda return 0x6F2;
+          fields:
+            - {address: 0xC0DE50, size: 2}
+            - {address: 0xC0DE60, size: 1}
+          samples: 65535
+          collect_timeout: 800
+      - delay: 400ms
+      - script.execute: {id: ctl, op: 2, arg: 200}  # slave blocks the bus for 2000 ms
+      - delay: 50ms
+      - globals.set: {id: blocking, value: "true"}
+      - delay: 1700ms
+      - globals.set: {id: blocking, value: "false"}
+      - delay: 1500ms
+      - lambda: 'ESP_LOGI("ccpc", "CCPC END n=9 warn=%u", id(hub).status_has_warning());'
+      # 10: writes off (the runtime value of allow_write): no CRO may leave.
+      - script.execute: {id: mark, n: 10}
+      - lambda: id(hub).set_allow_write(false);
+      - ccp.select_cal_page: {id: hub}
+      - delay: 200ms
+      - ccp.raw: {id: hub, data: [0x0C, 0, 0x40]}  # SET_S_STATUS STORE
+      - delay: 200ms
+      - ccp.raw: {id: hub, data: !lambda "return std::vector<uint8_t>{0x0C, 0, 0x04};"}  # RESUME
+      - delay: 500ms
+      - script.execute: {id: mark, n: 11}
+      - lambda: id(hub).set_allow_write(true);
+      - ccp.select_cal_page: {id: hub}
+      - delay: 500ms
+      - script.execute: {id: mark, n: 12}
+      - delay: 200ms
+      - lambda: |-
+          ESP_LOGI("ccpc", "CCPC DONE drops=%u foreign=%u",
+                   (unsigned) id(bus0)->counters().observe_overflow.load(), (unsigned) id(foreign));

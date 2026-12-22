@@ -1,0 +1,157 @@
+# Isolated HIL rig only: simulated CCP slave on Yellow can1, segA, 125 kbit/s (#142, #322).
+# Fictional station 0x5A17; memory byte at address a is (7 * a + 3) & 0xFF.
+# It sends nothing until the master does, and nothing at all once it saw an unknown ID.
+packages:
+  base: !include yellow_common.yaml
+
+esphome:
+  name: mr-yellow-ccp
+  on_boot:
+    - priority: -100
+      then:
+        - script.execute: led_health
+
+globals:
+  - id: step
+    type: uint8_t
+  - id: foreign
+    type: uint32_t
+  - id: mode
+    type: uint8_t
+  - id: mta
+    type: uint32_t
+  - id: dto_id
+    type: uint32_t
+  - id: streaming
+    type: bool
+  - id: dtos
+    type: uint32_t
+  - id: block_until
+    type: uint32_t
+  - id: blocked
+    type: uint32_t
+  - id: fields
+    type: std::vector<std::pair<uint32_t, uint8_t>>
+
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      tx_queue_depth: 64
+      observe_queue_depth: 128
+      on_frame:
+        - lambda: |-
+            const bool ours = !extended && !rtr && (can_id == 0x6f0 || can_id == 0x6f3 || can_id == 0x6f4);
+            if (!ours) {
+              if (id(foreign)++ == 0)
+                ESP_LOGE("ccpc", "CCPC FOREIGN n=%u id=%x", (unsigned) id(step), (unsigned) can_id);
+              id(streaming) = false;
+              id(block_until) = 0;
+              id(gw).set_enabled(false);
+              return;
+            }
+            if (can_id == 0x6f3 && dlc == 2) {
+              if (data[0] == 0xf0) {
+                ESP_LOGI("ccpc", "CCPC SLAVE n=%u streaming=%u dtos=%u blocked=%u", (unsigned) id(step),
+                         id(streaming), (unsigned) id(dtos), (unsigned) id(blocked));
+                id(step) = data[1];
+                id(streaming) = false;
+                id(mode) = 0;
+                id(dtos) = 0;
+                id(blocked) = 0;
+                ESP_LOGI("ccpc", "CCPC STEP n=%u", (unsigned) id(step));
+                if (id(step) == 12)
+                  ESP_LOGI("ccpc", "CCPC DONE drops=%u foreign=%u",
+                           (unsigned) id(can1)->counters().observe_overflow.load(), (unsigned) id(foreign));
+              } else if (data[0] == 1) {
+                id(mode) = data[1];
+              } else if (data[0] == 2) {
+                id(block_until) = millis() + 10u * data[1];
+              }
+              return;
+            }
+            if (can_id != 0x6f0 || dlc != 8 || id(foreign) != 0)
+              return;
+            ESP_LOGI("ccpc", "CCPC CRO n=%u data=%02x%02x%02x%02x%02x%02x%02x%02x dtos=%u", (unsigned) id(step),
+                     data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], (unsigned) id(dtos));
+            const auto u32 = [&](unsigned at) {
+              return uint32_t(data[at]) | uint32_t(data[at + 1]) << 8 | uint32_t(data[at + 2]) << 16 |
+                     uint32_t(data[at + 3]) << 24;
+            };
+            uint8_t crm[8]{0xff, 0x00, data[1]};
+            switch (data[0]) {
+              case 0x01:  // CONNECT: only for the fictional station.
+                if (data[2] != 0x17 || data[3] != 0x5a)
+                  return;
+                break;
+              case 0x02:  // SET_MTA
+                id(mta) = u32(4);
+                break;
+              case 0x04:  // UPLOAD
+                for (unsigned i = 0; i < data[2] && i < 5; i++)
+                  crm[3 + i] = 7 * id(mta)++ + 3;
+                break;
+              case 0x14:  // GET_DAQ_SIZE: one ODT, first PID 0x10
+                id(dto_id) = u32(4);
+                id(fields).clear();
+                crm[3] = 1;
+                crm[4] = 0x10;
+                break;
+              case 0x16:  // WRITE_DAQ
+                id(fields).push_back({u32(4), data[2]});
+                break;
+              case 0x06:  // START_STOP
+                id(streaming) = data[2] == 1;
+                break;
+              case 0x08:  // START_STOP_ALL
+                if (data[2] == 0) {
+                  if (id(mode) == 3)
+                    return;  // #322-1: the stop is lost.
+                  if (id(mode) == 1) {
+                    crm[1] = 0x33;
+                    break;
+                  }
+                  id(streaming) = false;
+                }
+                break;
+              case 0x0c:  // SET_S_STATUS
+                if (id(mode) == 2 && data[2] == 0)
+                  crm[1] = 0x33;
+                break;
+              case 0x15:  // SET_DAQ_PTR
+              case 0x11:  // SELECT_CAL_PAGE
+                break;
+              default:
+                crm[1] = 0x30;
+            }
+            if (!id(can1)->inject(0x6f1, false, false, crm, sizeof(crm)))
+              ESP_LOGE("ccpc", "CCPC FAULT what=crm_refused");
+
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          if (!id(streaming))
+            return;
+          uint8_t dto[8]{0x10};
+          unsigned at = 1;
+          for (const auto &field : id(fields))
+            for (unsigned i = 0; i < field.second && at < 8; i++)
+              dto[at++] = 7 * (field.first + i) + 3;
+          if (id(can1)->inject(id(dto_id), false, false, dto, sizeof(dto)))
+            id(dtos)++;
+  # Bus blocker: ID 0x001 wins every arbitration, so the master's queue cannot drain.
+  - interval: 1ms
+    then:
+      - lambda: |-
+          if (static_cast<int32_t>(id(block_until) - millis()) <= 0)
+            return;
+          const uint8_t fill[8]{};
+          unsigned n = 0;
+          while (n < 64 && id(can1)->inject(0x001, false, false, fill, sizeof(fill)))
+            n++;
+          id(blocked) += n;
