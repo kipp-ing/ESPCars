@@ -590,6 +590,16 @@ The session takes `--quick` (fewer shots, 20 s of flapping) and `--only ROW[,ROW
 selected row passed and `verify.py` is green; 1 a row failed, 2 a row did not run. Regrade the
 evidence with `busoff_check.py --grade OUT/rows`; a quick capture never answers for the full gate.
 
+### Stalled recovery on the classic ESP32 (#328)
+
+`busoff-rx-purple.yaml` with Yellow on `busoff-rx-yellow.yaml` as the listener. The console line
+`RX can0 T Q F 50 0 40 0` gives 40 runs with 50 ms of random levels on Purple's RXD, which end before the
+first recovery attempt. Random levels must already cause the bus-off: after a bus-off from a recessive RXD
+(kind `Y`) REC stays 0. Every run prints one `RXQ` line: REC before and after the recovery start, recovery
+start to ACTIVE (11.0-11.3 ms at 125 kbit/s, sampled every 250 us), ACTIVE to the first frame and the highest
+TEC after it (0). The batch line must say `mute=0`. A stalled run prints its register trace, then what a repeated `twai_node_recover()` and a
+cleared REC change; the last number of the command selects how ([busoff_rx.h](busoff_rx.h)).
+
 ## UDS timing on segA
 
 Use the isolated Cyan–Yellow pair at 125 kbit/s. Build and flash Yellow's

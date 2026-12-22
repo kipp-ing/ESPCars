@@ -16,6 +16,7 @@
 #if SOC_TWAI_SUPPORT_FD
 #include "hal/twaifd_ll.h"
 #else
+#include "esp_private/periph_ctrl.h"
 #include "hal/twai_ll.h"
 #endif
 
@@ -42,7 +43,7 @@ struct Peek : GatewayPort {
 
 class RxFault {
  public:
-  static constexpr uint32_t MAX_MS = 1000, MAX_RUNS = 40, MAX_STALL_MS = 30, MUTE_MS = 3000;
+  static constexpr uint32_t MAX_MS = 1000, MAX_RUNS = 40, MAX_STALL_MS = 30, MUTE_MS = 3000, QUICK_MUTE_MS = 2000;
 
   void attach(GatewayPort *port, const char *name, gpio_num_t rx, uint32_t own_id, uint32_t peer_id) {
     port_ = port;
@@ -100,7 +101,10 @@ class RxFault {
   /// "RX <port> <D|R|N> <L|S> <P|F> <dur_ms> <stall_ms> <runs> <watch_s>"
   /// D dominant, R recessive, N no fault, X dominant 10 ms then recessive (REC >= 128 at bus-off),
   /// Z recessive 5 ms then dominant (dominant during recovery), T random level every 250 us; L live, S node enabled
-  /// under the fault; P priority, F fifo.
+  /// under the fault; P priority, F fifo. Kind Y is recessive until bus-off and then
+  /// random, so receive errors come only while bus-off. Mode Q is L for many runs (#328, classic ESP32 only): one RXQ
+  /// line per run; a stalled recovery is probed with a repeated recover and then with the way to clear REC that
+  /// <watch_s> selects (see clear_rec_()).
   void command(const char *line, bool rail_ok) {
     char port[8], kind, mode, order;
     unsigned dur, stall, runs, watch;
@@ -122,13 +126,14 @@ class RxFault {
       return;
     }
     kind_ = kind;
-    mode_ = mode;
+    quick_ = mode == 'Q';
+    mode_ = quick_ ? 'L' : mode;
     order_ = order;
     dur_ms_ = dur;
     stall_ms_ = stall;
     runs_ = runs;
     watch_ms_ = watch * 1000;
-    run_ = mutes_ = 0;
+    run_ = mutes_ = heals_ = 0;
     enter_(PREP);
   }
 
@@ -146,9 +151,15 @@ class RxFault {
     const uint32_t in_phase = now - phase_ms_;
     switch (phase_) {
       case PREP:
+#if CONFIG_IDF_TARGET_ESP32
+        if (quick_ && port_->is_bus_off() && in_phase > 500 * (heals_ + 1)) {
+          heals_++;
+          this->clear_rec_(3);
+        }
+#endif
         if (ok_ >= 20 && (port_->*Peek::TRACKER).size() <= 1) {
           begin_();
-        } else if (in_phase > 3000) {
+        } else if (in_phase > (quick_ ? 6000 : 3000)) {
           ESP_LOGE("busoff", "RX %s no healthy start, batch stopped", name_);
           phase_ = IDLE;
         }
@@ -164,6 +175,14 @@ class RxFault {
       case WATCH:
         if (ok_ >= 20) {
           this->finish_("GOOD");
+#if CONFIG_IDF_TARGET_ESP32
+        } else if (quick_ && in_phase > QUICK_MUTE_MS && port_->is_bus_off()) {
+          this->snapshot_("MUTE");
+          if (mutes_++ < 3)
+            this->print_();
+          tracing_ = false;
+          enter_(AGAIN);
+#endif
         } else if (in_phase > MUTE_MS && (!port_->is_bus_off() || in_phase > 2 * MUTE_MS)) {
           this->snapshot_("MUTE");
           this->print_();
@@ -172,6 +191,26 @@ class RxFault {
           enter_(HEAL);
         }
         break;
+#if CONFIG_IDF_TARGET_ESP32
+      case AGAIN:  // does the stock call alone end it?
+        if (in_phase < 300) {
+          portENTER_CRITICAL(&(port_->*Peek::MUX));
+          if (port_->is_bus_off())
+            twai_node_recover(port_->*Peek::NODE);
+          portEXIT_CRITICAL(&(port_->*Peek::MUX));
+        } else {
+          this->snapshot_(port_->is_bus_off() ? "AGAIN_MUTE" : "AGAIN_OK");
+          this->clear_rec_(watch_ms_ / 1000);
+          enter_(CLEARED);
+        }
+        break;
+      case CLEARED:  // and with REC at 0?
+        if (in_phase >= 500) {
+          this->snapshot_(port_->is_bus_off() ? "CLEAR_MUTE" : "CLEAR_OK");
+          this->finish_(nullptr);
+        }
+        break;
+#endif
       case HEAL:  // does it come back without help?
         if (in_phase >= (mutes_ == 1 ? watch_ms_ : 0)) {
           ESP_LOGW("busoff", "RX %s heal watch_ms=%u done_ok=%u", name_, (unsigned) in_phase,
@@ -251,10 +290,10 @@ class RxFault {
 
  protected:
   using TxSlot = esphome::can_gateway::TxSlot;
-  enum Phase : uint8_t { IDLE, PREP, FORCED, WATCH, HEAL, REENABLED, RECLAIMED, RESET };
+  enum Phase : uint8_t { IDLE, PREP, FORCED, WATCH, HEAL, REENABLED, RECLAIMED, RESET, AGAIN, CLEARED };
   struct Hw {
     uint8_t status;  // v1: SJA1000 status byte; v2: BS and ES bits at the same places
-    bool reset;
+    bool reset, listen;
     uint8_t tec, rec;
   };
   struct Rec {
@@ -278,6 +317,9 @@ class RxFault {
     const uint32_t tec = twai_ll_get_tec(dev), rec = twai_ll_get_rec(dev);
     h.status = (uint8_t) twai_ll_get_status(dev);
     h.reset = twai_ll_is_in_reset_mode(dev);
+#if CONFIG_IDF_TARGET_ESP32
+    h.listen = dev->mode_reg.lom;
+#endif
 #endif
     h.tec = tec > 255 ? 255 : tec;
     h.rec = rec > 255 ? 255 : rec;
@@ -315,10 +357,23 @@ class RxFault {
   }
 
   void sample_() {
-    if (kind_ == 'T' && !restored_)
+    if ((kind_ == 'T' || (kind_ == 'Y' && offs_ != 0)) && !restored_)
       this->connect_(esp_random() & 1 ? GPIO_MATRIX_CONST_ONE_INPUT : GPIO_MATRIX_CONST_ZERO_INPUT);
     const Hw h = hw_();
-    const uint8_t key = (h.status & 0xC0) | (h.reset ? 1 : 0) | (h.tec >= 128 ? 2 : 0) | (h.rec >= 128 ? 4 : 0);
+    if (active_us_ != 0 && (h.status & 0x80) == 0 && h.tec > post_tec_)
+      post_tec_ = h.tec;
+    if (quick_ && (h.status & 0x80) != 0) {
+      // A recovery starts when reset mode ends, and again when TEC jumps back up while it counts down.
+      if (!h.reset && (was_.reset || h.tec > was_.tec + 8)) {
+        go_us_ = (uint32_t) esp_timer_get_time();
+        go_rec_before_ = was_.rec;
+        go_rec_ = h.rec;
+        go_n_ = go_n_ + 1;
+      }
+    }
+    was_ = h;
+    const uint8_t key = (h.status & 0xC0) | (h.reset ? 1 : 0) | (h.tec >= 128 ? 2 : 0) | (h.rec >= 128 ? 4 : 0) |
+                        (h.rec != 0 ? 8 : 0) | (quick_ && (h.status & 0x80) != 0 ? h.rec & 0x30 : 0);
     if (key == key_)
       return;
     key_ = key;
@@ -338,7 +393,7 @@ class RxFault {
   void force_() {
     if (kind_ == 'D' || kind_ == 'X') {
       this->connect_(GPIO_MATRIX_CONST_ZERO_INPUT);
-    } else if (kind_ == 'R' || kind_ == 'Z') {
+    } else if (kind_ == 'R' || kind_ == 'Z' || kind_ == 'Y') {
       this->connect_(GPIO_MATRIX_CONST_ONE_INPUT);
     }
   }
@@ -368,6 +423,11 @@ class RxFault {
     key_ = 0xFF;
     tracing_ = true;
     first_inject_ = true;
+    go_n_ = 0;
+    post_tec_ = 0;
+    toggle_ = false;
+    active_us_ = first_us_ = 0;
+    was_ = {};
     start_us_ = (uint32_t) esp_timer_get_time();
     esp_timer_start_periodic(sample_timer_, 250);
     if (kind_ == 'X' || kind_ == 'Z')
@@ -432,8 +492,9 @@ class RxFault {
       int w = 0;
       for (uint32_t j = i; j < n && j < i + 4; j++) {
         const Rec &r = trace_[j];
-        w += snprintf(buf + w, sizeof(buf) - w, " |%" PRIu32 " %c%u>%u %02X%s %u/%u o%u h%u e%u", r.us - start_us_,
-                      r.what, r.a, r.b, r.hw.status, r.hw.reset ? "R" : "", r.hw.tec, r.hw.rec, r.out, r.held, r.err);
+        w += snprintf(buf + w, sizeof(buf) - w, " |%" PRIu32 " %c%u>%u %02X%s%s %u/%u o%u h%u e%u", r.us - start_us_,
+                      r.what, r.a, r.b, r.hw.status, r.hw.reset ? "R" : "", r.hw.listen ? "L" : "", r.hw.tec, r.hw.rec,
+                      r.out, r.held, r.err);
       }
       ESP_LOGI("busoff", "RXT %s %u%s", name_, (unsigned) run_, buf);
     }
@@ -441,15 +502,59 @@ class RxFault {
       ESP_LOGW("busoff", "RXT %s lost=%u", name_, (unsigned) (n_ - DEPTH));
   }
 
+#if CONFIG_IDF_TARGET_ESP32
+  /// The probe that proves the cause. SJA1000 ignores a write to REC while bus-off, so this prints what the plain
+  /// write does before it re-triggers bus-off through TEC, as twai_hal_get_events() does at bus-off entry.
+  /// 1: only that. 3: with a peripheral reset first, as the driver's errata path does. 5: as 1, and reset mode on and
+  /// off once the recovery is complete (errata TWAI-3.13.3).
+  void clear_rec_(uint32_t how) {
+    auto *dev = TWAI_LL_GET_HW(port_->index());
+    portENTER_CRITICAL(&(port_->*Peek::MUX));
+    const Hw a = hw_();
+    twai_ll_enter_reset_mode(dev);
+    twai_ll_set_rec(dev, 0);
+    const Hw b = hw_();
+    if (how == 3) {
+      twai_ll_reg_save_t regs;
+      twai_ll_save_reg(dev, &regs);
+      regs.tx_error_counter_reg = regs.rx_error_counter_reg = 0;
+      PERIPH_RCC_ATOMIC() { twai_ll_reset_register(0); }
+      twai_ll_enter_reset_mode(dev);
+      twai_ll_enable_extended_reg_layout(dev);
+      twai_ll_restore_reg(dev, &regs);
+    }
+    toggle_ = how == 5;
+    twai_ll_set_tec(dev, 0);
+    twai_ll_set_tec(dev, 255);
+    const Hw c = hw_();
+    (void) twai_ll_get_and_clear_intrs(dev);
+    go_us_ = (uint32_t) esp_timer_get_time();
+    twai_node_recover(port_->*Peek::NODE);
+    portEXIT_CRITICAL(&(port_->*Peek::MUX));
+    ESP_LOGW("busoff", "RX %s clear%u before=%02X %u/%u rec_write=%02X %u/%u retrigger=%02X %u/%u", name_,
+             (unsigned) how, a.status, a.tec, a.rec, b.status, b.tec, b.rec, c.status, c.tec, c.rec);
+  }
+#endif
+
   void finish_(const char *verdict) {
+    if (quick_ && verdict != nullptr)
+      last_ = verdict;
+    if (quick_)
+      ESP_LOGI("busoff",
+               "RXQ %s %u %s offs=%u starts=%u rec=%u>%u to_active_us=%d to_first_us=%d tec_after=%u heals=%u", name_,
+               (unsigned) run_, last_, (unsigned) offs_, (unsigned) go_n_, go_rec_before_, go_rec_,
+               active_us_ == 0 ? -1 : (int) (active_us_ - go_us_), first_us_ == 0 ? -1 : (int) (first_us_ - active_us_),
+               post_tec_, (unsigned) heals_);
     if (verdict != nullptr) {
-      this->snapshot_(verdict);
-      const bool show = run_ == 0 || offs_ > 1;
+      if (!quick_)
+        this->snapshot_(verdict);
+      const bool show = run_ == 0 || (offs_ > 1 && !quick_);
       if (show && tracing_)
         this->print_();
     }
     tracing_ = false;
     esp_timer_stop(sample_timer_);
+    heals_ = 0;
     if (++run_ < runs_) {
       enter_(PREP);
       return;
@@ -465,7 +570,12 @@ class RxFault {
   gpio_num_t rx_{GPIO_NUM_NC};
   uint32_t own_id_{0}, peer_id_{0};
   esp_timer_handle_t restore_timer_{nullptr}, sample_timer_{nullptr}, swap_timer_{nullptr};
-  bool attached_{false}, boot_timer_{false};
+  bool attached_{false}, boot_timer_{false}, quick_{false};
+  Hw was_{};
+  volatile uint32_t go_us_{0}, go_n_{0}, active_us_{0}, first_us_{0};
+  volatile uint8_t go_rec_before_{0}, go_rec_{0}, post_tec_{0};
+  volatile bool toggle_{false};
+  uint32_t heals_{0};
   Phase phase_{IDLE};
   uint32_t phase_ms_{0};
   char kind_{'N'}, mode_{'L'}, order_{'P'};
@@ -500,6 +610,17 @@ bool IRAM_ATTR RxFault::on_state(twai_node_handle_t, const twai_state_change_eve
   self->first_inject_ = true;
   if (e->new_sta == TWAI_ERROR_BUS_OFF)
     self->offs_ = self->offs_ + 1;
+  if (e->old_sta == TWAI_ERROR_BUS_OFF && e->new_sta != TWAI_ERROR_BUS_OFF) {
+    self->active_us_ = (uint32_t) esp_timer_get_time();
+    self->first_us_ = 0;
+#if CONFIG_IDF_TARGET_ESP32
+    if (self->toggle_) {
+      auto *dev = TWAI_LL_GET_HW(0);
+      twai_ll_enter_reset_mode(dev);
+      twai_ll_exit_reset_mode(dev);
+    }
+#endif
+  }
   return false;
 }
 
@@ -514,6 +635,8 @@ bool IRAM_ATTR RxFault::on_tx(twai_node_handle_t, const twai_tx_done_event_data_
   if (ok) {
     if (self->ok_ == 0)
       self->first_age_ = age;
+    if (self->first_us_ == 0)
+      self->first_us_ = (uint32_t) esp_timer_get_time();
     if (age > self->max_age_)
       self->max_age_ = age;
     if (self->ok_ < 3 && self->restored_)
