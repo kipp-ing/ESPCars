@@ -1,53 +1,61 @@
-# Portal bench checklist (PS-M2-06..13, PS-M3-06/07, PS-M5-*)
+# Portal bench checklist (PS-M2-06..13, PS-M3-06/07, PS-M5-*, PS-M6-05/07)
 
-Board: identified by MAC, test image `tests/components/portal/test.esp32-c6-idf.yaml` (no bus
-component; template entities only). `H=<board ip>`, `U=demo:demo-pass` (the fixture's `auth:`).
-Before flashing record the running image; restore it afterwards. Schema check of live JSON:
-`curl -s http://$H/api/v1/state | python3 script/portal_schema.py /dev/stdin`.
+## Automated: `script/hil/portal_check.py`
+
+Image [portal-check-yellow.yaml](../hil/portal-check-yellow.yaml) (Yellow, template entities only;
+usage in [HIL.md](../hil/HIL.md#portal_check-on-yellow-wifi)). Exit 0: all rows pass, 1: a row
+failed, 2: no evidence.
+
+```bash
+.venv/bin/python script/hil/bench_lock.py run --purpose "portal check" cyan yellow purple -- bash -c '
+  .venv/bin/python script/hil/hil_flash.py yellow tests/hil/portal-check-yellow.yaml || exit
+  .venv/bin/python script/hil/portal_check.py --out "/tmp/portal-$(date +%Y%m%d-%H%M%S)"; rc=$?
+  script/hil/flash.sh && .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 && exit $rc
+'
+```
+
+| row | what must hold |
+|---|---|
+| `state-open`, `page-open` | 200 without login; state chunked and valid; page gzip, no-store, nosniff, CSP (M2-06, M2-09) |
+| `query-rules` | 400 / 404 / 204 per PTL-HTTP-3/4, longest dotted path with `after`, `?after=` after a POST (M2-08, M3-05) |
+| `login`, `not-found`, `replay` | 401 + Digest challenge, 404 only with login; replayed, foreign-route, unknown, evicted and expired (5 min) nonces refused, `stale=TRUE` only for right credentials (M3-07, #187) |
+| `round-trips`, `refusals`, `button-bodies`, `transport` | switch, select, number, form; 400/422 recorded in the tree; button bodies refused (#188); 411 and form > 1 KiB recorded nowhere |
+| `origin` | foreign origin 403 on JSON, form, button, anonymous and GET with no action; same origin 202 with login, 401 without (#143 P9-06) |
+| `utf8-nul`, `numbers` | 63-byte UTF-8 option accepted, oversized and NUL refused; large and non-finite numbers in actions and sensors (#143 P9-07) |
+| `busy`, `parallel`, `body-bleed` | only 202/409/503 (503 empty) for authenticated POSTs under load with valid states; 100 alternating bodies each match their request |
+| `limit`, `switch-off` | crossing advances `seq` with `limit` evidence; `switch_off` node absent after switching off over the portal (#83) |
+| `toggle-polling` | 30 `switch_off` toggles while polling, every state valid and consistent (#143 P9-07) |
+| `heap`, `stack` | largest block shrinks by 1 KB at most over 600 state requests; httpd stack high-water >= 1024 B (#83, M2-07) |
+| `no-reboot`, `restart-load` | no unexpected reboot; restart under a POST loop gives exactly one software reset (B1) |
+
+## Last automated run: 2026-12-22, Yellow (ESP32-C5), ESPHome 2026.11.0 (c76414a)
+
+23 of 24 rows green. **`utf8-nul` fails on `nul_form`**: a form body `value=run%00` answers 202 and
+sets `run` instead of 400 `invalid_body` (PTL-ACT-10); ESPHome's `web_server_idf` hands the portal
+the decoded value cut at the NUL. httpd stack high-water 1412 B free; largest free block unchanged
+(131072 B) over 600 state requests. Ring `verify.py` green afterwards.
+
+## Manual
+
+Test image `tests/components/portal/test.esp32-c6-idf.yaml` (no bus component). `H=<board ip>`.
 
 | step | command | expect |
 |---|---|---|
-| state open | `curl -si http://$H/api/v1/state` | 200, `Transfer-Encoding: chunked`, validates (M2-06) |
-| page open | `curl -si http://$H/ \| head -12` | 200 gzip, no-store, nosniff, no login (M2-09) |
-| query rules | `?x=1` -> 400; `?after=abc` -> 400; `?path=nope` -> 404; `?after=<seq>` -> 204 | (M2-08) |
-| 401 without login | `curl -si -X POST -d '' http://$H/api/v1/actions/vehicle.logger/restart` | 401 + Digest challenge, `seq` unchanged (M2-09, M3-07) |
-| 202 with login | `curl -si --digest -u $U -X POST -d '' http://$H/api/v1/actions/vehicle.device/restart` | 202 running/queued, next state shows accepted/applied |
-| switch round trip | `curl --digest -u $U -H 'Content-Type: application/json' -d '{"value":true}' http://$H/api/v1/actions/vehicle.logger/logging`, then state, then `false` | value true then false (M3-06) |
-| select / number | `-d '{"value":"run"}'` on `vehicle.device/mode`; `-d '{"value":12}'` on `vehicle.device/interval` | accepted |
-| refusals | `{"value":99}` on interval -> 422 out_of_range; `{"value":"x"}` on mode -> 422 unknown_option; `{"value":"x"}` on logging -> 400 wrong_type; `-d 'junk'` with JSON type -> 400 invalid_body | recorded as refused in the tree (M3-07) |
-| 404 | `curl -si --digest -u $U -X POST -d '' .../actions/nope/x` and `.../actions/vehicle.logger/nope` | 404 with credentials; without them 401, because credentials are checked before the route (M3-07) |
-| 411 | `curl -si --digest -u $U -X POST http://$H/api/v1/actions/vehicle.device/restart` (no `-d`) | 411 from web_server_idf, nothing recorded |
-| form >1 KiB | `-d "value=$(head -c 1500 /dev/zero \| tr '\0' a)"` | 400 from web_server_idf, nothing recorded |
-| curl form default | `-d '{"value":true}'` without the JSON header | 400 invalid_body (form body); `-d 'value=true'` works |
-| busy | two POSTs back to back on one action | second may be 409 `{"error":"busy"}`, not recorded |
-| 503 lock timeout | hammer 20 parallel POSTs while polling state | only 202/409/503 appear, 503 has empty body, tree unchanged by it |
-| heap / stack | log lines `free heap`, `max block`, httpd stack high-water after a full state | stack >= 1024 B (M2-07); numbers to the board (M2-11) |
-| shutdown / OTA | start a POST loop (`while true; do curl -s -o /dev/null --digest -u $U -X POST -d '' http://$H/api/v1/actions/vehicle.device/restart; done`) and press the device's restart (or OTA the same image) | no crash, no reboot loop, no panic in the log; requests during shutdown are served or refused (B1) |
-| N1 back to back | alternate a big JSON body POST (200 B) and an empty button POST, 100x | each result matches its own request (no body bleed) |
-| AP fallback | join the AP, `curl -si http://192.168.4.1/`, `/api/v1/state`, `/wifi`, `/config.json`, `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/zzz` | page, state with `wifi_setup` link, WiFi page, JSON, then 302 `Location: http://192.168.4.1/` x4 (M2-10, M2-12) |
+| AP fallback (phone) | join the AP, `curl -si http://192.168.4.1/`, `/api/v1/state`, `/wifi`, `/config.json`, `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/zzz` | page, state with `wifi_setup` link, WiFi page, JSON, then 302 `Location: http://192.168.4.1/` x4 (M2-10, M2-12) |
+| AP toggle while polling | take the AP up and down with the page open | `links` follows, `seq` advances (#143 P9-07) |
 | page: toggle / dropdown | click the logging toggle, pick a mode | result chip appears without clicking elsewhere, `seq` in the header follows the board (M3-10) |
 | page: clocks | leave the page idle 15 s | `up …` and the chip ages keep counting (M3-10) |
+| page: Digest | wait five minutes after a press and press again | no credential prompt (#187) |
+| page: prerequisites | press a button with `before:`, cut the network in between | the sequence aborts with a visible error (#143 P9-06) |
+| OTA under load | OTA the same image during a POST loop | no panic, no reboot loop (B1) |
 | no-auth image | a build without actions or `auth:` | state 200; no action POST route; adding an action without auth fails config validation (#188) |
 
-## Last run: 2026-10-12, ESP32-C6, ESPHome 2026.7.0 (8695e40)
+No board evidence is possible for the 503 on a lock or loop timeout (not provokable over HTTP; host
+tests) and for non-finite series elements (no series provider ships).
 
-All rows green, the page rows after the fix in 8695e40. httpd stack high-water at least 1448 B free;
-idle heap of this test image 285-290 KB free, largest block 264 KB. AP fallback checked with a phone: portal,
-captive redirects, Digest prompt on an action, `/wifi`. Note: credentials saved through `/wifi` bring the board
-back over DHCP, not on its `manual_ip` (find it via `<name>.local`); the next image uses its YAML networks again.
+## Last manual run: 2026-10-12, ESP32-C6, ESPHome 2026.7.0 (8695e40)
 
-## #187 / #188 bench checks
-
-Use only the fictional template controls. Capture one valid `Authorization` header from a successful
-Digest POST, then resend it unchanged, resend it with a different value, and send it to a different
-action route: each must return 401 with no result/sequence change and no entity call. A fresh nonce
-and increasing `nc` must still permit `curl --digest`; an unknown nonce and a nonce older than five
-minutes must return 401, with `stale=TRUE` in the challenge when the credentials are right and without
-it for a wrong password. Exercise eviction with eight newer challenges on a never-used nonce; a nonce
-that has already granted an action must survive eight unauthenticated POSTs. In a browser, wait five
-minutes after a press and press again: no credential prompt may appear. A path-rewriting proxy is
-unsupported. This is PTL-ACT-6's remaining real `web_server_idf` GAP; host stubs do not check MD5.
-
-With fresh authentication per request, button bodies `{"value":false}`, `{"x":1}`, form `value=off`
-and form `x=1` must return 400 `invalid_body` without a press. Empty and `{}` must still press once.
-The orchestrator also runs `verify.py`; these behavior changes remain bench-pending until it passes.
+All rows green, the page rows after the fix in 8695e40. Idle heap of the test image 285-290 KB free,
+largest block 264 KB. AP fallback checked with a phone: portal, captive redirects, Digest prompt on
+an action, `/wifi`. Note: credentials saved through `/wifi` bring the board back over DHCP, not on
+its `manual_ip` (find it via `<name>.local`); the next image uses its YAML networks again.

@@ -454,6 +454,16 @@ Outside this campaign are deep sleep (AWAKE stays high on Yellow), USB or
 12 V replug as reset tests, card swap, 36/72-minute holds and queues older than
 10 minutes.
 
+### portal_check on Yellow (WiFi)
+
+[portal-check-yellow.yaml](portal-check-yellow.yaml) has template entities and the restart button
+only; WiFi from the ignored `tests/hil/secrets.yaml`. Flash it with `hil_flash.py yellow` in a
+session holding all three boards, run `script/hil/portal_check.py --out <new dir>` (about 10 min,
+5 of them waiting for a nonce to expire), then restore the ring with `flash.sh` and `verify.py`.
+The command, the rows and the manual remainder are in [BENCH.md](../portal/BENCH.md).
+`--grade <dir>/capture.json` grades a finished run again. The output holds the board's IP address:
+keep it outside the repo.
+
 ## Full-load SD collection (500 kbit, 90 %)
 
 Use these images only on the isolated HIL bench. Each generator offers
