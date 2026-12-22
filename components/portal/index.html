@@ -557,7 +557,8 @@ function toast(t) {
   toast.t = setTimeout(function () { el.hidden = true; }, 4000);
 }
 function send(path, value, cb) {
-  var opts = {method:"POST"};
+  var abort = new AbortController(), opts = {method:"POST", signal:abort.signal};
+  setTimeout(function () { abort.abort(); }, 30000);  // may have run: never re-send
   if (value !== undefined) {
     opts.headers = {"Content-Type":"application/json"};
     opts.body = JSON.stringify({value:value});
@@ -567,7 +568,7 @@ function send(path, value, cb) {
     if (r.ok) return cb({s:"running"});
     return r.json().then(function (j) { cb({s:"refused", t:j && j.error === "busy" ? L.busy : wtxt(j && j.result && j.result.why) || "HTTP " + r.status}); },
       function () { cb({s:"refused", t:"HTTP " + r.status}); });
-  }, function () { cb({s:"refused", t:L.net}); });
+  }, function () { cb(abort.signal.aborted ? {s:"unknown", t:L.transport_timeout} : {s:"refused", t:L.net}); });
 }
 async function fetchRetry(url, opts, stop) {
   for (var n = 3;; n--) {
@@ -608,7 +609,7 @@ function presets(list, k, cb) {
   var p = list[k] || {}, a = C.findAction(app.tree, p.action);
   if (!a || !a.path) return cb(p.action);
   send(a.path, p.value, function (r) {
-    if (r.s === "refused") return cb(a.label + " (" + r.t + ")");
+    if (r.s !== "running") return cb(a.label + " (" + r.t + ")");
     waitDone(p.action, function (error) {
       if (error) return cb(a.label + " (" + error + ")");
       presets(list, k + 1, cb);
@@ -620,7 +621,7 @@ function doAction(a, value) {
   var at = Date.now();
   function done(p) { p.at = p.s === "running" ? at : Date.now(); app.pend[a.ref] = p; app.seq = null; render(true); poll(); }
   function run() {
-    app.pend[a.ref] = {s:"running", at:at};
+    app.pend[a.ref] = {s:"running", at:at + 3e4};
     render(true);
     presets(Array.isArray(a.h.before) ? a.h.before : [], 0, function (fail) {
       if (fail) return done({s:"refused", t:fill(L.before, {s:fail})});
