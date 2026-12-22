@@ -17,14 +17,6 @@
 
 #include <esp_idf_version.h>
 #include <soc/soc_caps.h>
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
-#include <esp_timer.h>
-#include <hal/twaifd_ll.h>
-#endif
-#ifdef USE_ESP32_VARIANT_ESP32
-#include <esp_private/periph_ctrl.h>
-#include <hal/twai_ll.h>
-#endif
 
 #include <cinttypes>
 #include <cmath>
@@ -35,12 +27,23 @@
 // The bus-off orphan reclamation (OutstandingTracker, gateway_core.h) and the
 // TX-queue occupancy gates encode driver-internal behavior of esp_driver_twai
 // that was established by reading and hardware-testing IDF 5.5.x. A newer IDF
-// may change any of it — e.g. delivering on_tx_done for the frame halted by
-// bus-off would turn the eager head reclaim into a double release. Re-verify
-// the contract points listed on OutstandingTracker before raising this bound.
+// may change any of it — e.g. mounting the next frame without a completion for
+// the last one would turn the head reclaim into a double release. Before raising
+// this bound, re-verify the contract points listed on OutstandingTracker, on
+// join_bus_() (HAL v2) and on clear_rec_while_bus_off() (classic ESP32).
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
 #error \
     "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x; set esp32: framework: version: 5.5.6"
+#endif
+
+// Private driver headers, below the guard so that a newer IDF reports the reason first.
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#include <esp_timer.h>
+#include <hal/twaifd_ll.h>
+#endif
+#ifdef USE_ESP32_VARIANT_ESP32
+#include <esp_private/periph_ctrl.h>
+#include <hal/twai_ll.h>
 #endif
 
 // IDF 5.5.6: v1 has one mounted frame. The C6 halts it silently at bus-off:
@@ -321,7 +324,8 @@ bool GatewayPort::join_bus_() {
   // twai_hal_start). The controller raises FCSI once it has seen 11 recessive bits in a row.
   // Do the same with a limit: after success the driver's own poll finds FCSI set and returns at
   // once, so no RXD fault can block it, whenever it starts. The CPU interrupt is still off here,
-  // so nothing else clears FCSI.
+  // so nothing else clears FCSI. Contract with the driver: the enable polls this same flag and does
+  // not clear it first, and controller number = port index (first free one, ports start in order).
   auto *hw = TWAIFD_LL_GET_HW(this->index_);
   const int64_t limit_us = static_cast<int64_t>(JOIN_LIMIT_BITS) * 1000000 / this->bit_rate_;
   twaifd_ll_clr_intr_status(hw, TWAIFD_LL_INTR_FSM_CHANGE);
@@ -352,6 +356,10 @@ bool GatewayPort::retry_start_() {
 bool GatewayPort::enable_() {
   if (twai_node_enable(this->node_) != ESP_OK) {
     ESP_LOGE(TAG, "Port %u: enable failed", this->index_);
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    // join_bus_() switched the controller on: off again, or it acknowledges frames nobody reads.
+    twaifd_ll_enable_hw(TWAIFD_LL_GET_HW(this->index_), false);
+#endif
     return false;
   }
 
@@ -544,6 +552,8 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
 // bits. The peripheral reset before it, the driver's own errata sequence (twai_hal_backup_config,
 // twai_hal_restore_config), drops what the noise left inside the controller: without it TEC rose by
 // about 70 with every frame sent after the recovery, up to the next bus-off.
+// Contract with the driver: TX_BUFF_OCCUPIED is already clear in its state flags at bus-off, and
+// twai_node_recover() sets RECOVERING, so the reset leaves the flags true.
 // Call it under mux_, right before twai_node_recover(): that masks the TWAI ISR of this core.
 // https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html
 static void clear_rec_while_bus_off() {

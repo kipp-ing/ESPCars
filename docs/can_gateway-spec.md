@@ -454,7 +454,8 @@ the controller off again, log the cause once at ERROR and wait: `NOT_RUNNING`, n
 queued, no route from or to it wired, and the component's error status set. The other port, and the node, start
 normally. The gateway loop shall try all waiting ports once per 1000 ms with the same limit; on success the port
 is enabled, set running, its routes are wired when the other end runs, `Port N: bus idle seen, started` is
-logged, and the error status is cleared when no port waits. On HAL v1 none of this is built.
+logged, and the error status is cleared when no port waits. If `twai_node_enable()` fails after the join, the port
+shall switch the controller off again. On HAL v1 none of this is built.
 *Acceptance:* RXD dominant at boot: setup returns within the limit, the second port transmits and receives, the
 waiting port refuses injects and nothing it refused is sent later; released, it runs after at most one retry
 period; both ports stuck, they start independently; a saturated bus with 11 recessive bits per frame starts at

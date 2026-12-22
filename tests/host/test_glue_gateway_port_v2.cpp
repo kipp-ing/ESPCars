@@ -170,4 +170,43 @@ TEST(gateway_v2_later_port_failure_leaves_a_waiting_port_untouched) {
   CHECK(!fake_twai[0].ena);
   CHECK_EQ(p.a.health(), PortHealth::NOT_RUNNING);
 }
+
+// The join has switched the controller on by then: a port that is not running must not acknowledge.
+TEST(gateway_v2_enable_failure_switches_the_controller_off_and_is_retried) {
+  Pair p;
+  fake_twai[1].recessive = dominant;
+  p.gateway.setup();
+  fake_twai[1].recessive = idle;
+  fail_step = 3;
+  enable_calls = 0;
+  fail_enable_at = 1;
+  p.loop(1000);
+  fail_step = 0;
+  CHECK(!fake_twai[1].ena);
+  CHECK_EQ(p.b.health(), PortHealth::NOT_RUNNING);
+  CHECK(p.a.route_out_ == nullptr);
+  CHECK(p.gateway.error != nullptr);
+  p.loop(1000);
+  CHECK_EQ(p.b.health(), PortHealth::UP);
+  CHECK(p.gateway.error == nullptr);
+
+  Pair q;
+  fail_step = 3;
+  enable_calls = 0;
+  fail_enable_at = 2;
+  q.gateway.setup();
+  fail_step = 0;
+  CHECK(q.gateway.failed);
+  CHECK(!fake_twai[1].ena);
+}
+
+// A flag left over from before says nothing about the bus now.
+TEST(gateway_v2_join_ignores_a_stale_idle_flag) {
+  Pair p;
+  fake_twai[1].recessive = dominant;
+  fake_twai[1].fcsi = true;
+  p.gateway.setup();
+  CHECK_EQ(p.b.health(), PortHealth::NOT_RUNNING);
+  CHECK(!fake_twai[1].hung);
+}
 }  // namespace gateway_port_test
