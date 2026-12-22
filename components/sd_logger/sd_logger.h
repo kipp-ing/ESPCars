@@ -113,10 +113,9 @@ struct TextRecord {
 /// **Never hold this across a socket write or card I/O** — every caller in sd_logger.cpp takes it
 /// for a scan and gives it back before it touches the world.
 ///
-/// **`xSemaphoreCreateMutex()` is not recursive, and this guard takes it with `portMAX_DELAY`.** A
-/// scope that takes it twice does not assert, does not time out and does not log: the task blocks on
-/// itself forever, and on the writer task that is the end of logging for the run with no counter
-/// moving to say so. No scope in this component encloses a second take today, but the trap is one
+/// **`xSemaphoreCreateMutex()` is not recursive, and this guard, unless `bounded`, waits without limit.** A
+/// scope that takes it twice does not assert: the task blocks on itself forever, and on the writer
+/// task that is the end of logging for the run. One stall count and one WARN after 1 s say so. No scope in this component encloses a second take today, but the trap is one
 /// edit wide and the edit looks harmless — `enter_failed_()` takes this lock (it clears the index)
 /// and is reachable from deep inside the write path (`ensure_room_()` -> `flush_block_()` -> a
 /// failing `write()`), so widening any existing lock scope to enclose a write call is enough to

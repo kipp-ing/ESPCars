@@ -5,11 +5,10 @@ applies to every agent, not only Claude. Its hard rules hold here too, above
 all: TX on a vehicle bus is safety-relevant, stay external-component-safe, and
 never commit real vehicle data (`script/check_no_private_data.py` guards it).
 
-Currently running work: the robustness push,
-[`docs/PLAN-robustness.md`](docs/PLAN-robustness.md) — your task names its work
-package (F1, A1, S1, …). Open items are GitHub issues, labelled per component
-and `bench-pending` where a bench run is owed. The bench state is
-[`docs/HANDOVER.md`](docs/HANDOVER.md). The behavior-neutrality rules cited
+Current focus and bench state: [`docs/HANDOVER.md`](docs/HANDOVER.md). Open items
+are GitHub issues, labelled per component and `bench-pending` where a bench run is
+owed; package names in them (F1, A1, S1, …) refer to
+[`docs/PLAN-robustness.md`](docs/PLAN-robustness.md). The behavior-neutrality rules cited
 below are in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md#behavior-neutrality);
 the bench debt is the `bench-pending` issue label, with H1
 ([#132](https://github.com/kipp-ing/ESPCars/issues/132)) as its umbrella.
