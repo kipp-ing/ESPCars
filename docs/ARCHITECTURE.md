@@ -184,7 +184,8 @@ ISR fills are always internal, and only task-to-task buffers move to PSRAM. "Gua
 - Behind a full record ring the tap rings add their own time before the first loss.
 
 Loss without a full buffer: a tap record is also discarded, and counted in `card_dropped`, when its ring made no
-progress for 10 min or there is no writable file.
+progress for 10 min. While there is no writable file, tap records stay in their tap rings; an overflow there counts
+in `tap_dropped`.
 
 ## Dependency rules
 

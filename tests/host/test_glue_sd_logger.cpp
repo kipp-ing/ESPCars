@@ -1213,6 +1213,69 @@ TEST(sdl_tap_expiry_clock_refreshes_only_on_progress) {
   CHECK_EQ(log.dropped_records_.load(), 0u);
 }
 
+// SDL-W-9: with no writable file the tap records stay where they are. A full tap ring then refuses the
+// ISR's push, which the gateway counts as tap_dropped; card_dropped stays untouched.
+TEST(sdl_w9_unmounted_tap_records_stay_queued_and_overflow_at_the_tap_ring) {
+  reset_fakes();
+  SdLogger log;
+  log.mounted_ = false;
+  can_gateway::TapRecord tap{};
+  while (log.port.rx.size() < log.port.rx.capacity())
+    CHECK(log.port.rx.push(tap));
+  CHECK(log.port.tx.push(tap));
+  run_tap_drain(log, 5, [&](unsigned) { CHECK(!log.port.rx.push(tap)); });
+  CHECK_EQ(log.port.rx.size(), log.port.rx.capacity());
+  CHECK_EQ(log.port.tx.size(), 1u);
+  CHECK_EQ(log.head_.load(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.can_taps_[0].drained.load(), 0u);
+}
+
+// A record ring that frees one slot at a time, and only every `period`th pass: each of the four tap
+// queues gets every fourth slot, and each queue still comes out in order.
+TEST(sdl_tap_full_record_ring_shares_freed_slots_between_queues) {
+  for (unsigned period : {1u, 4u}) {
+    reset_fakes();
+    SdLogger log;
+    TapPort second_port;
+    log.can_taps_[1].port = &second_port;
+    log.can_tap_count_ = 2;
+    while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+      CHECK(log.push_record(LogRecord{}));
+    decltype(second_port.rx) *queues[4] = {&log.port.rx, &log.port.tx, &second_port.rx, &second_port.tx};
+    can_gateway::TapRecord tap{};
+    for (uint32_t q = 0; q < 4; q++) {
+      for (uint32_t i = 0; i < 4; i++) {
+        tap.t_us = 100 * (q + 1) + i;
+        CHECK(queues[q]->push(tap));
+      }
+    }
+    std::vector<uint32_t> seen;
+    LogRecord out{};
+    run_tap_drain(log, 8 * period + 1, [&](unsigned pass) {
+      if (pass % period == 0 && pass <= 8 * period) {
+        CHECK(log.pop_record_(out));
+        if (out.t_us >= 100)
+          seen.push_back(out.t_us);
+      }
+    });
+    for (auto *queue : queues)
+      CHECK_EQ(queue->size(), 2u);
+    while (log.pop_record_(out)) {
+      if (out.t_us >= 100)
+        seen.push_back(out.t_us);
+    }
+    CHECK_EQ(seen.size(), 8u);
+    for (uint32_t q = 0; q < 4; q++) {
+      uint32_t expected = 100 * (q + 1);
+      for (uint32_t t_us : seen) {
+        if (t_us / 100 == q + 1)
+          CHECK_EQ(t_us, expected++);
+      }
+    }
+  }
+}
+
 static void check_continuous_tap_stream(bool tx) {
   reset_fakes();
   SdLogger log;

@@ -175,9 +175,10 @@ full (raise `buffer_depth`), `tap_dropped` is the gateway's RX ISR finding a
 tap ring full (raise `can_gateway`'s `log_tap_queue_depth`, or `buffer_depth` if
 `ring_hw` is at its top: the tap rings hold what a full record ring cannot take), `text_dropped`
 is a captured log line finding the text ring full (raise
-`esphome_logs.buffer_depth`), `card_dropped` is everything lost because
+`esphome_logs.buffer_depth`), `card_dropped` is what was lost because
 there was no writable file at all — the card is gone, not merely slow, and
-`mounted=0` is why. `index_refused` is not a drop: it counts chunks the
+`mounted=0` is why. CAN tap records wait in their tap rings meanwhile, so
+what overflows there during an outage counts in `tap_dropped`. `index_refused` is not a drop: it counts chunks the
 collection index couldn't track even after trying to reclaim a confirmed
 chunk (§3.5), which is a `collection.max_chunks` / collection cadence
 question, never a throughput one. `tap_hw` is the highest combined RX and TX
@@ -610,9 +611,9 @@ precedence over the reason.
 |---|---|
 | `recovery_state: scan_failed` | directory scan failed, including during a format remount. No log opens until a complete scan succeeds |
 | `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
-| `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` to see the cost |
+| `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` and, for CAN taps, `tap_dropped` to see the cost |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
-| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth` |
+| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth`. With `mounted=NO` it is the outage, not the ring size |
 | `text_dropped` climbing | the captured-log ring is full — raise `esphome_logs.buffer_depth`, or the board is logging faster than the writer can drain |
 | `card_dropped` climbing | there was no writable file at all for that stretch — the card is gone, not merely slow; look at `mounted` for why |
 | `write_lost` / `write_lost_text` (stats line when nonzero, `/sdlog/status`) | frame records / captured log lines already formatted into the write block when the card failed, lost with that block. `records` counts formatted frame records, so it includes `write_lost`: what reached the card is `records - write_lost` |
