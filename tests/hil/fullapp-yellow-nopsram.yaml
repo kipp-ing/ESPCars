@@ -6,7 +6,3 @@ esphome:
   name: mr-yellow-fullapp-nopsram
 
 psram: !remove
-
-# Without PSRAM the record ring is internal; the PSRAM depth would not link.
-sd_logger:
-  buffer_depth: 2048

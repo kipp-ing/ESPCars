@@ -17,6 +17,7 @@ from typing import Any
 
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
+from esphome.components import psram
 from esphome.components.const import CONF_BYTE_ORDER, CONF_ENABLED
 from esphome.components.esp32 import (
     add_idf_sdkconfig_option,
@@ -231,6 +232,9 @@ OBSERVE_QUEUE_DEPTH_DEFAULT = 32
 # write-latency spike: at 90% of 500 kbps a segment delivers ~3600 frames/s,
 # so 1024 records absorbs ~280 ms of stall before the tap sheds.
 LOG_TAP_DEPTH_DEFAULT = 1024
+# With guaranteed PSRAM the sd_logger record ring rides out card stalls there, so these rings, which
+# must stay in internal RAM, only bridge the drain task.
+LOG_TAP_DEPTH_DEFAULT_PSRAM = 256
 # TX has its own SPSC producer ring. At the observed 357 TX frames/s, 128 compact records absorb
 # about 350 ms while costing only 2.5 KiB on ports that explicitly enable log_tap_tx.
 LOG_TAP_TX_DEPTH_DEFAULT = 128
@@ -971,9 +975,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CYCLIC_SENDS): cv.All(
                 cv.ensure_list(CYCLIC_SEND_SCHEMA), cv.Length(max=32)
             ),
-            cv.Optional(
-                CONF_LOG_TAP_QUEUE_DEPTH, default=LOG_TAP_DEPTH_DEFAULT
-            ): cv.int_range(min=64, max=8192),
+            # No schema default: it depends on guaranteed PSRAM, known only in to_code.
+            cv.Optional(CONF_LOG_TAP_QUEUE_DEPTH): cv.int_range(min=64, max=8192),
             cv.Optional(
                 CONF_LOG_TAP_TX_QUEUE_DEPTH, default=LOG_TAP_TX_DEPTH_DEFAULT
             ): cv.int_range(min=16, max=8192),
@@ -1600,7 +1603,13 @@ async def to_code(config: ConfigType) -> None:
     # compiles the tap path and still receives shed frames for the log.
     if any(port[CONF_LOG_TAP] for port in config[CONF_PORTS]):
         cg.add_define("USE_CAN_GATEWAY_LOG_TAP")
-    cg.add_define("CAN_GATEWAY_LOG_TAP_DEPTH", config[CONF_LOG_TAP_QUEUE_DEPTH])
+    default_tap_depth = (
+        LOG_TAP_DEPTH_DEFAULT_PSRAM if psram.is_guaranteed() else LOG_TAP_DEPTH_DEFAULT
+    )
+    cg.add_define(
+        "CAN_GATEWAY_LOG_TAP_DEPTH",
+        config.get(CONF_LOG_TAP_QUEUE_DEPTH, default_tap_depth),
+    )
     cg.add_define("CAN_GATEWAY_LOG_TAP_TX_DEPTH", config[CONF_LOG_TAP_TX_QUEUE_DEPTH])
 
     var = cg.new_Pvariable(config[CONF_ID], config[CONF_INTERRUPT_PRIORITY])

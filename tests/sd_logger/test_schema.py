@@ -227,7 +227,7 @@ def test_defaults(set_core_config) -> None:
     validated = validate(sd_logger())
     assert validated["clock"] == 20_000_000
     assert validated["mount_point"] == "/sdcard"
-    assert validated["buffer_depth"] == 2048
+    assert "buffer_depth" not in validated  # depends on PSRAM, test_psram_ring_codegen
     assert validated["spi_trace_depth"] == 16
     assert validated["sync_interval"].total_milliseconds == 2000
     assert validated["max_file_size"] == 16 * 1024 * 1024
@@ -805,8 +805,9 @@ def test_wl_sector_size_and_spi_trace_codegen(
         ({"disabled": True, "ignore_not_found": False}, False),
     ],
 )
+@pytest.mark.parametrize("depth", [None, 4096])
 def test_psram_ring_codegen(
-    sdkconfig_codegen, monkeypatch, psram_config, enabled
+    sdkconfig_codegen, monkeypatch, psram_config, enabled, depth
 ) -> None:
     from esphome.components import psram, sd_logger as module
     from esphome.core import CORE
@@ -828,10 +829,20 @@ def test_psram_ring_codegen(
             fv.full_config.reset(token)
     monkeypatch.setattr(CORE, "config", full)
 
-    asyncio.run(module.to_code(validate(sd_logger(collection={"serve": True}))))
+    options = {} if depth is None else {"buffer_depth": depth}
+    asyncio.run(
+        module.to_code(validate(sd_logger(collection={"serve": True}, **options)))
+    )
 
     var = module.cg.new_Pvariable.return_value
-    var.set_buffer_depth.assert_called_once_with(2048)
+    expected_depth = depth or (8192 if enabled else 2048)
+    var.set_buffer_depth.assert_called_once_with(expected_depth)
+    ring_buffers = [
+        call.args[2]
+        for call in module.cg.static_buffer.call_args_list
+        if call.args[2] == expected_depth
+    ]
+    assert len(ring_buffers) == (0 if enabled else 1)
     if enabled:
         var.set_ring_storage.assert_not_called()
     else:

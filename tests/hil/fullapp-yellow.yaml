@@ -40,17 +40,12 @@ wifi:
 captive_portal:
 
 can_gateway:
-  # The record ring in PSRAM rides out card stalls; the tap rings in internal RAM only bridge the drain task.
-  log_tap_queue_depth: 256
   ports:
     - id: !extend can1
       # ISO-TP V5: 28 + 11 * 8 + 4 = 120, plus 4 slots of margin.
       observe_queue_depth: 128
     - id: !extend can2
       observe_queue_depth: 64
-
-sd_logger:
-  buffer_depth: 8192  # about 1 s at 2 x 4000 frames/s
 
 # ISO-TP message buffers use 10.4 KB here, close to the ~10.9 KB target for #311.
 isotp:

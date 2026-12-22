@@ -391,8 +391,8 @@ Internal heap ends at about 75 KB free, with a minimum of 59 KB. `isotp` adds
 three `max_message_size` buffers per instance. Every other component's
 static RAM counts on top of the table above.
 
-When this runs short, set `log_tap_queue_depth: 256` under `can_gateway`. It
-saves 15 KB per logged port. The tap interrupt fills that ring, so it stays
+`log_tap_queue_depth` under `can_gateway` defaults to 256 here, because PSRAM is
+guaranteed. That is 15 KB less per logged port than the 1024 used without PSRAM. The tap interrupt fills that ring, so it stays
 in internal RAM. With two buses at 89% load at 500 kbit/s, a 256-record ring
 dropped no records in steady state. It drops while the flash is written,
 for example when WiFi stores its connection after connecting (328 records in
@@ -449,7 +449,7 @@ compiles on every change.
 | `clock` | default `20MHz`; SD-over-SPI is capped there (400kHz–20MHz) — start lower with long/flying leads |
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
-| `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Size it for records/s × the longest card stall, twice that with `collection`: 8000/s × 0.24 s × 2 = 3840, so at least 4096 |
+| `buffer_depth` | records in the RAM ring; default 8192 with guaranteed PSRAM (`psram:` with `ignore_not_found: false`), otherwise 2048; power of two, 256–16384. Size it for records/s × the longest card stall, twice that with `collection`: 8000/s × 0.24 s × 2 = 3840, so at least 4096 |
 | `spi_trace_depth` | SDSPI command trace entries, default 16 in every image. Must be a power of two from 16 to 512 (V35) |
 | `sync_interval` | default `2s`; bounded `f_sync` cadence — the maximum data loss on a hard cut is one batch, this is the knob |
 | `max_file_size` | default `16MB`; rotation threshold, 64KB–1GB. 1–4MB is the collection sweet spot (§3.5) |

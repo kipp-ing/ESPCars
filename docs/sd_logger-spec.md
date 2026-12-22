@@ -111,8 +111,8 @@ Priorities are SDL-W-23. The tap drain never makes a filesystem call, so a busy 
   | tap ring (`log_tap_queue_depth`) | `depth ≥ R_tap · T_drain`, `T_drain` = the 5 ms poll plus preemption. Behind a full record ring it adds `depth / R_tap` |
 
   Card stalls of 150–240 ms are normal during a WiFi pull (measured on the C5). At R = 8000/s (two ports at
-  4000 frames/s) that needs `2 · 8000 · 0.24 = 3840`, so 4096 is the minimum and 8192 leaves a factor of two.
-  The default 2048 holds this reserve only up to R ≈ 4200/s. At boot a single stall of 700–1000 ms occurs;
+  4000 frames/s) that needs `2 · 8000 · 0.24 = 3840`, so 4096 is the minimum and 8192, the default with guaranteed PSRAM, leaves a
+  factor of two. The default without it, 2048, holds this reserve only up to R ≈ 4200/s. At boot a single stall of 700–1000 ms occurs;
   the rule does not cover it.
 - **D4 — Overflow: drop the newest, never block the producer, count it, and say so in the file.** The counters
   stay separate because each names a different fault, and each has its `#drop` marker (F1d):
@@ -565,7 +565,8 @@ voltage) and `divider` (a positive float) shall be required; `adc_full_scale` sh
 `threshold`/`divider` is rejected. On the C5, GPIO1 is accepted and GPIO0 is rejected.
 *Source:* `VCC_MONITOR_SCHEMA`, `_validate_adc1_pin`.
 
-**SDL-V5** — `buffer_depth` shall be a power of two in [256, 16384], default 2048.
+**SDL-V5** — `buffer_depth` shall be a power of two in [256, 16384]. Default: 8192 with guaranteed PSRAM
+(`psram:` with `ignore_not_found: false`), otherwise 2048. A set value always wins.
 *Acceptance:* 1000 and 3000 are rejected with "power of two"; 128 and 32768 with "between 256 and 16384".
 *Source:* `_validate_buffer_depth`.
 
@@ -831,7 +832,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-V1 | `TS::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
 | SDL-V2 | `TS::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults`; `tests/hil/test_rig_v2.py::test_board_configs_keep_binding_power_pins_and_probe_order` | covered |
 | SDL-V3 | `TS::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`, `::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
-| SDL-V5 | `TS::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_defaults` | covered |
+| SDL-V5 | `TS::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_psram_ring_codegen` (default) | covered |
 | SDL-V6 | `TS::test_v6_sync_interval_overridable`, `::test_defaults`, `::test_v6_negative_sync_interval_rejected`, `::test_v6_zero_and_long_interval_without_warning_as_is` | covered |
 | SDL-V7 | `TS::test_v7_can_ports_bare_ids_get_sequential_source_tags`, `::test_v7_can_ports_explicit_source`, `::test_v7_can_ports_without_can_gateway_rejected` | covered |
 | SDL-V8 | `TS::test_v8_card_power_pin_must_differ`, `::test_v8_adc_pin_must_differ_from_spi`, `::test_distinct_pins_accepted` | covered |

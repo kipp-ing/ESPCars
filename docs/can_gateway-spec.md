@@ -717,7 +717,8 @@ row (f) has no config-time gate.
 *Source:* `py` `find_port_config`, `walk_actions`, `walk_action_paths`
 
 **CG-V46** Scalar options shall take these ranges and defaults. Gateway: `interrupt_priority` 1–3 (2),
-`log_tap_queue_depth` 64–8192 (1024), `log_tap_tx_queue_depth` 16–8192 (128). Port: `tx_order` `fifo` or
+`log_tap_queue_depth` 64–8192 (256 with guaranteed PSRAM, where the record ring rides out card stalls; otherwise
+1024), `log_tap_tx_queue_depth` 16–8192 (128). Port: `tx_order` `fifo` or
 `priority` (`fifo`), `tx_queue_depth` 1–64 (8), `observe_queue_depth` 4–128 (32), `max_frames_per_loop` 1–128
 (CG-V23), `self_test`/`open_drain_tx`/`log_tap_tx` (`false`). Pins: `rx_pin` an internal input GPIO, `tx_pin` an
 internal output GPIO.
@@ -1104,7 +1105,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-V43 | `test_variants.py::test_variant_without_twai_rejected`; `test_spec_gaps.py::test_v43_framework_rejected`, `test_spec_gaps.py::test_v43_esp32_can_conflict` |  |
 | CG-V44 | `test_on_frame.py::test_on_frame_on_a_listen_only_port_accepted`; `test_spec_gaps.py::test_v44_listen_only_default` | **bench**: a listen-only port never ACKs (a lone sender gets no ACK) |
 | CG-V45 | `tests/isotp/test_schema.py::test_send_on_listen_only_port_rejected`, `::test_passive_instance_on_listen_only_port_accepted`; `tests/uds/test_tx_gates.py::test_polled_binding_on_listen_only_transport_rejected`, `::test_request_actions_on_listen_only_transport_rejected`; `tests/ccp/test_schema.py::test_tx_action_on_listen_only_port_rejected`, `::test_passive_hub_on_listen_only_port_accepted` |  |
-| CG-V46 | `test_log_tap.py::test_log_tap_tx_queue_depth_defaults_and_accepts_a_small_ring`, `::test_log_tap_tx_queue_depth_rejects_an_unsafe_or_unbounded_size`; `test_variants.py::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults` (tx_queue_depth 8); `test_spec_gaps.py::test_v46_scalar_defaults_and_bounds`, `test_spec_gaps.py::test_v46_port_flag_defaults` |  |
+| CG-V46 | `test_log_tap.py::test_log_tap_tx_queue_depth_defaults_and_accepts_a_small_ring`, `::test_log_tap_tx_queue_depth_rejects_an_unsafe_or_unbounded_size`; `test_variants.py::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults` (tx_queue_depth 8); `test_spec_gaps.py::test_v46_scalar_defaults_and_bounds`, `test_spec_gaps.py::test_v46_log_tap_depth_default_follows_psram`, `test_spec_gaps.py::test_v46_port_flag_defaults` |  |
 | CG-V47 | `test_slot_sizing.py::test_default_queue_keeps_the_historic_floor`, `::test_tiny_queue_falls_back_to_the_minimum`, `::test_pool_follows_the_deepest_tx_queue`, `::test_cyclic_sends_still_raise_the_floor`, `::test_deepest_queue_wins_over_cyclic_count`; `test_spec_gaps.py::test_v47_codegen_pool_defines` |  |
 | CG-V48 | `test_decode.py::test_v48_128_distinct_ids_across_platforms_accepted`, `::test_v48_129th_distinct_id_rejected_naming_port_and_entity`, `::test_v48_shared_ids_do_not_consume_capacity`, `::test_v48_cap_is_per_port`, `::test_v48_long_surplus_list_is_truncated`, `::test_v48_decode_isotp_and_ccp_keys_share_the_cap`, `::test_v48_counts_a_literal_ccp_daq_read_dto_id_not_a_template`, `::test_v48_on_frame_port_is_exempt`, `::test_v48_key_shared_by_decode_and_isotp_counts_once`, `::test_v48_key_shared_across_platforms_counts_once` |  |
 | CG-ENT-1 | `test_decode.py::test_byte_aligned_accepted`, `::test_binary_sensor_bit_accepted`, `::test_text_sensor_map_accepted`; `test_entities.py::test_v08_route_counters_accepted`, `::test_v08_bus_off_binary_sensor_accepted`, `::test_v08_last_frame_text_sensor_accepted` |  |

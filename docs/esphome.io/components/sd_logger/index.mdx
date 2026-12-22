@@ -38,7 +38,8 @@ sd_logger:
 - **mount_point** (*Optional*, string): FAT mount path. Defaults to `/sdcard`.
 - **card_power_pin** (*Optional*, [Pin](/guides/configuration-types/#pin)): Card supply switch pin number, distinct from
   all other logger pins.
-- **buffer_depth** (*Optional*, int): RAM record slots, a power of two from 256–16384. Defaults to `2048`.
+- **buffer_depth** (*Optional*, int): RAM record slots, a power of two from 256–16384. Defaults to `8192` when PSRAM is
+  guaranteed (`psram:` with `ignore_not_found: false`), otherwise `2048`.
 - **spi_trace_depth** (*Optional*, int): SDSPI command trace slots, a power of two from 16–512. Defaults to
   `16`, including when the collection server is enabled.
 - **sync_interval** (*Optional*, [Time](/guides/configuration-types/#time)): File sync cadence. Defaults to `2s`.
