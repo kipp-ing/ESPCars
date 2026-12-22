@@ -54,6 +54,7 @@ struct GatewayRoute {
 #include "gateway_consumer.inc"
 struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<uint8_t> *, uint8_t);
+  bool enable_();
   void try_hw_filter_offload_(const GatewayRoute *);
   bool hw_filter_engaged_ = false;
   void build_observation_(GatewayRoute *);

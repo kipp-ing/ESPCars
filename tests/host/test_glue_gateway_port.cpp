@@ -2,6 +2,7 @@
 #include "gateway_core.h"
 #include "harness.h"
 #include <atomic>
+#include <cinttypes>
 #include <cstring>
 #include <thread>
 #include <cstdio>
@@ -14,12 +15,16 @@
 #define IRAM_ATTR
 #define CAN_GATEWAY_INJECT_SLOTS 4
 #define ESP_LOGD(...) debug(__VA_ARGS__)
-#define ESP_LOGE(...) ((void) 0)
+#define ESP_LOGE(...) log_error(__VA_ARGS__)
 #define ESP_LOGI(...) info(__VA_ARGS__)
 #define ESP_LOGW(...) warn(__VA_ARGS__)
 #define LOG_STR(reason) reason
 #define portENTER_CRITICAL(mux) enter_critical(mux)
 #define portEXIT_CRITICAL(mux) ((void) (mux))
+
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#define CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+#endif
 
 namespace gateway_port_test {
 using namespace esphome::can_gateway;
@@ -39,7 +44,7 @@ static void enter_critical(int *) {
 }
 template<typename... Ts> void debug(const char *, const char *, Ts...) { ++debug_logs; }
 static constexpr const char *TAG = "gateway-test";
-static std::vector<std::string> warning_text, info_text;
+static std::vector<std::string> warning_text, info_text, error_text;
 template<typename... Ts> void capture(std::vector<std::string> &target, const char *format, Ts... args) {
   char text[256];
   std::snprintf(text, sizeof(text), format, args...);
@@ -49,10 +54,14 @@ template<typename... Ts> void warn(const char *, const char *format, Ts... args)
   ++warnings;
   capture(warning_text, format, args...);
 }
+template<typename... Ts> void log_error(const char *, const char *format, Ts... args) {
+  capture(error_text, format, args...);
+}
 template<typename... Ts> void info(const char *, const char *format, Ts... args) {
   capture(info_text, format, args...);
 }
-static uint32_t millis() { return 2000; }
+static uint32_t now_ms = 2000;
+static uint32_t millis() { return now_ms; }
 using TaskHandle_t = std::thread::id;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return std::this_thread::get_id(); }
 static bool xPortInIsrContext() { return false; }
@@ -64,7 +73,9 @@ static constexpr int GPIO_NUM_NC = -1;
 static constexpr int GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
 static void gpio_set_direction(int, int) {}
-struct Node {};
+struct Node {
+  unsigned index = 0;
+};
 using twai_node_handle_t = Node *;
 struct twai_frame_t {
   struct {
@@ -95,7 +106,8 @@ struct twai_mask_filter_config_t {
   uint32_t id = 0, mask = 0;
   bool is_ext = false;
 };
-static Node node;
+static Node nodes[2] = {{0}, {1}};
+static unsigned nodes_created = 0;
 static int fail_step = 0;
 static unsigned enable_calls = 0;
 static unsigned fail_enable_at = 1;
@@ -105,17 +117,27 @@ static twai_onchip_node_config_t node_config;
 static twai_frame_t submitted_header;
 static uint8_t submitted_payload[8]{};
 static unsigned recovery_calls = 0;
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+#include "gateway_twaifd_stub.inc"
+#endif
 static int twai_new_node_onchip(twai_onchip_node_config_t *config, twai_node_handle_t *out) {
   if (fail_step == 1)
     return -1;
   node_config = *config;
-  *out = &node;
+  *out = &nodes[nodes_created++ % 2];
   return ESP_OK;
 }
 static int twai_node_register_event_callbacks(Node *, twai_event_callbacks_t *, void *) {
   return fail_step == 2 ? -1 : ESP_OK;
 }
-static int twai_node_enable(Node *) { return fail_step == 3 && ++enable_calls == fail_enable_at ? -1 : ESP_OK; }
+static int twai_node_enable(Node *node) {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  driver_enable(node->index);
+#else
+  (void) node;
+#endif
+  return fail_step == 3 && ++enable_calls == fail_enable_at ? -1 : ESP_OK;
+}
 static int twai_node_disable(Node *) {
   disabled++;
   return ESP_OK;
@@ -153,6 +175,7 @@ struct twai_state_change_event_data_t {
 struct GatewayPort;
 struct GatewayRoute {
   GatewayPort *from_ = nullptr;
+  GatewayPort *to_ = nullptr;
   RouteTable table_{};
   std::vector<RuleEntry> rules_;
   bool observed_ = false;
@@ -166,6 +189,13 @@ struct TxSlot {
 using IsrFrameHook = void (*)(void *, uint32_t, uint32_t, bool, bool, uint8_t, const uint8_t *);
 struct GatewayPort {
   bool start_(GatewayRoute *, const std::atomic<uint8_t> *, uint8_t);
+  bool enable_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+#include "gateway_join_limits.inc"
+  bool join_bus_();
+  bool retry_start_();
+  bool waiting_for_bus_ = false;
+#endif
   void try_hw_filter_offload_(const GatewayRoute *);
   bool inject(uint32_t, bool, bool, const uint8_t *, uint8_t);
   bool inject_task_(uint32_t, bool, bool, const uint8_t *, uint8_t, bool * = nullptr);
@@ -214,6 +244,14 @@ struct GatewayPort {
 };
 struct CanGateway {
   void setup();
+  void publish_ports_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  void retry_waiting_ports_(uint32_t);
+  uint32_t last_join_ms_ = 0;
+  const char *error = nullptr;
+  void status_set_error(const char *reason) { this->error = reason; }
+  void status_clear_error() { this->error = nullptr; }
+#endif
   void mark_failed(const char *reason = nullptr) {
     this->failed = true;
     this->failure_reason = reason;
@@ -231,6 +269,10 @@ struct CanGateway {
 #include "gateway_port_loop.inc"
 #include "gateway_state_change.inc"
 #include "gateway_setup.inc"
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+#include "gateway_port_join.inc"
+#include "gateway_retry_waiting.inc"
+#endif
 
 TEST(gateway_inject_pool_exhaustion_preserves_submissions) {
   GatewayPort port;
@@ -353,6 +395,7 @@ TEST(gateway_start_failure_persists_reason_and_never_wires_routes) {
     gateway.ports_ = {&first, &port};
     GatewayRoute route;
     route.from_ = &first;
+    route.to_ = &port;
     gateway.routes_ = {&route};
     gateway.setup();
     CHECK(gateway.failed);

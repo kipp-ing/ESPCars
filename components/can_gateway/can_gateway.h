@@ -53,6 +53,12 @@
 #define CAN_GATEWAY_HAS_RX_TAPS
 #endif
 
+// TWAI-FD HAL (v2) only: twai_node_enable() blocks until RXD has been idle. On v1 it only leaves
+// reset mode and never waits, so none of the waiting-port code is built there.
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#define CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+#endif
+
 namespace esphome::can_gateway {
 
 class CanGateway;
@@ -417,6 +423,17 @@ class GatewayPort {
   /// route_out_ itself is only wired once every port is up. Non-const so an
   /// observing port can mark it observed (B25) before the filter-offload check.
   bool start_(GatewayRoute *route_out, const std::atomic<uint8_t> *gateway_enabled, uint8_t interrupt_priority);
+  /// Last step of the bring-up: enable the node and publish its first state.
+  bool enable_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  /// Longest wait for bus idle: three maximum classic frames (160 bits each, stuffed, with
+  /// intermission). A back-to-back bus shows 11 recessive bits at least once per frame.
+  static constexpr uint32_t JOIN_LIMIT_BITS = 480;
+  static constexpr uint32_t JOIN_RETRY_MS = 1000;
+  /// Let the controller join the bus within JOIN_LIMIT_BITS; false leaves it switched off.
+  bool join_bus_();
+  bool retry_start_();
+#endif
   /// inject() past its IRAM ISR guard: task context only, flash-resident.
   /// noinline keeps the body out of the IRAM caller. The optional output flags proven queue or slot exhaustion.
   __attribute__((noinline)) bool inject_task_(uint32_t can_id, bool extended, bool rtr, const uint8_t *data,
@@ -565,6 +582,10 @@ class GatewayPort {
   bool self_test_{false};
   bool open_drain_tx_{false};
   uint8_t tx_queue_depth_{8};
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  /// Loop-only: created but not enabled, because RXD has not shown bus idle yet.
+  bool waiting_for_bus_{false};
+#endif
 
   twai_node_handle_t node_{nullptr};
   bool hw_filter_engaged_{false};
@@ -895,6 +916,13 @@ class CanGateway : public Component {
 #endif
 
  protected:
+  /// Set every started port running and wire the routes whose two ports run.
+  void publish_ports_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  void retry_waiting_ports_(uint32_t now);
+  uint32_t last_join_ms_{0};
+#endif
+
   uint8_t interrupt_priority_;
   std::atomic<uint8_t> enabled_{1};
   StaticVector<GatewayPort *, 2> ports_;

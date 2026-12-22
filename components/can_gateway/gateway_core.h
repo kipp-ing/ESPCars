@@ -43,7 +43,7 @@ inline const char *port_health_str(PortHealth health) {
     case PortHealth::BUS_OFF:
       return "bus-off";
     case PortHealth::NOT_RUNNING:
-      return "not running (can_gateway setup failed)";
+      return "not running (can_gateway port not started)";
     case PortHealth::TX_OFF:
       return "transmit switched off";
   }
