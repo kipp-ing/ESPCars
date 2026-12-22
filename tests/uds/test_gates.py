@@ -2,7 +2,7 @@
 
 Everything here needs the *full* config rather than one block, which is why it lives in
 FINAL_VALIDATE_SCHEMA and gets its own suite. Two of the five are safety rules and are the reason
-this component may transmit at all (design §6): the scheduler and `uds.read` are SAFE_READ-only
+this component may transmit at all (spec §9.1): the scheduler and `uds.read` are SAFE_READ-only
 whatever else is configured, and everything that can change ECU state is behind an explicit flag.
 
 The other three prevent quiet failures rather than hazards. U12 in particular: a real multi-block

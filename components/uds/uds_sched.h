@@ -1,6 +1,6 @@
 #pragma once
 
-/// Freestanding per-group polling scheduler for the uds component (docs/DESIGN-uds.md §5).
+/// Freestanding per-group polling scheduler for the uds component (docs/uds-spec.md §5).
 /// No ESPHome, no ESP-IDF, no allocation, no exceptions. Storage is caller-supplied through
 /// init() — the isotp_core.h pattern — so allocation stays in the component's setup() and this
 /// header stays pure. The scheduler never does I/O: next() picks a slot, the caller sends the
@@ -8,7 +8,7 @@
 ///
 /// Scheduling is per *group*, not per sensor: one request serves every field decoded from its
 /// response, and per-sensor due times against a shared request would put the same bytes on the
-/// wire once per sensor (design §5). One entry is 16 bytes, so 32 polled groups cost 512 B.
+/// wire once per sensor (UDS-SCHED-1). One entry is 16 bytes, so 32 polled groups cost 512 B.
 ///
 /// One request in flight per scheduler, because ISO-TP has no multiplexing and `isotp` enforces
 /// the same rule one layer down.
@@ -49,7 +49,7 @@ namespace esphome::uds {
 /// Returned by next() when nothing is due or a request is already in flight.
 static constexpr int16_t SCHED_NONE = -1;
 
-/// Exponential backoff ceiling (design §4: double from the group interval, capped at 60 s).
+/// Exponential backoff ceiling (UDS-SCHED-6: double from the group interval, capped at 60 s).
 static constexpr uint32_t SCHED_BACKOFF_CAP_MS = 60000;
 
 /// Entry flags.
@@ -149,7 +149,7 @@ class GroupScheduler {
   /// Pick the most-overdue due group, mark it in flight, arm its P2 deadline, and return its
   /// slot. SCHED_NONE when a request is already in flight (one at a time — ISO-TP has no
   /// multiplexing) or nothing is due. A linear scan on purpose: the table is tens of entries and
-  /// the scan is unmeasurable next to a CAN frame (design §5).
+  /// the scan is unmeasurable next to a CAN frame.
   ///
   /// `p2_ms` is the ECU's response deadline from the catalog. It is armed here, at selection, so a
   /// caller that calls poll() every pass never leaves a slot in flight with no deadline. The uds
@@ -188,7 +188,7 @@ class GroupScheduler {
   }
 
   /// NRC 0x78, response pending: the ECU is working on it, so extend to the catalog's p2_ext_ms
-  /// and keep waiting rather than counting a failure (design §4).
+  /// and keep waiting rather than counting a failure (UDS-RX-5).
   void extend_deadline(uint32_t now_ms, uint32_t p2_ext_ms) { this->arm_deadline(now_ms, p2_ext_ms); }
 
   void slide_deadline(uint32_t now_ms, uint32_t p2_ms) {
@@ -281,7 +281,7 @@ class GroupScheduler {
   }
 
   /// NRC 0x31: the ECU does not implement this group. Stop polling it permanently — continuing
-  /// is how a diagnostic client makes itself a nuisance on a bus (design §4).
+  /// is how a diagnostic client makes itself a nuisance on a bus (UDS-SCHED-6).
   void suspend(uint8_t slot) {
     if (slot >= this->count_)
       return;

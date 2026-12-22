@@ -1,6 +1,6 @@
 #pragma once
 
-/// Freestanding UDS request assembly and response classification, per docs/DESIGN-uds.md §4.
+/// Freestanding UDS request assembly and response classification, per docs/uds-spec.md §4.
 /// No ESPHome, no ESP-IDF, no allocation, no exceptions. This layer never touches the wire: it
 /// copies request bytes into a caller buffer and renders a verdict on a reassembled response —
 /// what to *do* about the verdict (extend a deadline, back off, stop polling) is the component's
@@ -58,7 +58,7 @@ inline uint8_t build_request(const Catalog &cat, const GroupView &g, uint8_t *ou
 }
 
 // -------------------------------------------------------------------------------------------
-// Negative response classification (design §4, the NRC table)
+// Negative response classification (UDS-RX-4 to UDS-RX-7)
 // -------------------------------------------------------------------------------------------
 
 /// Reaction classes for negative response codes. Classified rather than lumped together because
@@ -115,7 +115,7 @@ struct ResponseCheck {
 
 /// How many request bytes after the SID a positive response echoes back, per service.
 ///
-/// The design's table (§4): 0x22 echoes its two DID bytes, 0x1A (ECU identification) and 0x21 (local
+/// UDS-RX-2's echo table: 0x22 echoes its two DID bytes, 0x1A (ECU identification) and 0x21 (local
 /// identifier) echo their one-byte identifier and 0x19 its sub-function. For everything else, including the
 /// SAFE_READ SIDs 0x03/0x07/0x17, the echo length is 0 — the SID check alone then guards those
 /// responses, which is the honest floor: inventing echo rules for services we never poll would
@@ -139,7 +139,7 @@ inline uint8_t echo_len(uint8_t sid, uint8_t req_len) {
   return n < avail ? n : avail;
 }
 
-/// Judge a reassembled response against the request it should answer (design §4, in order):
+/// Judge a reassembled response against the request it should answer (UDS-RX-2, in order):
 ///   1. positive SID echo: resp[0] == req[0] + 0x40 (or `7F <our SID>` for a negative), first
 ///      because one byte decides it, so a runt carrying another service's SID is RESP_VERDICT_NOT_OURS;
 ///   2. `resp_len >= 1 + echo_len` — enough to carry the echo; the only length a positive answer can fail;

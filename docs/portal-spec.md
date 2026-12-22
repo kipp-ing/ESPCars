@@ -826,7 +826,7 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | ID | criterion | evidence | status |
 |---|---|---|---|
 | PS-G-01 | `script/check.sh` exits 0 | CI | covered |
-| PS-G-02 | Nothing private (vehicle names, real MACs/IPs, captures, sibling-repo paths) in any tracked file, commit message or PR text. (First PR only: no existing component's files change.) | `test_asset.py::test_our_own_files_carry_nothing_private`, `::test_page_has_no_private_marker`; `test_envelope_parity.py::test_fixtures_are_fictional`; `script/check_no_private_data.py` | covered; commit and PR text by review |
+| PS-G-02 | Nothing private (vehicle names, real MACs/IPs, captures, sibling-repo paths) in any tracked file, commit message or PR text. | `test_asset.py::test_our_own_files_carry_nothing_private`, `::test_page_has_no_private_marker`; `test_envelope_parity.py::test_fixtures_are_fictional`; `script/check_no_private_data.py` | covered; commit and PR text by review |
 | PS-G-03 | Every `tests/components/portal/test*.yaml` is in the CI compile matrix | `tests/test_build_components/test_composer.py::test_ci_coverage_and_unique_builds`; `tests/clang_tidy/test_runner.py::test_q5_matrix_covers_every_compile_fixture` | covered |
 | PS-M0-01 | This file exists, is neutral and passes `check_no_private_data.py` | `test_asset.py::test_spec_exists_and_is_neutral` | covered |
 
@@ -861,7 +861,6 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | PS-M2-08 | The table of §6.1 on a board (503 not required) | host as PTL-HTTP-3/4; bench | bench 2026-10-12, repeat |
 | PS-M2-09 | With `auth:`: GET 200 without credentials, POST 401 with a Digest challenge and `seq` unchanged, `curl --digest` 202. A no-action image has no POST route | bench | bench 2026-10-12, repeat |
 | PS-M2-10 | AP up, STA down: `http://192.168.4.1/` is the portal, the state validates and carries `wifi_setup`, `/wifi` and `/config.json` are the captive portal's | bench | bench 2026-10-12, repeat |
-| PS-M2-11 | Static RAM, idle free heap and largest idle block of the test image recorded, against the previous component on its own httpd | `tests/portal/BENCH.md` has free heap and largest block | open: no comparison; that component no longer exists |
 | PS-M2-12 | PTL-AP-2 on a board with `curl`; with the AP down those paths are not claimed and `links` is `[]`; a phone joining the AP opens the portal (optional) | host as PTL-AP-2; bench | bench 2026-10-12, repeat |
 | PS-M2-13 | PTL-AP-3; the `links` shape has rejecting cases | as there | covered |
 

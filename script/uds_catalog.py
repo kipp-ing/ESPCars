@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ruff: noqa: EXE001 -- Invoked with Python; retain the existing non-executable mode.
-"""Compile, inspect and flash `.dcat` diagnostic catalogs (design doc §7).
+"""Compile, inspect and flash `.dcat` diagnostic catalogs (docs/uds-user-guide.md §3).
 
 Hand-transcribing DIDs, bit offsets and scale factors out of a diagnostic
 database is how a decode goes quietly wrong — an off-by-one byte still

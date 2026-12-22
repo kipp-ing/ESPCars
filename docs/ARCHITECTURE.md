@@ -10,8 +10,7 @@ updates the row in the same PR. `tests/docs/test_architecture.py` enforces the a
 
 Specs: [can_gateway](can_gateway-spec.md), [isotp](isotp-spec.md), [uds](uds-spec.md), [ccp](ccp-spec.md),
 [sd_logger](sd_logger-spec.md), [linbus](linbus-spec.md), [portal](portal-spec.md). Layout, commands and hard rules:
-[CONVENTIONS.md](CONVENTIONS.md). Bench: [HIL.md](../tests/hil/HIL.md). Assessment behind the dependency rules:
-[gap-architecture.md](robustness/gap-architecture.md).
+[CONVENTIONS.md](CONVENTIONS.md). Bench: [HIL.md](../tests/hil/HIL.md).
 
 ## Component graph
 
@@ -189,20 +188,20 @@ in `tap_dropped`.
 
 ## Dependency rules
 
-From [gap-architecture §4.2](robustness/gap-architecture.md). Each is a rule (target) with its as-is state.
+Each is a rule (target) with its as-is state.
 
 | # | Rule | State |
 |---|---|---|
-| 1 | Interface headers only: never include another component's implementation header | *broken* → #152 |
-| 2 | Context tags on every public method, enforced where cheap | *partly*: entry points above |
-| 3 | Shared primitives for cross-context data | *broken* → #125 |
-| 4 | No user automations in a drain | *partly*: isotp defers YAML delivery to its own loop, with an ordered inline fallback at capacity → #124 |
-| 5 | One priority table with `static_assert`s | *holds* |
-| 6 | Hardware ownership validated at config time | *holds* for SPI2 and ADC1; UART allocator mirror and the httpd port-only check stay as decided in #111 |
+| 1 | Dependencies point down; a component includes another component's interface header only, never its implementation header | *broken* → #152 |
+| 2 | Every public method is tagged `ISR`, `any-task` or `loop-only` ([Context tags](#context-tags)), enforced where cheap (`inject`'s task check is the model) | *partly*: entry points above |
+| 3 | Cross-context data moves only through shared primitives (SPSC ring, seqlock, relaxed atomic counters); anything else needs a written justification and a real-thread host test | *broken* → #125 |
+| 4 | Callbacks into another component run in loop context, are bounded and never run user automations: they buffer, and publish from the receiver's own `loop()` | *partly*: isotp defers YAML delivery to its own loop, with an ordered inline fallback at capacity → #124 |
+| 5 | One task priority table, with `static_assert`s for the relations ([Task priorities](#task-priorities)) | *holds* |
+| 6 | Hardware ownership is validated at config time; a component that bypasses an ESPHome bus component registers its claim | *holds* for SPI2 and ADC1; UART allocator mirror and the httpd port-only check stay as decided in #111 |
 | 7 | Every TX path names its gates; a TX action or polled binding on a `listen_only` port is a config error | *holds* for declared constructs; passive hubs stay valid |
-| 8 | Port health reaches every dependent | *holds*: isotp, uds and ccp read `tx_state`, the sd tap reads the switch-free `health`; one report per transition |
-| 9 | No main-loop wait over 50 ms | *broken* → #126, #147 |
-| 10 | No source-extraction tests | *broken* → #148 |
+| 8 | Port health reaches every dependent, which reports the transport as the cause, once, not per timeout | *holds*: isotp, uds and ccp read `tx_state`, the sd tap reads the switch-free `health`; one report per transition |
+| 9 | No main-loop wait over 50 ms (`WARN_IF_BLOCKING_OVER_MS`): blocking card and flash work runs on the owning task, `setup()` only starts things | *broken* → #126, #147 |
+| 10 | No source-extraction tests: logic a test needs moves into a freestanding core | *broken* → #148 |
 
 ## Resource ownership
 

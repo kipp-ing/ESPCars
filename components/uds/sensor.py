@@ -1,7 +1,7 @@
 """Two shapes share `platform: uds` under `sensor:`.
 
 A **value sensor** names a catalog field and gets its unit, scaling and "not available" sentinels
-from the catalog — nothing numeric is ever written in YAML (design §1). A **diagnostics** entry
+from the catalog — nothing numeric is ever written in YAML (user guide §1). A **diagnostics** entry
 names counters instead and reports on the hub itself.
 
 They are told apart by `field:`, the way can_gateway's text_sensor platform tells its two shapes
@@ -87,7 +87,7 @@ VALUE_SCHEMA = (
     .extend(BINDING_SCHEMA)
     .extend(
         # `never` is a first-class choice, not a mistake: identity DIDs and a wide capacity block are
-        # read on demand through `uds.read` and must not be polled (design §5).
+        # read on demand through `uds.read` and must not be polled (UDS-SCHED-1).
         cv.Schema({cv.Optional(CONF_UPDATE_INTERVAL, default="60s"): polling_interval})
     )
 )
@@ -131,7 +131,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
     if CONF_FIELD not in config:
         return config
     binding_final_validate(config, want_text=False)
-    # The catalog owns the unit (design §1), so YAML does not have to restate it — and when YAML
+    # The catalog owns the unit (user guide §1), so YAML does not have to restate it — and when YAML
     # does state one, it wins, because a corrected unit must not need a catalog rebuild.
     if CONF_UNIT_OF_MEASUREMENT not in config and config[CONF_RESOLVED_UNIT]:
         config[CONF_UNIT_OF_MEASUREMENT] = config[CONF_RESOLVED_UNIT]
