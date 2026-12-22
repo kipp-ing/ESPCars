@@ -115,15 +115,14 @@ struct TextRecord {
 ///
 /// **`xSemaphoreCreateMutex()` is not recursive, and this guard, unless `bounded`, waits without limit.** A
 /// scope that takes it twice does not assert: the task blocks on itself forever, and on the writer
-/// task that is the end of logging for the run. One stall count and one WARN after 1 s say so. No scope in this component encloses a second take today, but the trap is one
-/// edit wide and the edit looks harmless — `enter_failed_()` takes this lock (it clears the index)
-/// and is reachable from deep inside the write path (`ensure_room_()` -> `flush_block_()` -> a
-/// failing `write()`), so widening any existing lock scope to enclose a write call is enough to
-/// deadlock the writer. If a nested take ever becomes genuinely necessary, split the inner call into
-/// an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the
-/// recursive variant would make the "never hold this across card I/O" rule above unenforceable by
-/// inspection, which is the only way it is enforced at all.
-/// One WARN per stall episode; defined in sd_logger.cpp because headers do not log.
+/// task that is the end of logging for the run. One stall count and one WARN after 1 s say so. No scope in this
+/// component encloses a second take today, but the trap is one edit wide and the edit looks harmless —
+/// `enter_failed_()` takes this lock (it clears the index) and is reachable from deep inside the write path
+/// (`ensure_room_()` -> `flush_block_()` -> a failing `write()`), so widening any existing lock scope to enclose a
+/// write call is enough to deadlock the writer. If a nested take ever becomes genuinely necessary, split the inner call
+/// into an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the recursive
+/// variant would make the "never hold this across card I/O" rule above unenforceable by inspection, which is the only
+/// way it is enforced at all. One WARN per stall episode; defined in sd_logger.cpp because headers do not log.
 void report_index_lock_stall();
 
 class IndexLock final {
