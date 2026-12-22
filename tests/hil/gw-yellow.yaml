@@ -1,0 +1,207 @@
+# script/hil/gateway_check.py (#74, #140), Yellow = DUT. Bench only; transmits.
+# can1 (segA, from Cyan) -> can2 (segB, to Purple). No statistics here: can2 is a
+# route-less port whose only consumer is last_frame.
+# Cyan drives everything with 0x5C0 [cmd, step, a, b].
+packages:
+  base: !include yellow_common.yaml
+  rule: !include gw_e2e_rule.yaml
+esphome:
+  name: mr-yellow-gw
+  includes:
+    - gw_check.h
+  build_flags:
+    - -DUSE_CAN_GATEWAY_ISR_HOOK   # normally emitted by a consuming component
+  on_boot:
+    # Before the switch's setup (HARDWARE + 1): the only way to have both
+    # inversions in one image.
+    - priority: 1000
+      then:
+        - lambda: |-
+            gw_check::boot();
+            id(fwd_switch).set_inverted(gw_check::keep.inverted != 0);
+    - priority: 900
+      then:
+        - lambda: id(can1)->set_isr_frame_hook(&gw_check::hook, nullptr);
+    - priority: -100
+      then:
+        - lambda: |-
+            ESP_LOGI("gw", "GWY UP boot=%u sw=%u inv=%u en=%u", (unsigned) gw_check::keep.boot,
+                     esp_reset_reason() == ESP_RST_SW, (unsigned) gw_check::keep.inverted, id(gw).is_enabled());
+globals:
+  - {id: cmd, type: uint8_t, initial_value: '0'}
+  - {id: cmd_a, type: uint8_t, initial_value: '0'}
+  - {id: cmd_b, type: uint8_t, initial_value: '0'}
+  - id: seq_last
+    type: uint32_t
+    initial_value: '0'
+  - id: seq_n
+    type: uint32_t
+    initial_value: '0'
+  - id: seq_gaps
+    type: uint32_t
+    initial_value: '0'
+  - id: ot_refused_before
+    type: uint32_t
+    initial_value: '0'
+switch:
+  - platform: can_gateway
+    id: fwd_switch
+    name: Forwarding
+    restore_mode: RESTORE_DEFAULT_ON
+binary_sensor:
+  - platform: can_gateway
+    port_id: can1
+    bus_off:
+      name: can1 bus off
+      on_state:
+        - lambda: ESP_LOGI("gw", "GWY BUSOFF port=1 v=%u", x);
+  - platform: can_gateway
+    port_id: can2
+    bus_off:
+      name: can2 bus off
+      on_state:
+        - lambda: ESP_LOGI("gw", "GWY BUSOFF port=2 v=%u", x);
+text_sensor:
+  - platform: can_gateway
+    port_id: can2
+    throttle: 20ms
+    last_frame:
+      name: can2 last frame
+      on_value:
+        - lambda: ESP_LOGI("gw", "GWY LF step=%u f=%s", (unsigned) gw_check::keep.step, x.c_str());
+script:
+  - id: e2e_first
+    then:
+      - can_gateway.set_signal: {id: e2e_rule, bit_offset: 39, bit_length: 10, byte_order: big, value: 341}
+  - id: e2e_pass
+    then:
+      - can_gateway.set_signal: {id: e2e_rule, bit_offset: 39, bit_length: 10, byte_order: big, value: 341, enabled: false}
+  - id: e2e_second
+    then:
+      - can_gateway.set_signal: {id: e2e_rule, bit_offset: 39, bit_length: 10, byte_order: big, value: 682}
+can_gateway:
+  id: gw
+  allow_unverified_hal: true
+  ports:
+    - id: can1
+      tx_order: priority
+      tx_pin: GPIO8
+      rx_pin: GPIO0
+      bit_rate: 125kbps
+      observe_queue_depth: 48
+      on_frame:
+        then:
+          - lambda: |-
+              auto &k = gw_check::keep;
+              if (can_id == 0x5C0 && !rtr && dlc == 4) {
+                if (data[1] == k.step)
+                  return;  // a repeat, also across the reboot it asked for
+                k.step = data[1];
+                id(cmd) = data[0];
+                id(cmd_a) = data[2];
+                id(cmd_b) = data[3];
+                return;
+              }
+              if (can_id == 0x5A0)
+                ESP_LOGI("gw", "GWY RAW step=%u rtr=%u dlc=%u", (unsigned) k.step, rtr, dlc);
+              if (can_id == 0x5B0 && k.step == 22 && dlc == 8) {
+                const uint32_t seq = encode_uint24(data[1], data[2], data[3]);
+                if (id(seq_n) != 0 && seq != id(seq_last) + 1)
+                  id(seq_gaps)++;
+                id(seq_last) = seq;
+                id(seq_n)++;
+              }
+          - if:
+              condition:
+                lambda: return can_id == 0x5A1 && dlc == 8;
+              then:
+                - lambda: 'ESP_LOGI("gw", "GWY NOW d=%s", format_hex(&data[0], 8).c_str());'
+                - delay: 150ms
+                - lambda: 'ESP_LOGI("gw", "GWY LATER d=%s", format_hex(&data[0], 8).c_str());'
+    - id: can2
+      tx_order: priority
+      tx_pin: GPIO11
+      rx_pin: GPIO12
+      bit_rate: 125kbps
+  routes:
+    - id: to_purple
+      from: can1
+      to: can2
+      default_action: drop
+      filters:
+        - can_id: 0x5B0
+          action: accept
+sensor:
+  # Motorola decode of the frame as received, ahead of the patch.
+  - {platform: can_gateway, port_id: can1, can_id: 0x3C0, bit_offset: 39, bit_length: 10, byte_order: big,
+     name: moto, internal: true, filters: [{multiply: 1.0}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY MOTO v=%.0f", x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A0, offset: 0, length: 1,
+     name: rtr_decode, internal: true, filters: [{multiply: 1.0}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY DEC step=%u v=%.0f", (unsigned) gw_check::keep.step, x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A2, offset: 0, length: 1, name: f_plain, internal: true,
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY F k=plain step=%u v=%.1f", (unsigned) gw_check::keep.step, x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A2, offset: 0, length: 1, name: f_timeout, internal: true,
+     filters: [{timeout: 1s}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY F k=timeout step=%u v=%.1f", (unsigned) gw_check::keep.step, x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A2, offset: 0, length: 1, name: f_window, internal: true,
+     filters: [{sliding_window_moving_average: {window_size: 5, send_every: 5, send_first_at: 5}}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY F k=window step=%u v=%.1f", (unsigned) gw_check::keep.step, x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A2, offset: 0, length: 1, name: f_sample, internal: true,
+     filters: [{throttle_average: 500ms}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY F k=sample step=%u v=%.1f", (unsigned) gw_check::keep.step, x);'}]}
+  - {platform: can_gateway, port_id: can1, can_id: 0x5A2, offset: 0, length: 1, name: f_throttle, internal: true,
+     throttle: 500ms, filters: [{multiply: 1.0}],
+     on_value: [{lambda: 'ESP_LOGI("gw", "GWY F k=throttle step=%u v=%.1f", (unsigned) gw_check::keep.step, x);'}]}
+interval:
+  # Command dispatch. Outside can_gateway: the switch and scripts are built after it.
+  - interval: 5ms
+    then:
+      - lambda: |-
+          auto &k = gw_check::keep;
+          const uint8_t what = id(cmd), a = id(cmd_a), b = id(cmd_b);
+          id(cmd) = 0;
+          if (what == 1) {  // SET: physical forwarding a, switch inversion b
+            if (k.step == 1)
+              k.boot = 1;
+            k.inverted = b;
+            id(fwd_switch).set_inverted(b != 0);
+            if ((a != 0) != (b != 0))
+              id(fwd_switch).turn_on();
+            else
+              id(fwd_switch).turn_off();
+            ESP_LOGI("gw", "GWY SET step=%u phys=%u inv=%u en=%u", (unsigned) k.step, a, b,
+                     id(gw).is_enabled());
+          } else if (what == 2) {
+            App.safe_reboot();
+          } else if (what == 3) {
+            id(e2e_first).execute();
+          } else if (what == 4) {
+            id(e2e_pass).execute();
+          } else if (what == 5) {
+            id(e2e_second).execute();
+          } else if (what == 6) {
+            id(ot_refused_before) = id(can2)->counters().inject_refused.load();
+            xTaskCreate(gw_check::off_task, "gw_off_task", 4096, id(can2), 5, nullptr);
+            const uint8_t control = 0xE2;
+            ESP_LOGI("gw", "GWY CTL ok=%u", id(can2)->inject(0x5E2, false, false, &control, 1));
+          }
+  - interval: 500ms
+    then:
+      - lambda: |-
+          const auto &r = id(to_purple)->counters();
+          ESP_LOGI("gw", "GWY S step=%u boot=%u inv=%u en=%u fwd=%u dis=%u", (unsigned) gw_check::keep.step,
+                   (unsigned) gw_check::keep.boot, (unsigned) gw_check::keep.inverted, id(gw).is_enabled(),
+                   (unsigned) r.forwarded.load(), (unsigned) r.disabled.load());
+          ESP_LOGI("gw", "GWY T hook=%u seq_n=%u gaps=%u overflow=%u ot_calls=%u ot_ok=%u ot_refused=%u",
+                   (unsigned) gw_check::hook_rejected, (unsigned) id(seq_n), (unsigned) id(seq_gaps),
+                   (unsigned) id(can1)->counters().observe_overflow.load(),
+                   (unsigned) gw_check::off_task_calls.load(), (unsigned) gw_check::off_task_accepted.load(),
+                   (unsigned) (id(can2)->counters().inject_refused.load() - id(ot_refused_before)));
+          id(led_health).execute();
+  # Loop stalls while last_frame and on_frame are under load.
+  - interval: 100ms
+    then:
+      - lambda: |-
+          if (gw_check::keep.step == 22)
+            delay(40);

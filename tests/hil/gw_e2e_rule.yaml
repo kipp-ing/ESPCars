@@ -1,0 +1,20 @@
+# The #74 rule: signals + e2e on an ID outside the ring's token path. Shared by
+# gw-yellow.yaml (the check) and ring-yellow-e2e.yaml (verify.py with it loaded).
+# Byte 7 holds the sender's CRC-8 (0x1D) over bytes 0..6.
+can_gateway:
+  routes:
+    - id: !extend to_purple
+      filters:
+        - id: e2e_rule
+          can_id: 0x3C0
+          action: accept
+          modify:
+            signals:
+              - bit_offset: 8        # Intel: byte 1 + low nibble of byte 2
+                bit_length: 12
+                value: 0xABC
+              - bit_offset: 39       # Motorola: byte 4 + bits 7..6 of byte 5; boots pass-through
+                bit_length: 10
+                byte_order: big
+            e2e:
+              crc_byte: 7

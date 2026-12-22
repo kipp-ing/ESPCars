@@ -1,0 +1,7 @@
+# ring-yellow with the #74 rule loaded; 0x3C0 is not sent by any ring image.
+# Gate only: script/hil/verify.py accepts it in place of ring-yellow.
+packages:
+  ring: !include ring-yellow.yaml
+  rule: !include gw_e2e_rule.yaml
+esphome:
+  name: mr-yellow-e2e
