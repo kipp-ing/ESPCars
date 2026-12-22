@@ -111,7 +111,7 @@ def test_v44_listen_only_default(set_core_config):
     "owner,key,low,high,default",
     [
         ("gateway", "interrupt_priority", 1, 3, 2),
-        ("gateway", "log_tap_queue_depth", 64, 8192, 1024),
+        ("gateway", "log_tap_queue_depth", 64, 8192, None),
         ("port", "tx_queue_depth", 1, 64, 8),
         ("port", "observe_queue_depth", 4, 128, 32),
     ],
@@ -130,7 +130,8 @@ def test_v46_scalar_defaults_and_bounds(
         )
 
     result = validate(config())
-    assert (result if owner == "gateway" else result["ports"][0])[key] == default
+    # None: the default depends on PSRAM and is set in to_code
+    assert (result if owner == "gateway" else result["ports"][0]).get(key) == default
     for value in (low, high):
         result = validate(config(value))
         assert (result if owner == "gateway" else result["ports"][0])[key] == value
@@ -171,6 +172,34 @@ def test_v47_codegen_pool_defines(set_core_config, monkeypatch, depths, observat
     assert defines["CAN_GATEWAY_OBSERVE_QUEUE_DEPTH"] == max(observations)
     assert defines["CAN_GATEWAY_MAX_OBSERVE_IDS"] == 128
     assert defines["CAN_GATEWAY_INJECT_SLOTS"] == max(4, max(depths) + 2)
+
+
+@pytest.mark.parametrize(
+    "guaranteed,value,expected",
+    [(False, None, 1024), (True, None, 256), (False, 512, 512), (True, 1024, 1024)],
+)
+def test_v46_log_tap_depth_default_follows_psram(
+    set_core_config, monkeypatch, guaranteed, value, expected
+):
+    from esphome.components import can_gateway as module
+
+    setup_c6(set_core_config)
+    config = validate(
+        gateway(**({} if value is None else {"log_tap_queue_depth": value}))
+    )
+    defines = {}
+    monkeypatch.setattr(module.psram, "is_guaranteed", lambda: guaranteed)
+    monkeypatch.setattr(
+        module.cg, "add_define", lambda name, value=None: defines.update({name: value})
+    )
+    monkeypatch.setattr(module.cg, "new_Pvariable", MagicMock())
+    monkeypatch.setattr(module.cg, "register_component", AsyncMock())
+    monkeypatch.setattr(module.cg, "get_variable", AsyncMock())
+    monkeypatch.setattr(module.cg, "add", MagicMock())
+    monkeypatch.setattr(module, "include_builtin_idf_component", MagicMock())
+    monkeypatch.setattr(module, "add_idf_sdkconfig_option", MagicMock())
+    asyncio.run(module.to_code(config))
+    assert defines["CAN_GATEWAY_LOG_TAP_DEPTH"] == expected
 
 
 def test_v46_port_flag_defaults(set_core_config):

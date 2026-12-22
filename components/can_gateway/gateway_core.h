@@ -13,6 +13,7 @@
 // acquire/release atomics where contexts exchange ownership. Plain seqlock/banked payloads
 // still require this same-core execution model; atomics alone do not make them multi-core-safe.
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -110,9 +111,42 @@ class HealthWatch {
     this->up_ = up;
     return edge;
   }
+  bool is_up() const { return this->up_; }
 
  protected:
   bool up_{true};
+};
+
+/// Told on the main loop that a port's transmit health changed between up and not-up, so a component may
+/// disable its own loop while it has nothing to do. It only says "look again": the listener reads the state.
+class PortHealthListener {
+ public:
+  virtual void on_port_health_edge() = 0;
+
+ protected:
+  ~PortHealthListener() = default;
+};
+
+/// One port's edge detector and its codegen-sized listener list.
+template<size_t N> class PortHealthNotifier {
+ public:
+  void add(PortHealthListener *listener) {
+    if (this->count_ < N)
+      this->listeners_[this->count_++] = listener;
+  }
+  void update(PortHealth health) {
+    if (this->watch_.update(health) == HealthWatch::NONE)
+      return;
+    for (size_t i = 0; i < this->count_; i++)
+      this->listeners_[i]->on_port_health_edge();
+  }
+  /// The up/not-up state the listeners were last told. A listener that sees otherwise must keep looping.
+  bool reported_up() const { return this->watch_.is_up(); }
+
+ protected:
+  HealthWatch watch_;
+  std::array<PortHealthListener *, N> listeners_{};
+  size_t count_{0};
 };
 
 /// Classic CAN payload limit (ISO 11898-1); CAN FD is out of scope.
@@ -920,9 +954,9 @@ template<uint16_t N, typename RecordT = FrameRecord> class ObserveRing {
     return true;
   }
 
-  /// Consumer (loop): dequeue the oldest record into `out`. Returns false when empty. The slot is
-  /// freed for the producer as soon as head_ advances, so the copy-out happens first.
-  bool pop(RecordT &out) {
+  /// Consumer: copy the oldest record into `out` without dequeuing it. Returns false when empty.
+  /// The slot stays owned by the consumer until commit().
+  bool peek(RecordT &out) const {
     uint32_t head = this->head_.load(std::memory_order_relaxed);
     uint32_t tail = this->tail_.load(std::memory_order_acquire);
     if (head == tail)
@@ -930,11 +964,24 @@ template<uint16_t N, typename RecordT = FrameRecord> class ObserveRing {
     if constexpr ((N & (N - 1)) == 0) {
       out = this->entries_[head % N];
     } else {
-      uint16_t index = this->read_index_;
-      this->read_index_ = index == N - 1 ? 0 : index + 1;
-      out = this->entries_[index];
+      out = this->entries_[this->read_index_];
     }
-    this->head_.store(head + 1, std::memory_order_release);
+    return true;
+  }
+
+  /// Consumer: dequeue the record the last successful peek() returned; only valid after one. The
+  /// slot is freed for the producer as soon as head_ advances, so the copy-out happens first.
+  void commit() {
+    if constexpr ((N & (N - 1)) != 0)
+      this->read_index_ = this->read_index_ == N - 1 ? 0 : this->read_index_ + 1;
+    this->head_.store(this->head_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+  }
+
+  /// Consumer: dequeue the oldest record into `out`. Returns false when empty.
+  bool pop(RecordT &out) {
+    if (!this->peek(out))
+      return false;
+    this->commit();
     return true;
   }
 

@@ -155,7 +155,7 @@ TEST(ccp_s3_idle_setup_and_recovery_send_nothing) {
     f.port.health_value = health;
     for (unsigned i = 0; i < 100; ++i) {
       transport_now++;
-      f.hub.loop();
+      f.hub.call_loop();
     }
   }
   CHECK_EQ(f.port.inject_calls, 0u);
@@ -263,14 +263,14 @@ TEST(ccp_s3_plain_timeout_warns_once_without_retry) {
   });
   CHECK(f.hub.get_ccp_version());
   transport_now = 99;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(errors, 0u);
   transport_now = 100;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(errors, 1u);
   for (unsigned i = 0; i < 100; ++i) {
     transport_now += 100;
-    f.hub.loop();
+    f.hub.call_loop();
   }
   CHECK_EQ(errors, 1u);
   CHECK_EQ(f.port.sent.size(), 1u);
@@ -365,7 +365,7 @@ TEST(ccp_s3_argument_refusals_warn_with_reason) {
     CHECK_MSG(f.hub.warning, text);
     CHECK_EQ_MSG(transport_logs.size(), 1u, text);
     reason(text);
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK_EQ_MSG(errors, 0u, text);
     // The warning stays until the next positive CRM, as for every other ccp warning.
     CHECK(f.hub.get_ccp_version());
@@ -424,7 +424,7 @@ TEST(ccp_s3_read_negative_and_short_crm_release_request) {
       f.crm();
     const size_t sent = f.port.sent.size();
     f.crm(0x32);
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK_EQ(f.port.sent.size(), sent);
     CHECK_EQ(calls, 1u);
     CHECK_EQ(errors, 1u);
@@ -673,7 +673,7 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
         f.crm(0x32);
       if (mode == 1) {
         transport_now = 100;
-        f.hub.loop();
+        f.hub.call_loop();
       }
       if (mode == 2) {
         f.hub.set_enabled(false);
@@ -689,7 +689,7 @@ TEST(ccp_s3_daq_setup_failures_keep_first_step) {
       if (mode == 2) {
         CHECK_EQ(calls, 0u);
         f.hub.set_enabled(true);
-        f.hub.loop();
+        f.hub.call_loop();
         f.teardown();
       }
       CHECK_EQ(calls, 1u);
@@ -728,7 +728,7 @@ TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
         CHECK_EQ(done, 0u);
         const auto sent = f.port.sent.size();
         f.port.accept = true;
-        f.hub.loop();
+        f.hub.call_loop();
         CHECK_EQ(f.port.sent.size(), sent + 1);
         CHECK_EQ(f.port.sent.back().data[0], step == 0 ? ccp::START_STOP_ALL : ccp::SET_S_STATUS);
         f.crm();
@@ -736,7 +736,7 @@ TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
         f.crm(0x32);
       } else {
         transport_now += 100;
-        f.hub.loop();
+        f.hub.call_loop();
       }
       if (step == 0)
         f.crm(mode == 0 ? 0 : 0x33);  // First failure survives a later negative status reply.
@@ -747,7 +747,7 @@ TEST(ccp_s3_teardown_failure_matrix_resends_refused_only) {
       CHECK_EQ(injects, mode == 0 ? 8u : 7u);
       for (unsigned i = 0; i < 20; ++i) {
         transport_now += 100;
-        f.hub.loop();
+        f.hub.call_loop();
       }
       CHECK_EQ(f.port.inject_calls, injects);
       CHECK_EQ(done, 1u);
@@ -769,13 +769,13 @@ TEST(ccp_s3_connected_cleared_by_port_down_and_timeouts) {
   CHECK_EQ(ok, 1u);
   CHECK_EQ(f.port.sent.size(), 1u);
   f.port.health_value = can_gateway::PortHealth::BUS_OFF;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK(!f.hub.is_connected());
   CHECK(!connect_and());  // Refused while down; nothing sent, no callback.
   CHECK_EQ(ok + failed, 1u);
   CHECK_EQ(f.port.sent.size(), 1u);
   f.port.health_value = can_gateway::PortHealth::UP;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK(connect_and());
   CHECK_EQ(f.port.sent.size(), 2u);
   CHECK_EQ(f.port.sent.back().data[0], ccp::CONNECT);
@@ -786,7 +786,7 @@ TEST(ccp_s3_connected_cleared_by_port_down_and_timeouts) {
   // Any command timeout clears it.
   CHECK(f.hub.get_ccp_version());
   transport_now += 100;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK(!f.hub.is_connected());
   // A CONNECT timeout clears it although the hub was connected when CONNECT left.
   CHECK(f.hub.connect());
@@ -794,12 +794,12 @@ TEST(ccp_s3_connected_cleared_by_port_down_and_timeouts) {
   CHECK(f.hub.is_connected());
   CHECK(f.hub.connect());
   transport_now += 100;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK(!f.hub.is_connected());
   CHECK(connect_and());
   CHECK_EQ(f.port.sent.size(), 6u);
   transport_now += 100;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(failed, 1u);
   CHECK(!f.hub.is_connected());
   // DISCONNECT: a negative reply keeps the session, a positive one ends it.
@@ -858,7 +858,7 @@ TEST(ccp_s3_disable_during_daq_defers_teardown) {
   CHECK_EQ(logged("cleanup failed"), 0u);
   action.set_enabled(true);
   action.play();
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(f.port.inject_calls, 6u);
   f.teardown();
   CHECK_EQ(done, 1u);
@@ -991,7 +991,7 @@ TEST(ccp_s3_daq_collection_failure_reasons) {
     });
     if (kind == 0) {
       transport_now = 20;
-      f.hub.loop();
+      f.hub.call_loop();
     }
     if (kind == 1)
       f.sample({0, 0xBB, 42});
@@ -1131,7 +1131,7 @@ TEST(ccp_s3_sequence_refusal_reports_reason_synchronously) {
   issuing = false;
   CHECK_EQ(calls, 1u);
   CHECK_EQ(f.port.sent.size(), 1u);
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(calls, 1u);
 }
 
@@ -1158,14 +1158,14 @@ TEST(ccp_s3_health_recovery_preserves_next_unused_counter) {
       f.port.tx_enabled = false;
     else
       f.port.health_value = can_gateway::PortHealth::BUS_OFF;
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK(!f.hub.get_ccp_version());
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK_EQ(errors, 2u);
     f.port.tx_enabled = true;
     f.port.health_value = can_gateway::PortHealth::UP;
     for (unsigned i = 0; i < 20; ++i)
-      f.hub.loop();
+      f.hub.call_loop();
     CHECK_EQ(f.port.inject_calls, 1u);
     CHECK(f.hub.get_ccp_version());
     CHECK_EQ(f.port.sent.back().data[1], 1);
@@ -1227,7 +1227,7 @@ TEST(ccp_s3_daq_refusals_warn_without_sequence_errors) {
     reason(reasons[kind], kind == 12 ? 'D' : 'W');
     // Port-down refusal alone queues an error for loop().
     if (kind == 12) {
-      f.hub.loop();
+      f.hub.call_loop();
       CHECK_EQ(errors, 1u);
       CHECK_EQ(done, 0u);
     }
@@ -1301,7 +1301,7 @@ TEST(ccp_s3_write_memory_early_refusals_warn_with_reason) {
       f.hub.set_allow_write(false);
     const std::vector<uint8_t> data = kind == 0 ? std::vector<uint8_t>{} : std::vector<uint8_t>{1};
     CHECK(!f.hub.write_memory(0, 0x1000, data, [&](bool) { ++done; }));
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK_EQ(errors, 0u);
     CHECK_EQ(done, 0u);
     CHECK_EQ_MSG(f.hub.warning, true, reasons[kind]);
@@ -1388,7 +1388,7 @@ TEST(ccp_s3_reentrant_write_is_refused_first_callback_kept) {
   CHECK_EQ(f.port.sent.back().data[0], ccp::DNLOAD);
   CHECK_EQ(f.port.sent.back().data[3], 1);
   f.crm();
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(first, 1u);
   CHECK_EQ(second + errors, 0u);
   CHECK_EQ(f.port.sent.size(), 2u);
@@ -1409,16 +1409,16 @@ TEST(ccp_s3_busy_collection_teardown_is_resent) {
   CHECK_EQ(done, 0u);
   CHECK_EQ(f.port.sent.size(), 6u);
   for (unsigned i = 0; i < 20; ++i)
-    f.hub.loop();
+    f.hub.call_loop();
   CHECK_EQ(f.port.inject_calls, 6u);
   reason("teardown START_STOP_ALL deferred: command slot busy");
   f.crm();
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(f.port.sent.size(), 7u);
   f.teardown();
   CHECK_EQ(done, 1u);
   CHECK_EQ(logged("cleanup failed"), 0u);
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(f.port.inject_calls, 8u);
 }
 
@@ -1437,13 +1437,13 @@ TEST(ccp_s3_busy_collection_resent_teardown_failure_reports) {
     f.sample({0, 42});
     f.crm();
     CHECK_EQ(logged("cleanup failed"), 0u);
-    f.hub.loop();
+    f.hub.call_loop();
     CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
     if (mode == 0) {
       f.crm(0x33);
     } else {
       transport_now += 100;
-      f.hub.loop();
+      f.hub.call_loop();
     }
     CHECK_EQ(logged("cleanup failed"), 1u);
     CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);  // Transmitted: not replayed.
@@ -1452,7 +1452,7 @@ TEST(ccp_s3_busy_collection_resent_teardown_failure_reports) {
     const auto injects = f.port.inject_calls;
     for (unsigned i = 0; i < 20; ++i) {
       transport_now += 100;
-      f.hub.loop();
+      f.hub.call_loop();
     }
     CHECK_EQ(f.port.inject_calls, injects);
     CHECK_EQ(logged("cleanup failed"), 1u);
@@ -1475,12 +1475,12 @@ TEST(ccp_s3_port_down_during_stop_resends_stop) {
   const auto sent = f.port.sent.size();
   f.port.health_value = can_gateway::PortHealth::BUS_OFF;
   for (unsigned i = 0; i < 20; ++i)
-    f.hub.loop();
+    f.hub.call_loop();
   CHECK(!f.hub.in_flight());
   CHECK_EQ(f.port.sent.size(), sent);
   CHECK_EQ(logged("cleanup failed"), 0u);
   f.port.health_value = can_gateway::PortHealth::UP;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(f.port.sent.size(), sent + 1);
   CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
   CHECK_EQ(f.port.sent.back().data[2], 0);
@@ -1488,11 +1488,11 @@ TEST(ccp_s3_port_down_during_stop_resends_stop) {
   CHECK_EQ(f.port.sent.size(), sent + 2);
   CHECK_EQ(f.port.sent.back().data[0], ccp::SET_S_STATUS);
   f.port.health_value = can_gateway::PortHealth::BUS_OFF;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(done, 1u);
   f.port.health_value = can_gateway::PortHealth::UP;
   for (unsigned i = 0; i < 20; ++i)
-    f.hub.loop();
+    f.hub.call_loop();
   CHECK_EQ(f.port.sent.size(), sent + 2);
   CHECK_EQ(logged("cleanup failed"), 1u);
 }
@@ -1515,7 +1515,7 @@ TEST(ccp_s3_allow_write_off_mid_read_fails_status_once) {
   const auto injects = f.port.inject_calls;
   for (unsigned i = 0; i < 20; ++i) {
     transport_now += 100;
-    f.hub.loop();
+    f.hub.call_loop();
   }
   CHECK_EQ(f.port.inject_calls, injects);
   CHECK_EQ(f.port.sent.back().data[0], ccp::START_STOP_ALL);
@@ -1810,8 +1810,8 @@ TEST(ccp_write_failure_stops_chunks_and_releases_sequence) {
         transport_now = 100;
       else
         f.crm(0x32);
-      f.hub.loop();
-      f.hub.loop();
+      f.hub.call_loop();
+      f.hub.call_loop();
       CHECK_EQ(calls, 1u);
       CHECK_EQ(errors, 1u);
       CHECK_EQ(f.port.sent.size(), step + 1u);
@@ -1840,10 +1840,10 @@ TEST(ccp_daq_timeout_broadcast_after_teardown) {
   });
   f.setup_daq(f.request(), {});
   transport_now = 20;
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(reports, 0u);
   f.teardown();
-  f.hub.loop();
+  f.hub.call_loop();
   CHECK_EQ(reports, 1u);
 }
 

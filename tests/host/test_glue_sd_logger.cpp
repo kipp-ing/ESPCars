@@ -526,6 +526,7 @@ class SdLogger {
   void header_baselines();
   void publish_runtime_status_();
   bool push_record(const LogRecord &);
+  bool try_push_record_(const LogRecord &);
   bool pop_record_(LogRecord &);
   bool pop_text_(TextRecord &);
   void capture_write_failure_(int32_t, int, uint32_t, uint32_t, uint32_t, int, uint32_t, int64_t, uint32_t, uint32_t);
@@ -1118,6 +1119,100 @@ TEST(sdc10_text_stream_stays_nonempty_without_expiry) {
   CHECK(logs.empty());
 }
 
+// A full record ring must leave the record in its tap ring: nothing is lost while either ring holds it.
+static std::vector<uint32_t> run_tap_drain(SdLogger &log, unsigned passes, std::function<void(unsigned)> between) {
+  std::vector<uint32_t> seen;
+  unsigned pass = 0;
+  delay_hook = [&] {
+    between(++pass);
+    if (pass == passes)
+      log.dying_ = true;
+  };
+  std::thread drain([&] { log.tap_drain_loop_(); });
+  drain.join();
+  delay_hook = {};
+  return seen;
+}
+
+TEST(sdl_tap_full_record_ring_keeps_records_until_the_writer_resumes) {
+  reset_fakes();
+  SdLogger log;
+  LogRecord filler{};
+  filler.t_us = 1;
+  uint32_t fillers = 0;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_) {
+    CHECK(log.push_record(filler));
+    fillers++;
+  }
+  can_gateway::TapRecord tap{};
+  for (uint32_t i = 0; i < 4; i++) {
+    tap.t_us = 100 + i;
+    CHECK(log.port.rx.push(tap));
+    tap.t_us = 200 + i;
+    CHECK(log.port.tx.push(tap));
+  }
+  std::vector<uint32_t> rx, tx;
+  run_tap_drain(log, 20, [&](unsigned pass) {
+    if (pass <= 5) {
+      // Writer stalled: the tap rings fill behind it.
+      tap.t_us = 103 + pass;
+      if (pass <= 4)
+        CHECK(log.port.rx.push(tap));
+      CHECK_EQ(log.dropped_records_.load(), 0u);
+      CHECK_EQ(log.can_taps_[0].drained.load(), 0u);
+      return;
+    }
+    LogRecord out{};
+    while (log.pop_record_(out)) {
+      if (out.t_us >= 200)
+        tx.push_back(out.t_us);
+      else if (out.t_us >= 100)
+        rx.push_back(out.t_us);
+    }
+  });
+  CHECK(fillers > 0u);
+  CHECK_EQ(rx.size(), 8u);
+  CHECK_EQ(tx.size(), 4u);
+  for (uint32_t i = 0; i < rx.size(); i++)
+    CHECK_EQ(rx[i], 100 + i);
+  for (uint32_t i = 0; i < tx.size(); i++)
+    CHECK_EQ(tx[i], 200 + i);
+  CHECK_EQ(log.dropped_records_.load(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.can_taps_[0].drained.load(), 12u);
+  CHECK_EQ(log.can_taps_[0].record_ring_accepted.load(), 12u);
+}
+
+TEST(sdl_tap_both_rings_full_only_the_tap_ring_drops) {
+  reset_fakes();
+  SdLogger log;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+    CHECK(log.push_record(LogRecord{}));
+  can_gateway::TapRecord tap{};
+  while (log.port.rx.size() < log.port.rx.capacity())
+    CHECK(log.port.rx.push(tap));
+  run_tap_drain(log, 5, [&](unsigned) { CHECK(!log.port.rx.push(tap)); });
+  CHECK_EQ(log.dropped_records_.load(), 0u);
+  CHECK_EQ(log.card_dropped_.load(), 0u);
+  CHECK_EQ(log.port.rx.size(), log.port.rx.capacity());
+  // Every other producer still counts its own refusal.
+  CHECK(!log.push_record(LogRecord{}));
+  CHECK_EQ(log.dropped_records_.load(), 1u);
+}
+
+TEST(sdl_tap_expiry_clock_refreshes_only_on_progress) {
+  reset_fakes();
+  SdLogger log;
+  while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+    CHECK(log.push_record(LogRecord{}));
+  CHECK(log.port.rx.push({}));
+  CHECK(log.port.rx.push({}));
+  run_tap_drain(log, 6, [&](unsigned) { timer_us += SdLogger::QUEUE_MAX_AGE_US / 4; });
+  CHECK(log.port.rx.empty());
+  CHECK_EQ(log.card_dropped_.load(), 2u);
+  CHECK_EQ(log.dropped_records_.load(), 0u);
+}
+
 static void check_continuous_tap_stream(bool tx) {
   reset_fakes();
   SdLogger log;
@@ -1250,7 +1345,7 @@ TEST(sd_tap_ignores_switch) {
   CHECK_EQ(log.card_dropped_.load(), 2u);
 }
 
-// §14 acceptance tests. Boundary callbacks inspect state at the actual I/O call.
+// SDL-W and SDL-COL acceptance tests. Boundary callbacks inspect state at the actual I/O call.
 TEST(sdl_w1_open_append_and_sector_writes) {
   reset_fakes();
   SdLogger log;
@@ -1398,6 +1493,108 @@ TEST(sdl_w2_writer_sync_cadence) {
   CHECK_EQ(log.records_written_.load(), 501u);
   CHECK_EQ(log.last_sync_ms_, 10000u);
   CHECK(log.writer_stopped_);
+}
+
+TEST(sdl_w2_sync_cadence_reads_the_clock_after_the_drain) {
+  reset_fakes();
+  SdLogger log;
+  log.sync_interval_ms_ = 2000;
+  timer_us = 1999000;
+  CHECK(log.push_record(LogRecord{}));
+  file_ok_hook = [&] {
+    if (log.tail_ != 0 && timer_us == 1999000)
+      timer_us = 2001000;  // the drain crosses the interval
+  };
+  wait_hook = [&] {
+    CHECK_EQ(std::count(events.begin(), events.end(), "fsync"), 1);
+    CHECK_EQ(log.last_sync_ms_, 2001u);
+    log.dying_ = true;
+  };
+  log.writer_loop_();
+  reset_fakes();
+}
+
+// The writer's pass is bounded by what was queued at its start, so a producer that keeps the rings
+// non-empty cannot postpone fsync, the text ring, or the empty-ring wait.
+TEST(sdl_w2_writer_pass_is_bounded_under_an_endless_producer) {
+  reset_fakes();
+  SdLogger log;
+  log.sync_interval_ms_ = 2000;
+  unsigned waits = 0, calls = 0;
+  file_ok_hook = [&] {
+    calls++;
+    if (log.dying_ || timer_us >= 10000000)
+      return;
+    timer_us += 1000;
+    if (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+      CHECK(log.push_record(LogRecord{}));
+    log.texts[log.text_head_].t_us = 0;
+    if (((log.text_head_ + 1) & log.text_mask_) != log.text_tail_)
+      log.text_head_ = (log.text_head_ + 1) & log.text_mask_;
+  };
+  wait_hook = [&] {
+    // The only wait is the one with nothing left to write.
+    CHECK_EQ(log.head_.load(), log.tail_.load());
+    CHECK_EQ(log.text_head_, log.text_tail_);
+    waits++;
+    log.dying_ = true;
+  };
+  log.writer_loop_();
+  CHECK_EQ(waits, 1u);
+  // Four cadence syncs at least (pass granularity), plus the two of the close.
+  CHECK(std::count(events.begin(), events.end(), "fsync") >= 6);
+  CHECK(calls > 0u);
+  reset_fakes();
+}
+
+TEST(sdl_w2_writer_waits_on_a_backlog_it_cannot_write) {
+  reset_fakes();
+  SdLogger log;
+  log.held_write_len_ = 1;  // card-full hold: the file is open, nothing may drain
+  CHECK(log.push_record(LogRecord{}));
+  unsigned waits = 0, calls = 0;
+  wait_hook = [&] {
+    waits++;
+    log.dying_ = true;
+  };
+  file_ok_hook = [&] {
+    if (++calls > 1000)
+      log.dying_ = true;  // a spinning writer ends the test instead of hanging it
+  };
+  log.writer_loop_();
+  CHECK_EQ(waits, 1u);
+  reset_fakes();
+}
+
+TEST(sdl_w19_writer_pass_leaves_the_drain_on_dying) {
+  // The hold-up budget starts at the first fsync, so the running pass may not empty the rings first.
+  for (bool text_only : {false, true}) {
+    reset_fakes();
+    SdLogger log;
+    log.sync_interval_ms_ = 0;  // a cadence sync is always due: housekeeping must not take it
+    if (!text_only) {
+      while (((log.head_ + 1) & log.ring_mask_) != log.tail_)
+        CHECK(log.push_record(LogRecord{}));
+    }
+    log.text_head_ = 3;
+    file_ok_hook = [&] {
+      if (text_only ? log.text_tail_ == 1 : log.records_written_.load() == 1)
+        log.dying_ = true;
+    };
+    unsigned syncs = 0;
+    sync_hook = [&] {
+      if (syncs++ != 0)
+        return;
+      CHECK(!log.mounted_);  // the first sync is emergency_close_()'s own
+      CHECK_EQ(log.records_written_.load() <= 1u, true);
+      CHECK_EQ(log.text_tail_, text_only ? 1 : 0);
+    };
+    wait_hook = [&] { log.dying_ = true; };
+    log.writer_loop_();
+    CHECK(syncs >= 1u);
+    CHECK(log.writer_stopped_);
+  }
+  reset_fakes();
 }
 
 TEST(sdl_w4_close_orders_flush_sync_close_seal) {

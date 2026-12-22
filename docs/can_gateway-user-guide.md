@@ -542,9 +542,11 @@ anything was lost from the bus itself.
 `log_tap: true` on a port arms a dedicated RX-ISR ring for `sd_logger`'s
 native tap (S2) — every frame the port receives, forwarded, filtered or
 **shed**, lands in the file with a capture-time stamp (an RTR frame as its `r`
-flag and DLC zero bytes, at most 8). `log_tap_queue_depth` (gateway-level, default 1024,
-64–8192) sizes the single ring type every armed port instantiates — sized by
-default for one SD write-latency spike (~280 ms at 90% load on a 500 kbps segment):
+flag and DLC zero bytes, at most 8). `log_tap_queue_depth` (gateway-level, 64–8192)
+sizes the single ring type every armed port instantiates. Without PSRAM the default
+is 1024, enough for one SD write-latency spike (~280 ms at 90% load on a 500 kbps
+segment). With guaranteed PSRAM it is 256, because `sd_logger`'s record ring absorbs
+the spike there. To set it yourself:
 
 ```yaml
 can_gateway:
@@ -596,7 +598,7 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `routes` | optional, ≥1 entry if present — see below; requires 2 ports |
 | `interrupt_priority` | default `2`, `1`–`3` |
 | `cyclic_sends` | optional, max 32 — see below |
-| `log_tap_queue_depth` | default `1024`, `64`–`8192` — one shared ring depth for every port that sets `log_tap: true` |
+| `log_tap_queue_depth` | default `256` with guaranteed PSRAM, otherwise `1024`; `64`–`8192` — one shared ring depth for every port that sets `log_tap: true` |
 | `log_tap_tx_queue_depth` | default `128`, `16`–`8192` — one shared depth for the separate TX tap ring of every port that sets `log_tap_tx: true` |
 | `allow_unverified_hal` | default `false` — temporary bench-only bypass for a variant whose TWAI HAL is unverified (today the ESP32-C5, V27); risks transmitting a stale frame after a bus-off recovery, so never on a vehicle bus |
 | `statistics` | optional — `log_interval` (default `60s`, `0` disables the periodic line), `id_timings` (default `false`), `id_timings_max` (default `32`, `1`–`128`) |

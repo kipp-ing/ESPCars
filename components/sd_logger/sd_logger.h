@@ -300,9 +300,9 @@ class SdLogger final : public Component {
   // and `label` is how that tag reads in the file and in its `#src` line.
   void add_can_tap(can_gateway::GatewayPort *port, uint8_t source, const char *label);
   // Frames the gateway's RX ISR had to drop because this logger fell behind and
-  // a tap ring filled up. Reported apart from dropped_records_ on purpose: the
-  // two counters name different bottlenecks (ISR->ring vs producer->ring), and
-  // telling them apart is the whole diagnostic value when a run falls behind.
+  // a tap ring filled up, either on its own or behind a full record ring. Reported apart from dropped_records_ on
+  // purpose: the two counters name different bottlenecks (ISR->ring vs producer->ring), and telling them apart is the
+  // whole diagnostic value when a run falls behind.
   uint32_t get_tap_dropped_records() const;
   uint32_t get_tap_high_water() const;
 #endif
@@ -608,6 +608,9 @@ class SdLogger final : public Component {
   void restart_after_format_(bool success, uint64_t total);
   const char *card_failure_{nullptr};
   void emergency_close_();
+  // Push without counting a refusal, for a producer that still holds the record when the ring is
+  // full. push_record() is the counting form.
+  bool try_push_record_(const LogRecord &rec);
   bool pop_record_(LogRecord &out);
   bool pop_text_(TextRecord &out);
 
@@ -1037,7 +1040,7 @@ class SdLogger final : public Component {
   // card's internal write stall with the FATFS volume mutex held — and for as long as it does,
   // whoever drains the taps is not running. §4.3 measured 4765 records lost that way in 6
   // stall-shaped bursts. So a dedicated task pops the tap rings into the record ring, which never
-  // touches the card and is sized to absorb ~585 ms of writer outage at full bus rate — and whose
+  // touches the card and absorbs buffer_depth / total record rate of writer outage — and whose
   // fill is exactly what the collection server's backpressure_() throttles transfers on.
   static void tap_drain_trampoline(void *arg) { static_cast<SdLogger *>(arg)->tap_drain_loop_(); }
   void tap_drain_loop_();

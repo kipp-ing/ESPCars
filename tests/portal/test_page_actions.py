@@ -71,12 +71,15 @@ var scenario = SCENARIO, late, gets = 0;
 var fetch = (path, opts) => {
   if (opts && opts.method === "POST") {
     posts.push(path); events.push(path);
-    return response({}, true, 202);
+    if ((scenario === "post503" && posts.length <= 2) || (scenario === "post503stuck"))
+      return response({}, false, 503);
+    return response({}, scenario !== "post500", scenario === "post500" ? 500 : 202);
   }
   gets++;
   if (scenario === "retry" || scenario === "background") {
     return gets <= 2 ? response({}, false, 503) : response(state({state:"accepted"}));
   }
+  if (scenario === "post503") return response(state({state:"accepted"}));
   if (scenario === "network") return Promise.reject(new Error("offline"));
   if (scenario === "http") return response(state({state:"accepted"}), false, 503);
   if (scenario === "json") return Promise.resolve({ok:true, json:() => Promise.reject(new Error("bad JSON"))});
@@ -105,7 +108,15 @@ var fetch = (path, opts) => {
     {action:"demo/first", value:true}, {action:"demo/second", value:2}
   ]}});
   await flush();
-  if (scenario === "ordered") {
+  if (scenario === "post503") {
+    // A sample-timeout 503 recorded nothing: the same POST is sent again until the device takes it.
+    for (var i=0; i<10 && posts.length<5; i++) await tick();
+    assert.deepEqual(posts, ["/first", "/first", "/first", "/second", "/main"]);
+  } else if (scenario === "post503stuck" || scenario === "post500") {
+    for (var i=0; i<10 && app.pend["demo/main"].s === "running"; i++) await tick();
+    assert.deepEqual(posts, Array(scenario === "post500" ? 1 : 4).fill("/first"), "retries are bounded, 503 only");
+    assert.equal(app.pend["demo/main"].s, "refused");
+  } else if (scenario === "ordered") {
     assert.deepEqual(posts, ["/first"]);
     fetch = (path, opts) => {
       if (opts && opts.method === "POST") {
@@ -177,3 +188,8 @@ def test_transient_503_retries_without_resending_actions() -> None:
 
 def test_background_poll_keeps_link_ok_during_503_retries() -> None:
     _run("background")
+
+
+@pytest.mark.parametrize("scenario", ["post503", "post503stuck", "post500"])
+def test_action_post_retries_only_on_503_and_is_bounded(scenario: str) -> None:
+    _run(scenario)

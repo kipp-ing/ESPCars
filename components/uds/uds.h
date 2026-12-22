@@ -156,7 +156,7 @@ struct UdsBinding {
 };
 
 /// One diagnostic client: a catalog, an ISO-TP address pair, a poll table and a set of entities.
-class UdsHub : public Component, public isotp::IsoTpConsumer {
+class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway::PortHealthListener {
  public:
   /// The transport is required and never changes, so it is a constructor parameter rather than a
   /// setter (project convention: no partially-initialised object).
@@ -221,6 +221,8 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void on_message(const isotp::MessageView &msg) override;
   void on_error(isotp::IsoTpError error) override;
   void on_sent() override;
+  /// Forwarded by isotp: the port went up or not-up.
+  void on_port_health_edge() override { this->wake_(); }
 
   // -- the action surface (design §6) ------------------------------------------------------
 
@@ -300,7 +302,12 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
   void handle_negative_(const ResponseCheck &rc, uint32_t now);
   void fail_in_flight_(uint32_t now, const char *what, uint8_t nrc);
   bool abort_port_down_();
-  void update_wake_timer_(bool send_busy);
+  /// Arms the timer for the next due time. True while loop() itself has to watch for it.
+  bool update_wake_timer_(bool send_busy);
+  /// Work other than the schedule. While this and the schedule are false the loop is disabled.
+  bool has_work_() const;
+  /// Every path that creates work outside loop() ends here (the timer task uses the any-context form).
+  void wake_() { this->enable_loop(); }
   void wake_after_callback_();
   void stop_wake_timer_();
   bool check_port_();
@@ -365,7 +372,10 @@ class UdsHub : public Component, public isotp::IsoTpConsumer {
     ACTION_REFUSAL_LISTEN_ONLY,
     ACTION_REFUSAL_COUNT,
   };
-  void defer_action_refusal_(ActionRefusal why) { this->pending_action_refusals_[why]++; }
+  void defer_action_refusal_(ActionRefusal why) {
+    this->pending_action_refusals_[why]++;
+    this->wake_();
+  }
   uint32_t pending_action_refusals_[ACTION_REFUSAL_COUNT]{};
   uint16_t p2_ms_{UDS_DEFAULT_P2_MS};
   uint16_t p2_ext_ms_{UDS_DEFAULT_P2_EXT_MS};

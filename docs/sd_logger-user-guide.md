@@ -172,7 +172,8 @@ line is the thing to watch on a bench:
 The four drop counters name **different bottlenecks and different fixes** —
 never sum them: `dropped` is a producer that found the logger's own ring
 full (raise `buffer_depth`), `tap_dropped` is the gateway's RX ISR finding a
-tap ring full (raise `can_gateway`'s `log_tap_queue_depth`), `text_dropped`
+tap ring full (raise `can_gateway`'s `log_tap_queue_depth`, or `buffer_depth` if
+`ring_hw` is at its top: the tap rings hold what a full record ring cannot take), `text_dropped`
 is a captured log line finding the text ring full (raise
 `esphome_logs.buffer_depth`), `card_dropped` is everything lost because
 there was no writable file at all — the card is gone, not merely slow, and
@@ -390,8 +391,8 @@ Internal heap ends at about 75 KB free, with a minimum of 59 KB. `isotp` adds
 three `max_message_size` buffers per instance. Every other component's
 static RAM counts on top of the table above.
 
-When this runs short, set `log_tap_queue_depth: 256` under `can_gateway`. It
-saves 15 KB per logged port. The tap interrupt fills that ring, so it stays
+`log_tap_queue_depth` under `can_gateway` defaults to 256 here, because PSRAM is
+guaranteed. That is 15 KB less per logged port than the 1024 used without PSRAM. The tap interrupt fills that ring, so it stays
 in internal RAM. With two buses at 89% load at 500 kbit/s, a 256-record ring
 dropped no records in steady state. It drops while the flash is written,
 for example when WiFi stores its connection after connecting (328 records in
@@ -448,7 +449,7 @@ compiles on every change.
 | `clock` | default `20MHz`; SD-over-SPI is capped there (400kHz–20MHz) — start lower with long/flying leads |
 | `mount_point` | default `/sdcard` |
 | `card_power_pin` | optional high-side switch on the card's supply; enables `recovery.power_cycle` by default |
-| `buffer_depth` | records in the RAM ring; default 2048, power of two, 256–16384. Raise it on a config that taps a busy bus — the burst it must absorb is one SD latency spike |
+| `buffer_depth` | records in the RAM ring; default 8192 with guaranteed PSRAM (`psram:` with `ignore_not_found: false`), otherwise 2048; power of two, 256–16384. Size it for records/s × the longest card stall, twice that with `collection`: 8000/s × 0.24 s × 2 = 3840, so at least 4096 |
 | `spi_trace_depth` | SDSPI command trace entries, default 16 in every image. Must be a power of two from 16 to 512 (V35) |
 | `sync_interval` | default `2s`; bounded `f_sync` cadence — the maximum data loss on a hard cut is one batch, this is the knob |
 | `max_file_size` | default `16MB`; rotation threshold, 64KB–1GB. 1–4MB is the collection sweet spot (§3.5) |
@@ -611,7 +612,7 @@ precedence over the reason.
 | `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
 | `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` to see the cost |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
-| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key |
+| `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth` |
 | `text_dropped` climbing | the captured-log ring is full — raise `esphome_logs.buffer_depth`, or the board is logging faster than the writer can drain |
 | `card_dropped` climbing | there was no writable file at all for that stretch — the card is gone, not merely slow; look at `mounted` for why |
 | `write_lost` / `write_lost_text` (stats line when nonzero, `/sdlog/status`) | frame records / captured log lines already formatted into the write block when the card failed, lost with that block. `records` counts formatted frame records, so it includes `write_lost`: what reached the card is `records - write_lost` |

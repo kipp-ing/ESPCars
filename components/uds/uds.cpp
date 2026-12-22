@@ -4,9 +4,11 @@
 #include "esphome/components/loop_metrics/loop_metrics.h"
 #endif
 
+#include <algorithm>
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
@@ -67,6 +69,8 @@ void UdsHub::add_text_binding(const char *group, const char *field, uint16_t ele
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::setup() {
+  // Before the inert return below: a hub without a catalog still reports port edges and refusals.
+  this->isotp_->set_port_edge_listener(this);
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("uds_setup_begin");
 #endif
@@ -84,7 +88,7 @@ void UdsHub::setup() {
              this->log_name_, this->catalog_error_ != nullptr ? this->catalog_error_ : LOG_STR_LITERAL("unknown"));
     this->mark_all_unavailable_();
     // Publish every unavailable binding now, including hubs with more than one slice.
-    // Keep loop() active to deliver deferred action refusals without recursive automations.
+    // loop() delivers deferred action refusals, without recursive automations.
     for (uint32_t i = 0; i < this->binding_count_; i += UDS_PUBLISH_PER_LOOP)
       this->publish_dirty_();
     this->status_set_error(LOG_STR("catalog or ECU unavailable; transmission disabled"));
@@ -114,8 +118,9 @@ void UdsHub::setup() {
     this->mark_dirty_(this->bindings_[i]);
   if (this->sched_.size() != 0) {
     const esp_timer_create_args_t timer_args{
-        .callback = [](void *) { wake_loop_threadsafe(); },
-        .arg = nullptr,
+        // ESP Timer task: the any-context form, which also wakes the main loop.
+        .callback = [](void *arg) { static_cast<UdsHub *>(arg)->enable_loop_soon_any_context(); },
+        .arg = this,
         .dispatch_method = ESP_TIMER_TASK,
         .name = "uds_wake",
         .skip_unhandled_events = false,
@@ -446,13 +451,29 @@ void UdsHub::loop() {
   // Runs even for an inert hub: that is how the entities of a catalog that failed to open, or of a
   // binding that failed to resolve, reach Home Assistant as unavailable rather than as nothing.
   this->publish_dirty_();
-  this->update_wake_timer_(send_busy);
+  // Evaluated after every callback, so an action run from one of them keeps the loop running.
+  const bool watch_schedule = this->update_wake_timer_(send_busy);
+  if (!watch_schedule && !this->has_work_())
+    this->disable_loop();
 }
 
-void UdsHub::update_wake_timer_(bool send_busy) {
-  if (this->wake_timer_ == nullptr || this->wake_timer_failed_)
-    return;
+bool UdsHub::has_work_() const {
+  // A request in flight keeps the loop: its P2 deadline slides while isotp receives. The port terms are an
+  // edge not yet seen, or one seen that the gateway has not reported (and so would not wake us for). The
+  // live state counts too: update_wake_timer_() reads it after loop() sampled it, and a switch that went off
+  // and on again between two gateway passes leaves no edge to wake a hub that armed no timer.
+  const bool reported_up = this->isotp_->reported_port_up();
+  if (this->in_flight_ != InFlight::IN_FLIGHT_NONE || this->ondemand_count_ != 0 || this->raw_pending_len_ != 0 ||
+      this->dirty_head_ != NO_BINDING || this->health_watch_.is_up() != reported_up ||
+      (this->isotp_->port_health() == can_gateway::PortHealth::UP) != reported_up)
+    return true;
+  if (this->pending_refusals_ != 0 || this->pending_not_ready_refusals_ != 0 || this->pending_session_refusals_ != 0)
+    return true;
+  return std::any_of(std::begin(this->pending_action_refusals_), std::end(this->pending_action_refusals_),
+                     [](uint32_t count) { return count != 0; });
+}
 
+bool UdsHub::update_wake_timer_(bool send_busy) {
   // Use fresh time after processing and publishing. The loop timestamp used to select a
   // request can predate its next due time even when that time has already arrived.
   const uint32_t now = millis();
@@ -466,15 +487,19 @@ void UdsHub::update_wake_timer_(bool send_busy) {
     }
   }
 
+  if (this->wake_timer_ == nullptr || this->wake_timer_failed_)
+    return target.has_value();  // no timer: only polling notices the due time
+
   if (target && sched_time_reached(now, *target)) {
     this->stop_wake_timer_();
     // Let ISO-TP make progress before retrying a due request it could not admit.
     if (!send_busy)
       wake_loop_threadsafe();
-    return;
+    return true;
   }
+  // millis() counts ticks and can still be short of a target whose one-shot has already fired.
   if (target == this->wake_target_ms_)
-    return;
+    return target.has_value() && !esp_timer_is_active(this->wake_timer_);
 
   this->stop_wake_timer_();
   if (target) {
@@ -484,8 +509,10 @@ void UdsHub::update_wake_timer_(bool send_busy) {
     } else {
       this->wake_timer_failed_ = true;
       ESP_LOGW(TAG, "%s: could not arm UDS wake timer; using normal loop polling", this->log_name_);
+      return true;
     }
   }
+  return false;
 }
 
 void UdsHub::stop_wake_timer_() {
@@ -576,6 +603,7 @@ bool UdsHub::check_ready_() {
     return true;
   this->status_set_warning();
   this->pending_not_ready_refusals_++;
+  this->wake_();
   return false;
 }
 
@@ -589,6 +617,7 @@ bool UdsHub::check_group_access_(uint16_t group_index) {
            g.name);
   this->status_set_warning();
   this->pending_session_refusals_++;
+  this->wake_();
   return false;
 }
 
@@ -665,6 +694,7 @@ void UdsHub::on_sent() {
   if (this->in_flight_ == InFlight::IN_FLIGHT_NONE || this->response_waiting_)
     return;
   const uint32_t now = millis();
+  this->wake_();
   this->response_waiting_ = true;
   if (this->in_flight_ == InFlight::IN_FLIGHT_POLLED) {
     this->sched_.arm_deadline(now, this->p2_ms_);
@@ -713,6 +743,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
     this->foreign_responses_++;
     return;
   }
+  this->wake_();
   const uint32_t now = millis();
   const ResponseCheck rc = classify_response(this->req_, this->req_len_, msg.data, msg.size, this->in_flight_resp_min_);
   switch (rc.verdict) {
@@ -859,6 +890,7 @@ bool UdsHub::check_port_() {
   ESP_LOGD(TAG, "%s: CAN port %s; request refused, no transmission", this->log_name_,
            can_gateway::port_health_str(health));
   this->pending_refusals_++;
+  this->wake_();
   return false;
 }
 
@@ -866,6 +898,7 @@ void UdsHub::on_error(isotp::IsoTpError error) {
   // The interrupted message may be unrelated, and its replacement may be our response.
   if (error == isotp::IsoTpError::RX_SUPERSEDED)
     return;
+  this->wake_();
   if (error == isotp::IsoTpError::PORT_DOWN) {
     if (this->abort_port_down_())
       this->wake_after_callback_();
@@ -1117,6 +1150,7 @@ bool UdsHub::enqueue_(uint16_t group_index, bool allow_active) {
   this->ondemand_[tail] = group_index;
   this->ondemand_active_[tail] = allow_active;
   this->ondemand_count_++;
+  this->wake_();
   return true;
 }
 
@@ -1193,6 +1227,7 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   std::memcpy(this->raw_pending_, data, len);
   this->raw_pending_len_ = static_cast<uint8_t>(len);
   this->raw_sequence_++;
+  this->wake_();
   ESP_LOGD_HEX(TAG, data, len, UDS_MAX_REQUEST, "%s: raw request #%" PRIu32 " queued: %s", this->log_name_,
                this->raw_sequence_);
   return true;
@@ -1202,6 +1237,7 @@ void UdsHub::set_enabled(bool enabled) {
   if (this->enabled_ == enabled)
     return;
   this->enabled_ = enabled;
+  this->wake_();
   if (!enabled) {
     this->stop_wake_timer_();
     // Dropped actions raise no on_error (UDS-TX-10); the WARN is the only trace.

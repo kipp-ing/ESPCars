@@ -58,6 +58,29 @@ TEST(observe_ring_starts_empty) {
   CHECK_EQ(ring.pop(out), false);
 }
 
+template<uint16_t N> static void check_peek_commit() {
+  ObserveRing<N> ring;
+  FrameRecord out{};
+  CHECK_EQ(ring.peek(out), false);
+  // Several laps, so a non-power-of-two ring wraps its physical index.
+  for (uint32_t id = 1; id <= 4u * N; id += 2) {
+    CHECK_EQ(ring.push(record_for(id)), true);
+    CHECK_EQ(ring.push(record_for(id + 1)), true);
+    for (uint32_t want = id; want <= id + 1; want++) {
+      CHECK_EQ(ring.peek(out), true);
+      CHECK_EQ(ring.peek(out), true);
+      CHECK_MSG(record_matches(out, want), "peek does not consume");
+      ring.commit();
+    }
+    CHECK_EQ(ring.empty(), true);
+  }
+}
+
+TEST(observe_ring_peek_leaves_the_record_until_commit) {
+  check_peek_commit<4>();
+  check_peek_commit<3>();
+}
+
 TEST(observe_ring_preserves_arrival_order) {
   ObserveRing<8> ring;
   for (uint32_t id = 1; id <= 5; id++)

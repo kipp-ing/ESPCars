@@ -14,7 +14,6 @@ psram:
   ignore_not_found: false
 
 can_gateway:
-  log_tap_queue_depth: 1024
   ports:
     - id: !extend can1
       log_tap: true

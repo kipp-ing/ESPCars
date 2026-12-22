@@ -773,6 +773,26 @@ TEST(portal_snapshot_handoff_ignores_late_signal_and_preserves_wake_during_disab
   loop.join();
 }
 
+TEST(portal_state_errors_apply_in_order_503_400_404) {
+  Rig r;
+  r.portal.instance.setup();
+  r.portal.prime_sample();
+  httpd_req_t both;
+  both.query = "path=nope&after=abc";
+  r.portal.serve_state_(&both);
+  CHECK_EQ(both.status, std::string("400 Bad Request"));
+
+  auto drive = portal_test_drive_sample;
+  portal_test_drive_sample = nullptr;
+  for (const auto &query : {std::string(r.portal.query_capacity(), 'x'), std::string("after=abc")}) {
+    httpd_req_t req;
+    req.query = query;
+    r.portal.serve_state_(&req);
+    CHECK_EQ(req.status, std::string("503 Service Unavailable"));
+  }
+  portal_test_drive_sample = drive;
+}
+
 TEST(portal_request_timeout_rejects_late_generation_and_recovers) {
   Rig r;
   sensor::Sensor reading;
@@ -1757,7 +1777,38 @@ TEST(portal_unpublished_values_gain_age_on_publish) {
   CHECK_EQ(snap.readings[2].number, 0.0f);
   CHECK_EQ(reading_calls, 1u);
   CHECK_EQ(text_calls, 1u);
-  CHECK_EQ(flag_calls, 1u);
+  CHECK_EQ(flag_calls, 0u);  // ESPHome suppresses the first-state callback
+}
+
+TEST(portal_binary_sensor_age_counts_from_first_publish_and_republish) {
+  Rig r;
+  binary_sensor::BinarySensor flag;
+  r.add_value("flag", "Flag", nullptr, 0, core::ReadingKind::READING_KIND_BOOL, &flag);
+  r.portal.instance.setup();
+
+  core::Snapshot snap{};
+  portal_test_now_ms = 110;
+  flag.publish_state(true);
+  portal_test_now_ms = 140;
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 30u);
+  flag.publish_state(true);  // unchanged: not a new publication
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 30u);
+
+  // Invalidated and republished between two requests: the old stamp must not survive.
+  portal_test_now_ms = 150;
+  flag.invalidate_state();
+  portal_test_now_ms = 160;
+  flag.publish_state(true);
+  portal_test_now_ms = 200;
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK_EQ(snap.readings[0].age_ms, 40u);
+
+  flag.invalidate_state();
+  CHECK(r.portal.read_snapshot(&snap));
+  CHECK(!snap.readings[0].has_value);
+  CHECK(!snap.readings[0].age_known);
 }
 
 TEST(portal_value_published_before_setup_can_be_stale_on_first_get) {

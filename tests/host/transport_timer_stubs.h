@@ -23,6 +23,7 @@ struct TransportTimer {
   unsigned start_once_calls{0};
   bool active{false};
   bool reject_start{false};
+  uint64_t due_us{0};  // only meaningful with transport_timer_now_us set
 
   void expire() {
     if (!this->active)
@@ -31,6 +32,8 @@ struct TransportTimer {
     this->callback(this->arg);
   }
 };
+// Set by a test whose harness lets one-shots expire on time.
+inline uint64_t (*transport_timer_now_us)() = nullptr;
 using esp_timer_handle_t = std::unique_ptr<TransportTimer>;
 inline bool reject_create = false;
 inline unsigned transport_timer_arm_attempts = 0;
@@ -46,9 +49,12 @@ inline esp_err_t esp_timer_start_once(const esp_timer_handle_t &timer, uint64_t 
   if (timer->active || timer->reject_start)
     return ESP_ERR_INVALID_STATE;
   timer->delay_us = delay_us;
+  if (transport_timer_now_us != nullptr)
+    timer->due_us = transport_timer_now_us() + delay_us;
   timer->active = true;
   return ESP_OK;
 }
+inline bool esp_timer_is_active(const esp_timer_handle_t &timer) { return timer->active; }
 inline esp_err_t esp_timer_stop(const esp_timer_handle_t &timer) {
   if (!timer->active)
     return ESP_ERR_INVALID_STATE;

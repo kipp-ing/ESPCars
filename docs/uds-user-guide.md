@@ -305,8 +305,8 @@ refusing to transmit at all):
   nothing is read without one being declared somewhere.
 
 If the catalog or selected ECU cannot be resolved at setup, the hub fails closed:
-entities become unavailable and the hub sets an error status. It keeps looping to report
-refusals, while every action returns false without transmission. With the CAN port up,
+entities become unavailable and the hub sets an error status. Its loop sleeps and each
+refusal wakes it to report, while every action returns false without transmission. With the CAN port up,
 `on_error` reports "catalog or ECU unavailable; request refused, no transmission" on the
 next loop pass. With the port down or its transmit switch off, the port check refuses first
 and reports its own error on the next pass. An `on_error` action that retries is deferred
@@ -369,14 +369,15 @@ these settings.
 | `timeouts` climbing with `foreign_responses` or `short_responses` | the ECU *is* answering, but not this request: a late answer to an earlier one, another tester on the response ID, or a runt — not a silent ECU or a wiring fault |
 | "unknown field" at config time | read the manifest; the closest matches are listed in the error |
 | "field occurs in more than one group" | add `service:` — the error names the candidate groups |
-| "request cannot be assembled" | the catalog and the C++ reader disagree, or a request exceeds the component's limit — see `DESIGN-uds.md` §7a for the one historical case of this |
+| "request cannot be assembled" | the catalog and the C++ reader disagree, or a request exceeds the component's limit ([spec](uds-spec.md) UDS-TX-5) |
 | a config error about `max_message_size` | §3.1's transport check: the `isotp` instance's buffer can't hold the largest group this config reads — raise `max_message_size`, don't lower what you read |
 
 ## 8. Going deeper
 
-- [`DESIGN-uds.md`](DESIGN-uds.md) — full design rationale: why a memory-mapped
-  partition, the request/response validation rules, NRC handling, scheduling,
-  the ESPHome-facing shape of the C++ classes.
+- [`DESIGN-uds.md`](DESIGN-uds.md) — design background: why a memory-mapped
+  partition, how a field is addressed, the toolchain.
+- [`uds-spec.md`](uds-spec.md) — the rules: what may be transmitted, response
+  validation, NRC handling, scheduling, counters.
 - [`uds-catalog-format.md`](uds-catalog-format.md) — the normative `.dcat`
   binary format, if you're compiling your own catalog or debugging one.
 - `script/uds_catalog.py --help` — `compile` / `dump` / `verify` / `flash`.

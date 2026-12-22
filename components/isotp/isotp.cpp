@@ -90,6 +90,7 @@ void IsoTpProtocol::setup() {
 #endif
   this->tx_.init(this->tx_buffer_.get(), this->cfg_.max_message_size);
   this->rx_.init(this->rx_buffer_.get(), this->cfg_.max_message_size);
+  this->port_->add_health_listener(this);
   const esp_timer_create_args_t timer_args{
       .callback = [](void *) { wake_loop_threadsafe(); },
       .arg = nullptr,
@@ -107,6 +108,26 @@ void IsoTpProtocol::setup() {
 }
 
 void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
+  this->handle_frame_(view);
+  if (this->has_work_())
+    this->wake_();
+}
+
+void IsoTpProtocol::on_port_health_edge() {
+  this->wake_();
+  if (this->edge_listener_ != nullptr)
+    this->edge_listener_->on_port_health_edge();
+}
+
+bool IsoTpProtocol::has_work_() const {
+  // The last term: a port edge this instance has not seen, or one it saw that the gateway has not
+  // reported yet (the switch is any-task) and therefore would not wake it for.
+  return this->tx_.is_busy() || this->rx_.is_busy() || this->has_pending_fc_ || this->delivery_size_ != 0 ||
+         this->error_count_ != 0 || this->pending_refusals_ != 0 ||
+         this->health_watch_.is_up() != this->port_->reported_up();
+}
+
+void IsoTpProtocol::handle_frame_(const can_gateway::FrameView &view) {
 #ifdef USE_ISOTP_PSRAM
   if (!this->tx_buffer_)
     return;
@@ -205,9 +226,17 @@ void IsoTpProtocol::on_frame(const can_gateway::FrameView &view) {
 
 void IsoTpProtocol::loop() {
 #ifdef USE_ISOTP_PSRAM
+  // A failed instance stays failed: disable_loop() would replace that state.
   if (!this->tx_buffer_)
     return;
 #endif
+  this->process_();
+  // Evaluated after every callback, so a send() made from one of them keeps the loop running.
+  if (!this->has_work_())
+    this->disable_loop();
+}
+
+void IsoTpProtocol::process_() {
   // Snapshot before any callbacks: re-entrant refusals belong to the next pass.
   const uint32_t refusals = this->pending_refusals_;
   this->pending_refusals_ = 0;
@@ -345,6 +374,7 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
     }
     this->sends_refused_++;
     this->pending_refusals_++;
+    this->wake_();
     return false;
   }
   if (data == nullptr || size == 0 || size > this->cfg_.max_message_size) {
@@ -365,6 +395,7 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
   this->advance_latency_key_();
   loop_metrics::latency_start(MESSAGE_LATENCY_ENDPOINT, this->latency_key_);
 #endif
+  this->wake_();
   wake_loop_threadsafe();
   return true;
 }

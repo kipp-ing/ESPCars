@@ -14,18 +14,41 @@
 #include <vector>
 
 #define ESPHOME_LOG_TAG(name, value) static constexpr const char *name = value
+#define ESP_LOGE(...) esphome::transport_log_level('E', __VA_ARGS__)
 #define ESP_LOGW(...) esphome::transport_log_level('W', __VA_ARGS__)
 #define ESP_LOGD(...) esphome::transport_log_level('D', __VA_ARGS__)
 #define ESP_LOGI(...) esphome::transport_log_level('I', __VA_ARGS__)
 #define ESP_LOGV(...) esphome::transport_log_level('V', __VA_ARGS__)
 #define ESP_LOGCONFIG(...) esphome::transport_log_level('C', __VA_ARGS__)
 #define LOG_STR_LITERAL(value) value
+#define LOG_STR(value) value
 
 constexpr unsigned MALLOC_CAP_DEFAULT = 1;
 inline size_t transport_largest_block = SIZE_MAX;
 inline size_t heap_caps_get_largest_free_block(unsigned caps) {
   return caps == MALLOC_CAP_DEFAULT ? transport_largest_block : SIZE_MAX;
 }
+
+#ifdef USE_ISOTP_PSRAM
+#include <cstdlib>
+constexpr unsigned MALLOC_CAP_SPIRAM = 2;
+constexpr unsigned MALLOC_CAP_8BIT = 4;
+inline unsigned transport_psram_allocations_left = ~0U;  // then heap_caps_calloc() fails
+inline int transport_psram_live = 0;                     // allocations not yet freed
+inline void *heap_caps_calloc(size_t count, size_t size, unsigned /*caps*/) {
+  if (transport_psram_allocations_left == 0)
+    return nullptr;
+  --transport_psram_allocations_left;
+  ++transport_psram_live;
+  return std::calloc(count, size);
+}
+inline void heap_caps_free(void *ptr) {
+  if (ptr != nullptr)
+    --transport_psram_live;
+  std::free(ptr);
+}
+inline bool esp_ptr_external_ram(const void * /*ptr*/) { return true; }
+#endif
 
 namespace esphome {
 inline std::vector<std::string> transport_logs;
@@ -90,6 +113,7 @@ template<typename T, typename... Ts> class TemplatableValue {
 namespace setup_priority {
 static constexpr float DATA = 600.0f;
 }
+void transport_gateway_pass();
 class Component {
  public:
   virtual ~Component() = default;
@@ -97,6 +121,26 @@ class Component {
   virtual void loop() {}
   virtual void dump_config() {}
   virtual float get_setup_priority() const { return setup_priority::DATA; }
+  void mark_failed(const char * /*reason*/) { failed = true; }
+  bool failed{false};
+  // ESPHome's loop partition: a disabled or failed component's loop() is not called.
+  void enable_loop() { this->loop_enabled = true; }
+  void disable_loop() { this->loop_enabled = false; }
+  void enable_loop_soon_any_context() {
+    this->enable_pending = true;
+    transport_loop_wakes++;
+  }
+  // One main-loop pass for this component: the gateway's loop first, then this loop() if enabled.
+  void call_loop() {
+    transport_gateway_pass();
+    if (this->enable_pending)
+      this->loop_enabled = true;
+    this->enable_pending = false;
+    if (this->loop_enabled && !this->failed)
+      this->loop();
+  }
+  bool loop_enabled{true};
+  bool enable_pending{false};
   void status_set_warning() { warning = true; }
   void status_clear_warning() { warning = false; }
   bool warning{false};
@@ -131,8 +175,20 @@ class CanGatewayFrameConsumer {
   virtual ~CanGatewayFrameConsumer() = default;
   virtual void on_frame(const FrameView &frame) = 0;
 };
+class GatewayPort;
+inline std::vector<GatewayPort *> transport_ports;
 class GatewayPort {
  public:
+  GatewayPort() { transport_ports.push_back(this); }
+  GatewayPort(const GatewayPort &) = delete;
+  ~GatewayPort() { transport_ports.erase(std::find(transport_ports.begin(), transport_ports.end(), this)); }
+  PortHealthNotifier<16> health_notifier;
+  void add_health_listener(PortHealthListener *listener) { this->health_notifier.add(listener); }
+  bool reported_up() const { return this->health_notifier.reported_up(); }
+  // The production detection, without the test hook that fires on a consumer's read.
+  void health_pass() {
+    this->health_notifier.update(can_gateway::port_tx_state(this->health(), this->listen_only, this->tx_enabled));
+  }
   struct Subscriber {
     uint32_t id;
     bool extended;
@@ -209,4 +265,8 @@ class GatewayPort {
   }
 };
 }  // namespace can_gateway
+inline void transport_gateway_pass() {
+  for (auto *port : can_gateway::transport_ports)
+    port->health_pass();
+}
 }  // namespace esphome

@@ -345,6 +345,11 @@ def _validate_max_file_seconds(value: Any) -> int:
     return int(milliseconds) // 1000
 
 
+# Record ring depth without a `buffer_depth` key. 8192 records are 160 KB, affordable only in PSRAM.
+BUFFER_DEPTH_DEFAULT = 2048
+BUFFER_DEPTH_DEFAULT_PSRAM = 8192
+
+
 def _validate_buffer_depth(value: Any) -> int:
     """V5: ring depth must be a power of two (index masking) in a sane range."""
     depth = cv.int_(value)
@@ -787,7 +792,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CLOCK, default="20MHz"): _validate_clock,
             cv.Optional(CONF_MOUNT_POINT, default="/sdcard"): cv.string_strict,
             cv.Optional(CONF_CARD_POWER_PIN): pins.internal_gpio_output_pin_number,
-            cv.Optional(CONF_BUFFER_DEPTH, default=2048): _validate_buffer_depth,
+            # No schema default: it depends on guaranteed PSRAM, known only in to_code.
+            cv.Optional(CONF_BUFFER_DEPTH): _validate_buffer_depth,
             cv.Optional(CONF_SPI_TRACE_DEPTH, default=16): cv.All(
                 cv.int_range(min=16, max=512), _validate_spi_trace_depth
             ),
@@ -1246,16 +1252,19 @@ async def to_code(config: ConfigType) -> None:
     )
     cg.add(var.set_clock_hz(config[CONF_CLOCK]))
     cg.add(var.set_mount_point(config[CONF_MOUNT_POINT]))
-    cg.add(var.set_buffer_depth(config[CONF_BUFFER_DEPTH]))
+    ring_in_psram = psram.is_guaranteed()
+    buffer_depth = config.get(
+        CONF_BUFFER_DEPTH,
+        BUFFER_DEPTH_DEFAULT_PSRAM if ring_in_psram else BUFFER_DEPTH_DEFAULT,
+    )
+    cg.add(var.set_buffer_depth(buffer_depth))
     owner = config[CONF_ID]
-    if psram.is_guaranteed():
+    if ring_in_psram:
         cg.add_define("USE_SD_LOGGER_PSRAM")
     else:
         cg.add(
             var.set_ring_storage(
-                cg.static_buffer(
-                    owner, sd_logger_ns.struct("LogRecord"), config[CONF_BUFFER_DEPTH]
-                )
+                cg.static_buffer(owner, sd_logger_ns.struct("LogRecord"), buffer_depth)
             )
         )
     # A uint32_t array guarantees the word alignment required by SDSPI DMA.

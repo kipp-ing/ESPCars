@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #define USE_SWITCH
@@ -336,11 +337,40 @@ namespace text_sensor {
 struct TextSensor : PortalTestEntity<std::string, const std::string &> {};
 }  // namespace text_sensor
 namespace binary_sensor {
-struct BinarySensor : PortalTestEntity<bool> {
-  void publish_state(bool value) {
-    if (!this->has_state() || this->state != value)
-      PortalTestEntity<bool>::publish_state(value);
+// Like ESPHome's StatefulEntityBase<bool>: unchanged states are dropped, the full callback sees every
+// change including invalidation, the plain one skips the first state unless trigger_on_initial_state.
+struct BinarySensor {
+  bool state{false};
+  bool has_state() const { return this->has_state_; }
+  void set_has_state(bool has_state) { this->has_state_ = has_state; }
+  void set_trigger_on_initial_state(bool trigger) { this->trigger_on_initial_state_ = trigger; }
+  template<typename F> void add_on_state_callback(F callback) { this->state_callbacks_.emplace_back(callback); }
+  template<typename F> void add_full_state_callback(F callback) {
+    static_assert(sizeof(F) <= sizeof(void *) && std::is_trivially_copyable_v<F>, "ESPHome would heap-allocate");
+    this->full_callbacks_.emplace_back(callback);
   }
+  void publish_state(bool value) { this->set_new_state_(value); }
+  void invalidate_state() { this->set_new_state_(std::nullopt); }
+
+ private:
+  void set_new_state_(std::optional<bool> value) {
+    const std::optional<bool> previous = this->has_state_ ? std::optional<bool>(this->state) : std::nullopt;
+    if (value == previous)
+      return;
+    this->has_state_ = value.has_value();
+    if (value.has_value())
+      this->state = *value;
+    for (const auto &callback : this->full_callbacks_)
+      callback(previous, value);
+    if (value.has_value() && (previous.has_value() || this->trigger_on_initial_state_)) {
+      for (const auto &callback : this->state_callbacks_)
+        callback(this->state);
+    }
+  }
+  bool has_state_{false};
+  bool trigger_on_initial_state_{false};  // the codegen default
+  std::vector<std::function<void(bool)>> state_callbacks_;
+  std::vector<std::function<void(std::optional<bool>, std::optional<bool>)>> full_callbacks_;
 };
 }  // namespace binary_sensor
 namespace switch_ {
