@@ -1,6 +1,7 @@
 // Production setup/control methods against a small TWAI/FreeRTOS boundary.
 #include "gateway_core.h"
 #include "harness.h"
+#include <functional>
 #include <atomic>
 #include <cinttypes>
 #include <cstring>

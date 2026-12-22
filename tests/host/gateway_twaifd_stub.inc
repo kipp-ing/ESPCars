@@ -1,6 +1,6 @@
 // The CTU CAN FD enable path as IDF 5.5.6 uses it, on a bus given as a function of time.
+// Included inside a namespace: the including file provides <functional>.
 // FCSI rises after ENA once 11 recessive bits in a row were seen (reintegration), like the silicon.
-#include <functional>
 static int64_t fake_us = 0;
 static int64_t esp_timer_get_time() { return fake_us; }
 static constexpr uint32_t TWAIFD_LL_INTR_FSM_CHANGE = 1u << 4;
