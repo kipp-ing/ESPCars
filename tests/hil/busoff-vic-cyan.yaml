@@ -1,0 +1,23 @@
+# Bench only: Cyan (C6) bus0 is the victim on segA; it sends only with 12 V measured.
+substitutions:
+  node_name: mr-cyan-busoff-vic
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+  victim: !include
+    file: busoff_victim.yaml
+    vars: {slot: 0, port_id: can1, tx: 2, rx: 3, own_id: '0x120', witness_id: '0x121', rail: id(rail_ok)}
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(can1)->operational();
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault

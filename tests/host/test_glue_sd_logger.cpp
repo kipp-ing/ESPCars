@@ -1327,7 +1327,7 @@ TEST(sd_tap_port_down_logged_once_per_transition) {
   log.port.health_value = PortHealth::NOT_RUNNING;
   for (int i = 0; i < 20; i++)
     log.loop();
-  CHECK_EQ(count_logs("not running (can_gateway setup failed)"), 1u);
+  CHECK_EQ(count_logs("not running (can_gateway port not started)"), 1u);
   CHECK_EQ(count_logs("can tap 'mini': CAN port 1"), 1u);
   CHECK(!log.warning);
   log.port.health_value = PortHealth::BUS_OFF;

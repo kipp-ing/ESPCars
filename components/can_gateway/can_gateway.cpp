@@ -27,16 +27,28 @@
 // The bus-off orphan reclamation (OutstandingTracker, gateway_core.h) and the
 // TX-queue occupancy gates encode driver-internal behavior of esp_driver_twai
 // that was established by reading and hardware-testing IDF 5.5.x. A newer IDF
-// may change any of it — e.g. delivering on_tx_done for the frame halted by
-// bus-off would turn the eager head reclaim into a double release. Re-verify
-// the contract points listed on OutstandingTracker before raising this bound.
+// may change any of it — e.g. mounting the next frame without a completion for
+// the last one would turn the head reclaim into a double release. Before raising
+// this bound, re-verify the contract points listed on OutstandingTracker, on
+// join_bus_() (HAL v2) and on clear_rec_while_bus_off() (classic ESP32).
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
 #error \
     "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x; set esp32: framework: version: 5.5.6"
 #endif
 
-// IDF 5.5.6: v1 (C6/classic ESP32) has one mounted frame, halted silently at
-// bus-off: eager reclaim + complete() self-healing remain required. v2 (C5)
+// Private driver headers, below the guard so that a newer IDF reports the reason first.
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#include <esp_timer.h>
+#include <hal/twaifd_ll.h>
+#endif
+#ifdef USE_ESP32_VARIANT_ESP32
+#include <esp_private/periph_ctrl.h>
+#include <hal/twai_ll.h>
+#endif
+
+// IDF 5.5.6: v1 has one mounted frame. The C6 halts it silently at bus-off:
+// eager reclaim + complete() self-healing remain required. The classic ESP32
+// reports it failed (TX_INTR_LOST errata fix): no reclaim then. v2 (C5)
 // mounts batches up to tx_slot_num; TBFBO=1 fails every mounted frame with a
 // callback, including while bus-off. Never eagerly reclaim on v2 and never
 // infer an orphan from completion order inside a batch. Both retain queued
@@ -293,8 +305,61 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *ga
     return false;
   }
 
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  if (!this->join_bus_()) {
+    this->waiting_for_bus_ = true;
+    ESP_LOGE(TAG,
+             "Port %u: not started, no bus idle on RXD (GPIO%d) within %" PRIu32
+             " bits: held dominant, or traffic without a gap (wrong bit rate?). Retrying every %" PRIu32 " ms",
+             this->index_, this->rx_pin_, JOIN_LIMIT_BITS, JOIN_RETRY_MS);
+    return true;
+  }
+#endif
+  return this->enable_();
+}
+
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+bool GatewayPort::join_bus_() {
+  // twai_node_enable() sets ENA and then polls FCSI without a limit (IDF 5.5.6 twai_hal_v2.c
+  // twai_hal_start). The controller raises FCSI once it has seen 11 recessive bits in a row.
+  // Do the same with a limit: after success the driver's own poll finds FCSI set and returns at
+  // once, so no RXD fault can block it, whenever it starts. The CPU interrupt is still off here,
+  // so nothing else clears FCSI. Contract with the driver: the enable polls this same flag and does
+  // not clear it first, and controller number = port index (first free one, ports start in order).
+  auto *hw = TWAIFD_LL_GET_HW(this->index_);
+  const int64_t limit_us = static_cast<int64_t>(JOIN_LIMIT_BITS) * 1000000 / this->bit_rate_;
+  twaifd_ll_clr_intr_status(hw, TWAIFD_LL_INTR_FSM_CHANGE);
+  const int64_t start_us = esp_timer_get_time();
+  twaifd_ll_enable_hw(hw, true);
+  bool expired = false;
+  while ((twaifd_ll_get_intr_status(hw) & TWAIFD_LL_INTR_FSM_CHANGE) == 0) {
+    if (expired) {
+      // Off again: a waiting port neither acknowledges nor collects frames.
+      twaifd_ll_enable_hw(hw, false);
+      return false;
+    }
+    // One more look after the limit: a preempted loop must not discard a success.
+    expired = esp_timer_get_time() - start_us >= limit_us;
+  }
+  return true;
+}
+
+bool GatewayPort::retry_start_() {
+  if (!this->join_bus_() || !this->enable_())
+    return false;
+  this->waiting_for_bus_ = false;
+  ESP_LOGI(TAG, "Port %u: bus idle seen, started", this->index_);
+  return true;
+}
+#endif
+
+bool GatewayPort::enable_() {
   if (twai_node_enable(this->node_) != ESP_OK) {
     ESP_LOGE(TAG, "Port %u: enable failed", this->index_);
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    // join_bus_() switched the controller on: off again, or it acknowledges frames nobody reads.
+    twaifd_ll_enable_hw(TWAIFD_LL_GET_HW(this->index_), false);
+#endif
     return false;
   }
 
@@ -479,6 +544,36 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
   return false;
 }
 
+#ifdef USE_ESP32_VARIANT_ESP32
+// The classic ESP32 counts receive errors in reset mode and during a recovery too, and a recovery
+// ends only with TEC and REC at 0. The driver clears REC once, at bus-off entry; noise after that
+// kept the port bus-off for good (#328, errata TWAI-3.13.1). REC cannot be written while bus-off,
+// but a new bus-off clears it: TEC 255, after which the recovery takes the full 128 x 11 recessive
+// bits. The peripheral reset before it, the driver's own errata sequence (twai_hal_backup_config,
+// twai_hal_restore_config), drops what the noise left inside the controller: without it TEC rose by
+// about 70 with every frame sent after the recovery, up to the next bus-off.
+// Contract with the driver: TX_BUFF_OCCUPIED is already clear in its state flags at bus-off, and
+// twai_node_recover() sets RECOVERING, so the reset leaves the flags true.
+// Call it under mux_, right before twai_node_recover(): that masks the TWAI ISR of this core.
+// https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html
+static void clear_rec_while_bus_off() {
+  twai_dev_t *hw = TWAI_LL_GET_HW(0);  // the only controller of this chip
+  if (!(twai_ll_get_status(hw) & TWAI_LL_STATUS_BS) || twai_ll_get_rec(hw) == 0)
+    return;
+  twai_ll_reg_save_t regs;
+  twai_ll_enter_reset_mode(hw);  // a stalled recovery has left it
+  twai_ll_save_reg(hw, &regs);
+  regs.tx_error_counter_reg = regs.rx_error_counter_reg = 0;
+  PERIPH_RCC_ATOMIC() { twai_ll_reset_register(0); }
+  twai_ll_enter_reset_mode(hw);
+  twai_ll_enable_extended_reg_layout(hw);
+  twai_ll_restore_reg(hw, &regs);
+  twai_ll_set_tec(hw, 255);
+  // The driver already reported this bus-off.
+  (void) twai_ll_get_and_clear_intrs(hw);
+}
+#endif
+
 void GatewayPort::loop_(uint32_t now_ms) {
   uint8_t state = this->state_.load(std::memory_order_relaxed);
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
@@ -503,7 +598,6 @@ void GatewayPort::loop_(uint32_t now_ms) {
       // Schedule recovery, tell the application. Everything here is loop
       // context; the ISR only stored the state atomic.
       ESP_LOGW(TAG, "Port %u: bus-off, starting recovery", this->index_);
-      this->bus_off_head_reclaimed_ = false;
       this->backoff_.on_bus_off(now_ms);
       this->bus_off_callback_.call();
 #ifdef USE_BINARY_SENSOR
@@ -522,19 +616,26 @@ void GatewayPort::loop_(uint32_t now_ms) {
     }
   }
 
-#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
-  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && !this->bus_off_head_reclaimed_) {
-    // The frame mounted on hardware when bus-off struck will never get
-    // on_tx_done (see OutstandingTracker's driver contract) — free its slot
-    // now so a fully-orphaned pool cannot leave the port mute. Queued frames
-    // stay tracked: the driver retains and replays them after recovery.
-    // Must run under the state re-check with interrupts masked: if recovery
-    // already completed (loop was blocked), replay completions own the
-    // reclaim via complete()'s self-healing and the head may be live again.
+  const bool attempt = state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms);
+  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
+    // Drop, reclaim and recover are one step against the ISRs. A recovery and the next
+    // bus-off can both fall between two passes, or between the drop above and this point (#298).
+    // A recovery started past them would leave an orphan in the tracker or send a held
+    // frame from before the bus-off. twai_node_recover() cannot log here, state_ mirrors
+    // the driver's state.
     portENTER_CRITICAL(&this->mux_);
     if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+      if (this->tx_priority_)
+        this->drop_held_(this->counters_.tx_fail);
+#endif
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+      // Free the slot of a frame the driver halted without a completion (see
+      // OutstandingTracker), else the port can stay mute. Queued frames stay
+      // tracked: the driver replays them after recovery. HAL v1 only: every
+      // mounted v2 frame completes through on_tx_done.
       TxSlot *orphan = nullptr;
-      if (this->outstanding_.peek_head(orphan)) {
+      if (this->bus_off_head_halted_.load(std::memory_order_relaxed) && this->outstanding_.peek_head(orphan)) {
         if (this->owns_slot_(orphan)) {
           this->outstanding_.reclaim_head(orphan);
           this->reclaim_orphan_(orphan);
@@ -542,15 +643,19 @@ void GatewayPort::loop_(uint32_t now_ms) {
           count(this->counters_.double_release_refusals);
         }
       }
+      this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
+#endif
+      if (attempt) {
+#ifdef USE_ESP32_VARIANT_ESP32
+        clear_rec_while_bus_off();
+#endif
+        twai_node_recover(this->node_);
+      }
     }
-    this->bus_off_head_reclaimed_ = true;
     portEXIT_CRITICAL(&this->mux_);
   }
 
-#endif  // HAL v1 only: every mounted v2 frame completes through on_tx_done.
-
-  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms)) {
-    twai_node_recover(this->node_);
+  if (attempt) {
     // Re-arm at the doubled delay in case the bus stays dead; the schedule only
     // resets after a stable-on-bus period.
     this->backoff_.on_bus_off(now_ms);
@@ -1001,6 +1106,11 @@ void IRAM_ATTR GatewayPort::tap_shed_frame_() {
 #endif  // CAN_GATEWAY_HAS_RX_TAPS
 
 void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *edata) {
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+  // The one mounted frame completed after all: the classic ESP32 reports it in the
+  // bus-off interrupt, after the state change. The next tracked frame is still queued.
+  this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
+#endif
   if (!edata->is_tx_success)
     count(this->counters_.tx_fail);
 #ifdef USE_CAN_GATEWAY_LOG_TAP
@@ -1093,7 +1203,13 @@ void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
 }
 
 void IRAM_ATTR GatewayPort::handle_state_change_isr(const twai_state_change_event_data_t *edata) {
-  // Nothing but the atomic store happens in interrupt context.
+  // Nothing but atomic stores happens in interrupt context.
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+  // Entry only: while bus-off the driver mounts nothing, so a repeated report halts nothing.
+  if (edata->new_sta == TWAI_ERROR_BUS_OFF &&
+      this->state_.load(std::memory_order_relaxed) != static_cast<uint8_t>(TWAI_ERROR_BUS_OFF))
+    this->bus_off_head_halted_.store(true, std::memory_order_relaxed);
+#endif
   this->state_.store(static_cast<uint8_t>(edata->new_sta), std::memory_order_relaxed);
 }
 
@@ -1228,19 +1344,25 @@ void CanGateway::setup() {
       // ports only discard frames — and disabling their nodes removes the
       // interrupt sources entirely, since a FAILED component never runs
       // loop() again to service them.
-      for (size_t j = 0; j < i; j++)
+      for (size_t j = 0; j < i; j++) {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+        if (this->ports_[j]->waiting_for_bus_)
+          continue;  // never enabled
+#endif
         twai_node_disable(this->ports_[j]->node_);
+      }
       this->mark_failed(LOG_STR("CAN port startup failed"));
       return;
     }
   }
-  // Both nodes are up; make the ports forward. The ISRs may already be
-  // running: a single aligned pointer store publishes each route (a frame
-  // arriving mid-loop sees either nullptr — discarded — or the full route).
-  for (size_t i = 0; i < this->ports_.size(); i++) {
-    this->ports_[i]->running_.store(1, std::memory_order_relaxed);
-    this->ports_[i]->route_out_ = route_for[i];
+  this->publish_ports_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  for (auto *port : this->ports_) {
+    if (port->waiting_for_bus_)
+      this->status_set_error(LOG_STR("CAN port waits for bus idle on RXD"));
   }
+  this->last_join_ms_ = millis();
+#endif
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("cg_ports_started");
 #endif
@@ -1250,8 +1372,52 @@ void CanGateway::setup() {
 #endif
 }
 
+void CanGateway::publish_ports_() {
+  // The ISRs may already be running: a single aligned pointer store publishes each route (a frame
+  // arriving mid-loop sees either nullptr — discarded — or the full route). A route is wired only
+  // when both of its ports run, so nothing is queued for a port that still waits for its bus.
+  for (auto *port : this->ports_) {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    if (port->waiting_for_bus_)
+      continue;
+#endif
+    port->running_.store(1, std::memory_order_relaxed);
+  }
+  for (auto *route : this->routes_) {
+    if (route->from_->running_.load(std::memory_order_relaxed) != 0 &&
+        route->to_->running_.load(std::memory_order_relaxed) != 0)
+      route->from_->route_out_ = route;
+  }
+}
+
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+void CanGateway::retry_waiting_ports_(uint32_t now) {
+  if (now - this->last_join_ms_ < GatewayPort::JOIN_RETRY_MS)
+    return;
+  this->last_join_ms_ = now;
+  bool waiting = false, started = false;
+  for (auto *port : this->ports_) {
+    if (!port->waiting_for_bus_)
+      continue;
+    if (port->retry_start_()) {
+      started = true;
+    } else {
+      waiting = true;
+    }
+  }
+  if (!started)
+    return;
+  this->publish_ports_();
+  if (!waiting)
+    this->status_clear_error();
+}
+#endif
+
 void CanGateway::loop() {
   uint32_t now = millis();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  this->retry_waiting_ports_(now);
+#endif
   for (auto *port : this->ports_)
     port->loop_(now);
 #ifdef CAN_GATEWAY_HEALTH_LISTENER_COUNT
@@ -1337,6 +1503,11 @@ void CanGateway::dump_config() {
                   "    Hardware filter offload: %s",
                   port->index_, port->index_, port->tx_pin_, port->rx_pin_, port->bit_rate_, port->tx_queue_depth_,
                   YESNO(port->hw_filter_engaged_));
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    if (port->waiting_for_bus_) {
+      ESP_LOGCONFIG(TAG, "    NOT STARTED: waits for bus idle on RXD");
+    }
+#endif
 #ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
     if (idle_notify_enabled(port->index_)) {
       ESP_LOGCONFIG(TAG, "    TX-idle suppression: on, %" PRIu32 " skipped", idle_notify_suppressed(port->index_));

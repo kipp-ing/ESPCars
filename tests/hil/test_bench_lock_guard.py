@@ -25,6 +25,7 @@ selftest = __import__("selftest")
 topology = __import__("topology")
 verify = __import__("verify")
 sd_check = __import__("sd_check")
+busoff_check = __import__("busoff_check")
 
 spec = importlib.util.spec_from_file_location(
     "bench_topo_watch", SCRIPTS / "topo-watch.py"
@@ -109,6 +110,8 @@ ENTRY_POINTS = [
     "sd_check.main",
     "sd_check.read",
     "sd_check.upload",
+    "busoff_check.main",
+    "busoff_check.open",
 ]
 
 
@@ -162,6 +165,14 @@ def entry_call(entry, monkeypatch, tmp_path):
             sd_check.Campaign(
                 SimpleNamespace(out=tmp_path, host=None, ref_heap=None), None
             ).upload,
+            [],
+        ),
+        "busoff_check.main": (
+            busoff_check.main,
+            ["busoff_check.py", "--out", str(tmp_path / "out")],
+        ),
+        "busoff_check.open": (
+            lambda: busoff_check.Board.open(SimpleNamespace(port="fake-cyan")),
             [],
         ),
         "hil_flash.flash": (
@@ -257,6 +268,7 @@ def test_named_refusal_precedes_usb_enumeration(entry, monkeypatch, tmp_path):
         "selftest.reset_all",
         "p9_measure.measure",
         "sd_check.main",
+        "busoff_check.main",
     ],
 )
 def test_partial_hold_opens_nothing(entry, held, monkeypatch, tmp_path):
@@ -323,6 +335,7 @@ def test_every_hardware_call_site_is_lock_covered():
         "p9_measure.flash_image",
         "sd_check.read",
         "sd_check.upload",
+        "busoff_check.open",
     }
     assert found == pinned
     assert found <= set(ENTRY_POINTS)

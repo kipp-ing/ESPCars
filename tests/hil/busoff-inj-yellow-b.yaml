@@ -1,0 +1,20 @@
+# Bench only: Yellow (C5) drives Purple can0 into bus-off on segB.
+packages:
+  base: !include yellow_common.yaml
+  injector: !include
+    file: busoff_injector.yaml
+    vars: {port_id: can2, tx: 11, rx: 12, victim_id: '0x123', own_id: '0x122', rail: 'true'}
+esphome:
+  name: mr-yellow-busoff-inj-b
+can_gateway:
+  allow_unverified_hal: true
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(can2)->operational() && busoff::injector.foreign == 0;
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault

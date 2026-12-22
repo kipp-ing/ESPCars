@@ -142,6 +142,7 @@ struct GatewayPort {
 #include "gateway_tx_admit.inc"
   PortCounters counters_;
   OutstandingTracker<TxSlot *, 16> outstanding_;
+  std::atomic<bool> bus_off_head_halted_{false};
   SlotPool<4> inject_pool_;
   TxSlot inject_slots_[4];
   std::atomic<uint32_t> last_inject_warn_ms_{0}, last_inject_off_ms_{0};

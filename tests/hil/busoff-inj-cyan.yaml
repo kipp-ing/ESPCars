@@ -1,0 +1,23 @@
+# Bench only: Cyan (C6) drives Yellow can1 into bus-off on segA.
+substitutions:
+  node_name: mr-cyan-busoff-inj
+  id_r: 0%
+  id_g: 100%
+  id_b: 100%
+packages:
+  base: !include hil_common.yaml
+  power: !include cyan_power.yaml
+  rail: !include rail_check.yaml
+  injector: !include
+    file: busoff_injector.yaml
+    vars: {port_id: can1, tx: 2, rx: 3, victim_id: '0x120', own_id: '0x121', relay_id: '0x123', rail: id(rail_ok)}
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(can1)->operational() && busoff::injector.foreign == 0;
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault

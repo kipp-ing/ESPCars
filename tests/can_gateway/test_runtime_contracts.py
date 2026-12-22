@@ -69,11 +69,51 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
         assert re.findall(
             r"\breturn\s+([^;]+);", _brace_block(source, f"{name}(")
         ) == expected.get(name, ["false"])
-    # State-change is the only reaction-free ISR: exactly one relaxed store.
+    # State-change is the only reaction-free ISR: relaxed stores of the state and of the
+    # halted-frame mark (CG-ISR-3), nothing else.
     body = _brace_block(source, "GatewayPort::handle_state_change_isr(")
-    assert body.count(";") == 1
-    assert "this->state_.store(" in body
-    assert "std::memory_order_relaxed" in body
+    assert body.count(";") == 2
+    assert re.findall(r"this->(\w+)\.store\(", body) == [
+        "bus_off_head_halted_",
+        "state_",
+    ]
+    assert body.count("std::memory_order_relaxed") == 3
+
+
+def test_recovery_starts_only_past_the_drop_and_the_orphan_reclaim() -> None:
+    """A recovery outside this critical section can leave an orphan or a stale held frame (#298)."""
+    body = _brace_block(uncomment(SOURCE.read_text()), "GatewayPort::loop_(")
+    assert body.count("twai_node_recover(") == 1
+    section = body.split("const bool attempt")[1]
+    steps = [
+        "portENTER_CRITICAL",
+        "drop_held_(",
+        "#if !defined(SOC_TWAI_SUPPORT_FD)",
+        "reclaim_head(",
+        "#endif",
+        "twai_node_recover(",
+        "portEXIT_CRITICAL",
+    ]
+    position = 0
+    for step in steps:
+        position = section.index(step, position) + len(step)
+
+
+def test_rec_clear_is_esp32_only_and_inside_the_recovery_step() -> None:
+    """CG-HLT-11: no other chip builds it, and nothing runs between it and the recovery (#328)."""
+    source = uncomment(SOURCE.read_text())
+    guarded = re.findall(
+        r"#ifdef USE_ESP32_VARIANT_ESP32\n(.*?)#endif", source, re.DOTALL
+    )
+    for name in ("clear_rec_while_bus_off", "twai_ll_", "hal/twai_ll.h"):
+        assert source.count(name) == sum(block.count(name) for block in guarded) > 0
+    v1 = _brace_block(source, "GatewayPort::loop_(").split("const bool attempt")[1]
+    assert (
+        v1.index("portENTER_CRITICAL")
+        < v1.index("clear_rec_while_bus_off()")
+        < v1.index("twai_node_recover(")
+        < v1.index("portEXIT_CRITICAL")
+    )
 
 
 def test_transmit_has_one_gateway_choke_point() -> None:

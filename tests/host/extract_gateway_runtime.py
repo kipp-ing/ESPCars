@@ -67,10 +67,8 @@ for name, marker in (
     ("tx_drop", "void GatewayPort::drop_held_("),
     ("patch_context", "bool RulePatch::writer_context_()"),
     ("switch_write", "void CanGatewaySwitch::write_state("),
-    ("port_start", "bool GatewayPort::start_("),
     ("offload", "void GatewayPort::try_hw_filter_offload_("),
     ("port_loop", "void GatewayPort::loop_("),
-    ("setup", "void CanGateway::setup()"),
     ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
     ("rx", "void IRAM_ATTR GatewayPort::handle_rx_isr()"),
     ("observe_frame", "void IRAM_ATTR GatewayPort::observe_frame_("),
@@ -78,11 +76,38 @@ for name, marker in (
     ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
     ("state_change", "void IRAM_ATTR GatewayPort::handle_state_change_isr("),
     ("reclaim", "void IRAM_ATTR GatewayPort::reclaim_orphan_("),
+    ("rec_clear", "static void clear_rec_while_bus_off("),
     ("decode_sensor", "void CanGatewayDecodeSensor::on_frame("),
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),
     ("decode_text", "void CanGatewayDecodeTextSensor::on_frame("),
 ):
     write_mapped(BUILD / f"gateway_{name}.inc", extract(SOURCE, marker, r"^}"))
+
+# Bring-up is split over a few methods; the port harness needs all of them.
+write_mapped(
+    BUILD / "gateway_port_start.inc",
+    extract(SOURCE, "bool GatewayPort::start_(", r"^}")
+    + extract(SOURCE, "bool GatewayPort::enable_(", r"^}"),
+)
+write_mapped(
+    BUILD / "gateway_port_join.inc",
+    extract(SOURCE, "bool GatewayPort::join_bus_(", r"^}")
+    + extract(SOURCE, "bool GatewayPort::retry_start_(", r"^}"),
+)
+write_mapped(
+    BUILD / "gateway_join_limits.inc",
+    extract(HEADER, "  static constexpr uint32_t JOIN_LIMIT_BITS =", r";\n")
+    + extract(HEADER, "  static constexpr uint32_t JOIN_RETRY_MS =", r";\n"),
+)
+write_mapped(
+    BUILD / "gateway_setup.inc",
+    extract(SOURCE, "void CanGateway::setup()", r"^}")
+    + extract(SOURCE, "void CanGateway::publish_ports_()", r"^}"),
+)
+write_mapped(
+    BUILD / "gateway_retry_waiting.inc",
+    extract(SOURCE, "void CanGateway::retry_waiting_ports_(", r"^}"),
+)
 
 # inject() is an IRAM ISR guard plus the flash-resident task body; one harness file holds both.
 write_mapped(

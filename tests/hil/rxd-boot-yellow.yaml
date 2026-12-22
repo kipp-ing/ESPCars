@@ -1,0 +1,18 @@
+# Bench only (#329): the Yellow ring image, booted with can2 RXD held dominant for 12 s.
+packages:
+  ring: !include ring-yellow.yaml
+esphome:
+  name: mr-yellow-rxd-boot
+  includes:
+    - rxd_boot.h
+  build_flags:
+    - -Wl,--wrap=twai_node_register_event_callbacks
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          ESP_LOGI("rxdboot", "up=%u reset=%d held=%d can1=%s rx1=%u can2=%s rx2=%u refused2=%u failed=%d",
+                   (unsigned) millis(), (int) esp_reset_reason(), (int) rxd_boot::held,
+                   can_gateway::port_health_str(id(can1).health()), (unsigned) id(can1).counters().observed.load(),
+                   can_gateway::port_health_str(id(can2).health()), (unsigned) id(can2).counters().observed.load(),
+                   (unsigned) id(can2).counters().inject_refused.load(), (int) id(gw).is_failed());

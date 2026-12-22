@@ -1,0 +1,39 @@
+# Bench only: numbered frames on the port under test, every 10 ms by default. Only the wire side of
+# can_gateway is used, as in any consumer.
+# vars: slot (0 or 1), port_id, tx, rx, own_id, witness_id, rail (C++ condition);
+# optional: order (tx_order), every (cadence)
+defaults:
+  order: priority
+  every: 10ms
+esphome:
+  includes:
+    - busoff_bench.h
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: busoff::victims[${slot}].start(id(${port_id}), "${port_id}", ${own_id}, ${witness_id});
+can_gateway:
+  id: gw
+  ports:
+    - id: ${port_id}
+      tx_order: ${order}
+      tx_pin: GPIO${tx}
+      rx_pin: GPIO${rx}
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGW("busoff", "BO bus_off ${port_id} t=%u", (unsigned) millis());
+      on_recovered:
+        - lambda: ESP_LOGW("busoff", "BO recovered ${port_id} t=%u", (unsigned) millis());
+      on_frame:
+        then:
+          - lambda: busoff::victims[${slot}].on_frame(can_id, dlc, &data[0]);
+  statistics:
+    log_interval: 2s
+interval:
+  - interval: ${every}
+    then:
+      - lambda: busoff::victims[${slot}].tick(${rail} && millis() > 3000);
+  - interval: 1s
+    then:
+      - lambda: busoff::victims[${slot}].report();

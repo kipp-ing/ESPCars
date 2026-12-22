@@ -161,7 +161,7 @@ retained bench evidence. The checked-in file is a pending-measurement marker.
 | Gate, in dependency order | Evidence |
 |---|---|
 | `reach` | upload accepted; identity/probe/upload/reset failure retains its own row and does not erase other boards |
-| `rail` | Cyan/Purple measured ≥11V; Yellow n/a for the explicit USB-only supply, after AWAKE initialization |
+| `rail` | Cyan/Purple measured ≥11V; Yellow n/a (no rail measurement; it kept running with its USB cable out on 2026-12-22, second source not measured), after AWAKE initialization |
 | `xcvr.<port>` | native TWAI: idle-window GPIO TXD→RXD dominant/recessive echo; Purple SPI port: bounded fault-confinement probe below |
 | `bus` | native error-counter movement plus current TEC/REC; Purple also reads MCP2515 status; first/missing measurements are unproven |
 | topology | fresh beacons in both directions for every target segment, only from ports whose rail/xcvr gates qualify |
@@ -239,7 +239,9 @@ are refused TX. These generic catcher fixtures are not the ring/selftest images.
    load (#282).
 2. Yellow's `can_gateway` forwards can1→can2, exercising the C5 v2 HAL.
 3. Purple receives through native TWAI, echoes a new N at once on stock MCP2515,
-   and restages N every 50ms there and in its LIN0 `0x30` response.
+   and restages N every 50ms there and in its LIN0 `0x30` response. ESPHome 2026.12's
+   mcp2515 can refuse the echo with buffers free; it is then retried every 1ms, and
+   `echo refused` in the relay line counts the refusals.
 4. Cyan receives N on bus1 and polls the LIN response. **Both must equal N**
    before it closes the lap and advances. A stale echo cannot close a new lap.
 
@@ -550,6 +552,55 @@ done
 script/hil/flash.sh cyan purple && .venv/bin/python script/hil/hil_flash.py yellow tests/hil/ring-yellow-e2e.yaml &&
 .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
 ```
+
+## Bus-off check (#298, #70, #77)
+
+`script/hil/busoff_check.py` is the bus-off gate for can_gateway. A neighbour hits the frames of the
+port under test with a short dominant pulse until its TEC passes 255, or the board loses its own RXD
+in the GPIO matrix; no cable or supply is touched. `--list` prints the rows and their images:
+
+| Rows | Proves |
+| --- | --- |
+| `base-can1`, `base-can2`, `base-cyan` | Single bus-offs on both C5 ports and on the C6: recovery, no duplicate or stale frame, and every missing number was refused or counted as `tx_fail`. |
+| `fifo-purple` | The same on the classic ESP32 with frames in the driver queue. |
+| `c5-can1`, `c5-can2` | [#70](https://github.com/kipp-ing/ESPCars/issues/70): bus-off with frames mounted and queued, then a full drain of `outstanding` and the pool. Prints `tx_slot_num`, the failed completions while bus-off and their order. |
+| `flap-can1`, `flap-can2` | [#77](https://github.com/kipp-ing/ESPCars/issues/77): one forwarding port flaps for 60 s, the sibling loses no received frame, its shed counter follows the wire and its decode sensor keeps updating. |
+| `rxd-cyan` | [#298](https://github.com/kipp-ing/ESPCars/issues/298): no mute port after 283 ms and 200 ms of recessive RXD. |
+
+The flapping rows ask for one bus-off per second, but the recovery backoff doubles from 100 ms to
+3.2 s and resets only after 10 s without bus-off. That allows about 21 bus-offs in 60 s, one per 3.4 s
+in the end. The row prints the measured rate and fails below 70 % of that.
+
+The injector boots disarmed, listens for 5 s and locks itself on an ID outside its bench list. One
+command gives at most 48 pulses, 60 shots or 60 s ([busoff_bench.h](busoff_bench.h)). Never connect
+these images to a vehicle.
+
+Build outside the lock, then run the session. It flashes each setup, captures its rows, grades them,
+restores the ring images and runs `verify.py`:
+
+```bash
+for f in inj-cyan inj-purple inj-yellow inj-yellow-b vic-cyan vic-purple vic-yellow \
+         gate-yellow flap-yellow rx-cyan rx-yellow; do
+  .venv/bin/esphome compile "tests/hil/busoff-$f.yaml" || break
+done
+for b in cyan yellow purple; do .venv/bin/esphome compile "tests/hil/ring-$b.yaml" & done; wait
+.venv/bin/python script/hil/bench_lock.py run --purpose "busoff_check" cyan yellow purple -- \
+  script/hil/busoff_session.sh "$(mktemp -d)/busoff"
+```
+
+The session takes `--quick` (fewer shots, 20 s of flapping) and `--only ROW[,ROW]`. Exit 0 means every
+selected row passed and `verify.py` is green; 1 a row failed, 2 a row did not run. Regrade the
+evidence with `busoff_check.py --grade OUT/rows`; a quick capture never answers for the full gate.
+
+### Stalled recovery on the classic ESP32 (#328)
+
+`busoff-rx-purple.yaml` with Yellow on `busoff-rx-yellow.yaml` as the listener. The console line
+`RX can0 T Q F 50 0 40 0` gives 40 runs with 50 ms of random levels on Purple's RXD, which end before the
+first recovery attempt. Random levels must already cause the bus-off: after a bus-off from a recessive RXD
+(kind `Y`) REC stays 0. Every run prints one `RXQ` line: REC before and after the recovery start, recovery
+start to ACTIVE (11.0-11.3 ms at 125 kbit/s, sampled every 250 us), ACTIVE to the first frame and the highest
+TEC after it (0). The batch line must say `mute=0`. A stalled run prints its register trace, then what a repeated `twai_node_recover()` and a
+cleared REC change; the last number of the command selects how ([busoff_rx.h](busoff_rx.h)).
 
 ## UDS timing on segA
 

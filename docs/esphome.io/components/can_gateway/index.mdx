@@ -208,7 +208,8 @@ can_gateway:
 Warning: this operation transmits on the CAN bus or changes subsequently transmitted frames.
 Send one classic CAN frame. A listen-only target is rejected.
 
-`can_gateway.send` and inject are refused with "port not running" when the gateway failed to start.
+`can_gateway.send` and inject are refused with "port not running" when the gateway failed to start,
+or while an ESP32-C5 port waits for bus idle on its RXD.
 
 ```yaml
 then:

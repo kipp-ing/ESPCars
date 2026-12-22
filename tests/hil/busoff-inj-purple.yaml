@@ -1,0 +1,8 @@
+# Bench only: Purple (ESP32) drives Yellow can2 into bus-off on segB. No LED.
+packages:
+  base: !include purple_common.yaml
+  injector: !include
+    file: busoff_injector.yaml
+    vars: {port_id: can0, tx: 26, rx: 25, victim_id: '0x122', own_id: '0x123', relay_id: '0x121', rail: id(rail_ok)}
+esphome:
+  name: mr-purple-busoff-inj

@@ -1,6 +1,10 @@
 # Rig v2 relay: segB native TWAI -> stock MCP2515 segC; no SPI can_gateway backend.
 # CAN token and LIN response are level state, restaged each 50ms even after a lost frame.
 # A new CAN token is also echoed immediately on receipt, so Cyan can time the round trip (#282).
+# ESPHome 2026.12's mcp2515 refuses a frame while TXB0 waits, even with buffers free (it keeps the send
+# order). Depending on the boot phase the loads below then refused the echo again and again, and the token
+# waited for the 50ms restage: a refused echo is retried every 1ms. canbus logs every refusal as WARN, about
+# 6ms of console each, so that tag is ERROR here and `echo refused` in the relay line counts them.
 # No LED: console and ring progress show state.
 packages:
   base: !include 'purple_common.yaml'
@@ -22,9 +26,18 @@ globals:
   - id: last_token_ms
     type: uint32_t
     initial_value: '0'
+  - id: echo_pending
+    type: bool
+    initial_value: 'false'
+  - id: echo_refused
+    type: uint32_t
+    initial_value: '0'
   - id: relay_n
     type: uint32_t
     initial_value: '0'
+logger:
+  logs:
+    canbus: ERROR
 can_gateway:
   id: gw
   ports:
@@ -57,12 +70,16 @@ sensor:
           condition:
             lambda: return id(rail_ok);
           then:
-            - canbus.send:
-                canbus_id: mcp
-                can_id: 944
-                data: !lambda |-
-                  return {(uint8_t)(id(token_n) >> 8), (uint8_t)id(token_n)};
-      - lambda: 'if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515", id(token_n));'
+            - script.execute: echo_token
+      - lambda: 'if (id(token_n) % 25 == 0) ESP_LOGI("ring", "RING relay %u TWAI->MCP2515, echo refused %u", id(token_n), (unsigned) id(echo_refused));'
+script:
+  - id: echo_token
+    then:
+      - lambda: |-
+          const uint16_t n = id(token_n);
+          id(echo_pending) =
+              id(mcp).send_data(944, false, {(uint8_t) (n >> 8), (uint8_t) n}) != canbus::ERROR_OK;
+          if (id(echo_pending)) id(echo_refused)++;
 linbus:
   statistics:
     log_interval: 10s
@@ -84,6 +101,13 @@ linbus:
   on_error:
     - lambda: 'ESP_LOGE("ring", "LIN error: %s", x.c_str());'
 interval:
+  - interval: 1ms
+    then:
+      - if:
+          condition:
+            lambda: return id(echo_pending) && id(rail_ok);
+          then:
+            - script.execute: echo_token
   - interval: 50ms
     then:
       - if:

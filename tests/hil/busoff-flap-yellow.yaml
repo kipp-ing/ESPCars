@@ -1,0 +1,31 @@
+# Bench only (#77): Yellow (C5) forwards everything both ways between can1 (segA, Cyan) and can2
+# (segB, Purple) while one of the two ports is driven bus-off again and again.
+packages:
+  base: !include yellow_common.yaml
+  port_a: !include
+    file: busoff_flap.yaml
+    vars: {slot: 0, port_id: can1, tx: 8, rx: 0, own_id: 0x120, peer_id: 0x121}
+  port_b: !include
+    file: busoff_flap.yaml
+    vars: {slot: 1, port_id: can2, tx: 11, rx: 12, own_id: 0x122, peer_id: 0x123}
+esphome:
+  name: mr-yellow-busoff-flap
+can_gateway:
+  allow_unverified_hal: true
+  routes:
+    - {id: a_to_b, from: can1, to: can2}
+    - {id: b_to_a, from: can2, to: can1}
+interval:
+  - interval: 1s
+    then:
+      # One pass, so that the counters of both ports belong together.
+      - lambda: |-
+          busoff::flaps[0].report("can1", id(can1), id(a_to_b));
+          busoff::flaps[1].report("can2", id(can2), id(b_to_a));
+      - if:
+          condition:
+            lambda: return id(can1)->operational() && id(can2)->operational();
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault
