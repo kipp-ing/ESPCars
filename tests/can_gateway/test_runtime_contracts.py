@@ -80,17 +80,23 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
     assert body.count("std::memory_order_relaxed") == 3
 
 
-def test_v1_recovery_starts_only_past_the_orphan_reclaim() -> None:
-    """A recovery outside the reclaim's critical section can leave an orphan (#298)."""
+def test_recovery_starts_only_past_the_drop_and_the_orphan_reclaim() -> None:
+    """A recovery outside this critical section can leave an orphan or a stale held frame (#298)."""
     body = _brace_block(uncomment(SOURCE.read_text()), "GatewayPort::loop_(")
-    v1, v2 = body.split("const bool attempt")[1].split("#else")[:2]
-    assert (
-        v1.index("portENTER_CRITICAL")
-        < v1.index("reclaim_head(")
-        < v1.index("twai_node_recover(")
-        < v1.index("portEXIT_CRITICAL")
-    )
-    assert "reclaim" not in v2.split("#endif")[0]
+    assert body.count("twai_node_recover(") == 1
+    section = body.split("const bool attempt")[1]
+    steps = [
+        "portENTER_CRITICAL",
+        "drop_held_(",
+        "#if !defined(SOC_TWAI_SUPPORT_FD)",
+        "reclaim_head(",
+        "#endif",
+        "twai_node_recover(",
+        "portEXIT_CRITICAL",
+    ]
+    position = 0
+    for step in steps:
+        position = section.index(step, position) + len(step)
 
 
 def test_transmit_has_one_gateway_choke_point() -> None:
