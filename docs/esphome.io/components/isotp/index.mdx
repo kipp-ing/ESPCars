@@ -176,7 +176,7 @@ then:
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): Transport instance.
 - **data** (**Required**, templatable byte list or string): Message of 1–4095 bytes, bounded by `max_message_size`;
-  strings are encoded as UTF-8 bytes.
+  strings are encoded as UTF-8 bytes, also when they read as a number (`"0x22"` is four bytes; write `[0x22]` for one).
   Static sizes are checked during configuration and lambda sizes before transmission.
 
 ## See Also

@@ -487,8 +487,8 @@ observation path.
 
 **ITP-V12** — `isotp.send` `data` shall be a byte list or a string (UTF-8) of 1–4095 bytes, and a
 static payload shall not exceed its instance's `max_message_size`; lambda payloads are checked at
-runtime (ITP-TX-2).
-*Acceptance:* `[]`, `""`, 65537 bytes and 2048 × `é` are rejected with "1-4095"; 9 bytes or 9 × `é`
+runtime (ITP-TX-2). A string shall be sent as its UTF-8 bytes even when it reads as a number.
+*Acceptance:* `"0x22"` is 4 bytes and `"22"` 2 bytes, while unquoted `0x22` is one byte; `[]`, `""`, 65537 bytes and 2048 × `é` are rejected with "1-4095"; 9 bytes or 9 × `é`
 on an 8-byte instance are rejected naming `max_message_size` and 8; a lambda, or 9 bytes for another
 instance, are accepted.
 *Source:* `_send_data`, `_validate_send_actions`.
@@ -579,7 +579,7 @@ criterion) unless it names a **GAP**. The compile fixture
 | ITP-V9 | A: `test_v9_eleven_bit_rejects_tx_id_above_7ff`, `test_v9_eleven_bit_rejects_rx_id_above_7ff`, `test_v9_eleven_bit_accepts_boundary`, `test_v9_same_values_accepted_with_extended_id`, `test_v9_extended_addressing_also_width_checked` |
 | ITP-V10 | C: `isotp_single_frame_bounds_and_reserved_stmin`; V: `test_v10_st_min_encoding`, `test_v10_st_min_rejected`, `test_v10_st_min_keeps_its_type_for_the_language_schema`, `test_v10_st_min_preserves_base_validator_errors`, `test_defaults` |
 | ITP-V11 | `tests/test_platform_limits.py`: `test_platform_rejected` |
-| ITP-V12 | V: `test_b2_send_static_payload_rejects_wire_limit`, `test_b2_send_static_payload_wire_boundaries`, `test_b2_send_static_payload_rejects_configured_capacity`, `test_b2_send_final_validate_accepts_capacity_lambda_and_other_instance`, `test_nested_oversized_send_keeps_path_and_precedes_listen_only_error` |
+| ITP-V12 | V: `test_v12_quoted_numeric_string_is_utf8_text_not_one_byte`, `test_v12_unquoted_number_and_list_elements_stay_bytes`, `test_b2_send_static_payload_rejects_wire_limit`, `test_b2_send_static_payload_wire_boundaries`, `test_b2_send_static_payload_rejects_configured_capacity`, `test_b2_send_final_validate_accepts_capacity_lambda_and_other_instance`, `test_nested_oversized_send_keeps_path_and_precedes_listen_only_error` |
 | ITP-V13 | V: `test_send_on_listen_only_port_rejected`, `test_passive_instance_on_listen_only_port_accepted`, `test_send_on_transmitting_port_accepted`, `test_send_for_other_instance_on_listen_only_port_accepted` |
 | ITP-V14 | S: `isotp_spec_zero_n_bs_below_config_floor_fails_in_ff_pass`, `isotp_spec_zero_stall_below_config_floor_fails_after_refusal`, `isotp_spec_zero_n_cr_below_config_floor_needs_all_cfs_before_loop`; V: `test_timeout_defaults_are_1000ms`, `test_timeouts_overridable`, `test_v14_zero_timeouts_rejected`, `test_v14_one_ms_timeouts_accepted`, `test_v14_timeout_uint32_millisecond_boundary`, `test_v14_timeout_keeps_its_type_for_the_language_schema` |
 | ITP-V15 | V: `test_port_id_is_required`, `test_padding_is_optional`, `test_padding_accepts_a_byte`, `test_padding_rejects_values_above_a_byte`, `test_unknown_key_rejected` |
