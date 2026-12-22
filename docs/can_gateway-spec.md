@@ -466,6 +466,24 @@ check, and traffic without a gap, blocking; the flag itself, once seen, makes th
 480 bits are three maximum classic frames; a back-to-back bus is idle for 11 bits once per frame.
 *Source:* `cpp` `join_bus_`, `retry_start_`, `retry_waiting_ports_`, `publish_ports_`
 
+**CG-HLT-11** On the classic ESP32, when a recovery attempt is due (CG-HLT-6) and the controller is bus-off with a
+non-zero receive error counter (REC), the loop shall clear REC before it calls `twai_node_recover()`, in the
+critical section of CG-TX-16. It shall reset the controller, restore its configuration, start the bus-off again
+(TEC 255 in reset mode) and drop the interrupt this raises. With REC at 0, or bus-off already over, it shall
+write no register. On every other chip none of this is built.
+*Acceptance:* a REC that rose before the attempt does not block the recovery; a REC that rose during it is cleared
+at the next attempt of the unchanged schedule; both leave the controller configured and clean, and take the full
+128 sequences of 11 recessive bits; a running recovery with REC 0 is not restarted; the port leaves bus-off only
+when the driver reports it; frames queued before go out once.
+*Rationale:* the controller counts receive errors also in reset mode and during the recovery, and the recovery ends
+only with TEC and REC at 0 ([errata TWAI-3.13.1](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html)).
+The driver clears REC once, in the bus-off interrupt (`CONFIG_TWAI_ERRATA_FIX_BUS_OFF_REC`); noise in the 100 ms
+or more until the attempt raises it again, and the port stayed bus-off for good
+([#328](https://github.com/kipp-ing/ESPCars/issues/328)). A write to REC itself has no effect while bus-off.
+Starting the bus-off again without the controller reset ended the outage, but TEC then rose by about 70 with every
+frame sent, up to the next bus-off after three frames (Purple, 2026-12-22).
+*Source:* `cpp` `clear_rec_while_bus_off`, `loop_`
+
 ### 4.2 TX gating (CG-GATE)
 
 **CG-GATE-1** The switch state shall be one atomic `enabled_`, default `true`, written by `set_enabled()` from
@@ -1102,6 +1120,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-HLT-8 | `test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` |  |
 | CG-HLT-9 | `test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines`; `test_port_health.cpp: port_health_notifier_tells_listeners_edges_only_and_ignores_overflow`; `test_glue_gateway_statistics.cpp: gateway_loop_reports_port_health_edges_to_listeners` |  |
 | CG-HLT-10 | `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_all_ports_stuck_then_released_one_by_one`, `gateway_v2_saturated_healthy_bus_is_never_taken_for_stuck`, `gateway_v2_rxd_fault_during_the_enable_cannot_block`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` | **bench**: `rxd-boot-yellow.yaml`, RXD dominant at boot |
+| CG-HLT-11 | `test_glue_gateway_esp32_recovery.cpp: esp32_rec_risen_before_the_recovery_does_not_block_it`, `esp32_rec_risen_during_the_recovery_restarts_it_in_full`, `esp32_running_recovery_is_not_restarted`, `esp32_finished_recovery_keeps_its_interrupt`; `test_runtime_contracts.py::test_rec_clear_is_esp32_only_and_inside_the_recovery_step` | **bench**: `busoff-rx-purple`, mode Q |
 | CG-GATE-1 | `test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` |  |
 | CG-GATE-2 | `test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` |  |
 | CG-GATE-3 | `test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | **bench**: no frame on the wire beyond the admitted residue after switch-off, under traffic |

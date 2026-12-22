@@ -21,6 +21,10 @@
 #include <esp_timer.h>
 #include <hal/twaifd_ll.h>
 #endif
+#ifdef USE_ESP32_VARIANT_ESP32
+#include <esp_private/periph_ctrl.h>
+#include <hal/twai_ll.h>
+#endif
 
 #include <cinttypes>
 #include <cmath>
@@ -532,6 +536,34 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
   return false;
 }
 
+#ifdef USE_ESP32_VARIANT_ESP32
+// The classic ESP32 counts receive errors in reset mode and during a recovery too, and a recovery
+// ends only with TEC and REC at 0. The driver clears REC once, at bus-off entry; noise after that
+// kept the port bus-off for good (#328, errata TWAI-3.13.1). REC cannot be written while bus-off,
+// but a new bus-off clears it: TEC 255, after which the recovery takes the full 128 x 11 recessive
+// bits. The peripheral reset before it, the driver's own errata sequence (twai_hal_backup_config,
+// twai_hal_restore_config), drops what the noise left inside the controller: without it TEC rose by
+// about 70 with every frame sent after the recovery, up to the next bus-off.
+// Call it under mux_, right before twai_node_recover(): that masks the TWAI ISR of this core.
+// https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html
+static void clear_rec_while_bus_off() {
+  twai_dev_t *hw = TWAI_LL_GET_HW(0);  // the only controller of this chip
+  if (!(twai_ll_get_status(hw) & TWAI_LL_STATUS_BS) || twai_ll_get_rec(hw) == 0)
+    return;
+  twai_ll_reg_save_t regs;
+  twai_ll_enter_reset_mode(hw);  // a stalled recovery has left it
+  twai_ll_save_reg(hw, &regs);
+  regs.tx_error_counter_reg = regs.rx_error_counter_reg = 0;
+  PERIPH_RCC_ATOMIC() { twai_ll_reset_register(0); }
+  twai_ll_enter_reset_mode(hw);
+  twai_ll_enable_extended_reg_layout(hw);
+  twai_ll_restore_reg(hw, &regs);
+  twai_ll_set_tec(hw, 255);
+  // The driver already reported this bus-off.
+  (void) twai_ll_get_and_clear_intrs(hw);
+}
+#endif
+
 void GatewayPort::loop_(uint32_t now_ms) {
   uint8_t state = this->state_.load(std::memory_order_relaxed);
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
@@ -603,8 +635,12 @@ void GatewayPort::loop_(uint32_t now_ms) {
       }
       this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
 #endif
-      if (attempt)
+      if (attempt) {
+#ifdef USE_ESP32_VARIANT_ESP32
+        clear_rec_while_bus_off();
+#endif
         twai_node_recover(this->node_);
+      }
     }
     portEXIT_CRITICAL(&this->mux_);
   }

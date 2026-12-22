@@ -99,6 +99,23 @@ def test_recovery_starts_only_past_the_drop_and_the_orphan_reclaim() -> None:
         position = section.index(step, position) + len(step)
 
 
+def test_rec_clear_is_esp32_only_and_inside_the_recovery_step() -> None:
+    """CG-HLT-11: no other chip builds it, and nothing runs between it and the recovery (#328)."""
+    source = uncomment(SOURCE.read_text())
+    guarded = re.findall(
+        r"#ifdef USE_ESP32_VARIANT_ESP32\n(.*?)#endif", source, re.DOTALL
+    )
+    for name in ("clear_rec_while_bus_off", "twai_ll_", "hal/twai_ll.h"):
+        assert source.count(name) == sum(block.count(name) for block in guarded) > 0
+    v1 = _brace_block(source, "GatewayPort::loop_(").split("const bool attempt")[1]
+    assert (
+        v1.index("portENTER_CRITICAL")
+        < v1.index("clear_rec_while_bus_off()")
+        < v1.index("twai_node_recover(")
+        < v1.index("portEXIT_CRITICAL")
+    )
+
+
 def test_transmit_has_one_gateway_choke_point() -> None:
     calls = [
         path

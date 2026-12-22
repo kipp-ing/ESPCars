@@ -409,8 +409,9 @@ No YAML tunes the recovery schedule — it's a fixed exponential backoff (100
 ms doubling to a 3.2 s cap, `gateway_core.h`'s `RecoveryBackoff`) that only
 resets to the base delay after the bus has stayed healthy for 10 s, so a
 permanently dead bus settles at retrying every 3.2 s instead of flapping at
-~5 Hz forever. The only config surface is a pair of plain (argument-less)
-triggers per port:
+~5 Hz forever. On the classic ESP32, receive errors during the outage would block
+the recovery for good (chip errata); each attempt clears them first. The only
+config surface is a pair of plain (argument-less) triggers per port:
 
 ```yaml
 can_gateway:

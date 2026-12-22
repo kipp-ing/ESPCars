@@ -76,6 +76,7 @@ for name, marker in (
     ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
     ("state_change", "void IRAM_ATTR GatewayPort::handle_state_change_isr("),
     ("reclaim", "void IRAM_ATTR GatewayPort::reclaim_orphan_("),
+    ("rec_clear", "static void clear_rec_while_bus_off("),
     ("decode_sensor", "void CanGatewayDecodeSensor::on_frame("),
     ("decode_binary", "void CanGatewayDecodeBinarySensor::on_frame("),
     ("decode_text", "void CanGatewayDecodeTextSensor::on_frame("),
