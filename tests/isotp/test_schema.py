@@ -537,3 +537,23 @@ def test_max_wait_frames_rejects_invalid_limit(set_core_config, count: float) ->
     setup_c6(set_core_config)
     with pytest.raises(cv.Invalid, match="max_wait_frames"):
         validate(isotp(max_wait_frames=count))
+
+
+@pytest.mark.parametrize("text", ["0x22", "22", "0b1", "0", "255"])
+def test_v12_quoted_numeric_string_is_utf8_text_not_one_byte(
+    set_core_config, text
+) -> None:
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    assert SEND_ACTION_SCHEMA({"id": "transport", "data": text})["data"] == text
+
+
+@pytest.mark.parametrize(("data", "expected"), [(0x22, [0x22]), (["0x22"], [0x22])])
+def test_v12_unquoted_number_and_list_elements_stay_bytes(
+    set_core_config, data, expected
+) -> None:
+    from esphome.components.isotp import SEND_ACTION_SCHEMA
+
+    setup_c6(set_core_config)
+    assert SEND_ACTION_SCHEMA({"id": "transport", "data": data})["data"] == expected

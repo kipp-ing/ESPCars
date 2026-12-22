@@ -743,7 +743,7 @@ is a config error naming the reference. *Source:* `__init__.py` `_check_before`,
 **PTL-ACT-15** The built-in page shall send a `before[]` sequence one POST at a time in order and start the
 next only after the state shows the previous result `accepted`. It shall abort the sequence, without the main
 POST and with a visible error, on a refusal, a missing result, an HTTP, network or JSON failure, or when 4 s
-pass after a prerequisite's POST was answered without completion. A response arriving after the abort shall
+pass after a prerequisite's POST was answered without completion, or its POST is not answered (PTL-ACT-17). A response arriving after the abort shall
 not resume it. *Source:* `index.html` `presets`, `waitDone`, `doAction`.
 
 **PTL-ACT-16** `web_server_base` serves until the restart, so shutdown and teardown shall destroy nothing the
@@ -752,6 +752,12 @@ it: restarted at index 0 or for a new request, cleared after every handled reque
 request address matches and both the streamed total and the stored byte count equal the `Content-Length`.
 *Accept:* a body from request N is never evaluated for N+1; an oversized body is still `body_too_large`.
 *Source:* `portal.cpp` `Portal::handleBody`, `Portal::handleRequest`, `Portal::serve_action_`.
+
+**PTL-ACT-17** The built-in page shall give up an action POST, `before[]` or main, that is not answered
+within 30 s, its `503` repeats included: abort the request, send it no more, and show `unknown` with "No answer
+in time", since the action may still have run. The action stays shown as running until then, and a later answer
+shall change nothing. 30 s leaves time to type the password at the browser's prompt.
+*Source:* `index.html` `send`, `doAction`, `fbHtml`.
 
 ### 6.3 AP fallback and captive detection
 
@@ -959,6 +965,7 @@ behaviour).
 | PTL-ACT-14 | `test_daumen.py::test_before_accepts_and_types_select_number_switch`, `::test_before_rejections`, `::test_before_on_itself_is_rejected`, `::test_unknown_ref_error_lists_the_valid_ones`, `::test_before_select_value_must_be_an_option`, `::test_before_number_value_must_be_in_range`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PTL-ACT-15 | `test_page_actions.py::test_failed_prerequisite_aborts_main_action_with_visible_error`, `::test_prerequisites_complete_in_order_before_main_action` | covered |
 | PTL-ACT-16 | `test_handler_rules.py::test_shutdown_destroys_nothing_the_httpd_task_uses`, `::test_mutex_is_created_once_and_never_deleted_anywhere`, `::test_post_body_state_is_reset_per_request` (static), `test_glue_portal.cpp: portal_aborted_upload_cannot_supply_a_reused_request` | **GAP (bench)**: POST loop across an OTA/restart without a crash |
+| PTL-ACT-17 | `test_page_actions.py::test_unanswered_action_post_ends_in_an_error_and_is_not_resent` | covered |
 | PTL-V-1 | `tests/test_platform_limits.py::test_platform_rejected` (parametrized over `portal`) | covered |
 | PTL-V-2 | `test_config_full.py::test_portal_with_web_server_is_rejected`, `::test_portal_without_web_server_loads_with_captive_portal_and_ap`; `test_codegen.py::test_web_server_base_is_loaded_and_web_server_is_not` | covered |
 | PTL-V-3 | `test_schema.py::test_ota_wedging_ports_are_rejected`, `::test_in_range_ports_are_accepted`, `::test_out_of_range_ports_are_rejected`; `test_codegen.py::test_port_reaches_web_server_base`, `::test_default_port_is_80` | covered |

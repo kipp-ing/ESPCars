@@ -21,6 +21,10 @@ that changes either makes every action fail with 401. With the logger at DEBUG, 
 reason (`action refused: ...`: malformed header, URI differs from the request target, nonce unknown or
 expired, nonce count not increasing, credentials do not match).
 
+If the device does not answer an action within 30 s, the page shows "No answer in time" (the
+action may still have run) and does not send it again; a preset stops there and the main action is not sent. Check the current
+values before pressing again.
+
 Button POSTs accept an empty body or `{}`. A JSON object with any key or a nonempty form body is
 refused with `400 invalid_body`, including `{"value":false}`, `{"x":1}` and `value=off`.
 

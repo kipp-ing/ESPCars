@@ -261,7 +261,9 @@ def _payload_size(data: str | list[int]) -> int:
 
 
 def _send_data(value: Any) -> str | list[int]:
-    value = cv.Any(cv.ensure_list(cv.hex_uint8_t), cv.string)(value)
+    # A string is text even when it looks like a number: the byte list must not see it first.
+    if not isinstance(value, str):
+        value = cv.Any(cv.ensure_list(cv.hex_uint8_t), cv.string)(value)
     if not 1 <= _payload_size(value) <= MAX_MESSAGE_SIZE_LIMIT:
         raise cv.Invalid("data must contain 1-4095 bytes (strings are UTF-8)")
     return value
