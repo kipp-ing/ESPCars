@@ -151,11 +151,15 @@ def delayed_row(cyan, yellow):
         )
 
     bad = sum(not intact(d) for d in later)
-    ok = sent >= 100 and len(set(now)) == len(now) == sent and later == now and not bad
+    # Each frame once, after its delay; ESPHome does not order timers that fall due
+    # in the same loop pass, so arrival order is reported, not required.
+    ok = sent >= 100 and len(set(now)) == len(now) == sent and not bad
+    ok = ok and sorted(later) == sorted(now)
+    moved = sum(a != b for a, b in zip(now, later, strict=False))
     return (
         "04-delayed-on-frame",
         ok,
-        f"sent={sent} at_rx={len(now)} after_150ms={len(later)} corrupt={bad}",
+        f"sent={sent} at_rx={len(now)} after_150ms={len(later)} corrupt={bad} out_of_order={moved}",
     )
 
 
@@ -251,11 +255,11 @@ def verdicts(logs):
         f"in-order frames={t.get('seq_n')} gaps={t.get('gaps')} overflow={t.get('overflow')}",
     )
     yield from filter_rows(yellow)
-    boot = [r["v"] for r in yellow.get("BUSOFF", [])]
+    boot = {(s.get("busoff1"), s.get("busoff2")) for s in yellow.get("S", [])}
     yield (
         "12-healthy-boot",
-        bool(boot) and set(boot) == {"0"},
-        f"bus_off publications={boot}",
+        boot == {("0", "0")},
+        f"bus_off (can1, can2) seen={sorted(boot, key=str)}",
     )
     yield (
         "no-foreign-ids",

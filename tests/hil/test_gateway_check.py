@@ -27,7 +27,7 @@ def consoles():
         counts[reboot], counts[reboot + 1] = (300, 400) if phys else (0, 0)
         yellow.append(
             f"GWY S step={reboot + 1} boot={boot} inv={inv} en={phys} "
-            f"fwd={400 if phys else 0} dis={0 if phys else 400}"
+            f"fwd={400 if phys else 0} dis={0 if phys else 400} busoff1=0 busoff2=0"
         )
     cyan += [f"GWC BL step={n} v=4.40" for n in range(2, 8)]
     yellow.extend(
@@ -51,9 +51,8 @@ def consoles():
         yellow += [f"GWY F k={kind} step={s} v={v}" for s, v in rows]
     yellow += [
         "GWY CTL ok=1",
-        "GWY BUSOFF port=1 v=0",
         "GWY T hook=50 seq_n=900 gaps=0 overflow=0 ot_calls=20 ot_ok=0 ot_refused=20",
-        "GWY S step=26 boot=5 inv=0 en=1 fwd=9 dis=0",
+        "GWY S step=26 boot=5 inv=0 en=1 fwd=9 dis=0 busoff1=0 busoff2=0",
     ]
     table = "".join(f"{step}:{n}," for step, n in counts.items())
     purple += [
@@ -94,7 +93,7 @@ def test_clean_consoles_pass():
             "k=timeout step=20 v=1",
             "12-filter-timeout",
         ),
-        ("yellow", "port=1 v=0", "port=1 v=1", "12-healthy-boot"),
+        ("yellow", "busoff1=0", "busoff1=-1", "12-healthy-boot"),
     ],
 )
 def test_one_defect_fails_its_row(board, old, new, row):
@@ -111,6 +110,16 @@ def test_pass_through_step_rejects_an_override():
     lines[40] = f"GWP E2E d={G['forwarded'](source, 341).hex()}"
     logs["purple"] = "\n".join(lines)
     assert failed(logs) == {"74-set-signal"}
+
+
+def test_delayed_frames_may_swap_but_not_repeat():
+    logs = consoles()
+    later = [x for x in logs["yellow"].splitlines() if "LATER" in x][:2]
+    swap = logs["yellow"].replace(later[0], "@").replace(later[1], later[0])
+    logs["yellow"] = swap.replace("@", later[1])
+    assert failed(logs) == set()
+    logs["yellow"] = swap.replace("@", later[0])
+    assert failed(logs) == {"04-delayed-on-frame"}
 
 
 def test_empty_consoles_fail_every_row_without_raising():

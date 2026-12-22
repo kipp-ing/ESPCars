@@ -52,15 +52,13 @@ binary_sensor:
   - platform: can_gateway
     port_id: can1
     bus_off:
+      id: busoff1
       name: can1 bus off
-      on_state:
-        - lambda: ESP_LOGI("gw", "GWY BUSOFF port=1 v=%u", x);
   - platform: can_gateway
     port_id: can2
     bus_off:
+      id: busoff2
       name: can2 bus off
-      on_state:
-        - lambda: ESP_LOGI("gw", "GWY BUSOFF port=2 v=%u", x);
 text_sensor:
   - platform: can_gateway
     port_id: can2
@@ -190,9 +188,11 @@ interval:
     then:
       - lambda: |-
           const auto &r = id(to_purple)->counters();
-          ESP_LOGI("gw", "GWY S step=%u boot=%u inv=%u en=%u fwd=%u dis=%u", (unsigned) gw_check::keep.step,
+          ESP_LOGI("gw", "GWY S step=%u boot=%u inv=%u en=%u fwd=%u dis=%u busoff1=%d busoff2=%d", (unsigned) gw_check::keep.step,
                    (unsigned) gw_check::keep.boot, (unsigned) gw_check::keep.inverted, id(gw).is_enabled(),
-                   (unsigned) r.forwarded.load(), (unsigned) r.disabled.load());
+                   (unsigned) r.forwarded.load(), (unsigned) r.disabled.load(),
+                   // -1: never published. A first state fires no on_state trigger.
+                   id(busoff1).has_state() ? id(busoff1).state : -1, id(busoff2).has_state() ? id(busoff2).state : -1);
           ESP_LOGI("gw", "GWY T hook=%u seq_n=%u gaps=%u overflow=%u ot_calls=%u ot_ok=%u ot_refused=%u",
                    (unsigned) gw_check::hook_rejected, (unsigned) id(seq_n), (unsigned) id(seq_gaps),
                    (unsigned) id(can1)->counters().observe_overflow.load(),
