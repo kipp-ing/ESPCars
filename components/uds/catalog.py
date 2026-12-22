@@ -415,7 +415,7 @@ class Catalog:
         This runs at `esphome config` time so a typo cannot survive to
         runtime: an unknown name fails with the closest matches listed, an
         ambiguous one fails naming every candidate and its group — the same
-        contract the design doc promises for `field:` (§3 there).
+        contract the user guide promises for `field:` (§5 there).
         """
         want = _KIND_BY_NAME[kind] if kind else None
         hits = [

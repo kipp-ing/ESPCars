@@ -1,6 +1,6 @@
-"""How a field is addressed — U5, U6, U7, U8, U9 (design §3.0, format §5.1a/§5.1b).
+"""How a field is addressed — U5, U6, U7, U8, U9 (user guide §5, format §5.1a/§5.1b).
 
-This is the suite that earns the design's central claim: *a typo cannot survive to runtime, even
+This is the suite that earns the central claim: *a typo cannot survive to runtime, even
 though nothing is hardcoded*. Every assertion below runs against the checked-in `.dcat` fixtures,
 so it also fails if the compiler ever stops guaranteeing what §5.1a promises.
 
@@ -316,7 +316,7 @@ def test_unitless_field_gets_no_unit(set_core_config) -> None:
 
 
 def test_never_becomes_interval_zero(set_core_config) -> None:
-    """`never` is a first-class choice: bound, decoded on demand, and never polled (design §5)."""
+    """`never` is a first-class choice: bound, decoded on demand, and never polled (UDS-SCHED-1)."""
     from esphome.components.uds import binding_interval
 
     setup_c6(set_core_config)

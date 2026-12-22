@@ -169,7 +169,7 @@ declares is ordinary, not malformed.
 
 The only length that genuinely rejects a response is the one that makes it
 unreadable as a response at all: fewer than `1 + echo_len` bytes, so the service
-identifier and its echo cannot be checked (design §4). Everything above that is
+identifier and its echo cannot be checked (spec UDS-RX-2). Everything above that is
 data, however little of it there is.
 
 `SAFE_READ` is set **only** for service identifiers that cannot change ECU state:
@@ -477,3 +477,17 @@ mis-interpret. Appending a table (with its descriptor in the reserved header
 words), or defining a reserved flag bit whose cleared state is the current
 behaviour, is a v1-compatible change: readers ignore what they do not know, and
 must not reject a blob for containing it.
+
+## 10. On the device: partition and embed
+
+`catalog:` takes one of two sources, and both end at `Catalog::open(base, size)`, so the code under test is the
+code that runs:
+
+- `partition:` — the normal case. Codegen requests it with stock ESPHome's
+  `esp32.add_partition(name, "data", 0x06, size)` (no core edit, no hand-written CSV) and the hub maps it with
+  `esp_partition_mmap()`. A custom partition takes space from both app slots.
+- `embed: true` — the blob is a `const uint8_t[]` in the generated code, flash-resident, but every change needs a
+  recompile. It exists so that CI can compile the whole decode path with nothing flashed; also for tiny catalogs.
+
+Partition offsets are auto-placed by `gen_esp32part.py`. `script/uds_catalog.py flash` therefore reads the offset
+from the build's `partition-table.bin` (magic `0xAA50`, 32-byte entries) and calls `esptool write_flash`.

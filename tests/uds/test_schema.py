@@ -193,7 +193,7 @@ def test_partition_names_rejected(set_core_config, name: str) -> None:
 def test_defaults(set_core_config) -> None:
     setup_c6(set_core_config)
     config = validate(hub())
-    # Never widen this one: everything that can change ECU state is behind it (design §6).
+    # Never widen this one: everything that can change ECU state is behind it (spec §9.1).
     assert config["allow_active_services"] is False
     assert config["max_consecutive_failures"] == 3
     assert "ecu" not in config

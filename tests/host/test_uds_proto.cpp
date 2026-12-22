@@ -1,5 +1,5 @@
 // Request assembly and response classification (components/uds/uds_proto.h) against
-// docs/DESIGN-uds.md §4: the SID echo, the byte-for-byte identifier echo (the stale-answer
+// docs/uds-spec.md UDS-RX-2: the SID echo, the byte-for-byte identifier echo (the stale-answer
 // trap), the RESP_VERDICT_PARTIAL/RESP_VERDICT_TOO_SHORT split around resp_min_len, and every NRC row of the reaction
 // table.
 
@@ -148,7 +148,7 @@ TEST(uds_proto_rejects_empty_and_null_inputs) {
 }
 
 // ---------------------------------------------------------------------------
-// Negative responses — every row of the design §4 reaction table
+// Negative responses — every row of the NRC reactions (UDS-RX-4 to UDS-RX-7)
 // ---------------------------------------------------------------------------
 
 TEST(uds_proto_classifies_every_nrc_row) {
@@ -222,7 +222,7 @@ TEST(uds_proto_echo_len_by_service) {
 TEST(uds_proto_echo_len_zero_for_other_safe_sids_as_is) {
   // S4 D1 (#192): kept and documented; the `_as_is` name predates that decision
   // UDS-RX-2: the SAFE_READ SIDs 0x03, 0x07 and 0x17 have no echo rule, so only the SID guards
-  // their responses (DESIGN-uds.md §4, the echo table).
+  // their responses (UDS-RX-2, the echo table).
   for (uint8_t sid : {0x03, 0x07, 0x17})
     CHECK_EQ(echo_len(sid, 3), 0);
 }

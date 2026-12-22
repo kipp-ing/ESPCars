@@ -1,5 +1,5 @@
-"""Name resolution — the `esphome config`-time contract from the design doc
-§3: an unknown name fails with the closest matches listed; an ambiguous one
+"""Name resolution — the `esphome config`-time contract from the user guide
+§5: an unknown name fails with the closest matches listed; an ambiguous one
 fails naming every candidate and its group. A typo cannot survive to runtime.
 """
 

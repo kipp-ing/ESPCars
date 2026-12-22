@@ -17,8 +17,7 @@
   (§9: `uds/__init__.py`); paths are relative to `components/` unless they name another root. IDs are
   cited in code, tests and issues and are never reused.
 - The binary format is normative in [uds-catalog-format.md](uds-catalog-format.md), usage and YAML are in
-  the [user guide](uds-user-guide.md) and the [ESPHome page](esphome.io/components/uds/index.mdx), the
-  background of the design is in [DESIGN-uds.md](DESIGN-uds.md).
+  the [user guide](uds-user-guide.md) and the [ESPHome page](esphome.io/components/uds/index.mdx).
 
 ## 2. Terms and contexts
 
@@ -716,6 +715,9 @@ Every requirement is covered by the tests of its row unless the row names a GAP 
 
 `tests/host/fuzz_uds_response.cpp` fuzzes UDS-RX-2 and UDS-RX-4. A test named `_as_is` pins accepted behavior.
 The compile fixtures in `tests/components/uds/` prove that code generates and compiles, not behavior.
+`tests/uds/test_crosscheck_bms.py` checks a compiled catalog against independently curated tables; both inputs
+are private, so it skips on a fresh clone. On a bench, a responder rig is a second `isotp` instance with `tx_id`
+and `rx_id` swapped and canned `on_message` answers: pure YAML, kept under the gitignored `private/hil/`.
 
 | ID | Tests |
 |---|---|
