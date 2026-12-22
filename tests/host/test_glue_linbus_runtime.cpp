@@ -493,6 +493,27 @@ TEST(linbus_response_clear_removes_derived_length_but_keeps_explicit_hint) {
   CHECK(!bus.warning);
 }
 
+TEST(linbus_declared_checksum_survives_clear_and_empty_declaration) {
+  for (bool enhanced : {false, true}) {
+    for (bool declared_empty : {false, true}) {
+      reset();
+      Bus bus;
+      bus.set_mode(LIN_MODE_RESPONDER);
+      bus.add_response(0x12, declared_empty ? std::vector<uint8_t>{} : std::vector<uint8_t>{1, 2}, enhanced);
+      bus.setup();
+      auto &h = *bus.lin_comm_->lin_protocol_handler_;
+      bus.update_response(0x12, {});
+      bus.update_response(0x12, {3, 4});
+      header(h, 0x12);
+      const auto &wire = linbus_test::writes[linbus_test::write_count - 1].bytes;
+      const uint8_t data[] = {3, 4};
+      CHECK_EQ(wire[0], 3);
+      CHECK_EQ(wire[2], h.calculate_checksum(0x12, data, 2, enhanced));
+      CHECK(h.calculate_checksum(0x12, data, 2, true) != h.calculate_checksum(0x12, data, 2, false));
+    }
+  }
+}
+
 TEST(linbus_late_hint_is_refused_and_initial_tables_precede_worker) {
   reset();
   Bus bus;

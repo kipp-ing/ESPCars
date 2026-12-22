@@ -74,8 +74,7 @@ class LINCommunication {
   TableResult commander_add_id_schedule(uint8_t id, uint32_t interval_ms);
 
   // Responses
-  TableResult set_response_data(uint8_t id, const uint8_t *data, uint8_t data_length, bool enhanced = true,
-                                bool preserve_existing_checksum = false);
+  TableResult set_response_data(uint8_t id, const uint8_t *data, uint8_t data_length, bool enhanced = true);
   enum class FrameLookup { FOUND, NOT_FOUND, LOCK_BUSY };
   FrameLookup get_response_4id(uint8_t id, LinDiscoveredId *lindata);
 

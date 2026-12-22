@@ -141,15 +141,16 @@ no-later-byte gate catches those. Neither replaces the other.
 |---|---|
 | ID above `0x3F` or not declared | refused, `ESP_LOGE` |
 | more than 8 bytes, length different from an explicit length, no free slot, or table mutex busy | refused, `ESP_LOGW` |
-| 1–8 bytes, entry exists | payload replaced, checksum mode kept |
-| 1–8 bytes, entry cleared or declared with empty data | entry enabled with the **enhanced** checksum |
+| 1–8 bytes, entry exists | payload replaced, declared checksum mode |
+| 1–8 bytes, entry cleared or declared with empty data | entry enabled with the declared checksum mode |
 | empty data | entry and derived length cleared; the ID stays declared |
 
 A refusal shall change no table and no length and set the component warning (LIN-FLT-5). Each accepted
 change shall be made under the table mutex. A self-test shall not make its IDs declared. Constant
 undeclared IDs fail validation (LIN-V18).
-*Acceptance:* an undeclared action ID takes no slot and answers no header, also during a self-test.
-*Source:* `cpp`: `LinBusComponent::update_response`, `configured_response_ids_`; `comm`: `set_response_data`.
+*Acceptance:* a classic response goes out classic after clear and update, and after a declaration with
+empty data; an undeclared action ID takes no slot and answers no header, also during a self-test.
+*Source:* `cpp`: `LinBusComponent::update_response`, `configured_response_ids_`, `classic_response_ids_`; `comm`: `set_response_data`.
 *Rationale:* actions cannot widen the configured TX ID set.
 
 **LIN-TX-7** The self-test shall run in commander mode only: configuration rejects it elsewhere
@@ -609,8 +610,6 @@ code generates and compiles, nothing more. Bench-pending checks are in
 - **No `cs_pin`, no boot isolation.** The CS order (LIN-TX-9) protects the bus only when `cs_pin` is wired.
   `setup()` makes `tx_pin` a plain GPIO output, without writing a level, before the UART claims it; without
   `cs_pin` the transceiver follows that level ([#321](https://github.com/kipp-ing/ESPCars/issues/321)).
-- **A cleared classic response comes back enhanced** (LIN-TX-6), also when `responses:` declares it with
-  empty data and `checksum: classic` ([#321](https://github.com/kipp-ing/ESPCars/issues/321)).
 - **An ID evicted and seen again with the same update count does not fire** `on_frame` until its next frame
   (LIN-RX-7).
 

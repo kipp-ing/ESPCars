@@ -89,6 +89,8 @@ void LinBusComponent::setup() {
     }
     if (resp.id <= 0x3F)
       this->configured_response_ids_ |= uint64_t{1} << resp.id;
+    if (resp.id <= 0x3F && !resp.enhanced)
+      this->classic_response_ids_ |= uint64_t{1} << resp.id;
     // Keep the initial checksum preference (including self-test fallback
     // accounting) as before. Only the length is derived from mutable payloads.
     if (!this->lin_comm_->configure_rx_hint(resp.id, 0, resp.enhanced ? 1 : 0)) {
@@ -389,7 +391,9 @@ void LinBusComponent::update_response(uint8_t lin_id, const std::vector<uint8_t>
   }
 
   using TableResult = LINCommunication::TableResult;
-  const auto result = this->lin_comm_->set_response_data(lin_id, data.data(), data.size(), true, true);
+  // The declared checksum, not the table's: a cleared entry has none.
+  const bool enhanced = (this->classic_response_ids_ & (uint64_t{1} << lin_id)) == 0;
+  const auto result = this->lin_comm_->set_response_data(lin_id, data.data(), data.size(), enhanced);
   this->response_update_refused_ = result != TableResult::OK;
   if (result == TableResult::OK) {
     ESP_LOGD(TAG, "Updated response for LIN ID 0x%02X with %zu bytes", lin_id, data.size());
