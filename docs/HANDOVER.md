@@ -3,7 +3,8 @@
 ## Focus
 
 1. Bus-off round: `script/hil/busoff_check.py` is the gate for every change to the bus-off path
-   (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331).
+   (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331),
+   and the C5 gate of [#70](https://github.com/kipp-ing/ESPCars/issues/70) is green, so its opt-in can go.
 2. Then v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)).
 3. IDF 6.1 ([#326](https://github.com/kipp-ing/ESPCars/issues/326)), gated by the same script.
 
