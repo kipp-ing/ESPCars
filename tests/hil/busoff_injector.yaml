@@ -1,13 +1,17 @@
-# Bench only: bus-off injector and witness on one port. Boots disarmed; the console line
-# "BUSOFF <n>" gives one run of at most n pulses. See busoff_bench.h for the limits.
-# vars: port_id, tx, rx, victim_id, own_id, rail (C++ condition)
+# Bench only: bus-off injector and witness on one port. Boots disarmed; the console lines
+# "BUSOFF <n>", "REPEAT <n> <period_ms> <s>" and "LOAD <period_ms> <s>" give one bounded run each.
+# See busoff_bench.h for the limits.
+# vars: port_id, tx, rx, victim_id, own_id, rail (C++ condition);
+# optional: relay_id (numbered frames the victim board forwards from its other segment)
+defaults:
+  relay_id: busoff::NO_ID
 esphome:
   includes:
     - busoff_bench.h
   on_boot:
     - priority: 900
       then:
-        - lambda: busoff::injector.configure(GPIO_NUM_${tx}, GPIO_NUM_${rx}, ${victim_id}, ${own_id});
+        - lambda: busoff::injector.configure(GPIO_NUM_${tx}, GPIO_NUM_${rx}, ${victim_id}, ${own_id}, ${relay_id});
 can_gateway:
   id: gw
   ports:

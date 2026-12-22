@@ -1,0 +1,49 @@
+# Bench only (#77): one port of the forwarding pair: numbered frames from its neighbour, a decode
+# sensor on them and a periodic can_gateway.send. TX order and queue depth are the defaults.
+# vars: slot (0 or 1), port_id, tx, rx, own_id, peer_id, route_id (the route from this port)
+esphome:
+  includes:
+    - busoff_bench.h
+    - busoff_dut.h
+can_gateway:
+  id: gw
+  ports:
+    - id: ${port_id}
+      tx_pin: GPIO${tx}
+      rx_pin: GPIO${rx}
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGW("busoff", "BO bus_off ${port_id} t=%u", (unsigned) millis());
+      on_recovered:
+        - lambda: ESP_LOGW("busoff", "BO recovered ${port_id} t=%u", (unsigned) millis());
+      on_frame:
+        then:
+          - lambda: |-
+              if (can_id == ${peer_id} && dlc == 8)
+                busoff::flaps[${slot}].rx.feed("${port_id}", busoff::get_seq(&data[0]));
+sensor:
+  - platform: can_gateway
+    port_id: ${port_id}
+    can_id: ${peer_id}
+    name: ${port_id} number
+    byte_order: big
+    bit_offset: 7
+    bit_length: 24
+    accuracy_decimals: 0
+    on_value:
+      - lambda: busoff::flaps[${slot}].decoded(x);
+interval:
+  - interval: 20ms
+    then:
+      - if:
+          condition:
+            lambda: return millis() > 3000;
+          then:
+            - can_gateway.send:
+                port: ${port_id}
+                can_id: ${own_id}
+                data: !lambda return busoff::flaps[${slot}].next(id(${port_id}));
+  - interval: 1s
+    then:
+      - lambda: busoff::flaps[${slot}].report("${port_id}", id(${port_id}), id(${route_id}));

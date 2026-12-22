@@ -551,6 +551,45 @@ script/hil/flash.sh cyan purple && .venv/bin/python script/hil/hil_flash.py yell
 .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
 ```
 
+## Bus-off check (#298, #70, #77)
+
+`script/hil/busoff_check.py` is the bus-off gate for can_gateway. A neighbour hits the frames of the
+port under test with a short dominant pulse until its TEC passes 255, or the board loses its own RXD
+in the GPIO matrix; no cable or supply is touched. `--list` prints the rows and their images:
+
+| Rows | Proves |
+| --- | --- |
+| `base-can1`, `base-can2`, `base-cyan` | Single bus-offs on both C5 ports and on the C6: recovery, no duplicate or stale frame, and every missing number was refused or counted as `tx_fail`. |
+| `fifo-purple` | The same on the classic ESP32 with frames in the driver queue. |
+| `c5-can1`, `c5-can2` | [#70](https://github.com/kipp-ing/ESPCars/issues/70): bus-off with frames mounted and queued, then a full drain of `outstanding` and the pool. Prints `tx_slot_num`, the failed completions while bus-off and their order. |
+| `flap-can1`, `flap-can2` | [#77](https://github.com/kipp-ing/ESPCars/issues/77): one forwarding port flaps for 60 s, the sibling loses no received frame, its shed counter follows the wire and its decode sensor keeps updating. |
+| `rxd-cyan` | [#298](https://github.com/kipp-ing/ESPCars/issues/298): no mute port after 283 ms and 200 ms of recessive RXD. |
+
+The flapping rows ask for one bus-off per second, but the recovery backoff doubles from 100 ms to
+3.2 s and resets only after 10 s without bus-off. That allows about 21 bus-offs in 60 s, one per 3.4 s
+in the end. The row prints the measured rate and fails below 70 % of that.
+
+The injector boots disarmed, listens for 5 s and locks itself on an ID outside its bench list. One
+command gives at most 48 pulses, 60 shots or 60 s ([busoff_bench.h](busoff_bench.h)). Never connect
+these images to a vehicle.
+
+Build outside the lock, then run the session. It flashes each setup, captures its rows, grades them,
+restores the ring images and runs `verify.py`:
+
+```bash
+for f in inj-cyan inj-purple inj-yellow inj-yellow-b vic-cyan vic-purple vic-yellow \
+         gate-yellow flap-yellow rx-cyan rx-yellow; do
+  .venv/bin/esphome compile "tests/hil/busoff-$f.yaml" || break
+done
+for b in cyan yellow purple; do .venv/bin/esphome compile "tests/hil/ring-$b.yaml" & done; wait
+.venv/bin/python script/hil/bench_lock.py run --purpose "busoff_check" cyan yellow purple -- \
+  script/hil/busoff_session.sh "$(mktemp -d)/busoff"
+```
+
+The session takes `--quick` (fewer shots, 20 s of flapping) and `--only ROW[,ROW]`. Exit 0 means every
+selected row passed and `verify.py` is green; 1 a row failed, 2 a row did not run. Regrade the
+evidence with `busoff_check.py --grade OUT/rows`; a quick capture never answers for the full gate.
+
 ## UDS timing on segA
 
 Use the isolated Cyan–Yellow pair at 125 kbit/s. Build and flash Yellow's

@@ -1,0 +1,27 @@
+# Bench only (#70): Yellow (C5, HAL v2), both ports with frames mounted and queued at bus-off:
+# can1 on segA (Cyan), can2 on segB (Purple).
+packages:
+  base: !include yellow_common.yaml
+  port_a: !include
+    file: busoff_gate.yaml
+    vars: {slot: 0, port_id: can1, tx: 8, rx: 0, own_id: '0x120', witness_id: '0x121'}
+  port_b: !include
+    file: busoff_gate.yaml
+    vars: {slot: 1, port_id: can2, tx: 11, rx: 12, own_id: '0x122', witness_id: '0x123'}
+esphome:
+  name: mr-yellow-busoff-gate
+can_gateway:
+  allow_unverified_hal: true
+interval:
+  - interval: 50ms
+    then:
+      - lambda: busoff::quiet.poll();
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(can1)->operational() && id(can2)->operational();
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault

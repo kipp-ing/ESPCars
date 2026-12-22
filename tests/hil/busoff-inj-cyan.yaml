@@ -10,7 +10,7 @@ packages:
   rail: !include rail_check.yaml
   injector: !include
     file: busoff_injector.yaml
-    vars: {port_id: can1, tx: 2, rx: 3, victim_id: '0x120', own_id: '0x121', rail: id(rail_ok)}
+    vars: {port_id: can1, tx: 2, rx: 3, victim_id: '0x120', own_id: '0x121', relay_id: '0x123', rail: id(rail_ok)}
 interval:
   - interval: 1s
     then:

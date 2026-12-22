@@ -1,0 +1,42 @@
+# Bench only (#70): numbered bursts deeper than the hardware TX slots on one fifo port, with every
+# completion recorded. See busoff_dut.h; the console line "QUIET" ends the traffic.
+# vars: slot (0 or 1), port_id, tx, rx, own_id, witness_id
+esphome:
+  includes:
+    - busoff_bench.h
+    - busoff_dut.h
+  on_boot:
+    - priority: 700
+      then:
+        - lambda: busoff::watches[${slot}].attach(id(${port_id}), "${port_id}");
+    - priority: -100
+      then:
+        - lambda: busoff::victims[${slot}].start(id(${port_id}), "${port_id}", ${own_id}, ${witness_id});
+can_gateway:
+  id: gw
+  ports:
+    - id: ${port_id}
+      tx_order: fifo
+      tx_queue_depth: 24
+      tx_pin: GPIO${tx}
+      rx_pin: GPIO${rx}
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGW("busoff", "BO bus_off ${port_id} t=%u", (unsigned) millis());
+      on_recovered:
+        - lambda: ESP_LOGW("busoff", "BO recovered ${port_id} t=%u", (unsigned) millis());
+      on_frame:
+        then:
+          - lambda: busoff::victims[${slot}].on_frame(can_id, dlc, &data[0]);
+interval:
+  - interval: 40ms
+    then:
+      - lambda: |-
+          for (int i = 0; i < 20; i++)
+            busoff::victims[${slot}].tick(!busoff::quiet.on && millis() > 5000);
+  - interval: 1s
+    then:
+      - lambda: |-
+          busoff::victims[${slot}].report();
+          busoff::watches[${slot}].report();
