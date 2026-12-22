@@ -37,7 +37,7 @@ def consoles():
         if n == 1:
             for body in READ:
                 cro(n, body)
-            cyan.append(f"CCPC READ n=1 connected=1 data={CCP['READ_DATA']} warn=0")
+            cyan.append(f"CCPC READ n=1 connected=1 data={CCP['READ_REPLIES']} warn=0")
         elif 2 <= n <= 9:
             for body in DAQ:
                 if n == 9 and body == STOP:
@@ -55,7 +55,7 @@ def consoles():
                 cyan.append(f"CCP DAQ cleanup failed at teardown {failed[n]}; x")
             if n == 7:
                 streaming, dtos = 1, 70
-            daq(n, ok=int(n not in failed), warn=int(n in failed))
+            daq(n, ok=int(n not in failed and n != 9), warn=int(n in failed))
             if n == 9:
                 cyan.append("CCPC END n=9 warn=0")
         elif n == 10:
@@ -109,7 +109,7 @@ def test_a_dirty_run_fails_every_row(old, new):
 @pytest.mark.parametrize(
     "side, old, new, row",
     [
-        ("cyan", CCP["READ_DATA"], "00" * 12, "P9-03 configured read"),
+        ("cyan", CCP["READ_REPLIES"], "00" * 15, "P9-03 configured read"),
         (
             "cyan",
             "DAQ n=2 ok=1",

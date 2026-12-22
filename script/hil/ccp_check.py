@@ -26,6 +26,8 @@ DAQ = SETUP + [STOP, STATUS]
 CAL_PAGE = "11000000000000"
 READ_DATA = "".join(f"{(7 * i + 3) & 0xFF:02x}" for i in range(12))
 VALUES = "333aa3"
+# on_response hands over all 5 CRM data bytes: the last UPLOAD 2 brings 3 padding bytes.
+READ_REPLIES = READ_DATA + "000000"
 
 HOST_PROVEN = (
     (
@@ -148,7 +150,7 @@ class Run:
         cros = self.cros(1)
         ok = (
             cros == READ
-            and row["data"] == READ_DATA
+            and row["data"] == READ_REPLIES
             and row["connected"] == "1"
             and row["warn"] == "0"
         )
@@ -208,7 +210,7 @@ class Run:
             and other == 0
             and deferred == 1
             and used == warns % 256
-            and result["ok"] == "1"
+            and result["ok"] == "0"  # ended by collect_timeout, not by the sample count
             and failed == 0
             and self.cyan.one("END", 9)["warn"] == "0"
         )
