@@ -548,7 +548,6 @@ identical repeats validate.
 A key applies to every name after it. Every row is **covered** (the tests assert the rule and its
 acceptance criterion) unless it names a **GAP**. The compile fixtures in `tests/components/linbus/` prove that
 code generates and compiles, nothing more. Bench-pending checks are in
-[#141](https://github.com/kipp-ing/ESPCars/issues/141) and
 [#132](https://github.com/kipp-ing/ESPCars/issues/132).
 
 | ID | Tests |
@@ -609,9 +608,9 @@ code generates and compiles, nothing more. Bench-pending checks are in
 
 - **No `cs_pin`, no boot isolation.** The CS order (LIN-TX-9) protects the bus only when `cs_pin` is wired.
   `setup()` makes `tx_pin` a plain GPIO output, without writing a level, before the UART claims it; without
-  `cs_pin` the transceiver follows that level.
+  `cs_pin` the transceiver follows that level ([#321](https://github.com/kipp-ing/ESPCars/issues/321)).
 - **A cleared classic response comes back enhanced** (LIN-TX-6), also when `responses:` declares it with
-  empty data and `checksum: classic`.
+  empty data and `checksum: classic` ([#321](https://github.com/kipp-ing/ESPCars/issues/321)).
 - **An ID evicted and seen again with the same update count does not fire** `on_frame` until its next frame
   (LIN-RX-7).
 
