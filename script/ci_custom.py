@@ -10,8 +10,7 @@ are checked too. The extension check does not turn the empty suffix into a
 wildcard excluding every file. Diagnostics are flattened and have no ANSI color.
 
 Omissions and the three Q4 checks re-read at esphome/esphome tag 2026.12.2
-(requirements_test.txt). Upstream's lint_grouped_test_ids and
-lint_new_constant_in_multiple_files are not ported.
+(requirements_test.txt).
 List active checks with --list-checks. Constants are compared with the installed
 esphome.const and esphome.components.const, never files in a core checkout.
 The bus-package check now covers tests/components test/validate fixtures,
@@ -33,11 +32,13 @@ Remaining omissions, re-evaluated against that tag:
 - lint_no_powf_in_core: targets core and built-in base entity platforms only;
   none are owned here.
 - lint_final_validate_in_core: targets esphome/core/*.py; no owned core modules.
-- lint_new_constant_in_multiple_files: absent from the pinned tag; the tag has
-  the registry-placement post-checks discussed above instead.
-- lint_grouped_test_ids: absent from the pinned tag. This tree composes fixtures
-  individually, has no grouping runner or tests/test_build_components/common/
-  bus packages; there is no grouped-ID contract to enforce.
+- lint_new_constant_in_multiple_files: a new CONF_/UNIT_ name in two files must move
+  into one of them or into the shared registry. Here every such pair sits in two
+  components that load alone (external_components: components: [linbus]), so an import
+  between them would break that. Inside one component no name is defined twice today.
+- lint_grouped_test_ids: protects builds that merge several fixtures. Fixtures here build
+  one by one, there is no grouping runner and no is_groupable(), and no component takes an
+  i2c_id, motion_id or one_wire_id, the only keys it checks.
 - Board-generation and alias/registry checks in helpers/CI: not ci-custom checks
   in the pinned tag; this tree owns no board database or core alias registry.
 """
