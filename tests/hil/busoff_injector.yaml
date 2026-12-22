@@ -1,0 +1,33 @@
+# Bench only: bus-off injector and witness on one port. Boots disarmed; the console line
+# "BUSOFF <n>" gives one run of at most n pulses. See busoff_bench.h for the limits.
+# vars: port_id, tx, rx, victim_id, own_id, rail (C++ condition)
+esphome:
+  includes:
+    - busoff_bench.h
+  on_boot:
+    - priority: 900
+      then:
+        - lambda: busoff::injector.configure(GPIO_NUM_${tx}, GPIO_NUM_${rx}, ${victim_id}, ${own_id});
+can_gateway:
+  id: gw
+  ports:
+    - id: ${port_id}
+      tx_order: priority
+      tx_pin: GPIO${tx}
+      rx_pin: GPIO${rx}
+      bit_rate: 125kbps
+      observe_queue_depth: 64
+      on_bus_off:
+        - lambda: ESP_LOGE("busoff", "BO injector itself is bus-off");
+      on_frame:
+        then:
+          - lambda: busoff::injector.on_frame(can_id, extended, rtr, dlc, &data[0]);
+  statistics:
+    log_interval: 2s
+interval:
+  - interval: 10ms
+    then:
+      - lambda: busoff::injector.tick(id(${port_id}), ${rail});
+  - interval: 1s
+    then:
+      - lambda: busoff::injector.report(id(${port_id}));

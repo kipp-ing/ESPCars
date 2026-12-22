@@ -1,0 +1,20 @@
+# Bench only: Yellow (C5) drives Cyan bus0 into bus-off on segA (#298 was seen on the C6).
+packages:
+  base: !include yellow_common.yaml
+  injector: !include
+    file: busoff_injector.yaml
+    vars: {port_id: can1, tx: 8, rx: 0, victim_id: '0x120', own_id: '0x121', rail: 'true'}
+esphome:
+  name: mr-yellow-busoff-inj
+can_gateway:
+  allow_unverified_hal: true
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(can1)->operational() && busoff::injector.foreign == 0;
+          then:
+            - script.execute: led_health
+          else:
+            - script.execute: led_fault
