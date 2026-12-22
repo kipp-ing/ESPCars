@@ -288,13 +288,14 @@ allocate zero bytes; only the instance with a message hook allocates a third pay
 define `USE_ISOTP_PSRAM` and all buffers of ITP-RX-10 shall come from PSRAM; otherwise they are in
 internal RAM. If any PSRAM allocation fails, the instance shall not fall back to internal RAM. It shall
 log one ERROR, mark itself failed, keep no buffer, and stay inert until reboot:
-- `send()` returns false and counts `sends_refused`, without the deferred `PORT_DOWN` of ITP-HLT-4;
+- `send()` returns false and counts `sends_refused`, without the deferred `PORT_DOWN` of ITP-HLT-4 or
+  any other callback; the first refusal logs one WARN naming the missing PSRAM buffers, later ones none;
 - received frames are dropped before decoding, so nothing is delivered, counted or answered with an FC;
 - `port_health()` reports `NOT_RUNNING` and `reported_port_up()` false, so uds treats the port as down;
 - `loop()` does nothing, and `dump_config` reports the buffers as unavailable.
 
 *Acceptance:* for a failure of the TX, RX or delivery allocation in turn: the instance is failed, two
-sends raise `sends_refused` to 2, an SF, FF and FC cause no `inject` call and no callback; with
+sends raise `sends_refused` to 2 and log one WARN, an SF, FF and FC cause no `inject` call and no callback; with
 successful allocation a send goes out. The define appears only for guaranteed, enabled `psram:`.
 *Source:* `IsoTpProtocol::setup`, `send`, `handle_frame_`, `loop`, `dump_config`; `port_health`,
 `reported_port_up` in `isotp/isotp.h`; `to_code` in `isotp/__init__.py`.

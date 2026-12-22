@@ -8,7 +8,8 @@ ISO-TP instance allocates its transport buffers in PSRAM at setup. TX and RX
 each use `max_message_size` bytes, and a configured `on_message` adds a third
 buffer of the same size. The `Transport buffers` line in `dump_config` reports
 placement and size, or reports an allocation failure if the instance could
-not start.
+not start. Such an instance refuses every send and counts `sends_refused`; the
+first refusal also logs a warning.
 
 Extended addressing requires both `target_address` (the peer's destination byte
 on outgoing frames) and `source_address` (our local destination byte on received

@@ -218,6 +218,9 @@ class IsoTpProtocol : public Component,
   uint8_t errors_before_message_{0};  ///< FIFO entries older than the parked message.
   bool late_message_hook_warned_{false};
   bool listen_only_warned_{false};
+#ifdef USE_ISOTP_PSRAM
+  bool alloc_refusal_warned_{false};
+#endif
   bool pacing_wake_scheduled_{false};  ///< loop-only, one arm per CF hold
   bool pacing_arm_warned_{false};
 #ifdef ESPCARS_ISOTP_LATENCY_ACTIVE
