@@ -272,8 +272,8 @@ Three facts follow from the table:
 |---|---|---|---|---|
 | (a) | Commander schedule headers (break, sync, PID) | automatic, in `lin_uart_evt` | `mode: commander`; schedule entry due; bus idle; no pending echo; table lock free at once; no pending self-test stop. Sync and PID need a successful break and baud restore | **on** with a schedule. Commander is the default mode |
 | (b) | Response publishing on a matching header | automatic, commander and responder; a commander also answers a header that another node sent (`LinProtocolHandler::on_id`) | not `mode: listener`; configured response; one-tick wait for the table lock; enough of the response budget left and no later byte already received; no pending self-test stop; baud restored | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | only IDs declared under `responses:`; a constant other ID is a config error (#155). A refused ID, length conflict, full table or busy lock keeps the old response and sets the loop warning | configured IDs only |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config and action | commander only. Runs its own schedule and responses; stopping pauses TX until the saved tables are restored | off |
+| (c) | `linbus.update_response` | action | only IDs declared under `responses:` (also with empty `data`); a constant other ID is a config error (#155). Sends nothing itself: it changes, clears or re-enables what (b) sends. A refused ID, more than 8 bytes, a length conflict, a full table or a busy lock keeps the old response and sets the loop warning | configured IDs only |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config and action | commander only: a config error elsewhere, a no-op at runtime. Adds headers and responses for nine fixed IDs, `0x3C`/`0x3D` included, over the user's entries; other user traffic keeps running. All nine fit or nothing is installed. Then the gates of (a) and (b). Continues after PASS until stopped; stopping pauses all TX until the saved tables are restored, then user traffic resumes | off |
 
 `mode: listener` transmits nothing. There is no switch for LIN.
 

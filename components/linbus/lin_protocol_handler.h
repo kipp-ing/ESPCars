@@ -172,8 +172,8 @@ class LinProtocolHandler {
 
   // Per-received-ID static hints from config (set once at setup, before the event task runs).
   // A LIN frame's length and checksum type are static per ID (the LDF), so these let a
-  // listener/sniffer frame and checksum IDs it never transmits. See spec A3 (length-aware
-  // finalize) and C2/B6 (RX checksum control).
+  // listener/sniffer frame and checksum IDs it never transmits. See LIN-RX-3
+  // (length-aware finalize) and LIN-RX-5 (RX checksum control).
   void set_rx_expected_length(uint8_t id, uint8_t len);  // len 0..8; 0 = unknown (timeout fallback)
   void set_rx_checksum_mode(uint8_t id, bool enhanced);  // declare classic/enhanced for this ID
 
