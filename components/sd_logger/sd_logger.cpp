@@ -4439,7 +4439,7 @@ void SdLogger::writer_loop_() {
 }
 
 void SdLogger::on_shutdown() {
-  // ESPHome 2026.11 calls on_shutdown() before polling teardown(). Do not spend that shared
+  // ESPHome 2026.12 calls on_shutdown() before polling teardown(). Do not spend that shared
   // deadline blocking the main loop; the writer owns all close/unmount work, including httpd stop.
   this->request_emergency_close("clean");
 }

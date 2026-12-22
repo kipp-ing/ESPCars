@@ -41,11 +41,11 @@ def test_requirements_pins_are_exact(name):
 @pytest.mark.parametrize(
     ("package", "specifier"),
     [
-        ("esphome", ">=2026.11.0"),
+        ("esphome", ">=2026.12.2"),
         ("pytest", ""),
         ("cantools", "~=44.2"),
         ("aiohttp", "==3.*"),
-        ("esphome[test]", "==2026.11.0"),
+        ("esphome[test]", "==2026.12.2"),
         ("x", '==1; python_version<"3.13"'),
     ],
 )
@@ -53,7 +53,7 @@ def test_requirements_pins_reject_other_specifiers(package, specifier):
     assert not EXACT_PIN.fullmatch(package + specifier)
 
 
-@pytest.mark.parametrize("requirement", ["esphome==2026.11.0", "clang-format==23.1.3"])
+@pytest.mark.parametrize("requirement", ["esphome==2026.12.2", "clang-format==23.1.3"])
 def test_requirements_pins_accept_exact_versions(requirement):
     assert EXACT_PIN.fullmatch(requirement)
 
@@ -195,10 +195,10 @@ def report_environment(monkeypatch):
         lint_report,
         "version",
         lambda package: {
-            "ruff": "0.17.5",
+            "ruff": "0.17.6",
             "pyupgrade": "3.22.0",
             "yamllint": "1.38.0",
-            "prek": "0.5.11",
+            "prek": "0.5.12",
             "pre-commit-hooks": "5.0.0",
             "identify": "2.6.20",
             "clang-format": "23.1.3",
@@ -318,7 +318,7 @@ def test_summary_preserves_version_errors(report_environment, monkeypatch, capsy
     monkeypatch.setattr(lint_report, "report", lambda *args: 0)
     assert lint_report.main(["--report-only", "--summary", "--only", "ruff"]) == 2
     assert (
-        "ERROR [version-ruff]: expected 0.17.5, found wrong-version\n"
+        "ERROR [version-ruff]: expected 0.17.6, found wrong-version\n"
         in capsys.readouterr().out
     )
 

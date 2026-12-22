@@ -7,6 +7,7 @@ esp32:
   variant: esp32c5
   framework:
     type: esp-idf
+    version: 5.5.6
 
 logger:
 

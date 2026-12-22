@@ -187,7 +187,8 @@ CONF_SELF_TEST = "self_test"
 CONF_OPEN_DRAIN_TX = "open_drain_tx"
 CONF_ON_BUS_OFF = "on_bus_off"
 CONF_ON_RECOVERED = "on_recovered"
-CONF_ON_FRAME = "on_frame"
+# In components.const from ESPHome 2026.12; local so that 2026.11 still imports.
+CONF_ON_FRAME = "on_frame"  # NOLINT
 CONF_DEFAULT_ACTION = "default_action"
 CONF_CAN_ID = "can_id"
 CONF_CAN_ID_MASK = "can_id_mask"

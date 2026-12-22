@@ -8,7 +8,7 @@ is enabled before any component import. Never modify the installed package.
 
 Run: .venv/bin/python script/check_language_schema.py
 For offline use, --upstream-script (or ESPCARS_UPSTREAM_SCHEMA_SCRIPT) accepts a copy of
-https://raw.githubusercontent.com/esphome/esphome/2026.11.0/script/build_language_schema.py
+https://raw.githubusercontent.com/esphome/esphome/2026.12.2/script/build_language_schema.py
 Verified scripts are cached under .cache/language-schema/ by tag and SHA256.
 The cache is per worktree.
 Any download failure (including HTTP/SSL errors) is unavailable locally; the reason is printed.
@@ -36,7 +36,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_HASHES = {
-    "2026.11.0": "d58e8df76a0031cfa36d1ccfb94eb55b26a7e518d33f1198f1ea19c55034c4d4",
+    "2026.12.2": "ec71cff64cc85a7e0c2b47719c6dc095292f6b6e9bdd5be8cf30b1a1e9976dfc",
 }
 COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 CACHE_DIR = ROOT / ".cache" / "language-schema"

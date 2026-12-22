@@ -53,16 +53,16 @@ def test_missing_hub_platform_and_schema_fail(tmp_path, missing):
         assert errors == ["Missing CONFIG_SCHEMA in dump: demo.sensor"]
 
 
-@pytest.mark.parametrize("installed", ["2026.11.0", "2026.10.0"])
+@pytest.mark.parametrize("installed", ["2026.12.2", "2026.10.0"])
 def test_installed_version_must_match_pin(tmp_path, monkeypatch, installed):
     (tmp_path / "requirements_test.txt").write_text(
-        "esphome==2026.11.0\n", encoding="utf-8"
+        "esphome==2026.12.2\n", encoding="utf-8"
     )
     monkeypatch.setattr(gate, "version", lambda _: installed)
-    if installed == "2026.11.0":
+    if installed == "2026.12.2":
         assert gate.pinned_version(tmp_path) == installed
     else:
-        with pytest.raises(ValueError, match="expected ESPHome 2026.11.0"):
+        with pytest.raises(ValueError, match="expected ESPHome 2026.12.2"):
             gate.pinned_version(tmp_path)
 
 
@@ -145,7 +145,7 @@ def test_dump_uses_copy_and_propagates_upstream_failure(
 @pytest.mark.parametrize("report_only", [False, True])
 @pytest.mark.parametrize("findings", [[], ["Missing component dump: demo"]])
 def test_cli_findings_exit_codes(monkeypatch, capsys, report_only, findings):
-    monkeypatch.setattr(gate, "pinned_version", lambda _: "2026.11.0")
+    monkeypatch.setattr(gate, "pinned_version", lambda _: "2026.12.2")
     monkeypatch.setattr(gate, "expected_modules", lambda _: {"demo": {"demo"}})
     monkeypatch.setattr(gate, "upstream_script", lambda *args: b"")
     monkeypatch.setattr(gate, "run_dump", lambda *args: findings)

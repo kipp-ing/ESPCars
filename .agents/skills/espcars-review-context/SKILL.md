@@ -20,7 +20,7 @@ that base and the package spec; follow [AGENTS.md](../../../AGENTS.md) §Review 
   never this repository's AGENTS.md.
 - `esphome/components/<c>/` means `components/<c>/`. `esphome/core/…`,
   `esphome/const.py` and `helpers.h` mean the installed package at the
-  [requirements_test.txt](../../../requirements_test.txt) pin (`esphome==2026.11.0`, F4).
+  [requirements_test.txt](../../../requirements_test.txt) pin (`esphome==2026.12.2`, F4).
   A helper absent there is **not available at pin**, non-blocking, and never
   grounds for editing esphome core. Stay external-component-safe.
 - A hardware test report means `verify.py` exit 0, or `[bench-pending]` per

@@ -9,8 +9,9 @@ The upstream find_all() offset-zero bailout is corrected so first-byte matches
 are checked too. The extension check does not turn the empty suffix into a
 wildcard excluding every file. Diagnostics are flattened and have no ANSI color.
 
-Omissions and the three Q4 checks re-read at esphome/esphome tag 2026.11.0
-(requirements_test.txt).
+Omissions and the three Q4 checks re-read at esphome/esphome tag 2026.12.2
+(requirements_test.txt). Upstream's lint_grouped_test_ids and
+lint_new_constant_in_multiple_files are not ported.
 List active checks with --list-checks. Constants are compared with the installed
 esphome.const and esphome.components.const, never files in a core checkout.
 The bus-package check now covers tests/components test/validate fixtures,
@@ -510,6 +511,8 @@ def _constant_redefinitions(fname: Path, content: str, prefix: str):
             continue  # Non-literals are handled by constant-is-plain-string.
         for target in targets:
             for name in _constant_names(target):
+                if "NOLINT" in content.splitlines()[name.lineno - 1]:
+                    continue  # e.g. a constant the supported minimum ESPHome lacks
                 if not name.id.startswith(prefix):
                     continue
                 for home in (const, component_const):

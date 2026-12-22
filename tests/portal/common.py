@@ -154,6 +154,7 @@ esp32:
   variant: esp32c6
   framework:
     type: esp-idf
+    version: 5.5.6
 external_components:
   - source:
       type: local

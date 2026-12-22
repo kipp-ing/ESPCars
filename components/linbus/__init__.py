@@ -75,7 +75,8 @@ CONF_CHECKSUM = "checksum"
 CONF_SELF_TEST = "self_test"
 CONF_ENABLE = "enable"
 CONF_UART_PORT = "uart_port"
-CONF_ON_FRAME = "on_frame"
+# In components.const from ESPHome 2026.12; local so that 2026.11 still imports.
+CONF_ON_FRAME = "on_frame"  # NOLINT
 CONF_LINBUS_ID = "linbus_id"
 CONF_STATISTICS = "statistics"
 CONF_LOG_INTERVAL = "log_interval"
@@ -122,7 +123,7 @@ def _validate_mode(value: Any) -> str:
 UARTPort = cg.global_ns.enum("uart_port_t")
 UART_PORTS = ["UART_NUM_0", "UART_NUM_1", "UART_NUM_2"]
 # Source: ESP-IDF v5.5.6 components/soc/<variant>/include/soc/soc_caps.h,
-# the installed ESPHome 2026.11.0 recommended IDF. S31 is absent there; verified
+# the IDF this repo's configs pin. S31 is absent there; verified
 # against cached IDF v6.1.1's esp32s31 header instead. SOC_UART_HP_NUM is 3 for
 # ESP32/S3/C61, 5 for P4, 4 for S31, and 2 for S2/C2/C3/C5/C6/H2/H4/H21.
 # Stock uart's IDF allocator checks SOC_UART_NUM in C++. LIN uses HP UARTs
@@ -460,7 +461,7 @@ def _final_validate(config: ConfigType) -> ConfigType:
 
     # Stock IDFUARTComponent::setup() allocates sequential ports, skipping an
     # active hardware logger. Pins do not select the port on ESP-IDF. Mirror
-    # that allocator (ESPHome 2026.11) rather than guessing from GPIO numbers.
+    # that allocator (ESPHome 2026.12) rather than guessing from GPIO numbers.
     next_port = 0
     for uart in full_config.get(CONF_UART, []):
         if next_port == logger_port:

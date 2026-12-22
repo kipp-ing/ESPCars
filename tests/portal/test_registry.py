@@ -320,7 +320,11 @@ def test_codegen_emits_one_deduplicated_named_thunk_per_provider_and_args(
     # `source` is the cast pointer, no placeholder text is left over
     assert "return 2 > 1;" in cpp and "return 3 > 1;" in cpp
     assert "if (index >= 1) {" in cpp and "if (index >= 4) {" in cpp
-    assert "{n}" not in cpp and "{{" not in cpp and "}}" not in cpp.replace("}}}", "")
+    # ESPHome's own PROGMEM tables use nested braces
+    ours = "\n".join(line for line in cpp.splitlines() if "PROGMEM" not in line)
+    assert (
+        "{n}" not in ours and "{{" not in ours and "}}" not in ours.replace("}}}", "")
+    )
     assert "source == nullptr" in cpp
     # the thunk signatures of 4.6
     assert re.search(r"bool portal_prov_demo_absent_n2\(void \*ctx\)", cpp)

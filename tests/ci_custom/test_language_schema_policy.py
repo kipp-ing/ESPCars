@@ -14,7 +14,7 @@ from script import check_language_schema as gate
 
 @pytest.fixture
 def prepared_gate(monkeypatch):
-    monkeypatch.setattr(gate, "pinned_version", lambda _: "2026.11.0")
+    monkeypatch.setattr(gate, "pinned_version", lambda _: "2026.12.2")
     monkeypatch.setattr(gate, "expected_modules", lambda _: {"demo": {"demo"}})
     monkeypatch.setattr(gate, "upstream_script", lambda *args: b"")
 
