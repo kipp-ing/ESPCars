@@ -527,7 +527,7 @@ rings fully.
 | `adc_pin` | required; an ADC1-capable GPIO (1–6 on C5, 0–6 on C6) on the rail's divider |
 | `threshold` | required, a voltage; trip **above** the 3V3 regulator's dropout, not at brownout, so warning arrives while 3V3 is still valid |
 | `divider` | required; `V_rail = V_adc * divider`, the physical resistor ratio |
-| `adc_full_scale` | default `3100`; ADC full-scale in mV at 12dB attenuation. This is a sag detector, not a calibrated meter — if a board logs `UNCALIBRATED estimate` at setup it has no eFuse curve and the threshold is not trustworthy without checking against a meter |
+| `adc_full_scale` | default `3100`; ADC full-scale in mV at 12dB attenuation; `threshold` above `divider × adc_full_scale` fails validation. This is a sag detector, not a calibrated meter — if a board logs `UNCALIBRATED estimate` at setup it has no eFuse curve and the threshold is not trustworthy without checking against a meter |
 
 ### `collection:` (chunk lifecycle + serving)
 

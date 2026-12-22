@@ -761,22 +761,42 @@ def _validate_adc1_pin(pin: int) -> int:
     return pin
 
 
-VCC_MONITOR_SCHEMA = cv.Schema(
-    {
-        # V3: ADC1-capable pin only.
-        cv.Required(CONF_ADC_PIN): cv.All(
-            cv.int_range(min=0, max=ADC1_GPIO_MAX), _validate_adc1_pin
-        ),
-        # Rail voltage that triggers the emergency close. cv.voltage -> float volts.
-        cv.Required(CONF_THRESHOLD): cv.voltage,
-        # Rail-to-ADC divider ratio: V_rail = V_adc * divider.
-        cv.Required(CONF_DIVIDER): cv.positive_float,
-        # ADC full-scale in millivolts at 12 dB attenuation (linear approximation;
-        # this is a sag detector, not a calibrated meter — see the .cpp note).
-        cv.Optional(CONF_ADC_FULL_SCALE, default=3100): cv.int_range(
-            min=1000, max=3300
-        ),
-    }
+def _validate_vcc_threshold(config: ConfigType) -> ConfigType:
+    # V4: the rail the ADC shows at full scale through the divider. A higher threshold reads every
+    # sample as low. Full scale is `adc_full_scale`, as in SdLogger::vcc_rail_volts_(); the eFuse
+    # calibration there is per chip and unknown at config time.
+    largest = config[CONF_DIVIDER] * config[CONF_ADC_FULL_SCALE] / 1000
+    if config[CONF_THRESHOLD] > largest + 1e-9:
+        # Rounded down, so the value named is itself accepted.
+        raise cv.Invalid(
+            f"'{CONF_THRESHOLD}' {config[CONF_THRESHOLD]:g}V is above what the ADC can read: "
+            f"with '{CONF_DIVIDER}' {config[CONF_DIVIDER]:g} and '{CONF_ADC_FULL_SCALE}' "
+            f"{config[CONF_ADC_FULL_SCALE]}mV the largest possible threshold is "
+            f"{math.floor(largest * 100 + 1e-6) / 100:g}V",
+            path=[CONF_THRESHOLD],
+        )
+    return config
+
+
+VCC_MONITOR_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            # V3: ADC1-capable pin only.
+            cv.Required(CONF_ADC_PIN): cv.All(
+                cv.int_range(min=0, max=ADC1_GPIO_MAX), _validate_adc1_pin
+            ),
+            # Rail voltage that triggers the emergency close. cv.voltage -> float volts.
+            cv.Required(CONF_THRESHOLD): cv.voltage,
+            # Rail-to-ADC divider ratio: V_rail = V_adc * divider.
+            cv.Required(CONF_DIVIDER): cv.positive_float,
+            # ADC full-scale in millivolts at 12 dB attenuation (linear approximation;
+            # this is a sag detector, not a calibrated meter — see the .cpp note).
+            cv.Optional(CONF_ADC_FULL_SCALE, default=3100): cv.int_range(
+                min=1000, max=3300
+            ),
+        }
+    ),
+    _validate_vcc_threshold,
 )
 
 CONFIG_SCHEMA = cv.All(

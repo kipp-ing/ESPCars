@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from esphome.components.esp32.const import KEY_BOARD, KEY_VARIANT, VARIANT_ESP32C6
+from esphome.components.esp32.const import (
+    KEY_BOARD,
+    KEY_VARIANT,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+)
 import esphome.config_validation as cv
 from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
 
@@ -31,6 +36,18 @@ def setup_c6(set_core_config) -> None:
         platform_data={
             KEY_BOARD: "esp32-c6-devkitc-1",
             KEY_VARIANT: VARIANT_ESP32C6,
+        },
+    )
+
+
+def setup_c5(set_core_config) -> None:
+    """Set the core up as an ESP32-C5 / IDF target."""
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        core_data={KEY_FRAMEWORK_VERSION: cv.Version(5, 5, 4)},
+        platform_data={
+            KEY_BOARD: "esp32-c5-devkitc-1",
+            KEY_VARIANT: VARIANT_ESP32C5,
         },
     )
 

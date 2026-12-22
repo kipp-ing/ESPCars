@@ -541,8 +541,8 @@ order, and they all reach the record ring once it has room.
 
 All rules run at `esphome config` time, except SDL-V34, SDL-V36 and the defaults of SDL-V32, which act at
 codegen.
-SDL-V16, V17, V21 and V32 only warn. Code and tests cite SDL-V<n> as V<n>. Two numbers have no
-implementation: **V4** (threshold and divider against the ADC range, §11) and **V10** (a warning for
+SDL-V16, V17, V21 and V32 only warn. Code and tests cite SDL-V<n> as V<n>. One number has no
+implementation: **V10** (a warning for
 `CONFIG_FATFS_IMMEDIATE_FSYNC`, deferred; see SDL-W-2). Symbols are in `sd_logger/__init__.py` unless a file is
 named.
 
@@ -564,6 +564,15 @@ voltage) and `divider` (a positive float) shall be required; `adc_full_scale` sh
 *Acceptance:* `adc_pin` 7, 10 and 21 are rejected, 0, 3 and 5 accepted; a block without
 `threshold`/`divider` is rejected. On the C5, GPIO1 is accepted and GPIO0 is rejected.
 *Source:* `VCC_MONITOR_SCHEMA`, `_validate_adc1_pin`.
+
+**SDL-V4** — `vcc_monitor.threshold` shall not exceed `divider × adc_full_scale`; a higher one shall be
+rejected with a message naming that largest threshold. The full scale is the one `sd_logger.cpp` has: the
+channel runs at `ADC_ATTEN_DB_12` on both C5 and C6, and `vcc_rail_volts_()` scales the uncalibrated raw
+count by `adc_full_scale` (default 3100 mV). With eFuse curve fitting the mV at the top raw count comes from
+the chip's own eFuse values and is not known at config time, so `adc_full_scale` is the bound there too.
+*Acceptance:* with `divider: 4.0` and the default full scale, 12.4 V validates and 12.41 V is rejected with
+"largest possible threshold is 12.4V", on C5 and C6.
+*Source:* `_validate_vcc_threshold`; `init_vcc_calibration_`, `vcc_rail_volts_` (`sd_logger.cpp`).
 
 **SDL-V5** — `buffer_depth` shall be a power of two in [256, 16384]. Default: 8192 with guaranteed PSRAM
 (`psram:` with `ignore_not_found: false`), otherwise 2048. A set value always wins.
@@ -832,6 +841,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-V1 | `TS::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
 | SDL-V2 | `TS::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults`; `tests/hil/test_rig_v2.py::test_board_configs_keep_binding_power_pins_and_probe_order` | covered |
 | SDL-V3 | `TS::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`, `::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
+| SDL-V4 | `TS::test_v4_threshold_above_adc_range_rejected`, `::test_v4_limit_follows_divider_and_full_scale` | covered |
 | SDL-V5 | `TS::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_psram_ring_codegen` (default) | covered |
 | SDL-V6 | `TS::test_v6_sync_interval_overridable`, `::test_defaults`, `::test_v6_negative_sync_interval_rejected`, `::test_v6_zero_and_long_interval_without_warning_as_is` | covered |
 | SDL-V7 | `TS::test_v7_can_ports_bare_ids_get_sequential_source_tags`, `::test_v7_can_ports_explicit_source`, `::test_v7_can_ports_without_can_gateway_rejected` | covered |
@@ -917,10 +927,6 @@ Behaviour pinned by tests without a requirement of its own:
 - **SDL-W-9, tap records while unmounted: the code deviates.** The tap drain pops nothing while no file is
   writable, so an outage overflows the tap rings into `tap_dropped`; only the 10 min expiry (D8) reaches
   `card_dropped`. The loss is counted, but under a name that points at the ring size. Not decided.
-- **V4 is not implemented.** A `threshold` above `divider × adc_full_scale` reads every sample as low, so the
-  monitor closes the log about 10 ms after boot and logging stops for the run
-  ([#86](https://github.com/kipp-ing/ESPCars/issues/86); pinned by
-  `TS::test_v4_inconsistent_threshold_validates_as_is`).
 - **S15** has no test for the schema-extraction half.
 - **Bench gaps** of §10 (power cut, sag with hold-up, card inserted after boot, latched card, full card).
 
