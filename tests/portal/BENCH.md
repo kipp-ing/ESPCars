@@ -30,7 +30,7 @@ failed, 2: no evidence.
 
 ## Last automated run: 2026-12-22, Yellow (ESP32-C5), ESPHome 2026.11.0 (c76414a)
 
-23 of 24 rows green. **`utf8-nul` fails on `nul_form`**: a form body `value=run%00` answers 202 and
+23 of 24 rows green. **`utf8-nul` fails on `nul_form`** ([#324](https://github.com/kipp-ing/ESPCars/issues/324)): a form body `value=run%00` answers 202 and
 sets `run` instead of 400 `invalid_body` (PTL-ACT-10); ESPHome's `web_server_idf` hands the portal
 the decoded value cut at the NUL. httpd stack high-water 1412 B free; largest free block unchanged
 (131072 B) over 600 state requests. Ring `verify.py` green afterwards.
