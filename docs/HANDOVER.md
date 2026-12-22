@@ -3,8 +3,8 @@
 ## Focus
 
 1. Bus-off round: `script/hil/busoff_check.py` is the gate for every change to the bus-off path
-   (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331),
-   and the C5 gate of [#70](https://github.com/kipp-ing/ESPCars/issues/70) is green, so its opt-in can go.
+   (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331).
+   The C5 passed it and is accepted by default ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 2. Then v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)).
 3. IDF 6.1 ([#326](https://github.com/kipp-ing/ESPCars/issues/326)), gated by the same script.
 
@@ -70,9 +70,6 @@ comparison.
   the fork is on no remote
   ([#95](https://github.com/kipp-ing/ESPCars/issues/95)); CI therefore does not
   build `ring-cyan`.
-- The C5 is rejected by default; Yellow builds only with
-  `allow_unverified_hal: true`
-  ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 - Yellow has 8 MB PSRAM and carries the bench SD card. Cyan's card pins are its
   USB-PD pins: comparison runs only, without `cyan_power`, then reflash
   `ring-cyan`.

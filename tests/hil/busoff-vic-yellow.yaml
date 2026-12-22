@@ -10,7 +10,6 @@ packages:
 esphome:
   name: mr-yellow-busoff-vic
 can_gateway:
-  allow_unverified_hal: true
 interval:
   - interval: 1s
     then:

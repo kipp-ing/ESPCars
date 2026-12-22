@@ -1,7 +1,7 @@
 # Using `can_gateway` — a CAN observer, decoder and gateway in an ESPHome project
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. TWAI-capable variants only. The ESP32-C5 is rejected by default (V27): its TWAI-FD HAL is not verified against the forwarding slot tracker's bus-off contract. `allow_unverified_hal: true` accepts it as a temporary bench-only bypass, and a C5 built that way risks transmitting a stale frame after a bus-off recovery. Never set it on a board wired to a vehicle bus.
+targets are rejected during config validation. TWAI-capable variants only.
 
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up transceiver to decoded
@@ -248,9 +248,7 @@ rule id with no `modify:` block is rejected at config time, since there
 would be nothing for `set_patch` to target.
 
 **Bridging needs two ports on a chip with two on-chip TWAI controllers**
-(C6, P4 — §5); declaring `routes:` on a chip with only one controller fails at `esphome config` (§7), and
-so does any config on the ESP32-C5 unless it sets the bench-only
-`allow_unverified_hal: true` (§5, with its stale-frame risk; never on a vehicle bus). `tests/components/
+(C5, C6, P4 — §5); declaring `routes:` on a chip with only one controller fails at `esphome config` (§7). `tests/components/
 can_gateway/common_bridge.yaml` is the minimal always-on two-port bridge —
 deliberately stripped of every diagnostic surface (no `statistics:`, no
 decode entity, no switch) to prove the plain forwarding path compiles clean
@@ -621,7 +619,6 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `cyclic_sends` | optional, max 32 — see below |
 | `log_tap_queue_depth` | default `256` with guaranteed PSRAM, otherwise `1024`; `64`–`8192` — one shared ring depth for every port that sets `log_tap: true` |
 | `log_tap_tx_queue_depth` | default `128`, `16`–`8192` — one shared depth for the separate TX tap ring of every port that sets `log_tap_tx: true` |
-| `allow_unverified_hal` | default `false` — temporary bench-only bypass for a variant whose TWAI HAL is unverified (today the ESP32-C5, V27); risks transmitting a stale frame after a bus-off recovery, so never on a vehicle bus |
 | `statistics` | optional — `log_interval` (default `60s`, `0` disables the periodic line), `id_timings` (default `false`), `id_timings_max` (default `32`, `1`–`128`) |
 
 ### `ports:` entries
@@ -828,11 +825,6 @@ what you declare:
   loops nothing back), and `open_drain_tx` shares a transceiver-less wire
   between two controllers with an external pull-up — never set either on
   hardware wired to a real vehicle bus.
-- **`allow_unverified_hal: true`** accepts the ESP32-C5 as a temporary
-  bench-only bypass of V27. Its TWAI-FD HAL is not verified against the
-  forwarding slot tracker, and the code's own reason is the risk of
-  transmitting a stale frame after a bus-off recovery — never set it on a
-  board wired to a vehicle bus.
 
 Start every new bus with a single port, no `routes:`, decode entities only
 — exactly §3.1 — and only add a second port plus `routes:` once you've
@@ -844,7 +836,7 @@ and the log.
 | symptom | what it means |
 |---|---|
 | `Port N: not started, no bus idle on RXD ...` (ESP32-C5) | RXD is held dominant or the traffic never pauses for 11 bits. Check the transceiver supply, the bus and the bit rate; the port starts by itself afterwards (§3.5a) |
-| `can_gateway: the ESP32C5 is not supported — it builds the TWAI-FD HAL ...` (config error) | the C5 is rejected by default, at config time and again with a build `#error` — its TWAI-FD HAL completes a frame halted by bus-off, which the forwarding slot tracker isn't verified against. `allow_unverified_hal: true` lifts both as a temporary bench-only bypass, with the risk of transmitting a stale frame after a bus-off recovery; never on a vehicle bus. Don't remove the guard; use a C6/P4 for bridging or any other TWAI-capable variant for observe-only |
+| `allow_unverified_hal was removed ...` (config error) | the ESP32-C5 needs no opt-in any more: delete the line |
 | `can_gateway: N ports configured but the <variant> has M on-chip TWAI controller(s)` | too many ports for this chip — one-controller variants (ESP32, S2, S3, C3, H2) take exactly one port |
 | `routes require two ports; a single-port can_gateway is a monitor/node with no forwarding` | `routes:` declared with only one port — add a second port or drop `routes:` |
 | `port '<id>' already has a route; at most one route per direction` | two `routes:` entries share a `from:` — one outbound rule table per source port |
@@ -874,8 +866,7 @@ and the log.
   `docs/can_gateway-spec.md` §5 lists every rule, including the ones the code
   leaves unnumbered.
 - `components/can_gateway/can_gateway.cpp` — `dump_config()`, the ISR data
-  plane, bus-off recovery, and the ESP32-C5 build-time guards with their
-  full HAL-variant reasoning.
+  plane, bus-off recovery, and the driver contract of both TWAI HALs.
 - `components/can_gateway/gateway_core.h` — the host-testable pure core:
   rule engine, slot pools, `RecoveryBackoff`, decode primitives. This is
   what `tests/host/` exercises under ASan/UBSan — read it before touching
@@ -899,5 +890,5 @@ and the log.
   with the `sna:` control-sensor pattern and the "why this can't transmit"
   rationale spelled out in its header.
 - `docs/CONVENTIONS.md` §"Known sharp edges" and the GitHub issues labelled
-  `can_gateway` — the open findings (bus-off entry paths [#77](https://github.com/kipp-ing/ESPCars/issues/77), the C5 HAL contract [#70](https://github.com/kipp-ing/ESPCars/issues/70), and more). The closed 2026-07 findings
+  `can_gateway` — the open findings. The closed 2026-07 findings
   ledger is in git history (`docs/HANDOVER.md` §3 at `0ace418`).

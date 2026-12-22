@@ -1,7 +1,7 @@
 # Using `uds` — diagnostics in an ESPHome project
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Requires isotp and can_gateway; their TWAI variant limits apply, including the ESP32-C5 rejection (V27).
+targets are rejected during config validation. Requires isotp and can_gateway; their TWAI variant limits apply.
 
 A practical guide: what the component does, how a project is actually put
 together with ESPHome `packages:`, and the end-to-end workflow from a catalog

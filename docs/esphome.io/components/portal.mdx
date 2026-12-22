@@ -5,8 +5,8 @@ description: "Serve a device state tree and optional controls through a local we
 
 import APIRef from '@components/APIRef.astro';
 
-The `portal` component supports ESP32 with ESP-IDF only. It has no independent ESP32-C5 restriction;
-CAN Gateway rejects C5 when also configured. It requires [WiFi](/components/wifi/) or another network interface.
+The `portal` component supports ESP32, including ESP32-C5, with ESP-IDF only.
+It requires [WiFi](/components/wifi/) or another network interface.
 It uses `web_server_base` (the shared HTTP server implementation) and replaces [Web Server](/components/web_server/);
 the two cannot be configured together.
 

@@ -1,8 +1,7 @@
 # ccp — CCP measurement and calibration
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply,
-including the default rejection of the ESP32-C5 (V27).
+targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply.
 
 `allow_write` defaults to `false`. Every other command still transmits: connect and
 disconnect, version, memory and status reads, and DAQ start and stop. Guarded

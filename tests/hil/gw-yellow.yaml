@@ -79,7 +79,6 @@ script:
       - can_gateway.set_signal: {id: e2e_rule, bit_offset: 39, bit_length: 10, byte_order: big, value: 682}
 can_gateway:
   id: gw
-  allow_unverified_hal: true
   ports:
     - id: can1
       tx_order: priority

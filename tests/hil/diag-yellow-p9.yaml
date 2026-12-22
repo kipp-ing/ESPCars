@@ -6,7 +6,6 @@ esphome:
   name: mr-yellow-p9
 can_gateway:
   id: gw
-  allow_unverified_hal: true
   ports:
     - id: can1
       tx_pin: GPIO8

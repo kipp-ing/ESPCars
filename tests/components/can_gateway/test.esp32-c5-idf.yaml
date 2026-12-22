@@ -1,7 +1,5 @@
-# Temporary bench-only HAL v2 compile fixture (C1/C2; removed by C3, issue #70).
-# Never flash to a vehicle bus. No automatic sends; witness traffic drives RX.
+# TWAI-FD HAL (v2) compile fixture: two-port bridge. No automatic sends; it forwards what it receives.
 can_gateway:
-  allow_unverified_hal: true
   ports:
     - id: can1
       rx_pin: GPIO0

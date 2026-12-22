@@ -13,7 +13,6 @@ psram:
   ignore_not_found: false
 
 can_gateway:
-  allow_unverified_hal: true
   ports:
     - id: !extend diag_bus
       rx_pin: GPIO0

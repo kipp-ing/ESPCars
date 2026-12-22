@@ -11,7 +11,6 @@ packages:
 esphome:
   name: mr-yellow-busoff-flap
 can_gateway:
-  allow_unverified_hal: true
   routes:
     - {id: a_to_b, from: can1, to: can2}
     - {id: b_to_a, from: can2, to: can1}

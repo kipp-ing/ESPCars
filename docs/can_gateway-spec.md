@@ -676,13 +676,14 @@ warning per config run, however many call sites there are. `can_gateway.send` sh
 *Acceptance:* two `inject` call sites → one warning. `send` → none. The alias generates the same code.
 *Source:* `py` `_warn_inject_deprecated`, `INJECT_ACTION_SCHEMA`
 
-**CG-V27** On a variant listed as an unverified HAL (today the ESP32-C5), the config shall be rejected unless
-`allow_unverified_hal: true` (default `false`) is set. That flag emits `USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL`.
-*Acceptance:* on the C5, a default or explicit `false` config → error naming the TWAI-FD HAL and
-`CONVENTIONS.md, Known sharp edges`. With `true` it validates. Other variants are not affected.
-*TX:* the code's own reason is a risk of transmitting a stale frame after bus-off recovery. The flag is a
-bench-only bypass.
-*Source:* `py` `UNVERIFIED_HAL_VARIANTS`, `_validate_hal_variant`
+**CG-V27** The component shall accept only the variants in `TWAI_CONTROLLERS`: ESP32, S2, S3, C3, H2, C5, C6 and
+P4. A chip with the TWAI-FD HAL (v2) enters that table only after `script/hil/busoff_check.py` passed on it; today
+that is the ESP32-C5 (#70). The removed option `allow_unverified_hal` shall be an error for any value.
+*Acceptance:* the C5 validates with two ports and the same transmit defaults as the C6. Every other ESPHome variant
+(C2, C61, H4, H21, S31) → "can_gateway is only available on ..." with the accepted list.
+`allow_unverified_hal: true` or `false`, on any variant → "was removed ... Delete this line".
+*TX:* on an untested v2 chip a wrong bus-off contract can transmit a stale frame after recovery.
+*Source:* `py` `TWAI_CONTROLLERS`, `CONFIG_SCHEMA`
 
 **CG-V28** `log_tap` shall default to `false`. The datalogger ring and its ISR push exist only on ports that set
 it.
@@ -1153,7 +1154,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-V24 | `test_single_bus.py::test_v24_bus_load_on_pure_destination_rejected`, `::test_v24_bus_load_on_single_bus_port_accepted`, `::test_v24_bus_load_on_route_source_accepted`; `test_statistics.py::test_bus_load_requires_route_source_port` |  |
 | CG-V25 | `test_decode.py::test_v25_text_map_duplicate_keys_rejected`, `::test_v25_text_map_normalized_duplicate_keys_rejected`; `test_spec_gaps.py::test_v25_text_map_requires_nonempty_mapping` |  |
 | CG-V26 | `test_actions.py::test_v26_inject_alias_warns_deprecated`, `::test_v26_send_does_not_warn`, `::test_v26_inject_alias_warning_is_deduped`, `::test_v26_inject_alias_still_validates`, `::test_v26_inject_alias_still_generates_code` |  |
-| CG-V27 | `test_variants.py::test_v27_c5_rejected_for_unverified_hal`, `::test_v27_rejection_names_the_reason_and_the_pointer`, `::test_v27_does_not_reject_verified_two_controller_variants`, `::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults`, `::test_c5_explicit_false_is_still_rejected`; `tests/components/can_gateway/test.esp32-c5-idf.yaml` (compile) |  |
+| CG-V27 | `test_variants.py::test_v27_c5_accepted_by_default_with_two_ports`, `::test_v27_accepting_the_c5_changes_no_transmit_default`, `::test_v27_variant_without_bench_evidence_rejected`, `::test_v27_table_is_exactly_the_accepted_variants`, `::test_v27_removed_option_says_delete_the_line`; `tests/components/can_gateway/test.esp32-c5-idf.yaml` (compile); `busoff_check.py` rows `c5-can1`, `c5-can2` (HIL) |  |
 | CG-V28 | `test_log_tap.py::test_log_tap_defaults_off`, `::test_define_emitted_exactly_when_a_port_taps` |  |
 | CG-V29 | `test_decode.py::test_v29_sna_wider_than_a_bit_signal_rejected`, `::test_v29_sna_wider_than_a_byte_signal_rejected`, `::test_v29_sna_all_ones_never_needs_a_width_check`, `::test_v29_sna_bad_literal_rejected`, `::test_v29_sna_negative_rejected`, `::test_v29_sna_boolean_rejected` |  |
 | CG-V32 | `test_signal_patch.py::test_v32_value_wider_than_field_rejected`, `::test_v32_motorola_past_byte_7_rejected`, `::test_v32_intel_past_bit_63_rejected`, `::test_v32_signal_defaults_to_intel` |  |

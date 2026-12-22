@@ -7,7 +7,7 @@ The superseded three-C6/future-sequencer proposal is available in git history.
 | Node | Board | Responsibility |
 |---|---|---|
 | 0 | Mr. Cyan, C6 | 12V USB-PD sink powers the rig; bus0 token source, bus1 return; LIN master |
-| 1 | Mr. Yellow, C5 OBDC5 sample 2 | can_gateway can1→can2, C5 v2 HAL under explicit bench-only opt-in |
+| 1 | Mr. Yellow, C5 OBDC5 sample 2 | can_gateway can1→can2, C5 v2 HAL |
 | 3 | Mr. Purple, classic ESP32 | native TWAI receive→stock MCP2515 transmit; LIN0 slave |
 | — | Mr. White (S3), timing-c5 (C5), timing-c6 (C6) | esp_timing's tool boards; registered so `ports.py` refuses them; no CAN |
 
@@ -31,10 +31,9 @@ Purple has no WS2812: LED is n/a and state is reported on the console. Cyan and
 Yellow use identity hues, brightness for state and strictly less than 40%.
 No phased STATUS/coordinator protocol is implemented by R1.
 
-R1 (#68) and C1 (#67, `allow_unverified_hal`) are merged; the rig is cabled
-and `verify.py` ran ALL GREEN on 2026-12-06 (the rig v2 acceptance; its
-performance figure is the CAN round-trip time, #282). Still open: C2 validates bus-off recovery and slot
-tracking on both Yellow ports, then C3 enables the C5 ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
+The rig is cabled and `verify.py` ran ALL GREEN on 2026-12-06 (the rig v2 acceptance; its
+performance figure is the CAN round-trip time, #282). Bus-off recovery and slot
+tracking on both Yellow ports are proven by `busoff_check.py` ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
 
 The native GPIO echo and bounded MCP2515 fault-confinement probe qualify
 transceivers independently of topology. Failed/unproven transceiver gates

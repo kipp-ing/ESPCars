@@ -408,8 +408,7 @@ the inject refusal.
 
 ## 6. Configuration rules (CCP-V)
 
-**CCP-V-1** The hub shall validate only on ESP32 with ESP-IDF. The variant rules of the port apply
-(CG-V27 for the ESP32-C5).
+**CCP-V-1** The hub shall validate only on ESP32 with ESP-IDF. The variant rules of the port apply (CG-V17, CG-V27).
 *Acceptance:* ESP8266 and ESP32-Arduino configs fail schema validation.
 *Source:* `CONFIG_SCHEMA`.
 
