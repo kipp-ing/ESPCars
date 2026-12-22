@@ -644,3 +644,27 @@ captures and every check pass. Keep both logs from each run with the verdict.
 | P9-14-P2-star | `mini` | 13 | Two pending NRCs extend P2. Slow foreign reassembly completes, followed by a gap longer than P2 and a positive response within P2*. |
 | P9-14-warning | `mini` | 14, 15 | Silence produces one warning edge. The next accepted response clears it with one edge. |
 | P9-14-64-bit | `mini` | 16–22 | Raw response bytes and exact UDS extractor bits match each CSV vector, including signed and byte-swapped values. The hardware hook checks exact bits before float conversion. |
+
+## CCP check on segA
+
+`script/hil/ccp_check.py` runs the CCP rows of [#142](https://github.com/kipp-ing/ESPCars/issues/142)
+and reproduces [#322](https://github.com/kipp-ing/ESPCars/issues/322) items 1 and 4 on the isolated
+Cyan bus0–Yellow can1 pair: [diag-cyan-ccp.yaml](diag-cyan-ccp.yaml) is the master,
+[diag-yellow-ccp.yaml](diag-yellow-ccp.yaml) a simulated slave with a fictional station and data.
+Never point the master at an ECU. It listens for at least 5 s before its first frame and stays
+silent if anything is on the segment. Exit 0 means all rows passed; the `#322` rows pass while the
+current behaviour reproduces, so a fix for #322 has to change them.
+
+Compile the two images and the three ring images outside the lock, then from the repo root:
+
+```bash
+export CCP_DIR="$(mktemp -d)"
+.venv/bin/python script/hil/bench_lock.py run --purpose "ccp check" cyan yellow purple -- bash -c '
+  restore() { script/hil/flash.sh && .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75; }
+  trap "restore || exit 1" EXIT
+  .venv/bin/python script/hil/hil_flash.py yellow tests/hil/diag-yellow-ccp.yaml &&
+  .venv/bin/python script/hil/hil_flash.py cyan tests/hil/diag-cyan-ccp.yaml &&
+  .venv/bin/python script/hil/ccp_check.py capture "$CCP_DIR" &&
+  .venv/bin/python script/hil/ccp_check.py grade "$CCP_DIR"
+'
+```
