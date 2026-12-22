@@ -1,0 +1,12 @@
+# Bench only (#298): Purple (ESP32, HAL v1 with errata workarounds) loses its RXD on segB. No LED.
+packages:
+  base: !include purple_common.yaml
+  victim: !include
+    file: busoff_rx.yaml
+    vars: {slot: 0, port_id: can0, tx: 26, rx: 25, own_id: '0x123', peer_id: '0x122'}
+esphome:
+  name: mr-purple-busoff-rx
+interval:
+  - interval: 50ms
+    then:
+      - lambda: busoff::rx_commands(id(rail_ok), 1);

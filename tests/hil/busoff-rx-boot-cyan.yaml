@@ -1,0 +1,10 @@
+# Bench only (#298), setup variant: every boot gives one bounded run with bus0 RXD recessive
+# for 283 ms from the first loop pass, the time the issue saw without 12 V. Restart: "REBOOT".
+packages:
+  rx: !include busoff-rx-cyan.yaml
+esphome:
+  name: mr-cyan-busoff-rx-boot
+  on_boot:
+    - priority: 690
+      then:
+        - lambda: busoff::rx_faults[0].boot_run('R', 283);

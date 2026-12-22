@@ -71,7 +71,7 @@ struct SeqCheck {
 
 /// Reads whole lines from the console the logger already owns. Returns true on a complete line.
 struct Console {
-  char line[24]{};
+  char line[40]{};
   uint8_t len{0};
   bool poll() {
     uint8_t c;
