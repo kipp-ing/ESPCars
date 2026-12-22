@@ -13,6 +13,7 @@ from typing import Any
 
 from esphome import automation, core
 import esphome.codegen as cg
+from esphome.components import psram
 from esphome.components.can_gateway import (
     CONF_LISTEN_ONLY,
     CONF_OBSERVE_QUEUE_DEPTH,
@@ -370,6 +371,8 @@ async def to_code(config: ConfigType) -> None:
     # V8: can_gateway emits this only from its decode platforms, so an isotp-only config would
     # otherwise compile the observation path out and receive nothing at all, silently.
     cg.add_define("USE_CAN_GATEWAY_OBSERVE")
+    if psram.is_guaranteed():
+        cg.add_define("USE_ISOTP_PSRAM")
 
     port = await cg.get_variable(config[CONF_PORT_ID])
     var = cg.new_Pvariable(

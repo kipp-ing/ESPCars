@@ -131,8 +131,8 @@ void check_outcome(const ActionDef &def, const ActionSample &sample, bool busy, 
     case Control::CONTROL_SELECT: {
       FUZZ_CHECK(o.value.kind == ValueKind::VALUE_KIND_TEXT);
       bool known = false;
-      for (uint16_t i = 0; i < def.option_count; i++)
-        known = known || std::strcmp(def.options[i], o.value.text) == 0;
+      for (uint16_t i = 0; i < sample.option_count; i++)
+        known = known || std::strcmp(sample.options[i], o.value.text) == 0;
       FUZZ_CHECK(known);
       break;
     }
@@ -222,9 +222,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   def.label = "k";
   def.control = static_cast<Control>(cfg & 0x03);
   def.decimals = 2;
-  def.options = def.control == Control::CONTROL_SELECT ? OPTS : nullptr;
-  def.option_count = def.control == Control::CONTROL_SELECT ? 3 : 0;
   ActionSample sample;
+  sample.options = def.control == Control::CONTROL_SELECT ? OPTS : nullptr;
+  sample.option_count = def.control == Control::CONTROL_SELECT ? 3 : 0;
   sample.enabled = (cfg & 0x04) != 0;
   sample.has_value = true;
   sample.has_min = (cfg & 0x10) != 0;

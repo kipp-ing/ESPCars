@@ -1,9 +1,12 @@
 #pragma once
 // Hardware boundaries only; generate_portal_runtime.py compiles the complete production binding.
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <cstdarg>
 #include <cstdint>
@@ -29,7 +32,9 @@
 #endif
 #define PORTAL_MAX_NODES 8
 #define PORTAL_MAX_VALUES 8
-#define PORTAL_MAX_SERIES 1
+#ifndef PORTAL_TEXT_VALUES
+#define PORTAL_TEXT_VALUES 2
+#endif
 #define PORTAL_MAX_ACTIONS 4
 #define PORTAL_TEXT_MAX 48
 #define PORTAL_PATH_MAX 96
@@ -38,8 +43,18 @@ inline std::vector<std::string> portal_test_logs;
 inline bool portal_test_mutex_failure = false;
 inline std::timed_mutex portal_test_mutex;
 inline std::vector<unsigned> portal_test_lock_timeouts;
-inline std::function<void()> portal_test_after_unlock;
-inline std::thread::id portal_test_http_thread;
+inline std::mutex portal_test_timeout_log_mutex;
+inline std::timed_mutex portal_test_binary_handle;
+inline std::mutex portal_test_binary_mutex;
+inline std::condition_variable portal_test_binary_cv;
+inline bool portal_test_binary_available = false;
+inline std::function<void()> portal_test_drive_sample;
+inline std::function<void()> portal_test_after_sample;
+inline std::function<void()> portal_test_before_sample_give;
+inline std::function<bool()> portal_test_sample_wait_times_out;
+inline std::function<void()> portal_test_before_disable;
+inline bool portal_test_defer_sample_pass_actions = false;
+inline thread_local bool portal_test_defer_zero_wait = false;
 inline unsigned portal_test_query_copies = 0;
 inline uint64_t portal_test_now_ms = 100;
 inline void portal_test_log(const char *fmt, ...) {
@@ -65,25 +80,68 @@ template<typename... Args> inline void portal_test_ignore(const Args &...) {}
 #define LOG_STR_LITERAL(x) x
 
 using SemaphoreHandle_t = std::timed_mutex *;
+using TickType_t = unsigned;
 inline constexpr int pdTRUE = 1;
 inline constexpr unsigned portMAX_DELAY = ~0u;
 inline unsigned pdMS_TO_TICKS(unsigned x) { return x; }
+inline TickType_t xTaskGetTickCount() {
+  return static_cast<TickType_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return portal_test_mutex_failure ? nullptr : &portal_test_mutex; }
+inline SemaphoreHandle_t xSemaphoreCreateBinary() {
+  std::lock_guard<std::mutex> lock(portal_test_binary_mutex);
+  portal_test_binary_available = false;
+  return &portal_test_binary_handle;
+}
 inline int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout) {
-  portal_test_lock_timeouts.push_back(timeout);
+  {
+    std::lock_guard<std::mutex> lock(portal_test_timeout_log_mutex);
+    portal_test_lock_timeouts.push_back(timeout);
+  }
+  if (mutex == &portal_test_binary_handle) {
+    if (portal_test_drive_sample)
+      portal_test_drive_sample();
+    std::unique_lock<std::mutex> lock(portal_test_binary_mutex);
+    if (portal_test_sample_wait_times_out && portal_test_sample_wait_times_out())
+      return 0;
+    if (!portal_test_binary_cv.wait_for(lock, std::chrono::milliseconds(timeout),
+                                        [] { return portal_test_binary_available; }))
+      return 0;
+    portal_test_binary_available = false;
+    return pdTRUE;
+  }
   if (timeout == portMAX_DELAY) {
     mutex->lock();
     return pdTRUE;
   }
+  if (timeout == 0 && portal_test_defer_zero_wait)
+    return 0;
   // steady_clock waits use pthread_mutex_clocklock, which GCC 13's libtsan does not intercept (false "unlock of an
   // unlocked mutex").
   return mutex->try_lock_until(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout)) ? pdTRUE : 0;
 }
 inline void xSemaphoreGive(SemaphoreHandle_t mutex) {
-  mutex->unlock();
-  if (std::this_thread::get_id() == portal_test_http_thread && portal_test_after_unlock)
-    portal_test_after_unlock();
+  if (mutex != &portal_test_binary_handle) {
+    mutex->unlock();
+    return;
+  }
+  if (portal_test_before_sample_give)
+    portal_test_before_sample_give();
+  {
+    std::lock_guard<std::mutex> lock(portal_test_binary_mutex);
+    portal_test_binary_available = true;
+  }
+  portal_test_binary_cv.notify_one();
+  if (portal_test_defer_sample_pass_actions)
+    portal_test_defer_zero_wait = true;
+  if (portal_test_after_sample)
+    portal_test_after_sample();
 }
+inline const void *portal_test_flash_options = nullptr;
+inline bool esp_ptr_in_drom(const void *ptr) { return ptr != nullptr && ptr == portal_test_flash_options; }
+inline bool esp_ptr_external_ram(const void *) { return false; }
 inline unsigned uxTaskGetStackHighWaterMark(void *) { return 4096; }
 using esp_err_t = int;
 inline constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1;
@@ -156,9 +214,14 @@ inline int httpd_resp_send_err(httpd_req_t *r, int status, const char *message) 
   r->response = message;
   return ESP_OK;
 }
-inline void esp_fill_random(void *data, size_t size) {
+inline bool random_bytes(uint8_t *data, size_t size) {
   static unsigned char next = 0;
   std::memset(data, ++next, size);
+  return true;
+}
+template<size_t N> void format_hex_to(char (&out)[N], const uint8_t *bytes, size_t size) {
+  for (size_t i = 0; i < size && 2 * i + 2 < N; i++)
+    std::snprintf(out + 2 * i, 3, "%02x", static_cast<unsigned>(bytes[i]));
 }
 struct AsyncWebServerRequest {
   httpd_req_t req;
@@ -203,6 +266,12 @@ struct AsyncWebHandler {
 namespace esphome {
 inline uint32_t millis() { return static_cast<uint32_t>(portal_test_now_ms); }
 inline uint64_t millis_64() { return portal_test_now_ms; }
+template<typename T> using RAMUniquePtr = std::unique_ptr<T>;
+template<typename T> struct RAMAllocator {
+  enum Flags { ALLOC_INTERNAL };
+  explicit RAMAllocator(Flags) {}
+  RAMUniquePtr<T[]> make_unique_array_for_overwrite(size_t count) { return std::make_unique<T[]>(count); }
+};
 namespace setup_priority {
 inline constexpr float WIFI = 250;
 }
@@ -217,6 +286,23 @@ struct Component {
     failure_reason = reason;
   }
   void status_set_warning() { warning = true; }
+  void status_clear_warning() { warning = false; }
+  void disable_loop() {
+    if (portal_test_before_disable)
+      portal_test_before_disable();
+    // ESPHome's active-to-disabled transition leaves pending_enable_loop_ set.
+    loop_enabled = false;
+  }
+  void enable_loop_soon_any_context() { pending_enable.store(true, std::memory_order_release); }
+  void run_enabled_loop() {
+    if (!loop_enabled && pending_enable.exchange(false, std::memory_order_acquire))
+      loop_enabled = true;
+    if (loop_enabled)
+      loop();
+    portal_test_defer_zero_wait = false;
+  }
+  bool loop_enabled{true};
+  std::atomic<bool> pending_enable{false};
   bool failed{false}, warning{false};
   const char *failure_reason{nullptr};
 };
@@ -225,26 +311,36 @@ inline struct Application {
   uint32_t get_loop_component_start_time() const { return millis() - loop_delay; }
   uint32_t loop_delay{0};
 } App;
-namespace sensor {
-struct Sensor {
-  float state{0};
-  bool has_state() const { return true; }
-  std::function<void(float)> publish;
-  template<typename F> void add_on_state_callback(F callback) { publish = callback; }
+template<typename State, typename CallbackArg = State> class PortalTestEntity {
+ public:
+  State state{};
+  bool has_state() const { return this->has_state_; }
+  void set_has_state(bool has_state) { this->has_state_ = has_state; }
+  template<typename F> void add_on_state_callback(F callback) { this->callbacks_.emplace_back(callback); }
+  void publish_state(CallbackArg value) {
+    this->state = value;
+    this->set_has_state(true);
+    for (const auto &callback : this->callbacks_)
+      callback(this->state);
+  }
+
+ private:
+  bool has_state_{false};
+  std::vector<std::function<void(CallbackArg)>> callbacks_;
 };
+
+namespace sensor {
+struct Sensor : PortalTestEntity<float> {};
 }  // namespace sensor
 namespace text_sensor {
-struct TextSensor {
-  std::string state;
-  bool has_state() const { return true; }
-  template<typename F> void add_on_state_callback(F) {}
-};
+struct TextSensor : PortalTestEntity<std::string, const std::string &> {};
 }  // namespace text_sensor
 namespace binary_sensor {
-struct BinarySensor {
-  bool state{false};
-  bool has_state() const { return true; }
-  template<typename F> void add_on_state_callback(F) {}
+struct BinarySensor : PortalTestEntity<bool> {
+  void publish_state(bool value) {
+    if (!this->has_state() || this->state != value)
+      PortalTestEntity<bool>::publish_state(value);
+  }
 };
 }  // namespace binary_sensor
 namespace switch_ {
@@ -309,7 +405,8 @@ namespace number {
 struct Number {
   struct Traits {
     float get_min_value() const { return 0; }
-    float get_max_value() const { return 10; }
+    float max{10};
+    float get_max_value() const { return max; }
     float get_step() const { return 0.5f; }
   } traits;
   float state{1}, requested{0};

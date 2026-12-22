@@ -98,13 +98,20 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
   // -- C++ API for the layer above ---------------------------------------------------------
   void set_consumer(IsoTpConsumer *consumer) { this->consumer_ = consumer; }
 
-  /// Queue a message for transmission. Returns false if the port cannot transmit, another send
-  /// is in flight, or the payload is invalid. Each false return increments sends_refused().
+  /// Queue a message for transmission from the main-loop task. Returns false if transport storage
+  /// is unavailable, the port cannot transmit, another send is in flight, or the payload is invalid.
+  /// Each false return increments sends_refused().
   bool send(const uint8_t *data, size_t size);
   uint16_t get_max_message_size() const { return this->cfg_.max_message_size; }
 
   /// Outage state for clients such as UDS, including the transmit switch on active ports.
-  can_gateway::PortHealth port_health() const { return this->port_->tx_state(); }
+  can_gateway::PortHealth port_health() const {
+#ifdef USE_ISOTP_PSRAM
+    if (!this->tx_buffer_)
+      return can_gateway::PortHealth::NOT_RUNNING;
+#endif
+    return this->port_->tx_state();
+  }
   /// Whether this port is configured for transmission. Check port_health() for outages.
   bool can_transmit() const { return !this->port_->is_listen_only(); }
   bool is_busy() const { return this->tx_.is_busy(); }
@@ -170,9 +177,19 @@ class IsoTpProtocol : public Component, public can_gateway::CanGatewayFrameConsu
 
   esp_timer_handle_t pacing_timer_{nullptr};  ///< setup-owned, firmware lifetime
 
+#ifdef USE_ISOTP_PSRAM
+  struct PsramDeleter {
+    void operator()(uint8_t *buffer) const;
+  };
+  using PsramBuffer = std::unique_ptr<uint8_t[], PsramDeleter>;
+  PsramBuffer tx_buffer_;
+  PsramBuffer rx_buffer_;
+  PsramBuffer delivery_buffer_;
+#else
   std::unique_ptr<uint8_t[]> tx_buffer_;
   std::unique_ptr<uint8_t[]> rx_buffer_;
   std::unique_ptr<uint8_t[]> delivery_buffer_;
+#endif
   uint16_t delivery_size_{0};  ///< Zero means the delivery buffer is free.
   std::array<IsoTpError, 4> pending_errors_{};
   uint8_t error_head_{0};

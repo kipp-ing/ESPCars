@@ -1,0 +1,684 @@
+# Isolated HIL bench only. Issue #311 full application with fictional data.
+# web_server v3 is omitted because portal replaces it.
+# Bench deviation from #311: can2 stays in normal mode to ACK Purple on segB.
+# Run with load-cyan.yaml and load-purple.yaml.
+packages:
+  load_sd_wifi: !include load-yellow-sd-wifi.yaml
+
+esphome:
+  name: mr-yellow-fullapp
+  on_boot:
+    # UDS has no polling bindings and starts disabled.
+    - priority: 600
+      then:
+        - uds.set_enabled:
+            id: fullapp_uds
+            enabled: false
+    - priority: -100
+      then:
+        - lambda: |-
+            constexpr uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+            ESP_LOGI("fullapp", "boot internal_free=%zu internal_largest=%zu psram_free=%zu reset=%d",
+                     heap_caps_get_free_size(caps), heap_caps_get_largest_free_block(caps),
+                     heap_caps_get_free_size(MALLOC_CAP_SPIRAM), static_cast<int>(esp_reset_reason()));
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          constexpr uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+          ESP_LOGI("fullapp", "heap internal_free=%zu internal_min=%zu internal_largest=%zu",
+                   heap_caps_get_free_size(caps), heap_caps_get_minimum_free_size(caps),
+                   heap_caps_get_largest_free_block(caps));
+
+# Inherited collection.serve applies the C5 WiFi sdkconfig defaults.
+wifi:
+  ap:
+    ssid: Fullapp Bench
+    password: fullapp-bench-demo
+
+captive_portal:
+
+can_gateway:
+  ports:
+    - id: !extend can1
+      # ISO-TP V5: 28 + 11 * 8 + 4 = 120, plus 4 slots of margin.
+      observe_queue_depth: 128
+    - id: !extend can2
+      observe_queue_depth: 64
+
+# ISO-TP message buffers use 10.4 KB here, close to the ~10.9 KB target for #311.
+isotp:
+  - id: tp_mixer
+    port_id: can1
+    tx_id: 0x600
+    rx_id: 0x620
+    max_message_size: 2048
+    block_size: 28
+  - id: tp_conveyor
+    port_id: can1
+    tx_id: 0x601
+    rx_id: 0x621
+    max_message_size: 512
+    block_size: 8
+    padding: 0xFF
+    st_min: 20ms
+    n_cr_timeout: 2500ms
+  - id: tp_hoist
+    port_id: can1
+    tx_id: 0x602
+    rx_id: 0x622
+    max_message_size: 256
+    block_size: 8
+  - id: tp_spindle
+    port_id: can1
+    tx_id: 0x603
+    rx_id: 0x623
+    max_message_size: 256
+    block_size: 8
+  - id: tp_press
+    port_id: can1
+    tx_id: 0x604
+    rx_id: 0x624
+    max_message_size: 256
+    block_size: 8
+  - id: tp_feeder
+    port_id: can1
+    tx_id: 0x605
+    rx_id: 0x625
+    max_message_size: 256
+    block_size: 8
+  - id: tp_sorter
+    port_id: can1
+    tx_id: 0x606
+    rx_id: 0x626
+    max_message_size: 256
+    block_size: 8
+  - id: tp_blower
+    port_id: can1
+    tx_id: 0x607
+    rx_id: 0x627
+    max_message_size: 256
+    block_size: 8
+  - id: tp_chiller
+    port_id: can1
+    tx_id: 0x608
+    rx_id: 0x628
+    max_message_size: 256
+    block_size: 8
+  - id: tp_dryer
+    port_id: can1
+    tx_id: 0x609
+    rx_id: 0x629
+    max_message_size: 256
+    block_size: 8
+  - id: tp_pump
+    port_id: can1
+    tx_id: 0x60A
+    rx_id: 0x62A
+    max_message_size: 256
+    block_size: 8
+  - id: tp_valve
+    port_id: can1
+    tx_id: 0x60B
+    rx_id: 0x62B
+    max_message_size: 256
+    block_size: 8
+  - id: tp_lift
+    port_id: can1
+    tx_id: 0x60C
+    rx_id: 0x62C
+    max_message_size: 64
+    block_size: 4
+
+uds:
+  - id: fullapp_uds
+    isotp_id: tp_conveyor
+    catalog:
+      file: ../uds/fixtures/mini.dcat
+      embed: true
+    ecu: MINI
+
+debug:
+  update_interval: 10s
+
+sensor:
+  # Explicit removals keep the ring sensors out when adding this list.
+  - id: !remove token
+  - id: !remove topo_rx_can1_0
+  - id: !remove topo_rx_can1_1
+  - id: !remove topo_rx_can1_2
+  - id: !remove topo_rx_can1_3
+  - id: !remove topo_rx_can1_4
+  - id: !remove topo_rx_can1_5
+  - id: !remove topo_rx_can1_6
+  - id: !remove topo_rx_can1_7
+  - id: !remove topo_rx_can2_0
+  - id: !remove topo_rx_can2_1
+  - id: !remove topo_rx_can2_2
+  - id: !remove topo_rx_can2_3
+  - id: !remove topo_rx_can2_4
+  - id: !remove topo_rx_can2_5
+  - id: !remove topo_rx_can2_6
+  - id: !remove topo_rx_can2_7
+  - platform: debug
+    free: {id: debug_free, name: Debug heap free}
+    min_free: {id: debug_min, name: Debug heap minimum}
+    block: {id: debug_block, name: Debug largest block}
+    fragmentation: {id: debug_frag, name: Debug heap fragmentation}
+    loop_time: {id: debug_loop, name: Debug loop time}
+    cpu_frequency: {id: debug_cpu, name: Debug CPU frequency}
+  # Match the synthetic load frames so decoders run during the pull.
+  - platform: can_gateway
+    id: mixer_speed
+    name: Mixer speed
+    port_id: can1
+    can_id: 0x501
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: mixer_current
+    name: Mixer current
+    port_id: can1
+    can_id: 0x501
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: mixer_temperature
+    name: Mixer temperature
+    port_id: can1
+    can_id: 0x501
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: mixer_vibration
+    name: Mixer vibration
+    port_id: can1
+    can_id: 0x501
+    offset: 6
+    length: 2
+  - platform: can_gateway
+    id: conveyor_speed
+    name: Conveyor speed
+    port_id: can1
+    can_id: 0x503
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: conveyor_load
+    name: Conveyor load
+    port_id: can1
+    can_id: 0x503
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: conveyor_voltage
+    name: Conveyor voltage
+    port_id: can1
+    can_id: 0x503
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: conveyor_current
+    name: Conveyor current
+    port_id: can1
+    can_id: 0x503
+    offset: 6
+    length: 2
+  - platform: can_gateway
+    id: hoist_height
+    name: Hoist height
+    port_id: can1
+    can_id: 0x505
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: hoist_load
+    name: Hoist load
+    port_id: can1
+    can_id: 0x505
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: hoist_speed
+    name: Hoist speed
+    port_id: can1
+    can_id: 0x505
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: spindle_speed
+    name: Spindle speed
+    port_id: can1
+    can_id: 0x506
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: spindle_torque
+    name: Spindle torque
+    port_id: can1
+    can_id: 0x506
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: spindle_temperature
+    name: Spindle temperature
+    port_id: can1
+    can_id: 0x506
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: press_pressure
+    name: Press pressure
+    port_id: can2
+    can_id: 0x508
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: press_force
+    name: Press force
+    port_id: can2
+    can_id: 0x508
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: press_stroke
+    name: Press stroke
+    port_id: can2
+    can_id: 0x508
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: press_temperature
+    name: Press temperature
+    port_id: can2
+    can_id: 0x508
+    offset: 6
+    length: 2
+  - platform: can_gateway
+    id: feeder_rate
+    name: Feeder rate
+    port_id: can2
+    can_id: 0x50C
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: feeder_position
+    name: Feeder position
+    port_id: can2
+    can_id: 0x50C
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: feeder_current
+    name: Feeder current
+    port_id: can2
+    can_id: 0x50C
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: feeder_voltage
+    name: Feeder voltage
+    port_id: can2
+    can_id: 0x50C
+    offset: 6
+    length: 2
+  - platform: can_gateway
+    id: cooling_flow
+    name: Cooling flow
+    port_id: can2
+    can_id: 0x514
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: cooling_inlet
+    name: Cooling inlet
+    port_id: can2
+    can_id: 0x514
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: cooling_outlet
+    name: Cooling outlet
+    port_id: can2
+    can_id: 0x514
+    offset: 4
+    length: 2
+  - platform: can_gateway
+    id: air_pressure
+    name: Air pressure
+    port_id: can2
+    can_id: 0x51C
+    offset: 0
+    length: 2
+  - platform: can_gateway
+    id: air_flow
+    name: Air flow
+    port_id: can2
+    can_id: 0x51C
+    offset: 2
+    length: 2
+  - platform: can_gateway
+    id: air_temperature
+    name: Air temperature
+    port_id: can2
+    can_id: 0x51C
+    offset: 4
+    length: 2
+  - {platform: template, id: sim_production_batches, lambda: "return 2.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_pieces, lambda: "return 3.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_accepted, lambda: "return 4.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_rejected, lambda: "return 5.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_reworked, lambda: "return 6.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_target, lambda: "return 7.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_remaining, lambda: "return 8.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_cycle_time, lambda: "return 9.0f;", update_interval: 10s}
+  - {platform: template, id: sim_production_yield_rate, lambda: "return 10.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_supply, lambda: "return 4.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_reserve, lambda: "return 6.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_load, lambda: "return 8.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_energy, lambda: "return 10.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_peak, lambda: "return 12.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_charger, lambda: "return 14.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_fuse, lambda: "return 16.0f;", update_interval: 10s}
+  - {platform: template, id: sim_power_uptime, lambda: "return 18.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_supply_pressure, lambda: "return 6.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_return_pressure, lambda: "return 9.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_oil_level, lambda: "return 12.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_oil_temperature, lambda: "return 15.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_pump_speed, lambda: "return 18.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_cycle_count, lambda: "return 21.0f;", update_interval: 10s}
+  - {platform: template, id: sim_hydraulics_filter_hours, lambda: "return 24.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_inlet_temp, lambda: "return 8.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_outlet_temp, lambda: "return 12.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_humidity, lambda: "return 16.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_fan_speed, lambda: "return 20.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_filter_hours, lambda: "return 24.0f;", update_interval: 10s}
+  - {platform: template, id: sim_ventilation_damper, lambda: "return 28.0f;", update_interval: 10s}
+  - {platform: template, id: sim_storage_capacity, lambda: "return 10.0f;", update_interval: 10s}
+  - {platform: template, id: sim_storage_free, lambda: "return 15.0f;", update_interval: 10s}
+  - {platform: template, id: sim_storage_used, lambda: "return 20.0f;", update_interval: 10s}
+  - {platform: template, id: sim_storage_chunks, lambda: "return 25.0f;", update_interval: 10s}
+  - {platform: template, id: sim_storage_oldest, lambda: "return 30.0f;", update_interval: 10s}
+  - {platform: template, id: sim_network_signal, lambda: "return 12.0f;", update_interval: 10s}
+  - {platform: template, id: sim_network_retries, lambda: "return 18.0f;", update_interval: 10s}
+  - {platform: template, id: sim_network_reconnects, lambda: "return 24.0f;", update_interval: 10s}
+  - {platform: template, id: sim_network_clients, lambda: "return 30.0f;", update_interval: 10s}
+  - {platform: template, id: sim_network_latency, lambda: "return 36.0f;", update_interval: 10s}
+  - {platform: template, id: sim_maintenance_service_hours, lambda: "return 14.0f;", update_interval: 10s}
+  - {platform: template, id: sim_maintenance_next_service, lambda: "return 21.0f;", update_interval: 10s}
+  - {platform: template, id: sim_maintenance_starts, lambda: "return 28.0f;", update_interval: 10s}
+  - {platform: template, id: sim_maintenance_faults, lambda: "return 35.0f;", update_interval: 10s}
+  - {platform: template, id: sim_maintenance_warnings, lambda: "return 42.0f;", update_interval: 10s}
+  - {platform: template, id: sim_workcell_station, lambda: "return 16.0f;", update_interval: 10s}
+  - {platform: template, id: sim_workcell_fixtures, lambda: "return 24.0f;", update_interval: 10s}
+  - {platform: template, id: sim_workcell_pallets, lambda: "return 32.0f;", update_interval: 10s}
+  - {platform: template, id: sim_workcell_operators, lambda: "return 40.0f;", update_interval: 10s}
+  - {platform: template, id: sim_environment_temperature, lambda: "return 18.0f;", update_interval: 10s}
+  - {platform: template, id: sim_environment_humidity, lambda: "return 27.0f;", update_interval: 10s}
+  - {platform: template, id: sim_environment_pressure, lambda: "return 36.0f;", update_interval: 10s}
+  - {platform: template, id: sim_controls_setpoint, lambda: "return 20.0f;", update_interval: 10s}
+
+text_sensor:
+  - platform: debug
+    device: {id: debug_device, name: Debug device info}
+    reset_reason: {id: debug_reset, name: Debug reset reason}
+  - platform: template
+    id: sim_production_shift
+    lambda: 'return std::string("Morning");'
+    update_interval: 10s
+  - platform: template
+    id: sim_power_state
+    lambda: 'return std::string("Power ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_hydraulics_state
+    lambda: 'return std::string("Hydraulics ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_ventilation_state
+    lambda: 'return std::string("Ventilation ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_storage_state
+    lambda: 'return std::string("Storage ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_network_state
+    lambda: 'return std::string("Network ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_maintenance_state
+    lambda: 'return std::string("Maintenance ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_workcell_state
+    lambda: 'return std::string("Workcell ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_environment_state
+    lambda: 'return std::string("Environment ready");'
+    update_interval: 10s
+  - platform: template
+    id: sim_controls_profile
+    lambda: 'return std::string("Bench profile");'
+    update_interval: 10s
+  - platform: template
+    id: sim_controls_state
+    lambda: 'return std::string("Controls ready");'
+    update_interval: 10s
+
+switch:
+  - platform: template
+    id: demo_hold
+    name: Demo hold
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+  - platform: template
+    id: demo_indicator
+    name: Demo indicator
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+button:
+  - platform: template
+    id: demo_ack
+    name: Demo acknowledge
+    on_press:
+      - logger.log: "Demo acknowledgement requested"
+
+portal:
+  id: fullapp_portal
+  build: hil-fullapp
+  board: yellow
+  owns: [bench]
+  root_label: Demo workcell
+  text_max: 128
+  auth:
+    username: demo
+    password: fullapp-bench-demo
+  tree:
+    - segment: bench
+      kind: vehicle
+      label: Demo workcell
+      children:
+        - segment: mixer
+          kind: module
+          label: Mixer
+          values:
+            - {key: speed, label: Speed, sensor: mixer_speed}
+            - {key: current, label: Current, sensor: mixer_current}
+            - {key: temperature, label: Temperature, sensor: mixer_temperature}
+            - {key: vibration, label: Vibration, sensor: mixer_vibration}
+        - segment: conveyor
+          kind: module
+          label: Conveyor
+          values:
+            - {key: speed, label: Speed, sensor: conveyor_speed}
+            - {key: load, label: Load, sensor: conveyor_load}
+            - {key: voltage, label: Voltage, sensor: conveyor_voltage}
+            - {key: current, label: Current, sensor: conveyor_current}
+        - segment: hoist
+          kind: module
+          label: Hoist
+          values:
+            - {key: height, label: Height, sensor: hoist_height}
+            - {key: load, label: Load, sensor: hoist_load}
+            - {key: speed, label: Speed, sensor: hoist_speed}
+        - segment: spindle
+          kind: module
+          label: Spindle
+          values:
+            - {key: speed, label: Speed, sensor: spindle_speed}
+            - {key: torque, label: Torque, sensor: spindle_torque}
+            - {key: temperature, label: Temperature, sensor: spindle_temperature}
+        - segment: press
+          kind: module
+          label: Press
+          values:
+            - {key: pressure, label: Pressure, sensor: press_pressure}
+            - {key: force, label: Force, sensor: press_force}
+            - {key: stroke, label: Stroke, sensor: press_stroke}
+            - {key: temperature, label: Temperature, sensor: press_temperature}
+        - segment: feeder
+          kind: module
+          label: Feeder
+          values:
+            - {key: rate, label: Rate, sensor: feeder_rate}
+            - {key: position, label: Position, sensor: feeder_position}
+            - {key: current, label: Current, sensor: feeder_current}
+            - {key: voltage, label: Voltage, sensor: feeder_voltage}
+        - segment: cooling
+          kind: module
+          label: Cooling
+          values:
+            - {key: flow, label: Flow, sensor: cooling_flow}
+            - {key: inlet, label: Inlet, sensor: cooling_inlet}
+            - {key: outlet, label: Outlet, sensor: cooling_outlet}
+        - segment: air
+          kind: module
+          label: Air
+          values:
+            - {key: pressure, label: Pressure, sensor: air_pressure}
+            - {key: flow, label: Flow, sensor: air_flow}
+            - {key: temperature, label: Temperature, sensor: air_temperature}
+        - segment: device
+          kind: device
+          label: Device
+          values:
+            - {key: heap_free, label: Heap free, sensor: debug_free}
+            - {key: heap_min, label: Heap minimum, sensor: debug_min}
+            - {key: heap_block, label: Largest block, sensor: debug_block}
+            - {key: heap_frag, label: Heap fragmentation, sensor: debug_frag}
+            - {key: loop_time, label: Loop time, sensor: debug_loop}
+            - {key: cpu, label: CPU frequency, sensor: debug_cpu}
+            - {key: info, label: Device info, text_sensor: debug_device}
+            - {key: reset, label: Reset reason, text_sensor: debug_reset}
+        - segment: production
+          kind: module
+          label: Production
+          values:
+            - {key: batches, label: Batches, sensor: sim_production_batches}
+            - {key: pieces, label: Pieces, sensor: sim_production_pieces}
+            - {key: accepted, label: Accepted, sensor: sim_production_accepted}
+            - {key: rejected, label: Rejected, sensor: sim_production_rejected}
+            - {key: reworked, label: Reworked, sensor: sim_production_reworked}
+            - {key: target, label: Target, sensor: sim_production_target}
+            - {key: remaining, label: Remaining, sensor: sim_production_remaining}
+            - {key: cycle_time, label: Cycle time, sensor: sim_production_cycle_time}
+            - {key: yield_rate, label: Yield rate, sensor: sim_production_yield_rate}
+            - {key: shift, label: Shift, text_sensor: sim_production_shift}
+        - segment: power
+          kind: module
+          label: Power
+          values:
+            - {key: supply, label: Supply, sensor: sim_power_supply}
+            - {key: reserve, label: Reserve, sensor: sim_power_reserve}
+            - {key: load, label: Load, sensor: sim_power_load}
+            - {key: energy, label: Energy, sensor: sim_power_energy}
+            - {key: peak, label: Peak, sensor: sim_power_peak}
+            - {key: charger, label: Charger, sensor: sim_power_charger}
+            - {key: fuse, label: Fuse, sensor: sim_power_fuse}
+            - {key: uptime, label: Uptime, sensor: sim_power_uptime}
+            - {key: state, label: State, text_sensor: sim_power_state}
+        - segment: hydraulics
+          kind: module
+          label: Hydraulics
+          values:
+            - {key: supply_pressure, label: Supply pressure, sensor: sim_hydraulics_supply_pressure}
+            - {key: return_pressure, label: Return pressure, sensor: sim_hydraulics_return_pressure}
+            - {key: oil_level, label: Oil level, sensor: sim_hydraulics_oil_level}
+            - {key: oil_temperature, label: Oil temperature, sensor: sim_hydraulics_oil_temperature}
+            - {key: pump_speed, label: Pump speed, sensor: sim_hydraulics_pump_speed}
+            - {key: cycle_count, label: Cycle count, sensor: sim_hydraulics_cycle_count}
+            - {key: filter_hours, label: Filter hours, sensor: sim_hydraulics_filter_hours}
+            - {key: state, label: State, text_sensor: sim_hydraulics_state}
+        - segment: ventilation
+          kind: module
+          label: Ventilation
+          values:
+            - {key: inlet_temp, label: Inlet temp, sensor: sim_ventilation_inlet_temp}
+            - {key: outlet_temp, label: Outlet temp, sensor: sim_ventilation_outlet_temp}
+            - {key: humidity, label: Humidity, sensor: sim_ventilation_humidity}
+            - {key: fan_speed, label: Fan speed, sensor: sim_ventilation_fan_speed}
+            - {key: filter_hours, label: Filter hours, sensor: sim_ventilation_filter_hours}
+            - {key: damper, label: Damper, sensor: sim_ventilation_damper}
+            - {key: state, label: State, text_sensor: sim_ventilation_state}
+        - segment: storage
+          kind: module
+          label: Storage
+          values:
+            - {key: capacity, label: Capacity, sensor: sim_storage_capacity}
+            - {key: free, label: Free, sensor: sim_storage_free}
+            - {key: used, label: Used, sensor: sim_storage_used}
+            - {key: chunks, label: Chunks, sensor: sim_storage_chunks}
+            - {key: oldest, label: Oldest, sensor: sim_storage_oldest}
+            - {key: state, label: State, text_sensor: sim_storage_state}
+        - segment: network
+          kind: module
+          label: Network
+          values:
+            - {key: signal, label: Signal, sensor: sim_network_signal}
+            - {key: retries, label: Retries, sensor: sim_network_retries}
+            - {key: reconnects, label: Reconnects, sensor: sim_network_reconnects}
+            - {key: clients, label: Clients, sensor: sim_network_clients}
+            - {key: latency, label: Latency, sensor: sim_network_latency}
+            - {key: state, label: State, text_sensor: sim_network_state}
+        - segment: maintenance
+          kind: module
+          label: Maintenance
+          values:
+            - {key: service_hours, label: Service hours, sensor: sim_maintenance_service_hours}
+            - {key: next_service, label: Next service, sensor: sim_maintenance_next_service}
+            - {key: starts, label: Starts, sensor: sim_maintenance_starts}
+            - {key: faults, label: Faults, sensor: sim_maintenance_faults}
+            - {key: warnings, label: Warnings, sensor: sim_maintenance_warnings}
+            - {key: state, label: State, text_sensor: sim_maintenance_state}
+        - segment: workcell
+          kind: module
+          label: Workcell
+          values:
+            - {key: station, label: Station, sensor: sim_workcell_station}
+            - {key: fixtures, label: Fixtures, sensor: sim_workcell_fixtures}
+            - {key: pallets, label: Pallets, sensor: sim_workcell_pallets}
+            - {key: operators, label: Operators, sensor: sim_workcell_operators}
+            - {key: state, label: State, text_sensor: sim_workcell_state}
+        - segment: environment
+          kind: module
+          label: Environment
+          values:
+            - {key: temperature, label: Temperature, sensor: sim_environment_temperature}
+            - {key: humidity, label: Humidity, sensor: sim_environment_humidity}
+            - {key: pressure, label: Pressure, sensor: sim_environment_pressure}
+            - {key: state, label: State, text_sensor: sim_environment_state}
+        - segment: controls
+          kind: module
+          label: Controls
+          values:
+            - {key: setpoint, label: Setpoint, sensor: sim_controls_setpoint}
+            - {key: profile, label: Profile, text_sensor: sim_controls_profile}
+            - {key: state, label: State, text_sensor: sim_controls_state}
+          actions:
+            - {key: hold, label: Demo hold, switch: demo_hold}
+            - {key: indicator, label: Demo indicator, switch: demo_indicator}
+            - {key: acknowledge, label: Demo acknowledge, button: demo_ack}

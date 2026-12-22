@@ -18,6 +18,9 @@ pytestmark = pytest.mark.skipif(not NODE, reason="node not installed")
 def _run(scenario: str) -> dict:
     page = (COMPONENT / "index.html").read_text()
     actions = page[page.index("function send(") : page.index("function holdStart(")]
+    poll = page[
+        page.index("function poll()") : page.index('addEventListener("hashchange"')
+    ]
     feedback = page[page.index("function fbHtml(") : page.index("function ctlHtml(")]
     html_helpers = "\n".join(
         line
@@ -28,6 +31,7 @@ def _run(scenario: str) -> dict:
         _core()
         + "\n"
         + actions
+        + poll
         + feedback
         + html_helpers
         + r"""
@@ -39,10 +43,13 @@ var tree = {id:"demo", actions:[
   {key:"second", label:"Second", path:"/second"},
   {key:"main", label:"Main", path:"/main"}
 ], children:[]};
-var app = {tree:tree, pend:{}, said:true};
+var app = {tree:tree, pend:{}, said:true, busy:0, fetchedAt:0, seq:7, link:"ok"};
+var REFRESH_MS = 30000;
+Date.now = () => clock + 10000;
 function render() { feedback = fbHtml({ref:"demo/main", a:tree.actions[2]}); }
-function poll() {}
-function take(b) { app.tree = b.tree; }
+var pollState = poll;
+poll = function () {};
+function take(b) { if (b) app.tree = b.tree; }
 function fill(s, o) { return C.fill(s, o); }
 function wtxt(w) { return w && w.code || ""; }
 function setTimeout(fn, ms) { var t = {fn:fn, at:clock + ms}; timers.push(t); timers.sort((a,b) => a.at-b.at); return t; }
@@ -60,11 +67,15 @@ async function tick() {
   assert.ok(timers.length, "expected another completion poll or timeout");
   var t = timers.shift(); clock = t.at; t.fn(); await flush();
 }
-var scenario = SCENARIO, late;
+var scenario = SCENARIO, late, gets = 0;
 var fetch = (path, opts) => {
   if (opts && opts.method === "POST") {
     posts.push(path); events.push(path);
     return response({}, true, 202);
+  }
+  gets++;
+  if (scenario === "retry" || scenario === "background") {
+    return gets <= 2 ? response({}, false, 503) : response(state({state:"accepted"}));
   }
   if (scenario === "network") return Promise.reject(new Error("offline"));
   if (scenario === "http") return response(state({state:"accepted"}), false, 503);
@@ -77,6 +88,19 @@ var fetch = (path, opts) => {
   return response(state({state:"running"}));
 };
 (async () => {
+  if (scenario === "background") {
+    pollState();
+    await flush();
+    for (var i = 0; i < 2; i++) {
+      assert.equal(app.link, "ok");
+      await tick();
+    }
+    assert.equal(gets, 3);
+    assert.equal(app.link, "ok");
+    assert.equal(app.busy, 0);
+    process.stdout.write("{}");
+    return;
+  }
   doAction({ref:"demo/main", a:tree.actions[2], h:{before:[
     {action:"demo/first", value:true}, {action:"demo/second", value:2}
   ]}});
@@ -92,10 +116,15 @@ var fetch = (path, opts) => {
     };
     for (var i=0; i<5 && posts.length<3; i++) await tick();
     assert.deepEqual(events, ["/first", "complete:/first", "/second", "complete:/second", "/main"]);
+  } else if (scenario === "retry") {
+    assert.deepEqual(posts, ["/first"]);
+    for (var attempt=0; attempt<4 && posts.length<3; attempt++) await tick();
+    assert.deepEqual(posts, ["/first", "/second", "/main"]);
   } else {
     for (var i=0; i<50 && timers.length && posts.length === 1 && app.pend["demo/main"].s === "running"; i++) await tick();
     assert.deepEqual(posts, ["/first"], "a failed prerequisite must abort all dependent POSTs");
     assert.equal(app.pend["demo/main"].s, "refused");
+    if (scenario === "http") assert.equal(gets, 4, "HTTP 503 retries are bounded");
     assert.match(app.pend["demo/main"].t, /Preset refused: First \(.+\)/);
     assert.match(feedback, /role="status"/);
     assert.ok(feedback.includes(app.pend["demo/main"].t), "the error is rendered next to the control");
@@ -140,3 +169,11 @@ def test_failed_prerequisite_aborts_main_action_with_visible_error(
 
 def test_prerequisites_complete_in_order_before_main_action() -> None:
     _run("ordered")
+
+
+def test_transient_503_retries_without_resending_actions() -> None:
+    _run("retry")
+
+
+def test_background_poll_keeps_link_ok_during_503_retries() -> None:
+    _run("background")

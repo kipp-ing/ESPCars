@@ -32,9 +32,15 @@ ActionDef def(const char *key, Control c, int8_t decimals = 2) {
   d.label = key;
   d.control = c;
   d.decimals = decimals;
-  d.options = c == Control::CONTROL_SELECT ? OPTS : nullptr;
-  d.option_count = c == Control::CONTROL_SELECT ? 3 : 0;
   return d;
+}
+
+ActionSample select_sample(const char *const *options = OPTS, uint16_t count = 3) {
+  ActionSample sample;
+  sample.has_value = true;
+  sample.options = options;
+  sample.option_count = count;
+  return sample;
 }
 
 ActionSample number_sample(float v, float lo, float hi, float step) {
@@ -75,7 +81,6 @@ struct Tree {
     snap.identity = Identity{"demo", "0xA", "02:00:00:00:00:01", "test-build", owns, 1, nullptr, 0};
     snap.nodes = nodes;
     snap.node_count = 2;
-    snap.values = nullptr;
     snap.value_count = 0;
     snap.actions = defs;
     snap.action_samples = samples;
@@ -145,8 +150,7 @@ TEST(actions_ps_m3_03_button_has_null_body_and_null_value) {
 
 TEST(actions_ps_m3_03_select_carries_options_and_string_value) {
   Tree t;
-  ActionSample s;
-  s.has_value = true;
+  auto s = select_sample();
   std::snprintf(s.text, sizeof s.text, "two");
   t.add(def("mode", Control::CONTROL_SELECT), s);
   std::string j = emit(t.build());
@@ -167,7 +171,9 @@ TEST(actions_ps_m3_03_select_and_number_without_state_are_disabled_entity_unavai
   ActionSample none;
   none.enabled = false;
   none.has_value = false;
-  t.add(def("mode", Control::CONTROL_SELECT), none);
+  auto select = select_sample();
+  select.enabled = select.has_value = false;
+  t.add(def("mode", Control::CONTROL_SELECT), select);
   t.add(def("level", Control::CONTROL_NUMBER), none);
   std::string j = emit(t.build());
   size_t first = j.find("\"enabled\":false");
@@ -293,9 +299,7 @@ TEST(portal_rejects_broken_json_after_valid_fields) {
 TEST(portal_action_decode_boundaries) {
   auto d = def("mode", Control::CONTROL_SELECT);
   const char *options[] = {"\"\\/\b\f\n\r\t\xc3\xa9\xe2\x82\xac"};
-  d.options = options;
-  d.option_count = 1;
-  auto o = json(d, plain(), R"({"value":"\"\\\/\b\f\n\r\t\u00e9\u20AC"})");
+  auto o = json(d, select_sample(options, 1), R"({"value":"\"\\\/\b\f\n\r\t\u00e9\u20AC"})");
   CHECK_EQ(o.http, 202);
   CHECK_EQ(std::string(o.value.text), std::string(options[0]));
   auto disabled = plain();
@@ -325,16 +329,10 @@ TEST(portal_stream_failure_at_every_byte) {
   s.result.value.kind = ValueKind::VALUE_KIND_NUMBER;
   s.result.value.number = -11.5f;
   t.add(def("level", Control::CONTROL_NUMBER), s);
-  t.add(def("mode", Control::CONTROL_SELECT), plain());
+  t.add(def("mode", Control::CONTROL_SELECT), select_sample());
   t.nodes[1].label = "A\"\\\b\f\n\r\t\x01";
-  ValueSample reading{};
-  reading.key = "level";
-  reading.label = "Level";
-  reading.has_value = true;
-  reading.age_known = true;
-  reading.number = 1.5f;
-  reading.decimals = 1;
-  reading.limit_slot = 1;
+  const ValueDef defn{"level", "Level", nullptr, 1, ReadingKind::READING_KIND_NUMBER, 0, 1};
+  const ValueReading reading{1.5f, 0, true, true, false};
   ValueLimit limit{};
   limit.bad.has_above = true;
   limit.bad.above = 1.25f;
@@ -350,7 +348,8 @@ TEST(portal_stream_failure_at_every_byte) {
   auto &snap = t.build();
   snap.limits = &limit;
   snap.limit_count = 1;
-  snap.values = &reading;
+  snap.defs = &defn;
+  snap.readings = &reading;
   snap.value_count = 1;
   const LinkDef links[] = {{"test", "Test", "/test"}};
   snap.links = links;
@@ -476,11 +475,11 @@ TEST(actions_ps_m3_04_number_range_and_non_finite) {
 
 TEST(actions_ps_m3_04_select_unknown_option_is_422) {
   ActionDef d = def("m", Control::CONTROL_SELECT);
-  auto ok = json(d, plain(), "{\"value\":\"three\"}");
+  auto ok = json(d, select_sample(), "{\"value\":\"three\"}");
   CHECK(ok.verdict == Verdict::VERDICT_ACCEPT && ok.value.kind == ValueKind::VALUE_KIND_TEXT);
   CHECK(std::string(ok.value.text) == "three");
   for (const char *b : {"{\"value\":\"four\"}", "{\"value\":\"\"}", "{\"value\":\"One\"}", "{\"value\":\"one \"}"}) {
-    auto o = json(d, plain(), b);
+    auto o = json(d, select_sample(), b);
     CHECK(o.verdict == Verdict::VERDICT_REFUSE);
     CHECK_EQ(o.http, 422);
     CHECK(o.code == ActionCode::ACTION_CODE_UNKNOWN_OPTION);
@@ -559,8 +558,8 @@ TEST(actions_ps_m3_04_form_body_per_control) {
   CHECK_EQ(junk.code, ActionCode::ACTION_CODE_WRONG_TYPE);
 
   ActionDef sel = def("m", Control::CONTROL_SELECT);
-  CHECK(evaluate_action_text(sel, plain(), false, true, "two", 3).verdict == Verdict::VERDICT_ACCEPT);
-  auto uo = evaluate_action_text(sel, plain(), false, true, "zzz", 3);
+  CHECK(evaluate_action_text(sel, select_sample(), false, true, "two", 3).verdict == Verdict::VERDICT_ACCEPT);
+  auto uo = evaluate_action_text(sel, select_sample(), false, true, "zzz", 3);
   CHECK(uo.verdict == Verdict::VERDICT_REFUSE && uo.http == 422 && uo.code == ActionCode::ACTION_CODE_UNKNOWN_OPTION);
 
   ActionDef btn = def("go", Control::CONTROL_BUTTON);
@@ -630,7 +629,7 @@ TEST(actions_ps_m3_05_number_and_select_state_change_the_fingerprint) {
   CHECK(n(1.0f) != n(2.0f));
   auto sel = [](const char *text) {
     Tree t;
-    ActionSample s = plain();
+    auto s = select_sample();
     std::snprintf(s.text, sizeof s.text, "%s", text);
     t.add(def("m", Control::CONTROL_SELECT), s);
     return fingerprint(t.build());
@@ -755,13 +754,13 @@ TEST(actions_json_surrogate_pairs_decode_and_lone_halves_refuse) {
   // alias a select option made of question marks. A pair decodes to 4-byte UTF-8; a lone half is 400.
   auto d = def("m", Control::CONTROL_SELECT);
   const char *options[] = {"?", "??", "\xf0\x9f\x98\x80"};
-  d.options = options;
-  const auto o = json(d, plain(), R"({"value":"\uD83D\uDE00"})");
+  const auto sample = select_sample(options, 3);
+  const auto o = json(d, sample, R"({"value":"\uD83D\uDE00"})");
   CHECK(o.verdict == Verdict::VERDICT_ACCEPT);
   CHECK(std::string(o.value.text) == options[2]);
   for (const char *b : {R"({"value":"\uD800"})", R"({"value":"\uDC00"})", R"({"value":"\uD800\uD800"})",
                         R"({"value":"\uD800x"})", R"({"value":"?","x":"\uDC00"})"})
-    CHECK_EQ(json(d, plain(), b).http, 400);
+    CHECK_EQ(json(d, sample, b).http, 400);
 }
 
 TEST(actions_json_skipped_literals_are_case_sensitive) {

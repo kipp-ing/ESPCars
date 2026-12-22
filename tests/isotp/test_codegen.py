@@ -11,8 +11,12 @@ each instance, not just the first.
 
 from __future__ import annotations
 
+import pytest
+
 import esphome.codegen as cg
+from esphome.components import psram
 from esphome.core import CORE
+import esphome.final_validate as fv
 
 from .common import PORT_ID, isotp, setup_c6, validate
 
@@ -78,3 +82,40 @@ def test_codegen_subscribes_once_per_instance_with_id_and_ide(set_core_config):
         "diag_bus->subscribe_consumer(416940545, true, extended_transport);",
     ]
     assert any(define.name == "USE_CAN_GATEWAY_OBSERVE" for define in CORE.defines)
+
+
+@pytest.mark.parametrize(
+    ("psram_config", "enabled"),
+    [
+        (None, False),
+        ({"ignore_not_found": True}, False),
+        ({"ignore_not_found": False}, True),
+        ({"disabled": True, "ignore_not_found": False}, False),
+    ],
+)
+def test_psram_transport_buffers_codegen(
+    set_core_config, monkeypatch, psram_config, enabled
+) -> None:
+    setup_c6(set_core_config)
+    config = validate(isotp())
+    CORE.register_variable(config["port_id"], cg.MockObj(PORT_ID, "->"))
+    full = {"esp32": {"framework": {}}}
+    if psram_config is not None:
+        full["psram"] = {
+            "mode": "quad",
+            "speed": "80MHZ",
+            "enable_ecc": False,
+            "disabled": False,
+            **psram_config,
+        }
+        token = fv.full_config.set(full)
+        try:
+            psram.FINAL_VALIDATE_SCHEMA(full["psram"])
+        finally:
+            fv.full_config.reset(token)
+
+    monkeypatch.setattr(CORE, "config", full)
+
+    _generate(config)
+
+    assert ("USE_ISOTP_PSRAM" in {define.name for define in CORE.defines}) is enabled

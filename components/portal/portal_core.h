@@ -112,26 +112,34 @@ inline const char *level_name(Level level) {
   return nullptr;
 }
 
-/// One scalar as the emitter sees it. No ESPHome types.
-struct ValueSample {
-  const char *key;    ///< non-empty
-  const char *label;  ///< non-empty
-  const char *unit;   ///< nullptr -> JSON null
-  const char *text;   ///< used iff is_text && has_value; NUL-terminated
-  float number;       ///< used iff !is_text && has_value; also carries a bool as 0.0f/1.0f
-                      ///< when is_bool, so a fresh field never has to be threaded through
-                      ///< every call site that only cared about "the reading"
-  uint32_t age_ms;
-  int8_t decimals;  ///< 0..6; unused when is_bool
-  bool is_text;
-  bool is_bool;        ///< value is a JSON true/false, not a number or a string; "raw" is always
-                       ///< null for these -- a boolean has no separate raw form
-  bool has_value;      ///< false -> no reading at all
-  bool age_known;      ///< false -> never published
-  bool text_overflow;  ///< text was longer than PORTAL_TEXT_MAX; never true when is_bool
-  /// §4.3/§5.3: 1-based slot into Snapshot::limits, 0 -> no limits (`level: null`). An index,
-  /// not a pointer, so it sits in the struct's padding and costs no RAM per value.
+enum class ReadingKind : uint8_t { READING_KIND_NUMBER, READING_KIND_TEXT, READING_KIND_BOOL };
+
+/// Static scalar metadata. Text slots index the snapshot's fixed-stride text storage.
+struct ValueDef {
+  const char *key{nullptr};
+  const char *label{nullptr};
+  const char *unit{nullptr};
+  int8_t decimals{0};
+  ReadingKind kind{ReadingKind::READING_KIND_NUMBER};
+  uint16_t text_slot{0};
   uint16_t limit_slot{0};
+};
+
+struct ValueReading {
+  float number{0};  ///< numeric reading, or 0.0f/1.0f for a boolean
+  uint32_t age_ms{0};
+  bool has_value{false};
+  bool age_known{false};
+  bool text_overflow{false};
+};
+static_assert(sizeof(ValueReading) == 12);
+
+struct ValueView {
+  const ValueDef &def;
+  const ValueReading &reading;
+  const char *text;
+  bool is_text() const { return this->def.kind == ReadingKind::READING_KIND_TEXT; }
+  bool is_bool() const { return this->def.kind == ReadingKind::READING_KIND_BOOL; }
 };
 
 /// One series element as the emitter sees it, filled by one call to
@@ -267,14 +275,12 @@ struct ActionResult {
   ActionValue value;
 };
 
-/// Static description of one action (set at setup).
+/// Static description of one action.
 struct ActionDef {
   const char *key;
   const char *label;
   Control control;
-  int8_t decimals;             ///< number only; 0..6
-  const char *const *options;  ///< select only
-  uint16_t option_count;
+  int8_t decimals;  ///< number only; 0..6
 };
 
 /// The live side of one action, sampled by the binding. Plain data, copyable.
@@ -290,7 +296,9 @@ struct ActionSample {
   float min{0.0f};
   float max{0.0f};
   float step{0.0f};
-  const char *unit{nullptr};  ///< number only; nullptr -> null
+  const char *unit{nullptr};            ///< number only; nullptr -> null
+  const char *const *options{nullptr};  ///< frozen setup-time list, select only
+  uint16_t option_count{0};
   ActionResult result;
 };
 
@@ -355,20 +363,31 @@ struct Snapshot {
   Identity identity;
   const NodeDef *nodes;
   size_t node_count;  ///< nodes[0] is the root
-  const ValueSample *values;
+  const ValueDef *defs;
+  const ValueReading *readings;
+  const char *texts;
+  size_t text_stride;
   size_t value_count;
   const ActionDef *actions{nullptr};  ///< parallel to action_samples
   const ActionSample *action_samples{nullptr};
   size_t action_count{0};
   const LinkDef *links{nullptr};
   size_t link_count{0};
-  /// §4.3: the limits table ValueSample::limit_slot indexes (constant data, in flash).
+  /// §4.3: the limits table ValueDef::limit_slot indexes (constant data, in flash).
   const ValueLimit *limits{nullptr};
   size_t limit_count{0};
-  /// Main-loop verdicts, parallel to nodes; device requests must copy these under the lock.
+  /// Frozen main-loop verdicts, parallel to nodes.
   /// nullptr supports freestanding callers whose predicates have no cross-task entity reads.
   const bool *absent_samples{nullptr};
 };
+
+inline ValueView value_at(const Snapshot &s, size_t index) {
+  const auto &def = s.defs[index];
+  const char *text = def.kind == ReadingKind::READING_KIND_TEXT && s.readings[index].has_value && s.texts != nullptr
+                         ? s.texts + def.text_slot * s.text_stride
+                         : nullptr;
+  return {def, s.readings[index], text};
+}
 
 inline bool node_is_absent(const Snapshot &s, size_t index) {
   return s.absent_samples != nullptr ? s.absent_samples[index] : node_is_absent(s.nodes[index]);
@@ -457,7 +476,7 @@ class ChunkWriter {
           if (!this->literal("\\t"))
             return false;
         } else if (c < 0x20) {
-          static const char HEX[] = "0123456789abcdef";
+          static constexpr char HEX[] = "0123456789abcdef";
           const char escaped[6] = {'\\', 'u', '0', '0', HEX[c >> 4], HEX[c & 0x0F]};
           if (!this->write(escaped, 6))
             return false;
@@ -493,7 +512,7 @@ class ChunkWriter {
       decimals = 0;
     if (decimals > 6)
       decimals = 6;
-    static const uint32_t POW10[7] = {1, 10, 100, 1000, 10000, 100000, 1000000};
+    static constexpr uint32_t POW10[7] = {1, 10, 100, 1000, 10000, 100000, 1000000};
     const uint32_t scale = POW10[decimals];
     bool negative = false;
     if (value < 0) {
@@ -631,24 +650,24 @@ struct ValueVerdict {
 /// trips a healthy constant reading) -- such a value can still be ABSENT/DEGRADED
 /// from its own reading, it just can never be STALE.
 ///
-/// `!v.is_bool` guards the STALE branch too: ESPHome fires no state callback when a boolean
+/// `!v.is_bool()` guards the STALE branch too: ESPHome fires no state callback when a boolean
 /// republishes an unchanged value, so "time since last publish" is not observable for a boolean.
 /// The config layer already refuses the shapes that would give a binary_sensor-carrying node a
 /// positive `budget_ms`; this is the second half, for a `Snapshot` built outside the YAML path.
-inline ValueVerdict classify_value(const ValueSample &v, uint32_t node_budget_ms, bool budget_known) {
-  if (!v.has_value || !v.age_known)
+inline ValueVerdict classify_value(const ValueView &v, uint32_t node_budget_ms, bool budget_known) {
+  if (!v.reading.has_value || !v.reading.age_known)
     return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
-  if (!v.is_text && !v.is_bool && !is_finite_float(v.number))
+  if (!v.is_text() && !v.is_bool() && !is_finite_float(v.reading.number))
     return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
   // A text_sensor has no NaN, so an empty text is how a source says "no data" (uds publishes "" for
   // an unavailable field): treat it like a non-finite number, never as an OK blank reading.
-  if (v.is_text && (v.text == nullptr || v.text[0] == '\0'))
+  if (v.is_text() && (v.text == nullptr || v.text[0] == '\0'))
     return {Classification::CLASSIFICATION_SNA, State::STATE_ABSENT, "value_not_available", nullptr};
-  if (v.is_text && v.text_overflow) {
+  if (v.is_text() && v.reading.text_overflow) {
     return {Classification::CLASSIFICATION_SNA, State::STATE_DEGRADED, "value_not_available",
             "text longer than the configured limit"};
   }
-  if (budget_known && !v.is_bool && v.age_ms > node_budget_ms)
+  if (budget_known && !v.is_bool() && v.reading.age_ms > node_budget_ms)
     return {Classification::CLASSIFICATION_REAL, State::STATE_STALE, "stale_data", nullptr};
   return {Classification::CLASSIFICATION_REAL, State::STATE_OK, nullptr, nullptr};
 }
@@ -675,28 +694,29 @@ inline bool bound_hit(const LimitBound &b, float x, LimitHit *hit, Level level) 
 
 /// §5.3: a value's level. NONE without limits or without a reading (classification sna); text
 /// carries no limits (the config refuses them). `bad` is checked before `warn`.
-inline const ValueLimit *limit_of(const Snapshot &s, const ValueSample &v) {
-  if (v.limit_slot == 0 || s.limits == nullptr || v.limit_slot > s.limit_count)
+inline const ValueLimit *limit_of(const Snapshot &s, const ValueView &v) {
+  if (v.def.limit_slot == 0 || s.limits == nullptr || v.def.limit_slot > s.limit_count)
     return nullptr;
-  return &s.limits[v.limit_slot - 1];
+  return &s.limits[v.def.limit_slot - 1];
 }
 
-inline LimitHit limit_hit(const Snapshot &s, const ValueSample &v) {
+inline LimitHit limit_hit(const Snapshot &s, const ValueView &v) {
   LimitHit hit;
   const ValueLimit *limit = limit_of(s, v);
-  if (limit == nullptr || v.is_text || !v.has_value || !v.age_known)
+  if (limit == nullptr || v.is_text() || !v.reading.has_value || !v.reading.age_known)
     return hit;
-  if (!v.is_bool && !is_finite_float(v.number))
+  if (!v.is_bool() && !is_finite_float(v.reading.number))
     return hit;
   const ValueLimit &lim = *limit;
-  if (v.is_bool) {
-    const bool reading = v.number != 0.0f;
+  if (v.is_bool()) {
+    const bool reading = v.reading.number != 0.0f;
     if (lim.has_bad_when && reading == lim.bad_when)
       return {Level::LEVEL_BAD, 2, 0.0f, lim.bad_when};
     if (lim.has_warn_when && reading == lim.warn_when)
       return {Level::LEVEL_WARN, 2, 0.0f, lim.warn_when};
   } else {
-    if (bound_hit(lim.bad, v.number, &hit, Level::LEVEL_BAD) || bound_hit(lim.warn, v.number, &hit, Level::LEVEL_WARN))
+    if (bound_hit(lim.bad, v.reading.number, &hit, Level::LEVEL_BAD) ||
+        bound_hit(lim.warn, v.reading.number, &hit, Level::LEVEL_WARN))
       return hit;
   }
   hit.level = Level::LEVEL_OK;
@@ -709,7 +729,7 @@ inline int worst_limit(const Snapshot &s, const NodeDef &node, LimitHit *out) {
   int index = -1;
   LimitHit worst;
   for (uint16_t k = 0; k < node.value_count; k++) {
-    const LimitHit hit = limit_hit(s, s.values[node.value_first + k]);
+    const LimitHit hit = limit_hit(s, value_at(s, node.value_first + k));
     if ((hit.level == Level::LEVEL_WARN || hit.level == Level::LEVEL_BAD) &&
         static_cast<uint8_t>(hit.level) > static_cast<uint8_t>(worst.level)) {
       worst = hit;
@@ -726,41 +746,43 @@ inline bool not_requested(const Snapshot &s, const NodeDef &node) {
   if (!node.on_demand || node.value_count == 0)
     return false;
   for (uint16_t k = 0; k < node.value_count; k++) {
-    const ValueSample &v = s.values[node.value_first + k];
-    if (v.has_value && v.age_known)
+    const ValueView &v = value_at(s, node.value_first + k);
+    if (v.reading.has_value && v.reading.age_known)
       return false;
   }
   return true;
 }
 
-inline const ValueSample *find_value(const Snapshot &s, const NodeDef &node, const char *key) {
+inline constexpr size_t NO_VALUE = SIZE_MAX;
+
+inline size_t find_value(const Snapshot &s, const NodeDef &node, const char *key) {
   if (key == nullptr)
-    return nullptr;
+    return NO_VALUE;
   for (uint16_t k = 0; k < node.value_count; k++) {
-    const ValueSample &v = s.values[node.value_first + k];
-    if (v.key != nullptr && std::strcmp(v.key, key) == 0)
-      return &v;
+    const size_t index = node.value_first + k;
+    const auto *candidate = s.defs[index].key;
+    if (candidate != nullptr && std::strcmp(candidate, key) == 0)
+      return index;
   }
-  return nullptr;
+  return NO_VALUE;
 }
 
-/// §4: the honest alternative to a fabricated DOWN. Fires only when the named value is a
-/// live, non-overflowed text reading whose content equals `unknown_equals` exactly.
+inline bool text_matches(const Snapshot &s, const NodeDef &node, const char *key, const char *expected) {
+  const size_t index = find_value(s, node, key);
+  if (index == NO_VALUE)
+    return false;
+  const auto value = value_at(s, index);
+  return value.is_text() && value.reading.has_value && !value.reading.text_overflow && value.text != nullptr &&
+         std::strcmp(value.text, expected) == 0;
+}
+
+/// §4: the honest alternative to a fabricated DOWN.
 inline bool unknown_when_matches(const Snapshot &s, const NodeDef &node) {
-  if (node.unknown_value_key == nullptr || node.unknown_equals == nullptr)
-    return false;
-  const ValueSample *target = find_value(s, node, node.unknown_value_key);
-  if (target == nullptr || !target->is_text || !target->has_value || target->text_overflow)
-    return false;
-  return target->text != nullptr && std::strcmp(target->text, node.unknown_equals) == 0;
+  return node.unknown_equals != nullptr && text_matches(s, node, node.unknown_value_key, node.unknown_equals);
 }
 
 inline bool trust_confirmed(const Snapshot &s, const NodeDef &node) {
-  if (node.trust_value_key == nullptr)
-    return false;
-  const ValueSample *target = find_value(s, node, node.trust_value_key);
-  return target != nullptr && target->is_text && target->has_value && !target->text_overflow &&
-         target->text != nullptr && std::strcmp(target->text, "CONFIRMED") == 0;
+  return text_matches(s, node, node.trust_value_key, "CONFIRMED");
 }
 
 /// The reason behind a non-OK node state, re-derived at write time from the same inputs
@@ -772,7 +794,7 @@ struct NodeReason {
   // Carry-through of NodeDef::absent_evidence. nullptr -> no pre-rendered fragment.
   const char *evidence{nullptr};
   // `limit`: the worst limited value and the limit it hit (§5.3).
-  const ValueSample *limit_value{nullptr};
+  size_t limit_value{NO_VALUE};
   LimitHit limit_hit{};
 };
 
@@ -791,7 +813,7 @@ inline NodeReason describe_node_reason(const Snapshot &s, const Resolved &r, siz
   bool any_unavailable = false;
   bool any_stale = false;
   for (uint16_t k = 0; k < node.value_count; k++) {
-    const ValueVerdict verdict = classify_value(s.values[node.value_first + k], node.budget_ms, node.budget_known);
+    const ValueVerdict verdict = classify_value(value_at(s, node.value_first + k), node.budget_ms, node.budget_known);
     if (verdict.classification == Classification::CLASSIFICATION_SNA) {
       any_unavailable = true;
     } else if (verdict.state == State::STATE_STALE) {
@@ -804,7 +826,7 @@ inline NodeReason describe_node_reason(const Snapshot &s, const Resolved &r, siz
   const int limited = worst_limit(s, node, &hit);
   if (limited >= 0) {
     NodeReason reason{"limit", nullptr, false};
-    reason.limit_value = &s.values[node.value_first + limited];
+    reason.limit_value = node.value_first + limited;
     reason.limit_hit = hit;
     return reason;
   }
@@ -832,10 +854,10 @@ inline void resolve(const Snapshot &s, Resolved &out) {
     bool any_unavailable = false;
     bool any_stale = false;
     for (uint16_t k = 0; k < node.value_count; k++) {
-      const ValueSample &v = s.values[node.value_first + k];
-      if (v.age_known && v.age_ms > max_age)
-        max_age = v.age_ms;
-      if (v.age_known)
+      const ValueView &v = value_at(s, node.value_first + k);
+      if (v.reading.age_known && v.reading.age_ms > max_age)
+        max_age = v.reading.age_ms;
+      if (v.reading.age_known)
         any_known_age = true;
       const detail::ValueVerdict verdict = detail::classify_value(v, node.budget_ms, node.budget_known);
       if (verdict.classification == Classification::CLASSIFICATION_SNA) {
@@ -855,10 +877,10 @@ inline void resolve(const Snapshot &s, Resolved &out) {
       age_ms = 0;
     } else if (node.unknown_value_key != nullptr && detail::unknown_when_matches(s, node)) {
       state = State::STATE_UNKNOWN;
-      const ValueSample *target = detail::find_value(s, node, node.unknown_value_key);
-      if (target != nullptr && target->age_known) {
+      const size_t target = detail::find_value(s, node, node.unknown_value_key);
+      if (target != detail::NO_VALUE && s.readings[target].age_known) {
         age_known = true;
-        age_ms = target->age_ms;
+        age_ms = s.readings[target].age_ms;
       } else {
         age_known = false;
         age_ms = 0;
@@ -954,45 +976,45 @@ inline bool write_csv_as_json_array(ChunkWriter &w, const char *csv) {
   return true;
 }
 
-inline bool write_value(ChunkWriter &w, const Snapshot &s, const ValueSample &v, uint32_t node_budget_ms,
+inline bool write_value(ChunkWriter &w, const Snapshot &s, const ValueView &v, uint32_t node_budget_ms,
                         bool budget_known) {
   const ValueVerdict verdict = classify_value(v, node_budget_ms, budget_known);
   const bool is_sna = verdict.classification == Classification::CLASSIFICATION_SNA;
-  if (!w.literal("{\"key\":") || !w.json_string(v.key))
+  if (!w.literal("{\"key\":") || !w.json_string(v.def.key))
     return false;
-  if (!w.literal(",\"label\":") || !w.json_string(v.label))
+  if (!w.literal(",\"label\":") || !w.json_string(v.def.label))
     return false;
   if (!w.literal(",\"unit\":"))
     return false;
-  if (!(v.unit != nullptr ? w.json_string(v.unit) : w.literal("null")))
+  if (!(v.def.unit != nullptr ? w.json_string(v.def.unit) : w.literal("null")))
     return false;
   if (!w.literal(",\"value\":"))
     return false;
   if (is_sna) {
     if (!w.literal("null"))
       return false;
-  } else if (v.is_bool) {
-    if (!w.literal(v.number != 0.0f ? "true" : "false"))
+  } else if (v.is_bool()) {
+    if (!w.literal(v.reading.number != 0.0f ? "true" : "false"))
       return false;
-  } else if (v.is_text) {
+  } else if (v.is_text()) {
     if (!w.json_string(v.text))
       return false;
   } else {
-    if (!w.number_float(v.number, v.decimals))
+    if (!w.number_float(v.reading.number, v.def.decimals))
       return false;
   }
   if (!w.literal(",\"raw\":"))
     return false;
   // A boolean has no separate raw form: "raw" is always null for these,
   // never a mirrored true/false, regardless of classification.
-  if (is_sna || v.is_bool) {
+  if (is_sna || v.is_bool()) {
     if (!w.literal("null"))
       return false;
-  } else if (v.is_text) {
+  } else if (v.is_text()) {
     if (!w.json_string(v.text))
       return false;
   } else {
-    if (!w.number_float(v.number, v.decimals))
+    if (!w.number_float(v.reading.number, v.def.decimals))
       return false;
   }
   if (!w.literal(R"(,"raw_hex":null,"classification":)") || !w.json_string(classification_name(verdict.classification)))
@@ -1041,16 +1063,17 @@ inline bool write_node_why(ChunkWriter &w, const Snapshot &s, const Resolved &r,
       return false;
     wrote_evidence = true;
   }
-  if (reason.limit_value != nullptr) {
-    const ValueSample &v = *reason.limit_value;
+  if (reason.limit_value != NO_VALUE) {
+    const auto v = value_at(s, reason.limit_value);
     const LimitHit &hit = reason.limit_hit;
-    if (!w.literal("\"value\":") || !w.json_string(v.key))
+    if (!w.literal("\"value\":") || !w.json_string(v.def.key))
       return false;
     if (!w.literal(",\"level\":") || !w.json_string(level_name(hit.level)))
       return false;
     if (!w.literal(",\"reading\":"))
       return false;
-    if (!(v.is_bool ? w.literal(v.number != 0.0f ? "true" : "false") : w.number_float(v.number, v.decimals)))
+    if (!(v.is_bool() ? w.literal(v.reading.number != 0.0f ? "true" : "false")
+                      : w.number_float(v.reading.number, v.def.decimals)))
       return false;
     if (hit.which == 2) {
       if (!w.literal(R"(,"bound":{"when":)") || !w.literal(hit.when ? "true}" : "false}"))
@@ -1364,10 +1387,10 @@ inline bool write_action(ChunkWriter &w, const NodeDef &node, const ActionDef &d
   if (def.control == Control::CONTROL_SELECT) {
     if (!w.literal("["))
       return false;
-    for (uint16_t i = 0; i < def.option_count; i++) {
+    for (uint16_t i = 0; i < a.option_count; i++) {
       if (i != 0 && !w.literal(","))
         return false;
-      if (!w.json_string(def.options[i]))
+      if (!w.json_string(a.options[i]))
         return false;
     }
     if (!w.literal("]"))
@@ -1426,7 +1449,7 @@ inline bool write_node(ChunkWriter &w, const Snapshot &s, const Resolved &r, siz
   for (uint16_t k = 0; k < node.value_count; k++) {
     if (k != 0 && !w.literal(","))
       return false;
-    if (!write_value(w, s, s.values[node.value_first + k], node.budget_ms, node.budget_known))
+    if (!write_value(w, s, value_at(s, node.value_first + k), node.budget_ms, node.budget_known))
       return false;
   }
   if (!w.literal("],\"series\":"))
@@ -1646,7 +1669,7 @@ inline bool write_envelope(ChunkWriter &w, const Snapshot &s, const Resolved &r,
 /// (computed against the value's own node's budget_ms) alongside the reading, which is exactly what write_value()
 /// emits.
 ///
-/// Iterating by node rather than flatly over s.values is what supplies that budget_ms; it
+/// Iterating by node rather than flatly over s.readings is what supplies that budget_ms; it
 /// relies on the invariant Python's codegen guarantees -- every value sits in exactly one
 /// node's [value_first, value_first + value_count) range, contiguously, because a node's own
 /// `values:` are always emitted immediately after that node and before its children.
@@ -1672,20 +1695,20 @@ inline uint32_t fingerprint(const Snapshot &s) {
     if (node.absent_fn != nullptr)
       mix(node_is_absent(s, n) ? 1u : 0u);
     for (uint16_t k = 0; k < node.value_count; k++) {
-      const ValueSample &v = s.values[node.value_first + k];
+      const ValueView &v = value_at(s, node.value_first + k);
       const detail::ValueVerdict verdict = detail::classify_value(v, node.budget_ms, node.budget_known);
       mix(static_cast<uint32_t>(verdict.state));
-      mix(v.has_value ? 1u : 0u);
-      mix(v.age_known ? 1u : 0u);
-      mix(v.is_text ? 1u : 0u);
-      mix(v.is_bool ? 1u : 0u);
-      mix(v.text_overflow ? 1u : 0u);
-      if (v.has_value) {
-        if (v.is_text) {
+      mix(v.reading.has_value ? 1u : 0u);
+      mix(v.reading.age_known ? 1u : 0u);
+      mix(v.is_text() ? 1u : 0u);
+      mix(v.is_bool() ? 1u : 0u);
+      mix(v.reading.text_overflow ? 1u : 0u);
+      if (v.reading.has_value) {
+        if (v.is_text()) {
           mix_str(v.text);
         } else {
           uint32_t bits;
-          std::memcpy(&bits, &v.number, sizeof(bits));
+          std::memcpy(&bits, &v.reading.number, sizeof(bits));
           mix(bits);
         }
       }
@@ -2150,9 +2173,9 @@ inline void set_text(ActionValue *v, const char *text, size_t len) {
   v->text[n] = '\0';
 }
 
-inline bool has_option(const ActionDef &def, const char *text) {
-  for (uint16_t i = 0; i < def.option_count; i++) {
-    if (def.options[i] != nullptr && std::strcmp(def.options[i], text) == 0)
+inline bool has_option(const ActionSample &sample, const char *text) {
+  for (uint16_t i = 0; i < sample.option_count; i++) {
+    if (sample.options[i] != nullptr && std::strcmp(sample.options[i], text) == 0)
       return true;
   }
   return false;
@@ -2192,7 +2215,7 @@ inline ActionOutcome evaluate_typed(const ActionDef &def, const ActionSample &sa
       if (jv.kind != JsonKind::JSON_KIND_TEXT) {
         out = refuse(400, ActionCode::ACTION_CODE_WRONG_TYPE);
         out.value = parsed;
-      } else if (jv.truncated || !has_option(def, jv.text)) {
+      } else if (jv.truncated || !has_option(sample, jv.text)) {
         out = refuse(422, ActionCode::ACTION_CODE_UNKNOWN_OPTION);
         out.value = parsed;
       }
@@ -2385,7 +2408,7 @@ inline RouteMatch match_route(bool is_post, const char *path, bool has_actions, 
     }
     return m;
   }
-  static const char PREFIX[] = "/api/v1/actions/";
+  static constexpr char PREFIX[] = "/api/v1/actions/";
   const size_t prefix_len = sizeof(PREFIX) - 1;
   if (!has_actions || len <= prefix_len || std::memcmp(path, PREFIX, prefix_len) != 0)
     return m;

@@ -3,11 +3,13 @@
 /// `not_requested`, and the `switch_off` absent provider's verdict + evidence. Fictional data.
 
 #include "harness.h"
-#include "portal_core.h"
+#include "portal_value_fixture.h"
 
 #include <string>
 
 using namespace esphome::portal::core;
+using portal_test::ValueFixture;
+using portal_test::ValueSnapshot;
 
 namespace {
 
@@ -17,7 +19,7 @@ bool lim_flush(void *ctx, const char *data, size_t size) {
 }
 
 // One limits table for the whole file, as codegen emits one per image: a helper that is handed a
-// ValueLimit copies it in and gives the value its 1-based slot (ValueSample::limit_slot).
+// ValueLimit copies it in and gives the value its 1-based slot (ValueDef::limit_slot).
 ValueLimit g_limits[256];
 size_t g_limit_count = 0;
 
@@ -28,30 +30,30 @@ uint16_t slot_of(const ValueLimit *limit) {
   return static_cast<uint16_t>(g_limit_count);
 }
 
-ValueSample lnum(const char *key, float x, const ValueLimit *limit, uint32_t age = 0, int8_t decimals = 0) {
-  ValueSample v{};
-  v.key = key;
-  v.label = key;
-  v.number = x;
-  v.decimals = decimals;
-  v.has_value = true;
-  v.age_known = true;
-  v.age_ms = age;
-  v.limit_slot = slot_of(limit);
+ValueFixture lnum(const char *key, float x, const ValueLimit *limit, uint32_t age = 0, int8_t decimals = 0) {
+  ValueFixture v{};
+  v.def.key = key;
+  v.def.label = key;
+  v.reading.number = x;
+  v.def.decimals = decimals;
+  v.reading.has_value = true;
+  v.reading.age_known = true;
+  v.reading.age_ms = age;
+  v.def.limit_slot = slot_of(limit);
   return v;
 }
 
-ValueSample lbool(const char *key, bool b, const ValueLimit *limit) {
-  ValueSample v = lnum(key, b ? 1.0f : 0.0f, limit);
-  v.is_bool = true;
+ValueFixture lbool(const char *key, bool b, const ValueLimit *limit) {
+  ValueFixture v = lnum(key, b ? 1.0f : 0.0f, limit);
+  v.def.kind = ReadingKind::READING_KIND_BOOL;
   return v;
 }
 
-ValueSample lnever(const char *key, const ValueLimit *limit = nullptr) {
-  ValueSample v{};
-  v.key = key;
-  v.label = key;
-  v.limit_slot = slot_of(limit);
+ValueFixture lnever(const char *key, const ValueLimit *limit = nullptr) {
+  ValueFixture v{};
+  v.def.key = key;
+  v.def.label = key;
+  v.def.limit_slot = slot_of(limit);
   return v;
 }
 
@@ -68,20 +70,19 @@ NodeDef lnode(const char *id, uint16_t parent, uint16_t first, uint16_t count, u
   return n;
 }
 
-Snapshot lsnap(const NodeDef *nodes, size_t n, const ValueSample *values, size_t v) {
-  Snapshot s{};
+ValueSnapshot lsnap(const NodeDef *nodes, size_t n, const ValueFixture *values, size_t v) {
+  ValueSnapshot s{};
   s.seq = 1;
   s.identity.build = "demo-1";
   s.nodes = nodes;
   s.node_count = n;
-  s.values = values;
-  s.value_count = v;
+  s.set_values(values, v);
   s.limits = g_limits;
   s.limit_count = g_limit_count;
   return s;
 }
 
-detail::LimitHit hit(const ValueSample &v) { return detail::limit_hit(lsnap(nullptr, 0, nullptr, 0), v); }
+detail::LimitHit hit(const ValueFixture &v) { return detail::limit_hit(lsnap(nullptr, 0, nullptr, 0), v.view()); }
 
 struct Out {
   State states[16];
@@ -129,17 +130,17 @@ bool switch_off_fn(void *ctx) { return !*static_cast<bool *>(ctx); }
 
 TEST(portal_level_is_null_without_limits_and_without_a_reading) {
   {
-    ValueSample out_of_table = lnum("z", 500, nullptr);
-    out_of_table.limit_slot = 999;  // a slot past the table reads as "no limits", never out of bounds
+    ValueFixture out_of_table = lnum("z", 500, nullptr);
+    out_of_table.def.limit_slot = 999;  // a slot past the table reads as "no limits", never out of bounds
     CHECK(hit(out_of_table).level == Level::LEVEL_NONE);
   }
   const ValueLimit lim = above(95, 127);
   CHECK(hit(lnum("a", 500, nullptr)).level == Level::LEVEL_NONE);
   CHECK(hit(lnever("b", &lim)).level == Level::LEVEL_NONE);
-  ValueSample nan = lnum("c", __builtin_nanf(""), &lim);
+  ValueFixture nan = lnum("c", __builtin_nanf(""), &lim);
   CHECK(hit(nan).level == Level::LEVEL_NONE);
-  ValueSample text = lnum("d", 0, &lim);
-  text.is_text = true;
+  ValueFixture text = lnum("d", 0, &lim);
+  text.def.kind = ReadingKind::READING_KIND_TEXT;
   text.text = "x";
   CHECK(hit(text).level == Level::LEVEL_NONE);
 }
@@ -188,7 +189,7 @@ TEST(portal_level_boolean_bad_when_then_warn_when) {
 
 TEST(portal_value_emits_level_after_the_v2_keys) {
   const ValueLimit lim = above(95, 127);
-  ValueSample values[] = {lnum("rec", 10, &lim), lnum("plain", 1, nullptr), lnever("gone", &lim)};
+  ValueFixture values[] = {lnum("rec", 10, &lim), lnum("plain", 1, nullptr), lnever("gone", &lim)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 3)};
   Out o;
   run(lsnap(nodes, 2, values, 3), o);
@@ -205,7 +206,7 @@ TEST(portal_value_emits_level_after_the_v2_keys) {
 
 TEST(portal_limit_degrades_the_node_with_value_level_reading_and_bound_evidence) {
   const ValueLimit lim = above(95, 127);
-  ValueSample values[] = {lnum("tec", 3, &lim), lnum("rec", 129, &lim)};
+  ValueFixture values[] = {lnum("tec", 3, &lim), lnum("rec", 129, &lim)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
   Out o;
   run(lsnap(nodes, 2, values, 2), o);
@@ -221,14 +222,14 @@ TEST(portal_limit_degrades_the_node_with_value_level_reading_and_bound_evidence)
 TEST(portal_limit_worst_value_wins_and_a_tie_goes_to_the_first) {
   const ValueLimit lim = above(95, 127);
   {
-    ValueSample values[] = {lnum("a", 100, &lim), lnum("b", 200, &lim), lnum("c", 300, &lim)};
+    ValueFixture values[] = {lnum("a", 100, &lim), lnum("b", 200, &lim), lnum("c", 300, &lim)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 3)};
     Out o;
     run(lsnap(nodes, 2, values, 3), o);
     CHECK(has(o.json, "\"evidence\":{\"value\":\"b\",\"level\":\"bad\",\"reading\":200"));
   }
   {
-    ValueSample values[] = {lnum("a", 100, &lim), lnum("b", 101, &lim)};
+    ValueFixture values[] = {lnum("a", 100, &lim), lnum("b", 101, &lim)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
     Out o;
     run(lsnap(nodes, 2, values, 2), o);
@@ -246,7 +247,7 @@ TEST(portal_limit_evidence_bound_uses_the_shortest_decimals_and_bool_uses_when) 
   off.has_bad_when = true;
   off.bad_when = true;
   {
-    ValueSample values[] = {lnum("vcc", 11.234f, &lo, 0, 2)};
+    ValueFixture values[] = {lnum("vcc", 11.234f, &lo, 0, 2)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("dev", 0, 0, 1)};
     Out o;
     run(lsnap(nodes, 2, values, 1), o);
@@ -254,7 +255,7 @@ TEST(portal_limit_evidence_bound_uses_the_shortest_decimals_and_bool_uses_when) 
         has(o.json, "\"evidence\":{\"value\":\"vcc\",\"level\":\"bad\",\"reading\":11.23,\"bound\":{\"below\":11.5}}"));
   }
   {
-    ValueSample values[] = {lbool("bus_off", true, &off)};
+    ValueFixture values[] = {lbool("bus_off", true, &off)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 1)};
     Out o;
     run(lsnap(nodes, 2, values, 1), o);
@@ -269,7 +270,7 @@ TEST(portal_limit_evidence_bound_uses_the_shortest_decimals_and_bool_uses_when) 
 
 TEST(portal_precedence_limit_beats_stale) {
   const ValueLimit lim = above(95, 127);
-  ValueSample values[] = {lnum("rec", 100, &lim, /*age=*/9000)};
+  ValueFixture values[] = {lnum("rec", 100, &lim, /*age=*/9000)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 1, /*budget=*/1000)};
   Out o;
   run(lsnap(nodes, 2, values, 1), o);
@@ -280,7 +281,7 @@ TEST(portal_precedence_limit_beats_stale) {
 
 TEST(portal_precedence_entities_unavailable_beats_limit) {
   const ValueLimit lim = above(95, 127);
-  ValueSample values[] = {lnum("rec", 200, &lim), lnever("tec")};
+  ValueFixture values[] = {lnum("rec", 200, &lim), lnever("tec")};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
   Out o;
   run(lsnap(nodes, 2, values, 2), o);
@@ -292,13 +293,13 @@ TEST(portal_precedence_entities_unavailable_beats_limit) {
 TEST(portal_precedence_unknown_when_and_absent_beat_limit) {
   const ValueLimit lim = above(95, 127);
   {
-    ValueSample values[] = {lnum("rec", 200, &lim), {}};
-    values[1].key = "mode";
-    values[1].label = "mode";
-    values[1].is_text = true;
+    ValueFixture values[] = {lnum("rec", 200, &lim), {}};
+    values[1].def.key = "mode";
+    values[1].def.label = "mode";
+    values[1].def.kind = ReadingKind::READING_KIND_TEXT;
     values[1].text = "NO_RAIL";
-    values[1].has_value = true;
-    values[1].age_known = true;
+    values[1].reading.has_value = true;
+    values[1].reading.age_known = true;
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 2)};
     nodes[1].unknown_value_key = "mode";
     nodes[1].unknown_equals = "NO_RAIL";
@@ -310,7 +311,7 @@ TEST(portal_precedence_unknown_when_and_absent_beat_limit) {
   }
   {
     bool on = false;
-    ValueSample values[] = {lnum("rec", 200, &lim)};
+    ValueFixture values[] = {lnum("rec", 200, &lim)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bus", 0, 0, 1)};
     nodes[1].absent_why = "switched_off";
     nodes[1].absent_fn = switch_off_fn;
@@ -325,7 +326,7 @@ TEST(portal_precedence_unknown_when_and_absent_beat_limit) {
 // --- not_requested (PS-M6-06) --------------------------------------------------------------
 
 TEST(portal_on_demand_node_without_any_reading_is_unknown_not_requested_and_quiet) {
-  ValueSample values[] = {lnum("vcc", 12, nullptr), lnever("dtc"), lnever("sw")};
+  ValueFixture values[] = {lnum("vcc", 12, nullptr), lnever("dtc"), lnever("sw")};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("ecus", 0, 0, 1), lnode("ecus.a", 1, 1, 2)};
   nodes[2].on_demand = true;
   Out o;
@@ -343,7 +344,7 @@ TEST(portal_on_demand_node_without_any_reading_is_unknown_not_requested_and_quie
 }
 
 TEST(portal_not_requested_child_is_left_out_of_a_parents_child_degraded_evidence) {
-  ValueSample values[] = {lnever("dtc"), lnever("x")};
+  ValueFixture values[] = {lnever("dtc"), lnever("x")};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("ecus", 0, 0, 0), lnode("ecus.a", 1, 0, 1),
                      lnode("ecus.b", 1, 1, 1)};
   nodes[2].on_demand = true;  // quiet
@@ -357,7 +358,7 @@ TEST(portal_not_requested_child_is_left_out_of_a_parents_child_degraded_evidence
 TEST(portal_on_demand_node_derives_normally_after_the_first_reading) {
   const ValueLimit lim = above(95, 127);
   {
-    ValueSample values[] = {lnum("dtc", 1, nullptr), lnever("sw")};
+    ValueFixture values[] = {lnum("dtc", 1, nullptr), lnever("sw")};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("a", 0, 0, 2)};
     nodes[1].on_demand = true;
     Out o;
@@ -367,7 +368,7 @@ TEST(portal_on_demand_node_derives_normally_after_the_first_reading) {
     CHECK_EQ(o.states[0], State::STATE_DEGRADED);
   }
   {
-    ValueSample values[] = {lnum("dtc", 200, &lim)};
+    ValueFixture values[] = {lnum("dtc", 200, &lim)};
     NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("a", 0, 0, 1)};
     nodes[1].on_demand = true;
     Out o;
@@ -378,7 +379,7 @@ TEST(portal_on_demand_node_derives_normally_after_the_first_reading) {
 
 TEST(portal_absent_beats_not_requested) {
   bool on = false;
-  ValueSample values[] = {lnever("dtc")};
+  ValueFixture values[] = {lnever("dtc")};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("a", 0, 0, 1)};
   nodes[1].on_demand = true;
   nodes[1].absent_why = "switched_off";
@@ -394,7 +395,7 @@ TEST(portal_absent_beats_not_requested) {
 
 TEST(portal_switch_off_absent_with_action_evidence_and_values_still_emitted) {
   switch_state = false;
-  ValueSample values[] = {lnum("soc", 55, nullptr), lnum("spread", 12, nullptr)};
+  ValueFixture values[] = {lnum("soc", 55, nullptr), lnum("spread", 12, nullptr)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bat", 0, 0, 2)};
   nodes[1].absent_why = "switched_off";
   nodes[1].absent_fn = switch_off_fn;
@@ -415,7 +416,7 @@ TEST(portal_switch_off_absent_with_action_evidence_and_values_still_emitted) {
 
 TEST(portal_switch_off_without_an_action_has_empty_evidence) {
   bool off = false;
-  ValueSample values[] = {lnum("soc", 55, nullptr)};
+  ValueFixture values[] = {lnum("soc", 55, nullptr)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bat", 0, 0, 1)};
   nodes[1].absent_why = "switched_off";
   nodes[1].absent_fn = switch_off_fn;
@@ -427,12 +428,12 @@ TEST(portal_switch_off_without_an_action_has_empty_evidence) {
 
 TEST(portal_fingerprint_follows_an_absent_when_verdict) {
   bool on = true;
-  ValueSample values[] = {lnum("soc", 55, nullptr)};
+  ValueFixture values[] = {lnum("soc", 55, nullptr)};
   NodeDef nodes[] = {lnode("car", NO_PARENT, 0, 0), lnode("bat", 0, 0, 1)};
   nodes[1].absent_why = "switched_off";
   nodes[1].absent_fn = switch_off_fn;
   nodes[1].absent_ctx = &on;
-  const Snapshot s = lsnap(nodes, 2, values, 1);
+  const auto s = lsnap(nodes, 2, values, 1);
   const uint32_t a = fingerprint(s);
   on = false;
   const uint32_t b = fingerprint(s);
