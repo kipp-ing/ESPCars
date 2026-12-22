@@ -27,6 +27,9 @@ struct twai_tx_done_event_data_t {
   bool is_tx_success;
   const Frame *done_tx_frame;
 };
+struct twai_state_change_event_data_t {
+  uint8_t new_sta;
+};
 struct GatewayRoute;
 struct GatewayPort;
 struct TxSlot {
@@ -46,6 +49,7 @@ struct Callback {
 struct GatewayPort {
   void loop_(uint32_t);
   void handle_tx_done_isr(const twai_tx_done_event_data_t *);
+  void handle_state_change_isr(const twai_state_change_event_data_t *);
   void reclaim_orphan_(TxSlot *);
 #include "gateway_owns_slot_.inc"
 #include "gateway_release_slot.inc"
@@ -54,7 +58,7 @@ struct GatewayPort {
   uint8_t last_loop_state_ = TWAI_ERROR_ACTIVE;
   RecoveryBackoff backoff_;
   Callback bus_off_callback_, recovered_callback_;
-  bool bus_off_head_reclaimed_ = true;
+  std::atomic<bool> bus_off_head_halted_{false};
 #if SOC_TWAI_SUPPORT_FD
   OutstandingTracker<TxSlot *, 16, true> outstanding_;
 #else
@@ -81,6 +85,11 @@ struct GatewayPort {
       CHECK(outstanding_.push(&inject_slots_[idx]));
     }
   }
+  void enter_bus_off() {
+    std::lock_guard<std::mutex> lock(mux_);
+    twai_state_change_event_data_t event{TWAI_ERROR_BUS_OFF};
+    handle_state_change_isr(&event);
+  }
   void done(uint8_t i, bool success = false) {
     std::lock_guard<std::mutex> lock(mux_);
     twai_tx_done_event_data_t event{success, &inject_slots_[i].frame};
@@ -91,6 +100,7 @@ static void twai_node_recover(int) {}
 #include "gateway_port_loop.inc"
 #include "gateway_tx_done.inc"
 #include "gateway_reclaim.inc"
+#include "gateway_state_change.inc"
 
 #if SOC_TWAI_SUPPORT_FD
 TEST(gateway_null_release_preserves_live_slot) {
@@ -255,13 +265,17 @@ TEST(v2_untracked_completion_refuses_release_and_counts) {
 TEST(v1_bus_off_reclaims_one_and_lazy_completion_self_heals) {
   GatewayPort p;
   p.submit(4);
-  p.state_.store(TWAI_ERROR_BUS_OFF);
+  p.enter_bus_off();
   p.loop_(1);
   p.loop_(2);
   CHECK_EQ(p.outstanding_.size(), 3);
   CHECK(!p.inject_pool_.is_used(0));
   CHECK_EQ(p.counters_.tx_fail.load(), 1);
-  // Another bus-off is recovered before the loop sees it; v1 lazy reclaim.
+  // A repeated report without a mounted frame must not take a queued one.
+  p.enter_bus_off();
+  p.loop_(3);
+  CHECK_EQ(p.outstanding_.size(), 3);
+  // A completion of a later frame reclaims the older ones (v1 lazy reclaim).
   p.state_.store(TWAI_ERROR_ACTIVE);
   p.done(2, true);
   CHECK(!p.inject_pool_.is_used(1));
@@ -277,7 +291,7 @@ TEST(v1_eager_reclaim_checks_pool_owner_before_pop) {
   GatewayPort p;
   p.submit(2);
   p.inject_slots_[0].index = 1;  // head no longer identifies its pool entry
-  p.state_.store(TWAI_ERROR_BUS_OFF);
+  p.enter_bus_off();
   p.loop_(1);
   CHECK_EQ(p.outstanding_.size(), 2);
   CHECK_EQ(p.inject_pool_.in_use(), 2);

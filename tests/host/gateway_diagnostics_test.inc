@@ -172,7 +172,16 @@ static int twai_node_enable(void *) {
     at_enable();
   return ESP_OK;
 }
-static int twai_node_recover(void *) { return ESP_OK; }
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+static std::function<void()> recover_node;
+#endif
+static int twai_node_recover(void *) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+  if (recover_node)
+    recover_node();
+#endif
+  return ESP_OK;
+}
 static unsigned filter_calls = 0;
 [[maybe_unused]] static int twai_node_config_mask_filter(void *, int, twai_mask_filter_config_t *) {
   ++filter_calls;

@@ -71,10 +71,11 @@ values above.
 *Source:* `cpp` `on_rx_done_cb`, `on_tx_done_cb`, `on_state_change_cb`, `on_error_cb`, `wake_loop_from_isr_`;
 `h` `take_rx_isr_yield`
 
-**CG-ISR-3** The state-change ISR shall only store the new controller state in the atomic `state_`; every
-reaction (log, trigger, sensor, recovery) shall run in loop context.
-*Acceptance:* the handler body is one relaxed store. The loop compares the latest stored state with the one it
-saw on the previous pass, so it can miss intermediate states between passes.
+**CG-ISR-3** The state-change ISR shall only store the new controller state in the atomic `state_` and, on HAL v1,
+mark an entry into bus-off (CG-TX-16); every reaction (log, trigger, sensor, reclaim, recovery) shall run in loop
+context.
+*Acceptance:* the handler body holds these relaxed stores and nothing else. The loop compares the latest stored
+state with the one it saw on the previous pass, so it can miss intermediate states between passes.
 *Source:* `cpp` `handle_state_change_isr`, `loop_`
 
 **CG-ISR-4** The RX ISR of a port without an outbound route shall retrieve the frame into the port's staging
@@ -306,12 +307,16 @@ complete with their original payload.
 is bounded (row (n)); the retry duration is not.
 *Source:* `cpp` `start_`; `core` `OutstandingTracker`
 
-**CG-TX-11** On HAL v1 the loop shall reclaim the frame mounted at bus-off once per bus-off event, under `mux_`,
-only while the port is still bus-off and only if the slot passes CG-TX-9, counting it `tx_fail`; later
+**CG-TX-11** On HAL v1 the loop shall reclaim the frame mounted at bus-off once per entry into bus-off (CG-TX-16),
+under `mux_`, only while the port is still bus-off, only if the driver has not completed that frame, and only if
+the slot passes CG-TX-9, counting it `tx_fail`; later
 completions shall reclaim older orphans in FIFO order. On HAL v2 there shall be no eager reclaim: each mounted
 frame completes through `on_tx_done(false)` and only that frame leaves the tracker.
-*Acceptance:* v1: one orphan freed per bus-off, the rest self-heal; v2: out-of-order batch completions leave
-other driver-owned slots in use.
+*Acceptance:* v1: one orphan freed per bus-off, the rest self-heal; with a completion for the mounted frame
+(classic ESP32) nothing is reclaimed and every frame still queued in the driver keeps its slot and goes out once
+with its own payload; v2: out-of-order batch completions leave other driver-owned slots in use.
+*Rationale:* the C6 never completes the halted frame. The classic ESP32 completes it as failed in the bus-off
+interrupt (`CONFIG_TWAI_ERRATA_FIX_TX_INTR_LOST`), so the next tracked frame is one the driver still points to.
 *Source:* `cpp` `loop_`, `reclaim_orphan_`, `handle_tx_done_isr`; `core` `OutstandingTracker`
 
 **CG-TX-12** Each enabled cyclic sender shall arm one scheduler timeout after the gateway ports are running. Its
@@ -355,6 +360,17 @@ on both HALs. Schema tests cover the default, invalid values, listen-only reject
 *Source:* `py` `_validate_port`, `PORT_SCHEMA`; `core` `tx_arbitration_rank`; `h` `submit_or_hold_`; `cpp`
 `kick_held_`, `drop_held_`, `loop_`
 
+**CG-TX-16** On HAL v1 the loop shall handle every entry into bus-off before it starts the next recovery, also when a
+recovery and a further bus-off both fall between two of its passes. The ISR marks the entry; a completion of the
+mounted frame clears the mark. The loop shall reclaim (CG-TX-11), clear the mark and call `twai_node_recover()`
+inside one `mux_` critical section.
+*Acceptance:* after one and after three further bus-offs hidden between passes, in both `tx_order` modes, the
+tracker holds exactly the frames the driver holds, a port with `tx_queue_depth: 1` sends again, and a frame
+submitted after a recovery that was not followed by a bus-off is not reclaimed.
+*Rationale:* only the loop starts a recovery, so an entry cannot end unhandled. An orphan left in the tracker
+blocks `tx_order: priority` for good and takes a place of `tx_queue_depth` in `fifo` (#298).
+*Source:* `cpp` `loop_`, `handle_state_change_isr`, `handle_tx_done_isr`
+
 ## 4. Health and TX gating
 
 ### 4.1 Health (CG-HLT)
@@ -379,7 +395,11 @@ on the return to `UP`, and nothing between two non-`UP` causes.
 
 **CG-HLT-4** On the loop's first pass that sees `BUS_OFF`, the port shall log
 `Port N: bus-off, starting recovery` at WARN, schedule recovery, fire `on_bus_off` and publish the bus-off
-binary sensor `true` — once per transition.
+binary sensor `true` — once per transition. A recovery that ends in a further bus-off before the next loop pass is
+not a transition: the outage continues with no log line, trigger, sensor sample or `recoveries` count, and the
+backoff keeps its schedule. The lost frames count in `tx_fail`.
+*Acceptance:* one outage with hidden bus-offs yields one log line, one `on_bus_off`, one `on_recovered`, one
+`recoveries`, and the samples `true, false`.
 *Source:* `cpp` `loop_`
 
 **CG-HLT-5** The port shall treat any transition from `BUS_OFF` to a non-bus-off state, as seen by the loop, as
@@ -1043,15 +1063,16 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-TX-8 | `test_slot_sizing.py::test_default_queue_keeps_the_historic_floor`, `::test_tiny_queue_falls_back_to_the_minimum`, `::test_pool_follows_the_deepest_tx_queue`, `::test_cyclic_sends_still_raise_the_floor`, `::test_deepest_queue_wins_over_cyclic_count`; `test_slots.cpp: slot_pool_acquires_every_slot_then_reports_exhaustion`; `test_runtime_contracts.py::test_runtime_codegen_emits_cache_safety_and_route_pool_size` |  |
 | CG-TX-9 | `gateway_hal_test.inc: hal_forward_completion_returns_only_its_original_route_slot`, `hal_completion_checks_original_owner_before_pool_release`, `hal_completion_refuses_foreign_route_destination` [glue_gateway_hal_v1/v2]; `test_slots.cpp: slot_pool_double_release_frees_a_slot_only_once` |  |
 | CG-TX-10 | `gateway_hal_test.inc: v2_recovery_replay_keeps_payload_and_drains_pool` [glue_gateway_hal_v2], `v1_bus_off_reclaims_one_and_lazy_completion_self_heals` [glue_gateway_hal_v1]; `test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` |  |
-| CG-TX-11 | `gateway_hal_test.inc: v1_bus_off_reclaims_one_and_lazy_completion_self_heals`, `v1_eager_reclaim_checks_pool_owner_before_pop` [glue_gateway_hal_v1], `v2_bus_off_mounted_batch_and_queued`, `v2_completion_before_loop_reclaim_thread`, `v2_completion_after_loop_reclaim_thread`, `v2_out_of_order_batch_preserves_other_driver_owners` [glue_gateway_hal_v2]; `test_slots.cpp: tracker_reclaims_each_orphan_exactly_once`, `tracker_reclaim_head_then_complete_never_double_releases`; `test_slots_v2.cpp: v2_tracker_all_batch_orders_keep_other_owners` |  |
+| CG-TX-11 | `gateway_hal_test.inc: v1_bus_off_reclaims_one_and_lazy_completion_self_heals`, `v1_eager_reclaim_checks_pool_owner_before_pop` [glue_gateway_hal_v1], `v2_bus_off_mounted_batch_and_queued`, `v2_completion_before_loop_reclaim_thread`, `v2_completion_after_loop_reclaim_thread`, `v2_out_of_order_batch_preserves_other_driver_owners` [glue_gateway_hal_v2]; `test_slots.cpp: tracker_reclaims_each_orphan_exactly_once`, `tracker_reclaim_head_then_complete_never_double_releases`; `test_slots_v2.cpp: v2_tracker_all_batch_orders_keep_other_owners`; `gateway_priority_test.inc: gateway_bus_off_reported_head_keeps_queued_slots_owned` | **bench**: `busoff-vic-purple` |
 | CG-TX-12 | `test_glue_gateway_senders.cpp: gateway_cyclic_cadence_tracks_phase_with_jitter`, `gateway_cyclic_refused_ticks_and_stall_do_not_burst_or_retry`, `gateway_cyclic_disabled_setup_and_stop_leave_no_timer`, `gateway_cyclic_retries_backpressure_once_then_keeps_phase`, `gateway_cyclic_retries_at_most_once_per_ms_until_next_period`, `gateway_cyclic_stop_inside_inject_cancels_the_executing_timeout`, `gateway_cyclic_restart_inside_inject_leaves_only_the_restart_timer`, `gateway_cyclic_failed_gateway_does_not_send_or_rearm` |  |
 | CG-TX-13 | `test_glue_gateway_senders.cpp: gateway_send_action_calls_inject_once_with_id_and_data` (continuation is structural: void `play`; synchronous automation adapter) |  |
 | CG-TX-14 | `test_glue_gateway_port.cpp: gateway_tx_state_listen_only_ignores_switch` (inject refused both ways); `test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` |  |
 | CG-TX-15 | `gateway_priority_test.inc` (both HAL builds); `test_runtime_contracts.py`; `tests/hil/test_rig_v2.py::test_ring_uses_priority_on_every_transmitting_port` | **bench**: priority order on the wire |
+| CG-TX-16 | `gateway_priority_test.inc: gateway_bus_off_hidden_second_priority`, `gateway_bus_off_hidden_second_fifo`, `gateway_bus_off_hidden_three_in_a_row`, `gateway_bus_off_hidden_does_not_mute_a_one_deep_fifo`, `gateway_bus_off_recovery_between_two_passes_keeps_the_new_frame`, `gateway_bus_off_interrupts_race_the_loop_thread` [glue_gateway_priority_v1/v2]; `test_runtime_contracts.py::test_v1_recovery_starts_only_past_the_orphan_reclaim` | **bench**: `busoff-rx-cyan` |
 | CG-HLT-1 | `test_port_health.cpp: port_health_mapping`; `test_glue_gateway_port.cpp: gateway_health_follows_setup_and_bus_off`, `gateway_start_failure_persists_reason_and_never_wires_routes` |  |
 | CG-HLT-2 | `test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` |  |
 | CG-HLT-3 | `test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `test_tx_gate.cpp: health_watch_tx_off_edges` |  |
-| CG-HLT-4 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop` |  |
+| CG-HLT-4 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `gateway_priority_test.inc: gateway_bus_off_hidden_second_priority`, `gateway_bus_off_hidden_three_in_a_row` |  |
 | CG-HLT-5 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`, `gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`, `gateway_recovers_once_via_warning_or_passive` | **bench**: recovery through WARNING/PASSIVE |
 | CG-HLT-6 | `test_backoff.cpp: backoff_constants_match_the_documented_schedule`, `backoff_doubles_then_saturates_at_the_cap`, `backoff_should_attempt_fires_exactly_once`, `backoff_stable_tick_resets_only_after_the_full_window`, `backoff_bus_off_inside_the_window_voids_the_measurement`, `backoff_full_dead_bus_settles_at_the_cap`, `backoff_due_time_is_millis_wrap_safe`, `backoff_stable_window_is_millis_wrap_safe`; `test_glue_gateway_port.cpp: gateway_loop_attempts_recovery_only_when_bus_off_and_due` |  |
 | CG-HLT-7 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` |  |

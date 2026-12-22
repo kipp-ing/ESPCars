@@ -401,7 +401,9 @@ until the next period. A stalled main loop skips missed periods.
 The first loop-observed transition out of bus-off counts as recovery, including
 ERROR_WARNING or ERROR_PASSIVE. It fires `on_recovered` once, clears the bus-off
 sensor, increments `recoveries` and starts the backoff reset window. A later
-transition to ERROR_ACTIVE does not count again.
+transition to ERROR_ACTIVE does not count again. If the port recovers and goes bus-off
+again before the loop looks, that is still the same outage: no trigger, sensor change,
+log line or `recoveries` count, only `tx_fail` counts the lost frames.
 
 No YAML tunes the recovery schedule — it's a fixed exponential backoff (100
 ms doubling to a 3.2 s cap, `gateway_core.h`'s `RecoveryBackoff`) that only

@@ -193,7 +193,7 @@ struct GatewayPort {
   RecoveryBackoff backoff_;
   Callback bus_off_callback_, recovered_callback_;
   binary_sensor::BinarySensor *bus_off_sensor_ = nullptr;
-  bool bus_off_head_reclaimed_ = true;
+  std::atomic<bool> bus_off_head_halted_{false};
   GatewayRoute *route_out_ = nullptr;
   SlotPool<4> inject_pool_;
   TxSlot inject_slots_[4];

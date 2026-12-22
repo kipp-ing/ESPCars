@@ -606,8 +606,9 @@ class GatewayPort {
   /// Serializes loop-context tracker access against both TWAI ISRs
   /// (same pinned core: masking interrupts is sufficient; ISRs never lock).
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
-  /// One eager head-reclaim per bus-off event (loop context only).
-  bool bus_off_head_reclaimed_{true};
+  /// HAL v1: bus-off halted the mounted frame and no completion came for it. Set by the
+  /// state-change ISR on entry, cleared by a completion or by the loop's reclaim.
+  std::atomic<bool> bus_off_head_halted_{false};
   /// Verify the candidate still belongs to this destination and its original pool.
   /// This cannot identify the driver's mounted pointer (no public API exposes it),
   /// but it refuses an invalid index, wrong owner or already-free slot before pop.

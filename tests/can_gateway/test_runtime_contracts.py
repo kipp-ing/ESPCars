@@ -69,11 +69,28 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
         assert re.findall(
             r"\breturn\s+([^;]+);", _brace_block(source, f"{name}(")
         ) == expected.get(name, ["false"])
-    # State-change is the only reaction-free ISR: exactly one relaxed store.
+    # State-change is the only reaction-free ISR: relaxed stores of the state and of the
+    # halted-frame mark (CG-ISR-3), nothing else.
     body = _brace_block(source, "GatewayPort::handle_state_change_isr(")
-    assert body.count(";") == 1
-    assert "this->state_.store(" in body
-    assert "std::memory_order_relaxed" in body
+    assert body.count(";") == 2
+    assert re.findall(r"this->(\w+)\.store\(", body) == [
+        "bus_off_head_halted_",
+        "state_",
+    ]
+    assert body.count("std::memory_order_relaxed") == 3
+
+
+def test_v1_recovery_starts_only_past_the_orphan_reclaim() -> None:
+    """A recovery outside the reclaim's critical section can leave an orphan (#298)."""
+    body = _brace_block(uncomment(SOURCE.read_text()), "GatewayPort::loop_(")
+    v1, v2 = body.split("const bool attempt")[1].split("#else")[:2]
+    assert (
+        v1.index("portENTER_CRITICAL")
+        < v1.index("reclaim_head(")
+        < v1.index("twai_node_recover(")
+        < v1.index("portEXIT_CRITICAL")
+    )
+    assert "reclaim" not in v2.split("#endif")[0]
 
 
 def test_transmit_has_one_gateway_choke_point() -> None:

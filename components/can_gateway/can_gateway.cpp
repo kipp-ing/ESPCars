@@ -35,8 +35,9 @@
     "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x; set esp32: framework: version: 5.5.6"
 #endif
 
-// IDF 5.5.6: v1 (C6/classic ESP32) has one mounted frame, halted silently at
-// bus-off: eager reclaim + complete() self-healing remain required. v2 (C5)
+// IDF 5.5.6: v1 has one mounted frame. The C6 halts it silently at bus-off:
+// eager reclaim + complete() self-healing remain required. The classic ESP32
+// reports it failed (TX_INTR_LOST errata fix): no reclaim then. v2 (C5)
 // mounts batches up to tx_slot_num; TBFBO=1 fails every mounted frame with a
 // callback, including while bus-off. Never eagerly reclaim on v2 and never
 // infer an orphan from completion order inside a batch. Both retain queued
@@ -503,7 +504,6 @@ void GatewayPort::loop_(uint32_t now_ms) {
       // Schedule recovery, tell the application. Everything here is loop
       // context; the ISR only stored the state atomic.
       ESP_LOGW(TAG, "Port %u: bus-off, starting recovery", this->index_);
-      this->bus_off_head_reclaimed_ = false;
       this->backoff_.on_bus_off(now_ms);
       this->bus_off_callback_.call();
 #ifdef USE_BINARY_SENSOR
@@ -522,19 +522,21 @@ void GatewayPort::loop_(uint32_t now_ms) {
     }
   }
 
+  const bool attempt = state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms);
 #if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
-  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && !this->bus_off_head_reclaimed_) {
-    // The frame mounted on hardware when bus-off struck will never get
-    // on_tx_done (see OutstandingTracker's driver contract) — free its slot
-    // now so a fully-orphaned pool cannot leave the port mute. Queued frames
-    // stay tracked: the driver retains and replays them after recovery.
-    // Must run under the state re-check with interrupts masked: if recovery
-    // already completed (loop was blocked), replay completions own the
-    // reclaim via complete()'s self-healing and the head may be live again.
+  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
+    // Free the slot of a frame the driver halted without a completion (see
+    // OutstandingTracker), else the port can stay mute. Queued frames stay
+    // tracked: the driver replays them after recovery.
+    // bus_off_head_halted_ and not the edge above tells whether there is one: a
+    // recovery and the next bus-off can both fall between two passes (#298).
+    // Reclaim and recover are one step against the ISRs: a recovery started
+    // past an unhandled bus-off would leave its orphan in the tracker.
+    // twai_node_recover() cannot log here, state_ mirrors the driver's state.
     portENTER_CRITICAL(&this->mux_);
     if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
       TxSlot *orphan = nullptr;
-      if (this->outstanding_.peek_head(orphan)) {
+      if (this->bus_off_head_halted_.load(std::memory_order_relaxed) && this->outstanding_.peek_head(orphan)) {
         if (this->owns_slot_(orphan)) {
           this->outstanding_.reclaim_head(orphan);
           this->reclaim_orphan_(orphan);
@@ -542,15 +544,18 @@ void GatewayPort::loop_(uint32_t now_ms) {
           count(this->counters_.double_release_refusals);
         }
       }
+      this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
+      if (attempt)
+        twai_node_recover(this->node_);
     }
-    this->bus_off_head_reclaimed_ = true;
     portEXIT_CRITICAL(&this->mux_);
   }
-
-#endif  // HAL v1 only: every mounted v2 frame completes through on_tx_done.
-
-  if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms)) {
+#else  // Every mounted v2 frame completes through on_tx_done.
+  if (attempt)
     twai_node_recover(this->node_);
+#endif
+
+  if (attempt) {
     // Re-arm at the doubled delay in case the bus stays dead; the schedule only
     // resets after a stable-on-bus period.
     this->backoff_.on_bus_off(now_ms);
@@ -1001,6 +1006,11 @@ void IRAM_ATTR GatewayPort::tap_shed_frame_() {
 #endif  // CAN_GATEWAY_HAS_RX_TAPS
 
 void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *edata) {
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+  // The one mounted frame completed after all: the classic ESP32 reports it in the
+  // bus-off interrupt, after the state change. The next tracked frame is still queued.
+  this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
+#endif
   if (!edata->is_tx_success)
     count(this->counters_.tx_fail);
 #ifdef USE_CAN_GATEWAY_LOG_TAP
@@ -1093,7 +1103,13 @@ void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
 }
 
 void IRAM_ATTR GatewayPort::handle_state_change_isr(const twai_state_change_event_data_t *edata) {
-  // Nothing but the atomic store happens in interrupt context.
+  // Nothing but atomic stores happens in interrupt context.
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+  // Entry only: while bus-off the driver mounts nothing, so a repeated report halts nothing.
+  if (edata->new_sta == TWAI_ERROR_BUS_OFF &&
+      this->state_.load(std::memory_order_relaxed) != static_cast<uint8_t>(TWAI_ERROR_BUS_OFF))
+    this->bus_off_head_halted_.store(true, std::memory_order_relaxed);
+#endif
   this->state_.store(static_cast<uint8_t>(edata->new_sta), std::memory_order_relaxed);
 }
 

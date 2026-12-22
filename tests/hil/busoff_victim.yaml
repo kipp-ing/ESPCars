@@ -1,6 +1,10 @@
-# Bench only: numbered frames on the port under test, every 10 ms. Only the wire side of
+# Bench only: numbered frames on the port under test, every 10 ms by default. Only the wire side of
 # can_gateway is used, as in any consumer.
-# vars: slot (0 or 1), port_id, tx, rx, own_id, witness_id, rail (C++ condition)
+# vars: slot (0 or 1), port_id, tx, rx, own_id, witness_id, rail (C++ condition);
+# optional: order (tx_order), every (cadence)
+defaults:
+  order: priority
+  every: 10ms
 esphome:
   includes:
     - busoff_bench.h
@@ -12,7 +16,7 @@ can_gateway:
   id: gw
   ports:
     - id: ${port_id}
-      tx_order: priority
+      tx_order: ${order}
       tx_pin: GPIO${tx}
       rx_pin: GPIO${rx}
       bit_rate: 125kbps
@@ -27,7 +31,7 @@ can_gateway:
   statistics:
     log_interval: 2s
 interval:
-  - interval: 10ms
+  - interval: ${every}
     then:
       - lambda: busoff::victims[${slot}].tick(${rail} && millis() > 3000);
   - interval: 1s

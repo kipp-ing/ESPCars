@@ -452,10 +452,13 @@ template<uint8_t N> class SlotPool {
 // ---------------------------------------------------------------------------------------------
 
 /// Tracks accepted driver pointers under the ESP-IDF 5.5.6 contracts:
-///  - HAL v1 (C6/classic ESP32): one mounted frame, FIFO completions. Bus-off clears
-///    TX_BUFF_OCCUPIED without TX0_DONE; recovery replaces p_curr_tx[0]. The halted
-///    frame never completes. complete() reclaims older orphans (lazy self-healing),
-///    or the loop reclaims the head once while still bus-off.
+///  - HAL v1 (C6/classic ESP32): one mounted frame, FIFO completions. On the C6 bus-off
+///    clears TX_BUFF_OCCUPIED without TX0_DONE; recovery replaces p_curr_tx[0]. The
+///    halted frame never completes. complete() reclaims older orphans (lazy self-healing),
+///    or the loop reclaims the head once per bus-off entry, before it starts recovery.
+///    On the classic ESP32, CONFIG_TWAI_ERRATA_FIX_TX_INTR_LOST adds TX0_DONE to the same
+///    interrupt, after the state change: on_tx_done(false) pops the frame and the new
+///    head is a pointer the driver still queues, so the loop must not reclaim it.
 ///  - HAL v2 (SOC_TWAI_SUPPORT_FD): up to tx_slot_num mounted frames (HAL limit 8).
 ///    SETTINGS.TBFBO defaults to 1 and IDF never changes it: bus-off fails every
 ///    mounted frame, each with on_tx_done(false). FSM callbacks precede TX callbacks
@@ -526,7 +529,8 @@ template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTrack
   }
 
   /// Eager orphan reclaim while the port is bus-off: pops the halted head, if any. Only valid
-  /// while the port state is bus-off (see the contract above); at most once per bus-off event.
+  /// while the port state is bus-off and the mounted frame got no completion (see the contract above);
+  /// at most once per bus-off entry.
   CAN_GATEWAY_CORE_INLINE bool reclaim_head(T &out) {
     if (AllComplete || this->count_ == 0)
       return false;
