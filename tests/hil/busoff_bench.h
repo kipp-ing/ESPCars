@@ -43,6 +43,9 @@ static constexpr uint32_t LISTEN_MS = 5000;
 static constexpr uint32_t MAX_SHOTS = 60, MIN_SHOT_PERIOD_MS = 1000, MAX_REPEAT_S = 60;
 // Own numbered traffic: 100 ms by default, faster only for a bounded time.
 static constexpr uint32_t OWN_PERIOD_MS = 100, MIN_OWN_PERIOD_MS = 10, MAX_LOAD_S = 90;
+// After a shot: own frames wait for the victim. Without its acknowledge every one costs TEC here,
+// until the injector goes bus-off itself. Frames still in the ring count as heard this long.
+static constexpr uint32_t DRAIN_MS = 50;
 static constexpr uint32_t NO_ID = UINT32_MAX;
 
 inline uint32_t get_seq(const uint8_t *d) { return ((uint32_t) d[0] << 16) | ((uint32_t) d[1] << 8) | d[2]; }
@@ -153,6 +156,8 @@ class Injector {
         ESP_LOGW("busoff", "BO REFUSED %s", why);
       } else {
         this->fire_(port, pulses);
+        fired_ = true;
+        fired_ms_ = esphome::millis();
       }
     }
     // Own traffic: only after the listen phase and only while the victim is there to acknowledge.
@@ -160,7 +165,8 @@ class Injector {
       own_period_ms_ = OWN_PERIOD_MS;
       ESP_LOGI("busoff", "BO LOAD done tx=%u", (unsigned) tx_seq_);
     }
-    if (pending_ == 0 && now - sent_ms_ >= own_period_ms_ && this->refusal_(now) == nullptr) {
+    if (pending_ == 0 && now - sent_ms_ >= own_period_ms_ && this->refusal_(now) == nullptr &&
+        (!fired_ || victim.last_ms - fired_ms_ - DRAIN_MS < 0x80000000u)) {
       sent_ms_ = now;
       if (send_seq(port, own_id_, tx_seq_)) {
         tx_seq_++;
@@ -309,7 +315,8 @@ class Injector {
       repeat_shot_ms_{0};
   uint32_t own_period_ms_{OWN_PERIOD_MS}, load_start_ms_{0}, load_ms_{0};
   Console console_;
-  bool listening_{false};
+  bool listening_{false}, fired_{false};
+  uint32_t fired_ms_{0};
   uint32_t listen_start_ms_{0}, pending_{0}, pending_ms_{0}, sent_ms_{0}, tx_seq_{0}, tx_refused_{0};
 };
 

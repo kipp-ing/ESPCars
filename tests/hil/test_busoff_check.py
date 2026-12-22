@@ -411,3 +411,22 @@ def test_every_image_exists_and_injectors_boot_disarmed():
     assert f"MAX_PULSES = {B.PULSES};" in header
     for limit in ("MAX_SHOTS = 60", "MAX_REPEAT_S = 60", "MAX_LOAD_S = 90"):
         assert limit in header
+
+
+def test_injector_that_goes_bus_off_itself_fails():
+    c = flap()
+    c.lines["cyan"].insert(5, [3.0, "[E][busoff:025]: BO injector itself is bus-off"])
+    assert any("injector itself" in p for p in c.grade()[0])
+
+
+def test_flap_needs_reports_of_both_ports_from_one_pass():
+    c = flap()
+    for line in c.lines["yellow"]:
+        if "flap can1" in line[1]:
+            line[0] += 0.3
+    assert any("do not belong together" in p for p in c.grade()[0])
+    # One pass cut in half by the end of the capture is no fault.
+    c = flap()
+    last = max(i for i, x in enumerate(c.lines["yellow"]) if "BO route" in x[1])
+    del c.lines["yellow"][last]
+    assert c.grade()[0] == []

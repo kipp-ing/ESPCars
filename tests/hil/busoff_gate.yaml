@@ -30,7 +30,7 @@ can_gateway:
         then:
           - lambda: busoff::victims[${slot}].on_frame(can_id, dlc, &data[0]);
 interval:
-  - interval: 40ms
+  - interval: 28ms
     then:
       - lambda: |-
           for (int i = 0; i < 20; i++)

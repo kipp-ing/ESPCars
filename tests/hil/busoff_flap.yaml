@@ -1,6 +1,6 @@
 # Bench only (#77): one port of the forwarding pair: numbered frames from its neighbour, a decode
 # sensor on them and a periodic can_gateway.send. TX order and queue depth are the defaults.
-# vars: slot (0 or 1), port_id, tx, rx, own_id, peer_id, route_id (the route from this port)
+# vars: slot (0 or 1), port_id, tx, rx, own_id, peer_id
 esphome:
   includes:
     - busoff_bench.h
@@ -44,6 +44,3 @@ interval:
                 port: ${port_id}
                 can_id: ${own_id}
                 data: !lambda return busoff::flaps[${slot}].next(id(${port_id}));
-  - interval: 1s
-    then:
-      - lambda: busoff::flaps[${slot}].report("${port_id}", id(${port_id}), id(${route_id}));

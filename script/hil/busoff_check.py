@@ -392,8 +392,8 @@ def grade_shots(row, logs, sizes, name):
     if len(good) != want:
         problems.append(f"clean shots {len(good)}/{want}")
     vic, wit = dut.reports("vic", row.port), inj.reports("wit")
-    first, last, seen = vic[0].kv, vic[-1].kv, wit[-1].kv
-    recovered = last["recov"] - first["recov"]
+    last, seen = vic[-1].kv, wit[-1].kv
+    recovered = min(len(dut.all("recovered", row.port)), last["recov"])
     if len(off) != want or recovered != want:
         problems.append(f"bus-off {len(off)}, recovered {recovered}, want {want}")
     if last["off"] or last["run"]:
@@ -451,6 +451,10 @@ def reachable(seconds, period_s=FLAP_PERIOD_MS / 1000):
     return count
 
 
+def near(record, others):
+    return any(abs(record.at - other.at) < 0.1 for other in others)
+
+
 def grade_flap(row, logs, sizes, name):
     problems, dut, inj, peer = [], logs[row.dut], logs[row.inj], logs[row.peer]
     seconds = sizes["flap_s"]
@@ -474,8 +478,11 @@ def grade_flap(row, logs, sizes, name):
 
     sick, well = dut.reports("flap", row.port), dut.reports("flap", row.sibling)
     route = dut.reports("route", row.sibling)
-    if not len(sick) == len(well) == len(route):
-        raise ValueError("incomplete reports")
+    # One pass prints all of them; MARK or END can cut the first or last pass.
+    well = [r for r in well if near(r, sick) and near(r, route)]
+    sick, route = ([r for r in found if near(r, well)] for found in (sick, route))
+    if not len(sick) == len(well) == len(route) >= 3:
+        raise ValueError("the reports of the two ports do not belong together")
     end, ill, sent = well[-1].kv, sick[-1].kv, peer.reports("wit")
     # The healthy port saw every number of its neighbour, from 0 to the last one sent.
     zero(problems, row.sibling, end, "miss", "dup", "back", "ovf", "untr", "dbl")
