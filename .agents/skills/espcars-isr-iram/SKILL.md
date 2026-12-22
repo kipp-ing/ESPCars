@@ -7,7 +7,7 @@ description: Review ISR and IRAM safety when interrupt handlers, shared state, l
 
 Sources: [AGENTS.md](../../../AGENTS.md),
 [CONVENTIONS.md](../../../docs/CONVENTIONS.md),
-[architecture contexts](../../../docs/robustness/gap-architecture.md), and
+[architecture contexts](../../../docs/ARCHITECTURE.md#execution-contexts), and
 [review cg#2/cg#3](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/REVIEW-esphome-2026-11.md#L120-L121).
 Distinguish ISR, any-task and loop-only entry points. `gateway_core.h` stays
 ESPHome- and IDF-free. ISR/lock-free changes require new `tests/host/` cases;

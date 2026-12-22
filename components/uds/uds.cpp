@@ -316,7 +316,7 @@ void UdsHub::build_poll_table_() {
     }
     if (seen)
       continue;
-    // Design §5: the group's interval is the minimum across the entities bound to it, and every
+    // UDS-SCHED-1: the group's interval is the minimum across the entities bound to it, and every
     // one of them publishes from each response. Per-sensor due times against a shared request
     // would put the same three bytes on the wire once per sensor.
     uint32_t interval = b.interval_ms;
@@ -820,7 +820,7 @@ void UdsHub::handle_negative_(const ResponseCheck &rc, uint32_t now) {
     case NrcClass::NRC_CLASS_UNSUPPORTED:
     case NrcClass::NRC_CLASS_DENIED:
       // Permanent. Polling a DID this ECU does not implement forever is how a diagnostic client
-      // makes itself a nuisance on a bus (design §4).
+      // makes itself a nuisance on a bus (UDS-SCHED-6).
       this->suspend_in_flight_(rc.nrc);
       return;
     default:  // NRC_CLASS_BUSY, NRC_CLASS_OTHER
@@ -1169,7 +1169,7 @@ bool UdsHub::request_read(const char *group_name) {
   }
   if (!this->check_group_access_(gi))
     return false;
-  // The design's floor: uds.read accepts SAFE_READ groups only, whatever allow_active_services
+  // UDS-U10, the floor: uds.read accepts SAFE_READ groups only, whatever allow_active_services
   // says. The flag covers only service identifiers that cannot change ECU state.
   if ((g.flags & GROUP_FLAG_SAFE_READ) == 0) {
     ESP_LOGW(TAG, "%s: uds.read refused: group '%s' is not a safe read — use uds.execute", this->log_name_, g.name);

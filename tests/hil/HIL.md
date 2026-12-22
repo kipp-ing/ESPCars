@@ -454,6 +454,16 @@ Outside this campaign are deep sleep (AWAKE stays high on Yellow), USB or
 12 V replug as reset tests, card swap, 36/72-minute holds and queues older than
 10 minutes.
 
+### portal_check on Yellow (WiFi)
+
+[portal-check-yellow.yaml](portal-check-yellow.yaml) has template entities and the restart button
+only; WiFi from the ignored `tests/hil/secrets.yaml`. Flash it with `hil_flash.py yellow` in a
+session holding all three boards, run `script/hil/portal_check.py --out <new dir>` (about 10 min,
+5 of them waiting for a nonce to expire), then restore the ring with `flash.sh` and `verify.py`.
+The command, the rows and the manual remainder are in [BENCH.md](../portal/BENCH.md).
+`--grade <dir>/capture.json` grades a finished run again. The output holds the board's IP address:
+keep it outside the repo.
+
 ## Full-load SD collection (500 kbit, 90 %)
 
 Use these images only on the isolated HIL bench. Each generator offers
@@ -525,6 +535,21 @@ A reset during SD writes can wedge a card; retention can delete chunks on a
 timer. No SD stress/retention/format procedure is part of R1, and no retired
 Orange SD config is silently mapped to Yellow. See `P9-RUNBOOK.md` for current
 supported roles and deferred evidence.
+
+## can_gateway check (#74, #140)
+
+`gateway_check.py` grades the `gw-*` images (they transmit). Run it in one held
+session and restore the ring images afterwards; logs go outside the repo.
+
+```sh
+for b in cyan yellow purple; do
+  .venv/bin/python script/hil/hil_flash.py $b tests/hil/gw-$b.yaml || exit 1
+done
+.venv/bin/python script/hil/gateway_check.py capture "$LOGS"   # 100 s, exit 0 = all rows
+# verify.py with the #74 rule loaded:
+script/hil/flash.sh cyan purple && .venv/bin/python script/hil/hil_flash.py yellow tests/hil/ring-yellow-e2e.yaml &&
+.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
+```
 
 ## UDS timing on segA
 
@@ -634,3 +659,27 @@ captures and every check pass. Keep both logs from each run with the verdict.
 | P9-14-P2-star | `mini` | 13 | Two pending NRCs extend P2. Slow foreign reassembly completes, followed by a gap longer than P2 and a positive response within P2*. |
 | P9-14-warning | `mini` | 14, 15 | Silence produces one warning edge. The next accepted response clears it with one edge. |
 | P9-14-64-bit | `mini` | 16–22 | Raw response bytes and exact UDS extractor bits match each CSV vector, including signed and byte-swapped values. The hardware hook checks exact bits before float conversion. |
+
+## CCP check on segA
+
+`script/hil/ccp_check.py` runs the CCP rows of [#142](https://github.com/kipp-ing/ESPCars/issues/142)
+and reproduces [#322](https://github.com/kipp-ing/ESPCars/issues/322) items 1 and 4 on the isolated
+Cyan bus0–Yellow can1 pair: [diag-cyan-ccp.yaml](diag-cyan-ccp.yaml) is the master,
+[diag-yellow-ccp.yaml](diag-yellow-ccp.yaml) a simulated slave with a fictional station and data.
+Never point the master at an ECU. It listens for at least 5 s before its first frame and stays
+silent if anything is on the segment. Exit 0 means all rows passed; the `#322` rows pass while the
+current behaviour reproduces, so a fix for #322 has to change them.
+
+Compile the two images and the three ring images outside the lock, then from the repo root:
+
+```bash
+export CCP_DIR="$(mktemp -d)"
+.venv/bin/python script/hil/bench_lock.py run --purpose "ccp check" cyan yellow purple -- bash -c '
+  restore() { script/hil/flash.sh && .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75; }
+  trap "restore || exit 1" EXIT
+  .venv/bin/python script/hil/hil_flash.py yellow tests/hil/diag-yellow-ccp.yaml &&
+  .venv/bin/python script/hil/hil_flash.py cyan tests/hil/diag-cyan-ccp.yaml &&
+  .venv/bin/python script/hil/ccp_check.py capture "$CCP_DIR" &&
+  .venv/bin/python script/hil/ccp_check.py grade "$CCP_DIR"
+'
+```

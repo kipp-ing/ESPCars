@@ -4,7 +4,7 @@
 # const array, so the whole decode path — catalog open, name resolution, group
 # scheduling, bit extraction, scale evaluation, entity publishing — is compiled
 # and linked here without a partition existing anywhere. That is the only reason
-# the second source exists (design §2).
+# the second source exists (format §10).
 #
 # Every field name below comes from tests/uds/fixtures/mini.manifest.json. None
 # of it is hand-derived, and none of it is a magic number: the catalog owns each
@@ -98,7 +98,7 @@ uds:
 
   # A hub with no entities at all: actions only, and the flag that unlocks them.
   # Sizing has to survive zero bindings, and the SAFE_READ gate still applies to
-  # `uds.read` on this hub whatever the flag says (design §6).
+  # `uds.read` on this hub whatever the flag says (UDS-U10).
   - id: mini_active
     isotp_id: tp_active
     catalog:
@@ -108,7 +108,7 @@ uds:
 
 sensor:
   # Two fields of DID 0x0101: one request serves both, and the group's interval
-  # is the minimum across them (design §5) — 10s here, not 30s.
+  # is the minimum across them (UDS-SCHED-1) — 10s here, not 30s.
   - platform: uds
     uds_id: mini
     field: DT_Mini_Voltage_Maximum_Cell

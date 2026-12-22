@@ -28,7 +28,8 @@ TOKEN = "/*PORTAL_UI*/null"
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(not NODE, reason="node not installed")
 
-RAW_MAX, GZ_MAX = 45 * 1024, 15 * 1024  # P14: <= 45 KB raw, <= 15 KB gzip -9
+# P14: <= 45 KB raw, <= 15 KB gzip -9; +128 B for the unanswered-POST limit (#315)
+RAW_MAX, GZ_MAX = 45 * 1024, 15 * 1024 + 128
 
 
 def fixture(name):

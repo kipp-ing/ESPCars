@@ -10,8 +10,7 @@ updates the row in the same PR. `tests/docs/test_architecture.py` enforces the a
 
 Specs: [can_gateway](can_gateway-spec.md), [isotp](isotp-spec.md), [uds](uds-spec.md), [ccp](ccp-spec.md),
 [sd_logger](sd_logger-spec.md), [linbus](linbus-spec.md), [portal](portal-spec.md). Layout, commands and hard rules:
-[CONVENTIONS.md](CONVENTIONS.md). Bench: [HIL.md](../tests/hil/HIL.md). Assessment behind the dependency rules:
-[gap-architecture.md](robustness/gap-architecture.md).
+[CONVENTIONS.md](CONVENTIONS.md). Bench: [HIL.md](../tests/hil/HIL.md).
 
 ## Component graph
 
@@ -184,24 +183,25 @@ ISR fills are always internal, and only task-to-task buffers move to PSRAM. "Gua
 - Behind a full record ring the tap rings add their own time before the first loss.
 
 Loss without a full buffer: a tap record is also discarded, and counted in `card_dropped`, when its ring made no
-progress for 10 min or there is no writable file.
+progress for 10 min. While there is no writable file, tap records stay in their tap rings; an overflow there counts
+in `tap_dropped`.
 
 ## Dependency rules
 
-From [gap-architecture §4.2](robustness/gap-architecture.md). Each is a rule (target) with its as-is state.
+Each is a rule (target) with its as-is state.
 
 | # | Rule | State |
 |---|---|---|
-| 1 | Interface headers only: never include another component's implementation header | *broken* → #152 |
-| 2 | Context tags on every public method, enforced where cheap | *partly*: entry points above |
-| 3 | Shared primitives for cross-context data | *broken* → #125 |
-| 4 | No user automations in a drain | *partly*: isotp defers YAML delivery to its own loop, with an ordered inline fallback at capacity → #124 |
-| 5 | One priority table with `static_assert`s | *holds* |
-| 6 | Hardware ownership validated at config time | *holds* for SPI2 and ADC1; UART allocator mirror and the httpd port-only check stay as decided in #111 |
+| 1 | Dependencies point down; a component includes another component's interface header only, never its implementation header | *broken* → #152 |
+| 2 | Every public method is tagged `ISR`, `any-task` or `loop-only` ([Context tags](#context-tags)), enforced where cheap (`inject`'s task check is the model) | *partly*: entry points above |
+| 3 | Cross-context data moves only through shared primitives (SPSC ring, seqlock, relaxed atomic counters); anything else needs a written justification and a real-thread host test | *broken* → #125 |
+| 4 | Callbacks into another component run in loop context, are bounded and never run user automations: they buffer, and publish from the receiver's own `loop()` | *partly*: isotp defers YAML delivery to its own loop, with an ordered inline fallback at capacity → #124 |
+| 5 | One task priority table, with `static_assert`s for the relations ([Task priorities](#task-priorities)) | *holds* |
+| 6 | Hardware ownership is validated at config time; a component that bypasses an ESPHome bus component registers its claim | *holds* for SPI2 and ADC1; UART allocator mirror and the httpd port-only check stay as decided in #111 |
 | 7 | Every TX path names its gates; a TX action or polled binding on a `listen_only` port is a config error | *holds* for declared constructs; passive hubs stay valid |
-| 8 | Port health reaches every dependent | *holds*: isotp, uds and ccp read `tx_state`, the sd tap reads the switch-free `health`; one report per transition |
-| 9 | No main-loop wait over 50 ms | *broken* → #126, #147 |
-| 10 | No source-extraction tests | *broken* → #148 |
+| 8 | Port health reaches every dependent, which reports the transport as the cause, once, not per timeout | *holds*: isotp, uds and ccp read `tx_state`, the sd tap reads the switch-free `health`; one report per transition |
+| 9 | No main-loop wait over 50 ms (`WARN_IF_BLOCKING_OVER_MS`): blocking card and flash work runs on the owning task, `setup()` only starts things | *broken* → #126, #147 |
+| 10 | No source-extraction tests: logic a test needs moves into a freestanding core | *broken* → #148 |
 
 ## Resource ownership
 
@@ -247,7 +247,7 @@ with the ISRs: bus-off and switch read again, driver-owned plus held frames belo
 | (h) | uds polled bindings (`update_interval` ≠ `never`) | automatic from boot | SAFE_READ groups only; no polling on a `listen_only` port | `tx_state` up; hub enabled (default true); catalog ready, which refuses SAFE_READ on a non-read service; in `send_request_` SAFE_READ again, no session or security requirement, size; then (g) | **on** | yes, via (g) |
 | (i) | `uds.read` | action | SAFE_READ groups only; port not `listen_only` | `tx_state` up; not `listen_only`; hub enabled; catalog ready; no session or security requirement; SAFE_READ whatever `allow_active_services` says; queue not full. Port down and disabling the hub drop queued requests. Sent as (h) | — | yes, via (g) |
 | (j) | `uds.execute`, `uds.raw` | action | `allow_active_services`, default **false**; port not `listen_only` | as (i) but `allow_active_services` instead of SAFE_READ, checked again at the send. `uds.raw` carries free bytes: no group, session or security check | off | yes, via (g) |
-| (k) | ccp: `ccp.connect`, `ccp.disconnect`, `ccp.get_version`, `ccp.exchange_id`, `ccp.set_mta`, `ccp.upload`, `ccp.short_upload`, `ccp.download`, `ccp.select_cal_page`, `ccp.read_memory`, `ccp.write_memory`, `ccp.start_daq`, `ccp.stop_daq`, `ccp.daq_read`, `ccp.raw` → `CcpHub::send_` | action. Multi-step actions send follow-ups from response callbacks; the teardown of a DAQ read is retried from `loop()` until it is sent | write commands (`is_write_command`) need `allow_write`, default **false**; port not `listen_only`. `START_STOP`, `START_STOP_ALL` and `GET_DAQ_SIZE` are **not** write-gated, so `ccp.start_daq` needs no `allow_write` | `tx_state` up; hub enabled; write gate; one command in flight; inject. A port-down edge finishes the command in flight with `0xFC`; a refused memory follow-up reports a synchronous `0xFD` ([ccp spec §3](ccp-spec.md)) | — | yes: at `send_` and via inject |
+| (k) | ccp: `ccp.connect`, `ccp.disconnect`, `ccp.get_version`, `ccp.exchange_id`, `ccp.set_mta`, `ccp.upload`, `ccp.short_upload`, `ccp.download`, `ccp.select_cal_page`, `ccp.read_memory`, `ccp.write_memory`, `ccp.start_daq`, `ccp.stop_daq`, `ccp.daq_read`, `ccp.raw` → `CcpHub::send_` | action. Multi-step actions send follow-ups from response callbacks; the teardown of a DAQ read is retried from `loop()` until it is sent; a status step the write gate refuses fails once instead | write commands (`is_write_command`) need `allow_write`, default **false**; port not `listen_only`. `START_STOP`, `START_STOP_ALL` and `GET_DAQ_SIZE` are **not** write-gated, so `ccp.start_daq` needs no `allow_write` | `tx_state` up; hub enabled; write gate; one command in flight; inject. A port-down edge finishes the command in flight with `0xFC`; a refused memory follow-up reports a synchronous `0xFD`, except on a down port, where it only ends the sequence ([ccp spec §3](ccp-spec.md)) | — | yes: at `send_` and via inject |
 | (l) | C++ lambdas | user code | **none**: lambdas skip every config check | those of the row they enter: (d), (e), (g), (i)–(k). inject's gates always apply | — | yes, via inject |
 | (m) | ISR hook (`USE_CAN_GATEWAY_ISR_HOOK`) | — | — | inject refuses ISR context before any task API or TX state, counts `inject_isr_refusals`, logs nothing | **off** | always refused: a hook cannot transmit (#157) |
 | (n) | Held frames, hardware retries and bus-off replay | completion ISR and loop for held frames; the driver for the rest | `tx_order`: `fifo` (default) or `priority`. Retries are unlimited (`fail_retry_cnt = -1`) | held frames (`priority` only): `kick_held_` submits one when the driver holds none, the switch is on and the port is not bus-off. The next loop pass drops them on switch-off (`tx_switch_drops`) or bus-off (`tx_fail`). FIFO keeps the frames queued in the driver at bus-off and replays them | **on** for driver retries and FIFO replay | held frames: yes. Driver-owned frames: **no**, up to one per `priority` port or `tx_queue_depth` per FIFO port still go out. Without an ACKing peer the retry duration is unbounded (F-069, [#161](https://github.com/kipp-ing/ESPCars/issues/161)) |
@@ -259,8 +259,9 @@ Three facts follow from the table:
 - **Forwarding and inject share one CAN TX admission path.** Only the controller's ACK and error frames (a) and the
   driver's own retries and replays (n) reach the wire without passing it.
 - **The switch gates every new CAN TX admission**: (c) to (l), with (m) always refused. isotp, uds and ccp drop work in
-  flight and queued work without replay. The one exception is ccp: a DAQ stop that could not be sent stays pending and
-  goes out when TX is available again, because the ECU would otherwise keep streaming. Reception continues: isotp still
+  flight and queued work without replay. The one exception is ccp: a DAQ stop that could not be sent, and
+  the status step after it, stay pending and go out when TX is available again, because the ECU would otherwise keep
+  streaming. Reception continues: isotp still
   delivers Single Frames, and passive consumers of a `listen_only` port are not affected by the switch. After switch-off
   only (a) and the bounded driver-owned set of (n) can still transmit; there is no driver flush.
 - **Lower-layer actions bypass upper gates.** `isotp.send` and `can_gateway.send` can emit any UDS service that a hub
@@ -272,8 +273,8 @@ Three facts follow from the table:
 |---|---|---|---|---|
 | (a) | Commander schedule headers (break, sync, PID) | automatic, in `lin_uart_evt` | `mode: commander`; schedule entry due; bus idle; no pending echo; table lock free at once; no pending self-test stop. Sync and PID need a successful break and baud restore | **on** with a schedule. Commander is the default mode |
 | (b) | Response publishing on a matching header | automatic, commander and responder; a commander also answers a header that another node sent (`LinProtocolHandler::on_id`) | not `mode: listener`; configured response; one-tick wait for the table lock; enough of the response budget left and no later byte already received; no pending self-test stop; baud restored | on when `responses:` is set |
-| (c) | `linbus.update_response` | action | only IDs declared under `responses:`; a constant other ID is a config error (#155). A refused ID, length conflict, full table or busy lock keeps the old response and sets the loop warning | configured IDs only |
-| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config and action | commander only. Runs its own schedule and responses; stopping pauses TX until the saved tables are restored | off |
+| (c) | `linbus.update_response` | action | only IDs declared under `responses:` (also with empty `data`); a constant other ID is a config error (#155). Sends nothing itself: it changes, clears or re-enables what (b) sends. A refused ID, more than 8 bytes, a length conflict, a full table or a busy lock keeps the old response and sets the loop warning | configured IDs only |
+| (d) | Self-test: `self_test: true` or `linbus.run_self_test` | config and action | commander only: a config error elsewhere, a no-op at runtime. Adds headers and responses for nine fixed IDs, `0x3C`/`0x3D` included, over the user's entries; other user traffic keeps running. All nine fit or nothing is installed. Then the gates of (a) and (b). Continues after PASS until stopped; stopping pauses all TX until the saved tables are restored, then user traffic resumes | off |
 
 `mode: listener` transmits nothing. There is no switch for LIN.
 

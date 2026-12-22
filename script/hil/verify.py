@@ -352,6 +352,7 @@ def main() -> int:
                     f"tests/hil/{prefix}-{name}.yaml",
                     "tests/hil/ring-yellow-sd.yaml",
                     "tests/hil/ring-yellow-sd-wifi.yaml",
+                    "tests/hil/ring-yellow-e2e.yaml",
                 )
                 if prefix == "ring" and name == "yellow"
                 else (f"tests/hil/{prefix}-{name}.yaml",)

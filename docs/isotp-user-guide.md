@@ -8,7 +8,8 @@ ISO-TP instance allocates its transport buffers in PSRAM at setup. TX and RX
 each use `max_message_size` bytes, and a configured `on_message` adds a third
 buffer of the same size. The `Transport buffers` line in `dump_config` reports
 placement and size, or reports an allocation failure if the instance could
-not start.
+not start. Such an instance refuses every send and counts `sends_refused`; the
+first refusal also logs a warning.
 
 Extended addressing requires both `target_address` (the peer's destination byte
 on outgoing frames) and `source_address` (our local destination byte on received
@@ -43,6 +44,12 @@ Config validation warns about deferred actions, including in nested branches.
 `isotp.send` accepts 1–4095 bytes, further bounded by the instance's
 `max_message_size`. Static lists and UTF-8 strings are checked during configuration;
 lambda payloads are checked at their full length at runtime before any transmission.
+
+**Migration (breaking change).** A quoted string is always sent as its UTF-8 bytes. Earlier versions
+sent a quoted number as one byte: `data: "0x22"` or `data: "22"` put `22` or `16` (hex) on the bus, and
+now puts `30 78 32 32` or `32 32`. To keep the single byte, write a list or drop the quotes:
+`data: [0x22]` or `data: 0x22`. This also applies to a quoted value that reaches `data` through a
+substitution.
 
 The C++ consumer's `on_sent()` and `messages_sent` are updated in the same loop
 pass that accepts the final frame, including frame 8 of the pass. Acceptance by

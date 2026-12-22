@@ -2,13 +2,11 @@
 
 2026-07-28. Extends `docs/sd_logger-spec.md`; validation rules continue from V21.
 
-**Build state.** §3/§4/§7 (chunk lifecycle, rotation bounds, retention, `#gap`)
-are Phase A and are built. §5/§6/§8/§8a — the `esp_http_server`, the four
-endpoints, `Range`, the serving guard, ring-fill backpressure and the index mutex
-— are Phase B and are built as of this line; see §5d for the questions it had to
-answer and how. **Nothing in either phase has been on hardware.** No board has
-served a chunk, no `#gap` line has been written to a card, and the acceptance
-criteria in §6 and §9 are all still owed.
+**Build state.** Both phases are built and run on hardware: chunk lifecycle, rotation, retention and `#gap`
+(Phase A), the HTTP server, `Range`, serving guard, backpressure and index mutex (Phase B). The binding rules are
+in [sd_logger-spec.md](sd_logger-spec.md) §9; this document keeps the reasons. Measured results are in §9 item 5,
+what is still owed on the bench in [#84](https://github.com/kipp-ing/ESPCars/issues/84) and
+[#304](https://github.com/kipp-ing/ESPCars/issues/304).
 
 Requirement, in the user's words: **"store everything all the time"** and
 **"upload automatically via WiFi"**. This document is how those two get

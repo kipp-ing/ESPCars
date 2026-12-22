@@ -1,4 +1,4 @@
-"""THE CROSS-CHECK (design doc §8): two independent derivations of a real
+"""THE CROSS-CHECK (uds-spec §10): two independent derivations of a real
 ECU's interface — the factory database (compiled into a private
 `bms-live.dcat`) and reverse-engineered tables curated independently —
 asserted against each other, DID by DID, aspect by aspect.

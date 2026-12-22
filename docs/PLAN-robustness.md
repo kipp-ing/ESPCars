@@ -11,14 +11,14 @@ review rounds, and to use esp_timing often for timing and heap. The
 
 This plan rests on three read-only gap reports from 2026-12-06:
 
-- [`robustness/gap-architecture.md`](robustness/gap-architecture.md): the architecture is
+- [The architecture gap report](https://github.com/kipp-ing/ESPCars/blob/6911c4cb9a0ed5440b5443eec69375250c92b869/docs/robustness/gap-architecture.md) (superseded by [ARCHITECTURE.md](ARCHITECTURE.md)): the architecture is
   sound, with no cycles, pure cores and bounded rings. It has no written contract
   across components. §4 proposes ten rules and ranks ten refactorings.
 - [The process gap report](https://github.com/kipp-ing/ESPCars/blob/d32cd38600b4614fb22c2b0dfa08fa229fe3d5a8/docs/robustness/gap-process.md) (deleted in F5; its
   items are GitHub issues) ranks 15 gaps: hardware
   debt, unrecorded reviews, missing specs, no coverage, thin glue tests, heap churn,
   unpinned dependencies, no releases, and missing measurement.
-- [`robustness/gap-esp-timing.md`](robustness/gap-esp-timing.md) covers what the tool
+- [The esp_timing gap report](https://github.com/kipp-ing/ESPCars/blob/6911c4cb9a0ed5440b5443eec69375250c92b869/docs/robustness/gap-esp-timing.md) covers what the tool
   can do today, including heap levels H0–H6. It lists what blocks routine use (C5, the
   bench collision, the host pin, IRAM) and ranks 12 improvements. **That repo's own
   session owns this report.** See [Two sessions](#two-sessions-two-contexts).

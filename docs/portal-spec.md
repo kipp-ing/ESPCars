@@ -711,6 +711,8 @@ or a zero-length form body; any JSON key or form field is `invalid_body`. Form s
 is `invalid_body`. JSON literals are exact (`TRUE` is `invalid_body`), in ignored fields too. A text of 64
 bytes or more shall be refused with result `value: null`. So no suffix or stand-in can alias a key or an
 option, and no response echoes a split UTF-8 character.
+*Deviation:* `web_server_idf` ends a form value at an encoded NUL, so `run%00` is taken as `run`
+([#324](https://github.com/kipp-ing/ESPCars/issues/324)).
 *Source:* `portal_core.h` `parse_json_body`, `evaluate_action_text`, `value_from`.
 
 **PTL-ACT-11** Switch and button actions shall always be enabled. A select or number shall be disabled
@@ -743,7 +745,7 @@ is a config error naming the reference. *Source:* `__init__.py` `_check_before`,
 **PTL-ACT-15** The built-in page shall send a `before[]` sequence one POST at a time in order and start the
 next only after the state shows the previous result `accepted`. It shall abort the sequence, without the main
 POST and with a visible error, on a refusal, a missing result, an HTTP, network or JSON failure, or when 4 s
-pass after a prerequisite's POST was answered without completion. A response arriving after the abort shall
+pass after a prerequisite's POST was answered without completion, or its POST is not answered (PTL-ACT-17). A response arriving after the abort shall
 not resume it. *Source:* `index.html` `presets`, `waitDone`, `doAction`.
 
 **PTL-ACT-16** `web_server_base` serves until the restart, so shutdown and teardown shall destroy nothing the
@@ -752,6 +754,12 @@ it: restarted at index 0 or for a new request, cleared after every handled reque
 request address matches and both the streamed total and the stored byte count equal the `Content-Length`.
 *Accept:* a body from request N is never evaluated for N+1; an oversized body is still `body_too_large`.
 *Source:* `portal.cpp` `Portal::handleBody`, `Portal::handleRequest`, `Portal::serve_action_`.
+
+**PTL-ACT-17** The built-in page shall give up an action POST, `before[]` or main, that is not answered
+within 30 s, its `503` repeats included: abort the request, send it no more, and show `unknown` with "No answer
+in time", since the action may still have run. The action stays shown as running until then, and a later answer
+shall change nothing. 30 s leaves time to type the password at the browser's prompt.
+*Source:* `index.html` `send`, `doAction`, `fbHtml`.
 
 ### 6.3 AP fallback and captive detection
 
@@ -819,6 +827,7 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 - **bench 2026-10-12, repeat**: passed on the board run recorded in `tests/portal/BENCH.md`; login, sampling and ESPHome
   version changed since, so the row is owed again
   ([#143](https://github.com/kipp-ing/ESPCars/issues/143)).
+- **board 2026-12-22**: passed with `script/hil/portal_check.py` on the ESP32-C5.
 - **GAP (bench)**: never shown on a board.
 
 ### Global
@@ -826,7 +835,7 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | ID | criterion | evidence | status |
 |---|---|---|---|
 | PS-G-01 | `script/check.sh` exits 0 | CI | covered |
-| PS-G-02 | Nothing private (vehicle names, real MACs/IPs, captures, sibling-repo paths) in any tracked file, commit message or PR text. (First PR only: no existing component's files change.) | `test_asset.py::test_our_own_files_carry_nothing_private`, `::test_page_has_no_private_marker`; `test_envelope_parity.py::test_fixtures_are_fictional`; `script/check_no_private_data.py` | covered; commit and PR text by review |
+| PS-G-02 | Nothing private (vehicle names, real MACs/IPs, captures, sibling-repo paths) in any tracked file, commit message or PR text. | `test_asset.py::test_our_own_files_carry_nothing_private`, `::test_page_has_no_private_marker`; `test_envelope_parity.py::test_fixtures_are_fictional`; `script/check_no_private_data.py` | covered; commit and PR text by review |
 | PS-G-03 | Every `tests/components/portal/test*.yaml` is in the CI compile matrix | `tests/test_build_components/test_composer.py::test_ci_coverage_and_unique_builds`; `tests/clang_tidy/test_runner.py::test_q5_matrix_covers_every_compile_fixture` | covered |
 | PS-M0-01 | This file exists, is neutral and passes `check_no_private_data.py` | `test_asset.py::test_spec_exists_and_is_neutral` | covered |
 
@@ -856,12 +865,11 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | PS-M2-03 | PTL-V-3; with `captive_portal` + `wifi: ap:` the config compiles | as there; `test_config_full.py::test_portal_without_web_server_loads_with_captive_portal_and_ap`; `test.esp32-c6-idf.yaml` | covered |
 | PS-M2-04 | PTL-V-5 | as there; `test_codegen.py::test_actions_without_auth_fail_with_migration_error`; `test_config_full.py::test_actions_without_auth_are_rejected` | covered |
 | PS-M2-05 | PTL-HTTP-1 and the claims of PTL-AP-2 | as there | covered |
-| PS-M2-06 | The full test tree (> 4096 bytes) arrives chunked and complete on a board and passes `portal_schema.py` | bench | bench 2026-10-12, repeat |
-| PS-M2-07 | httpd stack high-water mark after the full state is >= 1024 bytes | bench | bench 2026-10-12, repeat |
-| PS-M2-08 | The table of §6.1 on a board (503 not required) | host as PTL-HTTP-3/4; bench | bench 2026-10-12, repeat |
-| PS-M2-09 | With `auth:`: GET 200 without credentials, POST 401 with a Digest challenge and `seq` unchanged, `curl --digest` 202. A no-action image has no POST route | bench | bench 2026-10-12, repeat |
+| PS-M2-06 | The full test tree (> 4096 bytes) arrives chunked and complete on a board and passes `portal_schema.py` | bench | board 2026-12-22 |
+| PS-M2-07 | httpd stack high-water mark after the full state is >= 1024 bytes | bench | board 2026-12-22 |
+| PS-M2-08 | The table of §6.1 on a board (503 not required) | host as PTL-HTTP-3/4; bench | board 2026-12-22 |
+| PS-M2-09 | With `auth:`: GET 200 without credentials, POST 401 with a Digest challenge and `seq` unchanged, `curl --digest` 202. A no-action image has no POST route | bench | board 2026-12-22; no-action image: repeat |
 | PS-M2-10 | AP up, STA down: `http://192.168.4.1/` is the portal, the state validates and carries `wifi_setup`, `/wifi` and `/config.json` are the captive portal's | bench | bench 2026-10-12, repeat |
-| PS-M2-11 | Static RAM, idle free heap and largest idle block of the test image recorded, against the previous component on its own httpd | `tests/portal/BENCH.md` has free heap and largest block | open: no comparison; that component no longer exists |
 | PS-M2-12 | PTL-AP-2 on a board with `curl`; with the AP down those paths are not claimed and `links` is `[]`; a phone joining the AP opens the portal (optional) | host as PTL-AP-2; bench | bench 2026-10-12, repeat |
 | PS-M2-13 | PTL-AP-3; the `links` shape has rejecting cases | as there | covered |
 
@@ -873,9 +881,9 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | PS-M3-02 | A node without actions emits `"actions":[]`; a build without actions claims no POST route | `test_portal_actions.cpp: actions_ps_m3_02_node_without_actions_emits_empty_array`, `actions_ps_m3_02_post_route_is_not_claimed_without_actions`; `test_codegen.py::test_actions_storage_follows_declared_actions` | covered |
 | PS-M3-03 | PTL-WIRE-7 and PTL-ACT-11 for each control, enabled and disabled; the entries validate | as there; `test_wire_schema.py::test_each_control_entry_is_valid`, `::test_disabled_select_without_state_is_valid` | covered |
 | PS-M3-04 | PTL-ACT-9 and PTL-ACT-4 (busy not recorded) | as there | covered |
-| PS-M3-05 | PTL-WIRE-2 for actions; `?after=<old seq>` returns a body after a POST | `test_portal_actions.cpp: actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`, `actions_ps_m3_05_number_and_select_state_change_the_fingerprint` | **GAP (bench)**: `?after=` after a POST |
-| PS-M3-06 | On a board: switch POST `true` -> 202 `running`, a following state shows `accepted`/`applied` and `value: true`, `false` reverts; the same for a select or number | bench | bench 2026-10-12, repeat |
-| PS-M3-07 | On a board: unknown node or key 404 with credentials; POST without credentials 401 and `seq` unchanged; out of range 422, recorded | host as PTL-ACT-6/7/8; bench | bench 2026-10-12, repeat |
+| PS-M3-05 | PTL-WIRE-2 for actions; `?after=<old seq>` returns a body after a POST | `test_portal_actions.cpp: actions_ps_m3_05_fingerprint_follows_value_enabled_result_but_not_age`, `actions_ps_m3_05_number_and_select_state_change_the_fingerprint` | board 2026-12-22 |
+| PS-M3-06 | On a board: switch POST `true` -> 202 `running`, a following state shows `accepted`/`applied` and `value: true`, `false` reverts; the same for a select or number | bench | board 2026-12-22 |
+| PS-M3-07 | On a board: unknown node or key 404 with credentials; POST without credentials 401 and `seq` unchanged; out of range 422, recorded | host as PTL-ACT-6/7/8; bench | board 2026-12-22 |
 | PS-M3-08 | The page renders each control, the result chip and `links`, sends JSON via `fetch` and never asks for credentials on a GET | `test_asset.py::test_page_renders_each_control`, `::test_page_sends_json_via_fetch_post`, `::test_page_script_parses_with_node`, `::test_page_shows_envelope_links_and_never_asks_for_get_credentials` | covered |
 | PS-M3-09 | PTL-ACT-3 | as there | covered |
 | PS-M3-10 | Repaint hold and clocks of §7 | `test_page_core.py`; bench: a toggle shows its chip without moving the focus, clocks keep counting | bench 2026-10-12, repeat |
@@ -887,8 +895,8 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | PS-M4-01 | A fictional vehicle with all value kinds, a series, all four controls on template entities (nothing on a vehicle bus), `auth:`, AP and `captive_portal` validates and compiles | `test.esp32-c6-idf.yaml`; `test_asset.py::test_build_yamls_transmit_on_no_bus` | covered (compile) |
 | PS-M4-02 | The same with `web_asset:` | `test-asset.esp32-c6-idf.yaml` | covered (compile) |
 | PS-M4-03 | `docs/portal-user-guide.md`, the README entry and an issue for open bench items exist | `test_asset.py::test_portal_user_guide_and_readme_entry_exist`; [#83](https://github.com/kipp-ing/ESPCars/issues/83), [#143](https://github.com/kipp-ing/ESPCars/issues/143) | covered |
-| PS-M5-01 | One bench board identified by MAC, flashed with the PS-M4-01 config; its previous image restored afterwards | bench | bench 2026-10-12, repeat |
-| PS-M5-02 | PS-M2-06..10 and PS-M3-06..07 run on that board, results recorded | bench | bench 2026-10-12, repeat |
+| PS-M5-01 | One bench board identified by MAC, flashed with the PS-M4-01 config; its previous image restored afterwards | bench | board 2026-12-22 |
+| PS-M5-02 | PS-M2-06..10 and PS-M3-06..07 run on that board, results recorded | bench | board 2026-12-22 except PS-M2-10: repeat |
 
 ### M6 — v1.5
 
@@ -898,9 +906,9 @@ The portal is an `AsyncWebHandler` on `web_server_base`, not an own httpd. What 
 | PS-M6-02 | `confirm`, `group` (§4.7) and PTL-ACT-14 | as there; `test_daumen.py::test_confirm_only_hold_and_group_non_empty` | covered |
 | PS-M6-03 | `lang`, `layout.tabs` and `borrow` of §4.9: bad counts and unknown refs rejected with the valid list | `test_daumen.py::test_layout_rejections`, `::test_layout_accepts_empty_tabs_and_dotted_nodes`, `::test_lang_only_en_or_de`, `::test_borrow_rejects_unknown_action_and_checks_its_before`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PS-M6-04 | The injection of §4.9 into the built-in page and a `web_asset:`; a page without the token is unchanged; `<` is escaped | `test_daumen.py::test_inject_replaces_every_token_escapes_lt_and_leaves_a_tokenless_page_alone`, `::test_codegen_injects_hints_into_a_web_asset_with_the_token`, `::test_codegen_embeds_a_tokenless_web_asset_unchanged`, `::test_codegen_builtin_page_gets_the_hints_iff_it_carries_the_token`, `::test_ui_hints_json_shape`, `::test_ui_hints_defaults_are_empty` | covered |
-| PS-M6-05 | `level` and the `limit` row of PTL-WIRE-5: strict bounds, `bad` over `warn`, booleans, no reading -> null, evidence, worst wins, first-in-order tie | `test_portal_limits.cpp: portal_level_is_null_without_limits_and_without_a_reading`, `portal_level_above_and_below_are_strict`, `portal_level_bad_beats_warn_and_a_one_sided_limit_works`, `portal_level_boolean_bad_when_then_warn_when`, `portal_value_emits_level_after_the_v2_keys`, `portal_limit_degrades_the_node_with_value_level_reading_and_bound_evidence`, `portal_limit_worst_value_wins_and_a_tie_goes_to_the_first`, `portal_limit_evidence_bound_uses_the_shortest_decimals_and_bool_uses_when` | covered; board part in #83 |
+| PS-M6-05 | `level` and the `limit` row of PTL-WIRE-5: strict bounds, `bad` over `warn`, booleans, no reading -> null, evidence, worst wins, first-in-order tie | `test_portal_limits.cpp: portal_level_is_null_without_limits_and_without_a_reading`, `portal_level_above_and_below_are_strict`, `portal_level_bad_beats_warn_and_a_one_sided_limit_works`, `portal_level_boolean_bad_when_then_warn_when`, `portal_value_emits_level_after_the_v2_keys`, `portal_limit_degrades_the_node_with_value_level_reading_and_bound_evidence`, `portal_limit_worst_value_wins_and_a_tie_goes_to_the_first`, `portal_limit_evidence_bound_uses_the_shortest_decimals_and_bool_uses_when` | covered; board: `script/hil/portal_check.py` rows `limit`, `switch-off` |
 | PS-M6-06 | The precedence of PTL-WIRE-5 with `not_requested` (quiet child, normal after the first reading) | `test_portal_limits.cpp: portal_precedence_limit_beats_stale`, `portal_precedence_entities_unavailable_beats_limit`, `portal_precedence_unknown_when_and_absent_beat_limit`, `portal_on_demand_node_without_any_reading_is_unknown_not_requested_and_quiet`, `portal_not_requested_child_is_left_out_of_a_parents_child_degraded_evidence`, `portal_on_demand_node_derives_normally_after_the_first_reading`, `portal_absent_beats_not_requested` | covered |
-| PS-M6-07 | `switch_off` (§4.6): evidence with and without an action, values still emitted, `seq` advances on a switch change | `test_portal_limits.cpp: portal_switch_off_absent_with_action_evidence_and_values_still_emitted`, `portal_switch_off_without_an_action_has_empty_evidence`, `portal_fingerprint_follows_an_absent_when_verdict`; `test_daumen.py::test_switch_off_defaults_absent_to_switched_off_and_keeps_values`, `::test_codegen_limits_are_static_const_and_switch_off_carries_the_action_evidence` | covered; board part in #83 |
+| PS-M6-07 | `switch_off` (§4.6): evidence with and without an action, values still emitted, `seq` advances on a switch change | `test_portal_limits.cpp: portal_switch_off_absent_with_action_evidence_and_values_still_emitted`, `portal_switch_off_without_an_action_has_empty_evidence`, `portal_fingerprint_follows_an_absent_when_verdict`; `test_daumen.py::test_switch_off_defaults_absent_to_switched_off_and_keeps_values`, `::test_codegen_limits_are_static_const_and_switch_off_carries_the_action_evidence` | covered; board: `script/hil/portal_check.py` rows `limit`, `switch-off` |
 | PS-M6-08 | PTL-SCH-6 | `test_wire_v15.py` | covered |
 | PS-M6-09 | The compile fixture carries every v1.5 key; static RAM before and after recorded | `test.esp32-c6-idf.yaml`; `test_config_full.py::test_compile_fixture_exercises_every_v15_key`; numbers in [#83](https://github.com/kipp-ing/ESPCars/issues/83) | covered |
 
@@ -960,6 +968,7 @@ behaviour).
 | PTL-ACT-14 | `test_daumen.py::test_before_accepts_and_types_select_number_switch`, `::test_before_rejections`, `::test_before_on_itself_is_rejected`, `::test_unknown_ref_error_lists_the_valid_ones`, `::test_before_select_value_must_be_an_option`, `::test_before_number_value_must_be_in_range`, `::test_borrow_before_select_value_must_be_an_option` | covered |
 | PTL-ACT-15 | `test_page_actions.py::test_failed_prerequisite_aborts_main_action_with_visible_error`, `::test_prerequisites_complete_in_order_before_main_action` | covered |
 | PTL-ACT-16 | `test_handler_rules.py::test_shutdown_destroys_nothing_the_httpd_task_uses`, `::test_mutex_is_created_once_and_never_deleted_anywhere`, `::test_post_body_state_is_reset_per_request` (static), `test_glue_portal.cpp: portal_aborted_upload_cannot_supply_a_reused_request` | **GAP (bench)**: POST loop across an OTA/restart without a crash |
+| PTL-ACT-17 | `test_page_actions.py::test_unanswered_action_post_ends_in_an_error_and_is_not_resent` | covered |
 | PTL-V-1 | `tests/test_platform_limits.py::test_platform_rejected` (parametrized over `portal`) | covered |
 | PTL-V-2 | `test_config_full.py::test_portal_with_web_server_is_rejected`, `::test_portal_without_web_server_loads_with_captive_portal_and_ap`; `test_codegen.py::test_web_server_base_is_loaded_and_web_server_is_not` | covered |
 | PTL-V-3 | `test_schema.py::test_ota_wedging_ports_are_rejected`, `::test_in_range_ports_are_accepted`, `::test_out_of_range_ports_are_rejected`; `test_codegen.py::test_port_reaches_web_server_base`, `::test_default_port_is_80` | covered |

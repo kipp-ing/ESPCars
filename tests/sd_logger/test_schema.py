@@ -47,7 +47,15 @@ import pytest
 from esphome import config_validation as cv
 from esphome.core import ID
 
-from .common import logger_config, recovery, sd_logger, setup_c6, validate, vcc_monitor
+from .common import (
+    logger_config,
+    recovery,
+    sd_logger,
+    setup_c5,
+    setup_c6,
+    validate,
+    vcc_monitor,
+)
 
 
 @pytest.mark.parametrize(
@@ -145,14 +153,37 @@ def test_latency_slot_conflicts_only_when_active(other, other_flag) -> None:
     _validate_latency_endpoints(config)
 
 
-def test_v4_inconsistent_threshold_validates_as_is(set_core_config) -> None:
-    # D1: as-is; a fix must invert this assertion, do not delete
+@pytest.mark.parametrize("setup", [setup_c5, setup_c6])
+def test_v4_threshold_above_adc_range_rejected(set_core_config, setup) -> None:
+    setup(set_core_config)
+    block = vcc_monitor(adc_pin=1, threshold="12.41V")
+    with pytest.raises(cv.Invalid, match=r"largest possible threshold is 12\.4V"):
+        validate(sd_logger(vcc_monitor=block))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "largest"),
+    [
+        # divider x adc_full_scale, exactly at the limit
+        ({"threshold": "12.4V"}, None),
+        ({"threshold": "13V", "adc_full_scale": 3300}, None),
+        ({"threshold": "10.5V", "adc_full_scale": 2000}, "8V"),
+        # the message rounds down, so the value it names validates
+        ({"threshold": "34V", "divider": 10.8673}, "33.68V"),
+        ({"threshold": "33.68V", "divider": 10.8673}, None),
+    ],
+)
+def test_v4_limit_follows_divider_and_full_scale(
+    set_core_config, overrides: dict[str, Any], largest: str | None
+) -> None:
     setup_c6(set_core_config)
-    monitor = validate(sd_logger(vcc_monitor=vcc_monitor(threshold="20V")))[
-        "vcc_monitor"
-    ]
-    assert monitor["threshold"] == 20.0
-    assert monitor["threshold"] > monitor["divider"] * monitor["adc_full_scale"] / 1000
+    config = sd_logger(vcc_monitor=vcc_monitor(**overrides))
+    if largest is None:
+        validate(config)
+        return
+    with pytest.raises(cv.Invalid) as err:
+        validate(config)
+    assert f"largest possible threshold is {largest}" in str(err.value)
 
 
 def test_v10_immediate_fsync_validates_as_is(set_core_config) -> None:

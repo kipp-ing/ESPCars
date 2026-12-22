@@ -359,6 +359,11 @@ bool IsoTpProtocol::send(const uint8_t *data, size_t size) {
 #ifdef USE_ISOTP_PSRAM
   if (!this->tx_buffer_) {
     this->sends_refused_++;
+    // Once: nothing changes until reboot, and a cyclic sender must not flood the log.
+    if (!this->alloc_refusal_warned_) {
+      this->alloc_refusal_warned_ = true;
+      ESP_LOGW(TAG, "%s: send refused: PSRAM buffers not allocated; no transmission", this->log_name_);
+    }
     return false;
   }
 #endif

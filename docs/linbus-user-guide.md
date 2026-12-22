@@ -6,9 +6,8 @@ targets are rejected during config validation. The compile fixtures cover classi
 A practical guide: what the component does, how a project is actually put
 together, and the end-to-end workflow from a wired-up transceiver to
 statistics and frame data flowing into ESPHome. This document only covers the
-*how*; the component has no separate design doc — the C++ sources
-(`lin_protocol_handler.cpp`, `lin_communication.cpp`) carry the "why" in their
-own comments, and §8 points at the specific ones worth reading.
+*how*; the exact contract is in the [specification](linbus-spec.md), and §8 points
+at the sources worth reading.
 
 ## 1. The shape of it
 
@@ -18,9 +17,9 @@ pins, its own state — running in exactly one of three modes:
 | Mode | Behavior |
 |---|---|
 | `listener` | Watches only; never transmits. |
-| `responder` without `responses:` | Watches only; no response registered for any PID. |
+| `responder` without `responses:` | Watches only; no response registered for any PID, and no action can add one. |
 | `responder` with `responses:` | Answers matching PIDs with published data. |
-| `commander` | Drives break, sync and PID on its own schedule, from boot. |
+| `commander` | Drives break, sync and PID on its own schedule, from boot. With `responses:` it also answers matching PIDs, whoever sent the header. |
 
 The role names follow ISO 17987. For one release cycle, the old YAML values
 `master` and `slave` remain accepted as aliases for `commander` and `responder`.
@@ -47,7 +46,7 @@ UARTs it has.
 1. **A transceiver wired to `tx_pin`/`rx_pin`** on a free UART, plus
    `cs_pin` if the transceiver has an enable/sleep pin (a TJA1021, the
    reference part, does) — `linbus` first disables it (honoring inversion), then enables it
-   only after UART initialization and worker startup succeed. Setup failure leaves it disabled;
+   only after UART initialization, just before the worker starts. Setup failure leaves it disabled;
    there is no runtime sleep control.
 2. **Firmware YAML** — one `linbus:` block per physical segment, in the mode
    that segment actually needs. **The default mode is `commander`** — an
@@ -134,7 +133,10 @@ linbus:
 ```
 
 A responder only ever answers an id it has a `responses:` entry for; every other
-poll on the wire is silently not its problem. For a value that changes at
+poll on the wire is silently not its problem. It also stays silent when it is too late: if more
+than 4 bit times per response byte (checksum included) have passed since it picked up the header, if
+another byte has already arrived after the PID, or if the response table is busy. Such a skipped answer
+counts in `lock_timeouts` in the statistics line. For a value that changes at
 runtime, publish the static entry above (it's what gives the id its length
 and checksum mode) and update it from an automation:
 
@@ -183,8 +185,8 @@ linbus:
 A `schedule:` entry only declares an id and a polling `interval:` (≥1 ms) and
 optionally `length:`; it does not declare a checksum. The checksum a commander
 expects back for that id's response is resolved at runtime — from a matching
-`responses:`/`rx_ids:` entry if one exists, otherwise enhanced with a
-classic-mode retry on mismatch (§5's `checksum_fallback` counter is exactly
+`responses:`/`rx_ids:`/`on_frame:` entry if one exists, otherwise enhanced; on a
+mismatch the other mode is tried (§5's `checksum_fallback` counter is exactly
 this path, and it's expected, not an error, on a bus that mixes LIN 1.x and
 2.x nodes).
 
@@ -213,13 +215,15 @@ The component logs one INFO line every 60 s by default. Set
 `statistics.log_interval` to change the cadence, or to `0` to disable the line.
 
 ```
-[I][linbus:XXX]: LIN stats (window|lifetime): req 41|1230 ans 39|1180 rx_bytes 156|4720 frames 39|1180 bus_bytes 640 ids 5 csum 0|2 send_fail 0|0 no_resp 2|48 framing 0|0 pid 0|0 coll 0|0 load 3.2% err 0.15%
+[I][linbus:XXX]: LIN stats (window|lifetime): req 41|1230 ans 39|1180 rx_bytes 156|4720 frames 39|1180 bus_bytes 640 ids 5 csum 0|2 send_fail 0|0 no_resp 2|48 framing 0|0 pid 0|0 coll 0|0 load 3.2% err 0.15% lock_timeouts 0|0 rx_overflow 0|0 truncated_slots 0|0
 ```
 
 Paired counters appear as `window|lifetime`. Window counters, `bus_bytes`,
 `load`, and `err` describe the last completed window of at least 10 s.
 Lifetime values are current when the line is logged. `ids` counts unique
-identifiers across the lifetime.
+identifiers across the lifetime. `lock_timeouts` counts timed-out table waits and responses skipped as too
+late (§3.3), `rx_overflow` the overflow part of `framing`, and `truncated_slots` the headers a listener or
+responder saw answered with 0–1 bytes; these three have no sensor.
 
 To count events over a capture, subtract the lifetime values in the first
 line from the values in the last line. The `sensor: platform: linbus` entities
@@ -228,7 +232,7 @@ logging interval. The lambda getters return the same completed-window counts,
 bus load, and error rate as the log.
 
 `self_test: true` (commander-mode only) is a real bus-driving loopback test, not
-a software check — it schedules nine fixed ids against itself and needs a
+a software check — it schedules nine fixed ids, including the diagnostic `0x3C`/`0x3D`, against itself and needs a
 live transceiver and pull-up looped back to pass. Toggle it at runtime with
 `linbus.run_self_test: {id: lin1, enable: true}`; like the key, the action is a
 config error when it targets a `responder` or `listener` instance. It publishes through
@@ -308,7 +312,7 @@ CAN, check the CAN side before assuming the LIN wiring is at fault.
 |---|---|
 | `lin_id` | required, `0`–`63` |
 | `interval` | required, `≥1ms` |
-| `length` | optional, `1`–`8`; if omitted, length is resolved from a matching `responses:`/`rx_ids:` entry at runtime |
+| `length` | optional, `1`–`8`; if omitted, length is resolved from a matching `rx_ids:`/`on_frame:`/`responses:` entry |
 
 ### `responses:` entries
 
@@ -358,11 +362,11 @@ and generated code are identical. Specifying both keys is an error.
 | `pid_errors` | parity errors on the id/PID byte |
 | `framing_errors` | UART framing/parity/overflow errors |
 | `collisions` | a self-transmitted byte didn't echo back as sent — a competing publisher answered the same id |
-| `no_responses` | commander only: every valid-PID slot this instance observes that closed on bus silence or a UART break with 0–1 bytes (a slot cut short by a UART framing, parity or overflow error counts only as `framing_errors`) — usually the slave stayed silent on a header this instance sent; on a bus with a second commander, that commander's unanswered headers count too; a response this node failed to write counts as `send_failures` instead |
+| `no_responses` | commander only: every valid-PID slot this instance observes that closed on bus silence or a UART break with 0–1 bytes (a slot cut short by a UART framing, parity or overflow error counts only as `framing_errors`) — usually the responder stayed silent on a header this instance sent; on a bus with a second commander, that commander's unanswered headers count too; a response this node failed to write counts as `send_failures` instead |
 | `frames_coalesced` | `on_frame:` update-count jumps by more than one — the automation is missing intermediate frames |
 | `send_failures` | header or response TX errors; a failed response counts no answer and queues no echo expectation |
 | `bus_load` | `%`, observed headers (3 byte equivalents) plus finalized response bytes including checksum, counting local echo once (assumes 8N1) |
-| `error_rate` | `%`, `100 * faults / (frames_received + faults)`; faults = send failures, PID/checksum/framing errors, collisions and no responses; empty window = 0 |
+| `error_rate` | `%`, `100 * faults / (frames_received + faults)`; faults = send failures, PID/checksum/framing errors, collisions, no responses and received frames dropped on a busy table; empty window = 0 |
 
 Bus load is an estimate, excluding break-length differences, gaps and discarded partial/noise bytes;
 without readback, local transmission is not observable. Error rate is a fault-event fraction in every
@@ -381,13 +385,15 @@ may belong to one damaged transaction. Fault counters are retained across table-
 `allow_active_services`. `mode: commander` defaults, and an instance with a
 `schedule:` starts sending break+sync+header on its own cadence the moment
 `setup()` runs, with no separate enable action. `mode: responder` only
-transmits an answer for an id it has a `responses:` entry for; `mode:
+transmits an answer for an id it has a `responses:` entry for, and `linbus.update_response`
+cannot add ids to that set; a commander with `responses:` answers those ids too, also when another
+node sent the header. `mode:
 listener` never transmits at all — that check is unconditional in the C++,
 not a config option that could be silently widened.
 
 `self_test: true` is exactly as real a transmitter as a `schedule:` — it's a
 genuine bus-driving loopback exerciser, not a self-contained software check —
-so treat it with the same caution.
+so treat it with the same caution. It sends diagnostic ids and keeps sending after PASS until stopped.
 
 Follow the repo-wide rule (`README.md`, `CLAUDE.md`): start a bus you don't
 fully understand at `mode: listener`, characterize it with `rx_ids:` /
@@ -409,14 +415,14 @@ what you're answering or scheduling. Confirm what's actually flashed from the
 | `conflicting checksum declarations for LIN ID N: <key>[i] declares …, <key>[j] declares …` | `responses:`/`rx_ids:`/`on_frame:` entries for the same id disagree on `checksum` — make them equal or drop one; `responses[i] declares enhanced by default` means that response has no `checksum` and transmits the default `enhanced` |
 | `each rx_ids entry needs at least one of 'length' or 'checksum'` | a bare `rx_ids:` entry with only `lin_id` |
 | `duplicate lin_id N in <schedule/responses/rx_ids>` | the same id declared twice in one list |
-| `interval must be at least 1ms` | a `schedule:` entry's `interval` rounded to 0 |
+| `interval must be at least 1ms` | a `schedule:` entry has `interval: 0ms` |
 | `dump_config` doesn't show my `schedule:`/`responses:`/`rx_ids:` | expected — §3.5; read the statistics line instead to confirm behavior |
 | `checksum_fallback` climbing, `checksum_errors` not | expected on a bus mixing LIN 1.x (classic) and 2.x (enhanced) nodes — not a defect |
 | `checksum_errors` climbing | a real defect — both checksum modes failed for that frame; check wiring/termination and bus load |
 | `collisions` climbing | another node is answering the same id — check for a duplicate responder `responses:` entry, on this board or another |
 | `frames_coalesced` climbing | `on_frame:` automations (or the main loop) can't keep up with frame arrival — do less work per automation, or read the id via `sensor:`/manual polling instead |
-| `no_responses` climbing | the commander polls an id nobody answers, the slave misses headers, or a second commander on the bus sends headers nobody answers — check the slave's `responses:` entry and its LIN wake/CS line; on a noisy bus a small rate is the receiver doing its job |
-| `send_failures` climbing | genuine commander TX errors — bus wiring, termination, or a segment with no responder |
+| `no_responses` climbing | the commander polls an id nobody answers, the responder misses headers or skips late answers, or a second commander on the bus sends headers nobody answers — check the responder's `responses:` entry and its LIN wake/CS line; on a noisy bus a small rate is the receiver doing its job |
+| `send_failures` climbing | this node's UART could not send a header or response (write, TX-done wait or baud switch failed); a silent responder shows as `no_responses` instead |
 | `self_test_pass` never goes true | needs `mode: commander` **and** a real transceiver looped back with a pull-up — it is not a software-only check |
 | a commander's request count stops climbing on a board that also runs `can_gateway` | check the CAN side first — a bus-off CAN segment can flood the TWAI driver with error events fast enough to stall the LIN commander's own task (§4) |
 | `UART_NUM_2 is not available as an HP UART on ...` | configuration rejected before touching hardware; use `UART_NUM_0` or `UART_NUM_1` on targets such as C3/C6 (C6's LP UART is not supported here) |

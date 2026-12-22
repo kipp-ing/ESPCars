@@ -1,0 +1,83 @@
+# script/hil/gateway_check.py, Purple = witness on segB (TWAI). Bench only;
+# transmits on segB during the load step only, and on segC (MCP2515) for Cyan's
+# statistics-only port.
+packages:
+  base: !include purple_common.yaml
+esphome:
+  name: mr-purple-gw
+globals:
+  - id: cur_step
+    type: uint8_t
+    initial_value: '0'
+  - id: counts
+    type: uint32_t[27]
+  - id: n_rejected
+    type: uint32_t
+    initial_value: '0'
+  - id: n_off_task
+    type: uint32_t
+    initial_value: '0'
+  - id: n_control
+    type: uint32_t
+    initial_value: '0'
+  - id: n_other
+    type: uint32_t
+    initial_value: '0'
+  - id: pattern
+    type: uint32_t
+    initial_value: '0'
+can_gateway:
+  id: gw
+  ports:
+    - id: can0
+      tx_order: priority
+      tx_pin: GPIO26
+      rx_pin: GPIO25
+      bit_rate: 125kbps
+      observe_queue_depth: 128
+      on_frame:
+        - lambda: |-
+            if (can_id == 0x5B0 && dlc == 8 && data[0] < 27) {
+              id(cur_step) = data[0];
+              id(counts)[data[0]]++;
+            } else if (can_id == 0x3C0 && dlc == 8) {
+              ESP_LOGI("gw", "GWP E2E d=%s", format_hex(&data[0], 8).c_str());
+            } else if (can_id == 0x5D0) {
+              id(n_rejected)++;
+            } else if (can_id == 0x5E1) {
+              id(n_off_task)++;
+            } else if (can_id == 0x5E2) {
+              id(n_control)++;
+            } else {
+              id(n_other)++;
+            }
+interval:
+  - interval: 4ms
+    then:
+      - lambda: |-
+          // Self-consistent frames: a torn last_frame snapshot cannot stay so.
+          if (id(cur_step) != 22 || !id(rail_ok))
+            return;
+          const uint8_t c = ++id(pattern);
+          const uint8_t d[8] = {c, c, c, c, c, c, c, c};
+          id(can0)->inject(0x400 | (c & 7), false, false, d, 8);
+  - interval: 20ms
+    then:
+      - if:
+          condition:
+            lambda: return id(rail_ok);
+          then:
+            - canbus.send:
+                canbus_id: mcp
+                can_id: 0x5F0
+                data: [1, 2, 3, 4, 5, 6, 7, 8]
+  - interval: 1s
+    then:
+      - lambda: |-
+          char line[320];
+          size_t n = 0;
+          for (int s = 1; s < 27 && n + 12 < sizeof(line); s++)
+            n += snprintf(line + n, sizeof(line) - n, "%d:%u,", s, (unsigned) id(counts)[s]);
+          ESP_LOGI("gw", "GWP T step=%u c=%s", id(cur_step), line);
+          ESP_LOGI("gw", "GWP X rejected=%u off_task=%u control=%u other=%u", (unsigned) id(n_rejected),
+                   (unsigned) id(n_off_task), (unsigned) id(n_control), (unsigned) id(n_other));

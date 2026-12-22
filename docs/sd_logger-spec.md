@@ -122,7 +122,7 @@ Priorities are SDL-W-23. The tap drain never makes a filesystem call, so a busy 
   | `dropped` | `ring` | a producer other than the tap drain finds the record ring full | `buffer_depth`, or the record rate |
   | `tap_dropped` | `tap:<label>` | the ISR finds a tap ring full, on its own or behind a full record ring (SDL-W-25) | `buffer_depth` first, then `log_tap_queue_depth` |
   | `text_dropped` | `text` | the text ring is full | `esphome_logs.buffer_depth` |
-  | `card_dropped` | `card` | there is no writable file, or a queue expired (D8) | the card (deviation for tap records: SDL-W-9) |
+  | `card_dropped` | `card` | there is no writable file, or a queue expired (D8) | the card |
   | `write_lost` | `write` | a formatted record was still in the block buffer when the file failed (SDL-W-6) | the card |
   | shutdown losses | `ring_shutdown`, `text_shutdown`, `tap_shutdown:<label>` | still queued at the closing of the log (SDL-W-19) | — |
 - **D5 — Tasks:** the writer shares the main loop's priority, so the loop keeps running while SDSPI
@@ -396,12 +396,11 @@ recovery off logging shall stay disabled for the run. The boot mount alone may f
 card inserted later is logged to without a reboot.
 *Source:* `setup`, `start_writer_`.
 
-**SDL-W-9** — While no file is writable, producers shall not fill the rings: `push_record()` and the tap
-drain shall count each record into `card_dropped`, and the writer shall drain nothing.
-*Acceptance:* with `mounted_` false a push returns false and leaves the ring empty, and queued tap records
-are counted into `card_dropped`.
-*Deviation:* the tap drain leaves the records in the tap rings; an overflow there counts as `tap_dropped`
-(§11).
+**SDL-W-9** — While no file is writable, `push_record()` shall count each record into `card_dropped` without
+queueing it, the writer shall drain nothing, and the tap drain shall leave the records in their tap rings, so
+that an overflow there counts as `tap_dropped`. Tap records that expire there (D8) count into `card_dropped`.
+*Acceptance:* with `mounted_` false a push returns false and leaves the ring empty; queued tap records stay in
+their tap ring, a full tap ring refuses the next one and `card_dropped` does not move.
 *Source:* `push_record`, `tap_drain_loop_`, `writer_loop_`.
 
 **SDL-W-10** — The retry ladder shall wait `initial_delay` before the first attempt and double the delay per
@@ -531,18 +530,20 @@ the open fd before unmount.
 **SDL-W-25** — The tap drain shall take a record from a tap ring only once the record ring has accepted it.
 A full record ring ends the pass for all taps and counts nothing; the record stays in its tap ring, so a tap
 record is lost only when both rings are full, in `tap_dropped`. The other producers of the record ring still
-count their refusals in `dropped`. A tap ring's expiry clock restarts only when the drain takes a record or
+count their refusals in `dropped`. Each pass that takes a record moves the first turn to the next queue (every
+tap's RX and TX), so freed slots are shared; the order within a queue is kept. A tap ring's expiry clock restarts only when the drain takes a record or
 finds the ring empty.
 *Acceptance:* with the record ring full, any number of passes leave the queued tap records in place and in
-order, and they all reach the record ring once it has room.
+order, and they all reach the record ring once it has room. With one slot freed at a time, two taps' four
+queues get the same number of slots.
 *Source:* `tap_drain_loop_`, `try_push_record_`; `can_gateway/gateway_core.h` `ObserveRing::peek`, `commit`.
 
 ## 8. Configuration rules
 
 All rules run at `esphome config` time, except SDL-V34, SDL-V36 and the defaults of SDL-V32, which act at
 codegen.
-SDL-V16, V17, V21 and V32 only warn. Code and tests cite SDL-V<n> as V<n>. Two numbers have no
-implementation: **V4** (threshold and divider against the ADC range, §11) and **V10** (a warning for
+SDL-V16, V17, V21 and V32 only warn. Code and tests cite SDL-V<n> as V<n>. One number has no
+implementation: **V10** (a warning for
 `CONFIG_FATFS_IMMEDIATE_FSYNC`, deferred; see SDL-W-2). Symbols are in `sd_logger/__init__.py` unless a file is
 named.
 
@@ -564,6 +565,15 @@ voltage) and `divider` (a positive float) shall be required; `adc_full_scale` sh
 *Acceptance:* `adc_pin` 7, 10 and 21 are rejected, 0, 3 and 5 accepted; a block without
 `threshold`/`divider` is rejected. On the C5, GPIO1 is accepted and GPIO0 is rejected.
 *Source:* `VCC_MONITOR_SCHEMA`, `_validate_adc1_pin`.
+
+**SDL-V4** — `vcc_monitor.threshold` shall not exceed `divider × adc_full_scale`; a higher one shall be
+rejected with a message naming that largest threshold. The full scale is the one `sd_logger.cpp` has: the
+channel runs at `ADC_ATTEN_DB_12` on both C5 and C6, and `vcc_rail_volts_()` scales the uncalibrated raw
+count by `adc_full_scale` (default 3100 mV). With eFuse curve fitting the mV at the top raw count comes from
+the chip's own eFuse values and is not known at config time, so `adc_full_scale` is the bound there too.
+*Acceptance:* with `divider: 4.0` and the default full scale, 12.4 V validates and 12.41 V is rejected with
+"largest possible threshold is 12.4V", on C5 and C6.
+*Source:* `_validate_vcc_threshold`; `init_vcc_calibration_`, `vcc_rail_volts_` (`sd_logger.cpp`).
 
 **SDL-V5** — `buffer_depth` shall be a power of two in [256, 16384]. Default: 8192 with guaranteed PSRAM
 (`psram:` with `ignore_not_found: false`), otherwise 2048. A set value always wins.
@@ -832,6 +842,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-V1 | `TS::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
 | SDL-V2 | `TS::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults`; `tests/hil/test_rig_v2.py::test_board_configs_keep_binding_power_pins_and_probe_order` | covered |
 | SDL-V3 | `TS::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`, `::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
+| SDL-V4 | `TS::test_v4_threshold_above_adc_range_rejected`, `::test_v4_limit_follows_divider_and_full_scale` | covered |
 | SDL-V5 | `TS::test_v5_buffer_depth_accepted`, `::test_v5_buffer_depth_not_power_of_two_rejected`, `::test_v5_buffer_depth_out_of_range_rejected`, `::test_psram_ring_codegen` (default) | covered |
 | SDL-V6 | `TS::test_v6_sync_interval_overridable`, `::test_defaults`, `::test_v6_negative_sync_interval_rejected`, `::test_v6_zero_and_long_interval_without_warning_as_is` | covered |
 | SDL-V7 | `TS::test_v7_can_ports_bare_ids_get_sequential_source_tags`, `::test_v7_can_ports_explicit_source`, `::test_v7_can_ports_without_can_gateway_rejected` | covered |
@@ -871,7 +882,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-W-6 | `TCS::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `glue: sdc14_card_warning_on_loop_and_recovery`; `test_log_format.cpp: unflushed_frame_records_survive_partial_write_accounting_until_their_line_finishes`; `glue: sdl_w6_failure_accounts_before_reset_and_arms_ladder`, `sdl_w6_rotation_successor_open_failure_enters_failed`, `sdl_card_full_with_retention_off_stops_without_recovery` | covered |
 | SDL-W-7 | `test_write_failure_recovery.cpp: write_failure_without_spi_traffic_stops_recovery`, `write_failure_with_any_spi_traffic_keeps_the_ladder`, `write_failure_trace_summary_pins_the_failing_span`; `glue: sdl_w7_no_bus_traffic_stops_configured_recovery`; `test_write_failure_recovery.cpp: write_failure_enospc_takes_precedence_over_spi_traffic` | covered |
 | SDL-W-8 | `glue: sdl_w8_boot_without_card_arms_ladder_and_logs_once_a_card_appears` (extracted boot mount branch, then the writer's ladder with a faked mount); `sdc7_writer_creation_failure_releases_card` (writer creation failure, not the acceptance) | partial. **GAP (bench)**: boot with no card, insert a real one, logging starts without a reboot. |
-| SDL-W-9 | `glue: sdc7_writer_creation_failure_releases_card` (push refused, ring empty), `sdc10_tap_queues_expire_while_unmounted`, `sd_tap_ignores_switch`; `sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing` | partial. The tests pin the code as it is; the deviation is open (§11). |
+| SDL-W-9 | `glue: sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing`, `sdl_w9_unmounted_tap_records_stay_queued_and_overflow_at_the_tap_ring`, `sdc10_tap_queues_expire_while_unmounted`, `sd_tap_ignores_switch`, `sdc7_writer_creation_failure_releases_card` | covered. The `tap_dropped` increment itself is the gateway's (`log_tap_`). |
 | SDL-W-10 | `test_recovery_policy.cpp: recovery_default_constructed_is_disabled`, `recovery_configure_clamps_max_below_initial`, `recovery_arm_schedules_first_retry`, `recovery_due_is_exact_at_the_deadline`, `recovery_arm_while_waiting_does_not_restart_the_ladder`, `recovery_ladder_doubles_to_the_cap`, `recovery_ladder_does_not_overflow_at_a_huge_cap`, `recovery_unlimited_never_exhausts`, `recovery_budget_spends_exactly_max_attempts`, `recovery_exhausted_is_never_due_again`, `recovery_reset_clears_the_ladder_and_the_budget`, `recovery_deadline_across_the_millis_wrap`, `recovery_ladder_across_the_millis_wrap` | covered |
 | SDL-W-11 | `test_recovery_policy.cpp: recovery_first_attempt_remounts_without_resetting`, `recovery_second_attempt_resets_at_the_configured_budget`, `recovery_reset_can_be_turned_off_entirely`; `glue: sdl_w11_recovery_never_formats_and_power_requires_both` | covered |
 | SDL-W-12 | `test_card_reset.cpp: card_reset_crc7_matches_the_spec_vectors`, `card_reset_clean_card_reaches_idle`, `card_reset_waits_out_a_busy_card`, `card_reset_needs_two_nonzero_bytes_to_call_a_card_ready`, `card_reset_ends_an_open_multi_block_write`, `card_reset_open_write_that_is_also_busy`, `card_reset_reports_still_busy_rather_than_dead`, `card_reset_absent_card_is_mute_not_busy`, `card_reset_card_that_answers_but_never_idles`, `card_reset_reports_the_status_byte`, `card_reset_aborts_mid_busy_wait` (each clause asserted at the `card_reset()` core with a fake `aborted()`) | partial. **GAP (compile/bench)**: the production adapter's `dying_` → `aborted()` wiring (`run_card_reset_`) and the 400 kHz raw device with CS driven by hand. |
@@ -887,7 +898,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-W-22 | `glue: sdl_stats_report_port_and_record_high_water_after_drain` | covered |
 | SDL-W-23 | `glue: sdl_writer_runs_at_loop_priority`; `tests/ci_custom/test_task_priorities.py` | covered for priority wiring |
 | SDL-W-24 | `glue: sdl_mount_discards_before_opening_the_first_log`, `sdl_mount_retention_keeps_newest_indexed_chunk`, `sdl_retention_skips_failed_unlink_within_tier`, `sdl_card_full_retries_same_block_after_discard`, `sdl_card_full_holds_final_rotation_flush_until_retention_cadence`, `sdl_card_full_syncs_at_entry_on_cadence_and_at_emergency_close`, `sdl_card_full_hold_updates_status_and_warning`; `test_write_failure_recovery.cpp: card_full_action_requires_retention_and_an_available_victim_to_retry`; `test_status_json.cpp: status_json_reports_active_card_full_hold`; `TCS::test_status_route_reads_card_full_hold_state_and_counters` | partial. **GAP (bench)**: full-card hold and resume on hardware. |
-| SDL-W-25 | `glue: sdl_tap_full_record_ring_keeps_records_until_the_writer_resumes`, `sdl_tap_both_rings_full_only_the_tap_ring_drops`, `sdl_tap_expiry_clock_refreshes_only_on_progress`; `test_observe.cpp: observe_ring_peek_leaves_the_record_until_commit` | covered |
+| SDL-W-25 | `glue: sdl_tap_full_record_ring_keeps_records_until_the_writer_resumes`, `sdl_tap_both_rings_full_only_the_tap_ring_drops`, `sdl_tap_expiry_clock_refreshes_only_on_progress`, `sdl_tap_full_record_ring_shares_freed_slots_between_queues`; `test_observe.cpp: observe_ring_peek_leaves_the_record_until_commit` | covered |
 | SDL-COL-1 | `test_collection_policy.cpp: collection_only_sealed_chunks_are_servable`, `collection_mark_serving_needs_a_tracked_non_open_chunk`, `collection_confirm_never_touches_the_open_chunk`, `collection_add_rejects_a_second_open_chunk`; `glue: sdl_col9_production_gate_refuses_after_unmount` (production grant: SEALED once, OPEN and CONFIRMED refused) | covered |
 | SDL-COL-2 | `test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `glue: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
 | SDL-COL-3 | `glue: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |
@@ -914,13 +925,15 @@ Behaviour pinned by tests without a requirement of its own:
 
 ## 11. Open items
 
-- **SDL-W-9, tap records while unmounted: the code deviates.** The tap drain pops nothing while no file is
-  writable, so an outage overflows the tap rings into `tap_dropped`; only the 10 min expiry (D8) reaches
-  `card_dropped`. The loss is counted, but under a name that points at the ring size. Not decided.
-- **V4 is not implemented.** A `threshold` above `divider × adc_full_scale` reads every sample as low, so the
-  monitor closes the log about 10 ms after boot and logging stops for the run
-  ([#86](https://github.com/kipp-ing/ESPCars/issues/86); pinned by
-  `TS::test_v4_inconsistent_threshold_validates_as_is`).
+- **One record can be counted twice at shutdown (dual core only).** If the tap drain has peeked a record when
+  `emergency_close_()` takes its snapshot, it can be counted as a shutdown loss and also be written or counted
+  again. At most one per stop; by reading only, not reproduced
+  ([#317](https://github.com/kipp-ing/ESPCars/issues/317)). Documented limit.
+- **Boot limit with WiFi on a single core** ([#318](https://github.com/kipp-ing/ESPCars/issues/318)). From CAN
+  start until the log opens nothing drains the taps, and `esp_wifi_start()` then keeps the core for about 0.6 s,
+  mostly in PHY calibration, so neither the tap drain nor the writer runs. A tap ring overflows meanwhile and
+  counts in `tap_dropped`. ESP32-C5, two ports, about 8000 frames/s: 6100-6700 records once per boot, about
+  1700 of them before the log opens; none after that. Starting CAN after WiFi would lose the same frames uncounted.
 - **S15** has no test for the schema-extraction half.
 - **Bench gaps** of §10 (power cut, sag with hold-up, card inserted after boot, latched card, full card).
 

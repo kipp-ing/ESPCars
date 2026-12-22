@@ -203,6 +203,9 @@ portal:
 
 Portal controls are tree bindings, not registered ESPHome automation actions, conditions or triggers.
 
+An action request that is not answered within 30 s is given up and never sent again. The page then
+shows "No answer in time", although it may have run; after an unanswered `before` step the main action is not sent.
+
 ## See Also
 
 - [Web Server](/components/web_server/)

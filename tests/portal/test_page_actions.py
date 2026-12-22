@@ -68,7 +68,15 @@ async function tick() {
   var t = timers.shift(); clock = t.at; t.fn(); await flush();
 }
 var scenario = SCENARIO, late, gets = 0;
+var signal, answer;
 var fetch = (path, opts) => {
+  if (opts && opts.method === "POST" && scenario.startsWith("unanswered")) {
+    posts.push(path); signal = opts.signal;
+    return new Promise((resolve, reject) => {
+      answer = resolve;
+      if (signal) signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  }
   if (opts && opts.method === "POST") {
     posts.push(path); events.push(path);
     if ((scenario === "post503" && posts.length <= 2) || (scenario === "post503stuck"))
@@ -101,6 +109,31 @@ var fetch = (path, opts) => {
     assert.equal(gets, 3);
     assert.equal(app.link, "ok");
     assert.equal(app.busy, 0);
+    process.stdout.write("{}");
+    return;
+  }
+  if (scenario.startsWith("unanswered")) {
+    var preset = scenario === "unanswered_preset";
+    doAction({ref:"demo/main", a:tree.actions[2], h:preset ? {before:[{action:"demo/first", value:true}]} : {}});
+    await flush();
+    clock = 20000; render();  // past the 8 s expiry of an answered action's chip
+    assert.match(feedback, /tag run/, "still shown as running while the POST is open");
+    clock = 0;
+    for (var i=0; i<5 && app.pend["demo/main"].s === "running"; i++) await tick();
+    assert.ok(clock > 0 && clock <= 60000, "bounded: " + clock);
+    var shown = JSON.stringify(app.pend["demo/main"]), before = feedback;
+    assert.ok(app.pend["demo/main"].s !== "running");
+    assert.match(app.pend["demo/main"].t, /No answer in time/);
+    assert.equal(app.pend["demo/main"].s, "unknown", "not claimed as refused");
+    if (preset) assert.match(app.pend["demo/main"].t, /^First \(/, "names the preset");
+    assert.ok(feedback.includes(app.pend["demo/main"].t));
+    assert.ok(signal && signal.aborted, "the request is given up, a later login cannot replay it");
+    answer({ok:true, status:202, json:() => Promise.resolve({})});
+    await flush();
+    while (timers.length) await tick();
+    assert.equal(JSON.stringify(app.pend["demo/main"]), shown, "a late answer flips nothing");
+    assert.equal(feedback, before);
+    assert.deepEqual(posts, [preset ? "/first" : "/main"], "never sent again, main not sent");
     process.stdout.write("{}");
     return;
   }
@@ -192,4 +225,11 @@ def test_background_poll_keeps_link_ok_during_503_retries() -> None:
 
 @pytest.mark.parametrize("scenario", ["post503", "post503stuck", "post500"])
 def test_action_post_retries_only_on_503_and_is_bounded(scenario: str) -> None:
+    _run(scenario)
+
+
+@pytest.mark.parametrize("scenario", ["unanswered", "unanswered_preset"])
+def test_unanswered_action_post_ends_in_an_error_and_is_not_resent(
+    scenario: str,
+) -> None:
     _run(scenario)

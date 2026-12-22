@@ -5,10 +5,10 @@ targets are rejected during config validation. Requires isotp and can_gateway; t
 
 A practical guide: what the component does, how a project is actually put
 together with ESPHome `packages:`, and the end-to-end workflow from a catalog
-file to a value on a dashboard. For *why* it is built this way, see
-[`DESIGN-uds.md`](DESIGN-uds.md) (design rationale) and
-[`uds-catalog-format.md`](uds-catalog-format.md) (the binary format). This
-document only covers the *how*.
+file to a value on a dashboard. The rules are in the
+[spec](uds-spec.md), the binary format and how the firmware holds it in
+[`uds-catalog-format.md`](uds-catalog-format.md). This document only covers the
+*how*.
 
 ## 1. The shape of it
 
@@ -58,10 +58,10 @@ text and "not available" sentinel. Two consequences follow directly:
 ### 3.1 Get a catalog
 
 If you have a factory diagnostic database export (a vendor-specific conversion
-tool's JSON output — see [`DESIGN-uds.md`](DESIGN-uds.md) §7 for the shape this
-repo expects), write a **profile**: a short YAML naming the ECU, which DIDs to
-include, and an optional per-row sentinel override. `catalogs/*.profile.yaml`
-in this repo are worked examples. Then:
+tool's JSON output; `tests/uds/fixtures/mini-source.json` is a hand-written
+stand-in showing the shape this repo expects), write a **profile**: a short YAML naming the ECU, which DIDs to
+include, and an optional per-row sentinel override (the compiler's sentinel
+heuristic proposes, the profile decides). Then, in your own private repo:
 
 ```bash
 script/uds_catalog.py compile BMS.json --profile catalogs/my-ecu.profile.yaml \
@@ -69,6 +69,9 @@ script/uds_catalog.py compile BMS.json --profile catalogs/my-ecu.profile.yaml \
 script/uds_catalog.py dump catalogs/my-ecu.dcat      # human-readable listing
 script/uds_catalog.py verify catalogs/my-ecu.dcat    # header/CRC/limit checks
 ```
+
+The export, the profile and the compiled `.dcat` of a real vehicle stay in that private repo, never in
+ESPCars.
 
 This also writes `catalogs/my-ecu.manifest.json` — **the discoverability
 surface**. It lists every group, every field's final name, its unit, its
@@ -374,8 +377,6 @@ these settings.
 
 ## 8. Going deeper
 
-- [`DESIGN-uds.md`](DESIGN-uds.md) — design background: why a memory-mapped
-  partition, how a field is addressed, the toolchain.
 - [`uds-spec.md`](uds-spec.md) — the rules: what may be transmitted, response
   validation, NRC handling, scheduling, counters.
 - [`uds-catalog-format.md`](uds-catalog-format.md) — the normative `.dcat`

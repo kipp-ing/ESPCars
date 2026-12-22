@@ -71,7 +71,7 @@ HEARD = re.compile(r"(\w+)\.bus(\d)(?:\s+\((\d+) ms\))?(\s+SAME-WIRE|\s+ECHO)?")
 
 
 def capture(port: str, seconds: float, out: dict, key: str) -> None:
-    """Read a console without rebooting it.
+    """Read a console. Opening it resets every rig board (#164).
 
     DTR/RTS are deasserted *before* open(), not after: on the C6's
     USB-Serial-JTAG they are the boot-mode controls and macOS asserts both on

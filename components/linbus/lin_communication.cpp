@@ -299,7 +299,7 @@ LINCommunication::TableResult LINCommunication::commander_add_id_schedule(uint8_
 
 // response handling functions
 LINCommunication::TableResult LINCommunication::set_response_data(uint8_t id, const uint8_t *data, uint8_t data_length,
-                                                                  bool enhanced, bool preserve_existing_checksum) {
+                                                                  bool enhanced) {
   if (id > 0x3F)
     return TableResult::INVALID;
   if (data_length > LIN_MAX_DATA_SIZE)
@@ -339,11 +339,10 @@ LINCommunication::TableResult LINCommunication::set_response_data(uint8_t id, co
     if (response.data_length == 0)
       continue;
     if (response.id == id) {
-      bool checksum_enhanced = preserve_existing_checksum ? response.enhanced_checksum : enhanced;
       memcpy(response.response_data, data, data_length);
-      uint8_t cs = this->lin_protocol_handler_->calculate_checksum(id, data, data_length, checksum_enhanced);
+      uint8_t cs = this->lin_protocol_handler_->calculate_checksum(id, data, data_length, enhanced);
       response.response_data[data_length] = cs;
-      response.enhanced_checksum = checksum_enhanced;
+      response.enhanced_checksum = enhanced;
       response.data_length = data_length + 1;
       this->lin_protocol_handler_->set_response_length(id, data_length);
       xSemaphoreGive(this->data_mutex_);

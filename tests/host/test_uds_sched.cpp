@@ -1,4 +1,4 @@
-// Per-group polling scheduler (components/uds/uds_sched.h) against docs/DESIGN-uds.md §4/§5:
+// Per-group polling scheduler (components/uds/uds_sched.h) against docs/uds-spec.md §4/§5:
 // most-overdue selection under a wrapped millisecond counter, one request in flight, the exact
 // backoff schedule (2x, 4x, ... the interval, capped at 60 s), reset on success, the
 // publish-unavailable threshold, and NRC-0x31 suspension.

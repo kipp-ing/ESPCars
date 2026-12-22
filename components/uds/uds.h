@@ -1,6 +1,6 @@
 #pragma once
 
-/// The ESPHome-facing half of the `uds` diagnostic client (docs/DESIGN-uds.md §7a).
+/// The ESPHome-facing half of the `uds` diagnostic client (docs/uds-spec.md).
 ///
 /// Everything decode-shaped already lives in the four freestanding headers below and is tested on
 /// the host; this file is the glue that gives them a bus, a clock and entities. It owns exactly
@@ -8,7 +8,7 @@
 /// partition or a generated `const uint8_t[]`), the binding table that ties a catalog field to an
 /// ESPHome entity, and the split between decoding and publishing.
 ///
-/// **That split is the reason this class is shaped the way it is** (design §4.1).
+/// **That split is the reason this class is shaped the way it is** (UDS-RX-16).
 /// `IsoTpProtocol::deliver_message_()` calls its consumer from inside can_gateway's bounded
 /// observation drain, so `on_message()` publishes no entity state: a group's response published
 /// from there could push dozens of states through the API/MQTT/logger stack in one drain. It
@@ -75,7 +75,7 @@ static constexpr size_t UDS_TEXT_SLOT_CAP = 64;
 static constexpr size_t UDS_MAX_REQUEST = 32;
 
 /// `update_interval: never` — the binding is decoded whenever its group is read on demand, and the
-/// group is never added to the poll table (design §5).
+/// group is never added to the poll table (UDS-SCHED-1).
 static constexpr uint32_t UDS_INTERVAL_NEVER = 0;
 
 /// On-demand requests (`uds.read`, `uds.execute`) wait here for the one in-flight slot. Four deep
@@ -84,7 +84,7 @@ static constexpr uint32_t UDS_INTERVAL_NEVER = 0;
 static constexpr uint8_t UDS_ONDEMAND_QUEUE = 4;
 
 /// How many consecutive `0x78` "response pending" answers are honoured before the request is
-/// failed. The design calls for "bounded retries": each 0x78 re-arms the deadline, so without a
+/// failed (UDS-RX-5): each 0x78 re-arms the deadline, so without a
 /// bound an ECU that answers nothing but 0x78 holds the hub's single in-flight slot forever — and
 /// because in-flight is global, that stops every group from being polled, not just this one.
 static constexpr uint8_t UDS_MAX_PENDING = 5;
@@ -117,7 +117,7 @@ struct UdsError {
 
 /// One entity bound to one catalog field.
 ///
-/// A plain struct owned by the hub rather than a component per entity (design §7a): the entities
+/// A plain struct owned by the hub rather than a component per entity: the entities
 /// are ordinary ESPHome sensors registered by their own platform, and this is just what the hub
 /// iterates. `group_name`/`field_name` are the *names* codegen emitted — never indices — because
 /// the flashed catalog may legitimately be newer than the firmware, and a name that no longer
@@ -172,7 +172,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
   // -- configuration, all set by codegen before setup() ------------------------------------
 
   /// Catalog source. Exactly one of these is called; both end at `Catalog::open(base, size)`, so
-  /// one reader is under test either way (design §2).
+  /// one reader is under test either way (format §10).
   void set_catalog_partition(const char *name) { this->partition_name_ = name; }
   void set_catalog_embedded(const uint8_t *data, size_t len) {
     this->embedded_ = data;
@@ -224,7 +224,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
   /// Forwarded by isotp: the port went up or not-up.
   void on_port_health_edge() override { this->wake_(); }
 
-  // -- the action surface (design §6) ------------------------------------------------------
+  // -- the action surface (spec §3) ---------------------------------------------------------
 
   /// Queue a one-shot read of a SAFE_READ group by canonical name, alias or DID. Refuses anything
   /// else whatever `allow_active_services` says.

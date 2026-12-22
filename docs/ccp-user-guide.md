@@ -1,9 +1,11 @@
 # ccp — CCP measurement and calibration
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply, including the ESP32-C5 rejection (V27).
+targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply,
+including the default rejection of the ESP32-C5 (V27).
 
-`allow_write` defaults to `false`. Memory and status reads still transmit, but guarded
+`allow_write` defaults to `false`. Every other command still transmits: connect and
+disconnect, version, memory and status reads, and DAQ start and stop. Guarded
 write commands, including `SELECT_CAL_PAGE` (`0x11`) and `SET_S_STATUS` (`0x0C`), are refused at runtime
 with a warning and no command is sent. `ccp.select_cal_page` still validates
 and compiles when writes are disabled. Selecting a calibration page writes no
@@ -17,12 +19,14 @@ effects, so the command requires `allow_write: true`, including through `ccp.raw
 See the [NI session status reference](https://www.ni.com/docs/en-US/bundle/ecu-measurement-calibration-toolkit-labview-api-ref/page/mc-ccp-set-session-status-vi.html).
 
 DAQ reads (`ccp.daq_read`) need `allow_write: true` because they configure DAQ
-with `WRITE_DAQ`; this requirement already existed. `CcpHub::daq_read()` checks
+with `WRITE_DAQ`. `CcpHub::daq_read()` checks
 that permission before `CcpHub::continue_daq_write_` sends `SET_S_STATUS(0x82)`
 and then `START_STOP`, so gating `SET_S_STATUS` does not change measurement.
 `ACTION_SERVICE`, `DIAG_SERVICE`, `UNLOCK`, `GET_SEED` and `TEST` also require
 `allow_write: true`, including through `ccp.raw` and C++ methods. `START_STOP`,
-`START_STOP_ALL` and `GET_DAQ_SIZE` remain ungated because DAQ reads need them.
+`START_STOP_ALL` and `GET_DAQ_SIZE` are not gated, so that a DAQ can always be stopped.
+`ccp.start_daq` therefore makes the ECU stream its already configured DAQ lists even with
+`allow_write: false`, and the stream runs until `ccp.stop_daq` or the cleanup of a DAQ read.
 
 Response IDs and static `ccp.daq_read` DTO IDs register before the gateway freezes
 its receive filters. Only the response ID can complete a command; a DAQ read
@@ -35,14 +39,16 @@ For a templated `dto_id`, predeclare its possible 11-bit values in the hub's
 warning before any command is sent. Duplicate receive IDs register only once.
 
 A refused memory-sequence send releases the sequence immediately and reports
-`on_error` with local code `0xFD` (`CCP_SEND_REFUSED`); write-memory callbacks
-also receive `false`. A refusal before the first step (busy, empty data, a length
+`on_error` with local code `0xFD` (`CCP_SEND_REFUSED`); read and write callbacks
+receive `false`. If the port or the transmit switch is down, the first step reports `0xFC`
+from the next loop pass instead, and a later step fires no `on_error`.
+A refusal before the first step (busy, empty data, a length
 outside 1–65535, or the `allow_write` gate) fires no `on_error` and skips the
 write callback; it logs the reason and sets the component warning. Every `ccp.daq_read`
 refusal also logs its reason and sets the warning; only a port-down refusal reports
 `on_error` (`0xFC`, from the next loop pass).
 
-The C++ read callback now takes `(bool ok, std::vector<uint8_t> data)`. It runs
+The C++ read callback takes `(bool ok, std::vector<uint8_t> data)`. It runs
 once, even on immediate refusal, with empty data on failure. A short positive
 UPLOAD still reaches `on_response`, then sets the warning and fires
 `on_error(UPLOAD, 0xFB)`. If the read buffer needs to grow and the largest
@@ -51,15 +57,17 @@ block available to `malloc` is too small, the hub warns and reports
 Refusals call the failure callback synchronously. Defer retries to a later loop pass to avoid recursion.
 
 DAQ cleanup sends `START_STOP_ALL(0)` then `SET_S_STATUS(0)`. A submission refused
-because the command slot is busy, the hub is disabled, or the port or transmit switch
-is down is retained, logged once as deferred, and retried from `loop()` once they
+because the command slot is busy, the hub is disabled, the port or transmit switch
+is down, or the port has no room for the frame is retained, logged once as deferred,
+and retried from `loop()` once they
 allow it. The DAQ request stays active and its result callback waits for cleanup; no
 second DAQ read can replace it. The deferral alone does not fail the read: a deferred
 step that is sent later and acknowledged leaves `ok` true. A timeout or negative reply
 to a sent step makes the result unsuccessful (`ok` false), logs that the ECU may still
 stream and keeps the first failed step; that step is not retried. A stop that was in
 flight when the port went down is sent again after recovery, because it may never have
-left the queue. Turning `allow_write` off during a read refuses the status step: the
+left the queue; a status step in flight at that moment fails and is not sent again.
+Turning `allow_write` off during a read refuses the status step: the
 read then completes with that failure. Other refused commands and memory follow-ups
 are not replayed.
 
@@ -110,4 +118,4 @@ succeeds.
 
 Worked configurations are in `tests/components/ccp/common*.yaml`. Validate
 or compile them with `script/test_build_components.py` and the corresponding
-`test[-variant].<target>-idf.yaml` path. Schema reference expansion is P7.
+`test[-variant].<target>-idf.yaml` path.

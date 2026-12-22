@@ -113,18 +113,16 @@ struct TextRecord {
 /// **Never hold this across a socket write or card I/O** — every caller in sd_logger.cpp takes it
 /// for a scan and gives it back before it touches the world.
 ///
-/// **`xSemaphoreCreateMutex()` is not recursive, and this guard takes it with `portMAX_DELAY`.** A
-/// scope that takes it twice does not assert, does not time out and does not log: the task blocks on
-/// itself forever, and on the writer task that is the end of logging for the run with no counter
-/// moving to say so. No scope in this component encloses a second take today, but the trap is one
-/// edit wide and the edit looks harmless — `enter_failed_()` takes this lock (it clears the index)
-/// and is reachable from deep inside the write path (`ensure_room_()` -> `flush_block_()` -> a
-/// failing `write()`), so widening any existing lock scope to enclose a write call is enough to
-/// deadlock the writer. If a nested take ever becomes genuinely necessary, split the inner call into
-/// an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the
-/// recursive variant would make the "never hold this across card I/O" rule above unenforceable by
-/// inspection, which is the only way it is enforced at all.
-/// One WARN per stall episode; defined in sd_logger.cpp because headers do not log.
+/// **`xSemaphoreCreateMutex()` is not recursive, and this guard, unless `bounded`, waits without limit.** A
+/// scope that takes it twice does not assert: the task blocks on itself forever, and on the writer
+/// task that is the end of logging for the run. One stall count and one WARN after 1 s say so. No scope in this
+/// component encloses a second take today, but the trap is one edit wide and the edit looks harmless —
+/// `enter_failed_()` takes this lock (it clears the index) and is reachable from deep inside the write path
+/// (`ensure_room_()` -> `flush_block_()` -> a failing `write()`), so widening any existing lock scope to enclose a
+/// write call is enough to deadlock the writer. If a nested take ever becomes genuinely necessary, split the inner call
+/// into an unlocked `_locked()` helper rather than reaching for `xSemaphoreCreateRecursiveMutex()`: the recursive
+/// variant would make the "never hold this across card I/O" rule above unenforceable by inspection, which is the only
+/// way it is enforced at all. One WARN per stall episode; defined in sd_logger.cpp because headers do not log.
 void report_index_lock_stall();
 
 class IndexLock final {
@@ -331,7 +329,8 @@ class SdLogger final : public Component {
   // Records *and captured log lines* lost because there was no writable file at all — a card that
   // never mounted, one that failed mid-run, or the window while recovery is retrying. Its own
   // counter because it names a different fault from every other drop: no ring was full and no
-  // producer was too fast, there was simply nowhere to put the thing. One counter for both units
+  // producer was too fast, there was simply nowhere to put the thing. Tap records wait in their tap
+  // rings meanwhile; an overflow there is `tap_dropped` (SDL-W-9). One counter for both units
   // on purpose — the question it answers is "how much did the outage cost", not "of what".
   uint32_t get_card_dropped_records() const { return this->card_dropped_; }
   /// Frame records formatted into the writer block but discarded when the file failed before their

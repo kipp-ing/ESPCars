@@ -3312,6 +3312,9 @@ void SdLogger::tap_drain_loop_() {
   // drains them like every other source, and the ring's fill is what backpressure_() throttles a
   // transfer on — tap traffic used to bypass that ring entirely, which is why §6's criterion
   // passed while tap_dropped failed.
+  // The queue that gets the first free slot of a pass, over all taps: tap turn / 2, TX if odd. It moves
+  // on after every pass that took a record, so behind a full record ring no queue is always first.
+  uint32_t turn = 0;
   for (;;) {
     if (this->dying_.load(std::memory_order_acquire)) {
       // Same exit the writer takes: emergency_close_ has set mounted_ false, so nothing is being
@@ -3350,7 +3353,9 @@ void SdLogger::tap_drain_loop_() {
     }
     if (this->mounted_) {
       bool record_ring_full = false;
-      for (uint8_t i = 0; i < this->can_tap_count_ && !record_ring_full; i++) {
+      bool took_any = false;
+      for (uint8_t n = 0; n < this->can_tap_count_ && !record_ring_full; n++) {
+        const uint8_t i = (turn / 2 + n) % this->can_tap_count_;
         auto *rx_ring = this->can_taps_[i].port->log_tap_ring();
         auto *tx_ring = this->can_taps_[i].port->log_tap_tx_ring();
         if (rx_ring == nullptr && tx_ring == nullptr)
@@ -3377,17 +3382,27 @@ void SdLogger::tap_drain_loop_() {
           observed = static_cast<uint64_t>(esp_timer_get_time());
           this->can_taps_[i].drained.fetch_add(1, std::memory_order_relaxed);
           this->can_taps_[i].record_ring_accepted.fetch_add(1, std::memory_order_relaxed);
+          took_any = true;
           return true;
         };
+        const bool tx_first = turn % 2 != 0;
         bool progressed = true;
         while (this->mounted_ && progressed) {
-          progressed = drain_one(rx_ring, this->can_taps_[i].rx_observed_us);
-          if (!record_ring_full)
-            progressed = drain_one(tx_ring, this->can_taps_[i].tx_observed_us) || progressed;
+          progressed = false;
+          for (const bool tx : {tx_first, !tx_first}) {
+            if (!record_ring_full) {
+              // Two calls: the RX and TX rings have their own depths, so they are distinct types.
+              progressed = (tx ? drain_one(tx_ring, this->can_taps_[i].tx_observed_us)
+                               : drain_one(rx_ring, this->can_taps_[i].rx_observed_us)) ||
+                           progressed;
+            }
+          }
           if (record_ring_full)
             break;
         }
       }
+      if (took_any)
+        turn = (turn + 1) % (2u * this->can_tap_count_);
     }
     vTaskDelay(pdMS_TO_TICKS(TAP_DRAIN_POLL_MS));
   }
@@ -4666,7 +4681,8 @@ void SdLogger::log_stats_() {
   // tap ring full, `text_dropped` is a log line that found the text ring full.
   // They name different bottlenecks and the fixes differ (buffer_depth / SD
   // throughput vs log_tap_queue_depth / drain cadence vs esphome_logs depth).
-  // `card_dropped` is the fourth: everything lost while there was no writable file at all. It is
+  // `card_dropped` is the fourth: what was lost because there was no writable file (a tap ring that
+  // overflows meanwhile still counts in `tap_dropped`). It is
   // the counter that distinguishes "the card is gone" from "the card is too slow", which the
   // other three cannot say — and while it is climbing, `mounted=0` explains why.
   //

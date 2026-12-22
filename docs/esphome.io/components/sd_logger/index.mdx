@@ -110,6 +110,7 @@ sd_logger:
   - **threshold** (**Required**, voltage): Rail voltage at which closing begins.
   - **divider** (**Required**, positive float): Physical ratio in `rail voltage = ADC voltage × divider`.
   - **adc_full_scale** (*Optional*, int): ADC full scale in millivolts, 1000–3300. Defaults to `3100`.
+    `threshold` must not exceed `divider` × `adc_full_scale`.
 - **statistics** (*Optional*, mapping): Periodic diagnostic logging.
   - **log_interval** (*Optional*, [Time](/guides/configuration-types/#time)): Statistics cadence. Defaults to `60s`.
 - **format_if_mount_failed** (*Optional*, boolean): Erase/reformat after a failed boot mount. Defaults to `false`.

@@ -1,0 +1,202 @@
+# Portal check image for script/hil/portal_check.py on Yellow (C5). Template entities and the
+# restart button only: no CAN/LIN component, nothing transmits on a bus. All names fictional.
+# WiFi on the isolated bench network only; credentials in the ignored secrets.yaml.
+packages:
+  yellow: !include yellow_common.yaml
+
+substitutions:
+  # 63 bytes of UTF-8: the longest select option the portal accepts.
+  longest_option: "äääääääääääääääääääääääääääääääx"
+
+esphome:
+  name: mr-yellow-portal
+  on_boot:
+    - priority: -100
+      then:
+        - script.execute: led_health
+
+logger:
+  # The httpd stack high-water mark is a VERBOSE line of the portal.
+  level: VERBOSE
+  initial_level: DEBUG
+  logs:
+    portal: VERBOSE
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  fast_connect: true
+
+interval:
+  # The check reads address, reset reason, uptime and heap from this line.
+  - interval: 2s
+    then:
+      - lambda: |-
+          char buf[network::IP_ADDRESS_BUFFER_SIZE] = "0.0.0.0";
+          for (auto &ip : wifi::global_wifi_component->wifi_sta_ip_addresses()) {
+            if (ip.is_ip4()) {
+              ip.str_to(buf);
+              break;
+            }
+          }
+          ESP_LOGI("portal_check", "ip=%s reset=%d up=%u heap=%zu/%zu", buf, static_cast<int>(esp_reset_reason()),
+                   static_cast<unsigned>(millis()), heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                   heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+
+globals:
+  - id: presses
+    type: int
+    initial_value: '0'
+
+sensor:
+  - platform: template
+    id: supply_level
+    lambda: "return id(level_setpoint).state;"
+    update_interval: 200ms
+  - platform: template
+    id: press_count
+    accuracy_decimals: 0
+    lambda: "return id(presses);"
+    update_interval: 200ms
+  - platform: template
+    id: monitor_level
+    lambda: "return 42.0f;"
+    update_interval: 1s
+  - platform: template
+    id: huge_value
+    lambda: "return 3.0e38f;"
+    update_interval: 1s
+  - platform: template
+    id: nan_value
+    lambda: "return NAN;"
+    update_interval: 1s
+  - platform: template
+    id: inf_value
+    lambda: "return INFINITY;"
+    update_interval: 1s
+
+switch:
+  - platform: template
+    id: logging_switch
+    optimistic: true
+  - platform: template
+    id: monitor_switch
+    optimistic: true
+    restore_mode: ALWAYS_ON
+
+button:
+  - platform: template
+    id: press_button
+    on_press:
+      - lambda: id(presses) += 1;
+  - platform: restart
+    id: reboot_button
+
+select:
+  - platform: template
+    id: mode_select
+    options: [idle, run, test, "läuft ✓", "${longest_option}"]
+    optimistic: true
+    initial_option: idle
+
+number:
+  - platform: template
+    id: interval_number
+    min_value: 1
+    max_value: 60
+    step: 0.5
+    optimistic: true
+    initial_value: 5
+  - platform: template
+    id: level_setpoint
+    min_value: 0
+    max_value: 100
+    step: 1
+    optimistic: true
+    initial_value: 10
+
+portal:
+  build: portal-check
+  board: demo
+  node_id: 0x0B
+  mac: "02:00:00:00:00:0B"
+  owns: [vehicle]
+  root_label: Demo vehicle
+  auth:
+    username: demo
+    password: demo-pass
+  tree:
+    - segment: vehicle
+      kind: vehicle
+      label: Demo vehicle parts
+      children:
+        - segment: supply
+          kind: module
+          label: Demo supply
+          values:
+            - key: level
+              label: Level
+              sensor: supply_level
+              warn: {above: 50}
+              bad: {above: 90}
+          actions:
+            - key: setpoint
+              label: Setpoint
+              number: level_setpoint
+        - segment: device
+          kind: device
+          label: Demo device
+          values:
+            - key: presses
+              label: Presses
+              sensor: press_count
+          actions:
+            - key: mode
+              label: Mode
+              select: mode_select
+            - key: interval
+              label: Interval
+              number: interval_number
+              decimals: 1
+            - key: press
+              label: Press
+              button: press_button
+            - key: reboot
+              label: Reboot
+              button: reboot_button
+            - key: logging
+              label: Logging
+              switch: logging_switch
+            - key: monitor
+              label: Monitor
+              switch: monitor_switch
+        - segment: monitor
+          kind: module
+          label: Demo monitor
+          absent_when: {provider: switch_off, source: monitor_switch}
+          values:
+            - key: level
+              label: Level
+              sensor: monitor_level
+        - segment: edge
+          kind: module
+          label: Edge values
+          values:
+            - key: huge
+              label: Huge
+              sensor: huge_value
+            - key: nan
+              label: Not a number
+              sensor: nan_value
+            - key: inf
+              label: Infinite
+              sensor: inf_value
+          children:
+            - segment: deliberately_long_segment_for_the_longest_path
+              kind: module
+              label: Long path
+              children:
+                - segment: and_a_second_long_segment_below_it
+                  kind: module
+                  label: Long path leaf

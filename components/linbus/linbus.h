@@ -112,6 +112,7 @@ class LinBusComponent : public Component {
   LINCommunication *lin_comm_{nullptr};
   // Configured IDs remain authorized after an empty-data clear; self-test cannot add IDs here.
   uint64_t configured_response_ids_{0};
+  uint64_t classic_response_ids_{0};  // declared `checksum: classic`; also survives a clear
 
   // Temporary storage for configuration (applied in setup())
   struct ScheduleItem {

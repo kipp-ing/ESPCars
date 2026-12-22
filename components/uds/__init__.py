@@ -1,4 +1,4 @@
-"""UDS diagnostic client (docs/DESIGN-uds.md).
+"""UDS diagnostic client (docs/uds-spec.md).
 
 The decode rules are neither in the firmware nor in YAML: they live in a `.dcat` catalog compiled
 from the factory diagnostic database, and this module reads that catalog *at `esphome config` time*
@@ -115,7 +115,7 @@ ACTION_RAW = "uds.raw"
 ACTION_READ = "uds.read"
 
 # 256 KiB holds a real compiled catalog (tens of KB) with room to grow, and costs 128 KiB of each
-# 1.8 MB app slot (design §2). A partition table is binary, so KB means 1024 here.
+# 1.8 MB app slot (format §10). A partition table is binary, so KB means 1024 here.
 DEFAULT_PARTITION_SIZE = 0x40000
 PARTITION_ALIGN = 0x1000
 # ESP-IDF stores a partition label in a 16-byte field, NUL padded.
@@ -427,7 +427,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MAX_CONSECUTIVE_FAILURES, default=3): cv.int_range(
                 min=1, max=255
             ),
-            # Never widen this default (design §6). Everything that can change ECU state is behind it.
+            # Never widen this default (spec §9.1). Everything that can change ECU state is behind it.
             cv.Optional(CONF_ALLOW_ACTIVE_SERVICES, default=False): cv.boolean,
             cv.Optional(CONF_ON_VALUE): automation.validate_automation(),
             cv.Optional(CONF_ON_ERROR): automation.validate_automation(),
@@ -471,7 +471,7 @@ def _find_isotp_config(isotp_id: ID) -> ConfigType | None:
 def _check_transport(
     config: ConfigType, ecu: dcat.Ecu, groups: list[dcat.Group]
 ) -> None:
-    """U12 — design §3.1. The catalog knows how long a response gets; isotp owns the buffer.
+    """UDS-U12. The catalog knows how long a response gets; isotp owns the buffer.
 
     The failure this prevents is quiet: a real multi-block response against a too-small
     `max_message_size: 256` is an `OVERFLOW_LOCAL`, which on a bench looks exactly like a flaky
@@ -799,7 +799,7 @@ async def to_code(config: ConfigType) -> None:
         # Subtype 0x06 is the generic "undefined" data subtype, which is what a private blob wants:
         # no IDF subsystem claims it, so nothing mounts or formats it behind our back. Offsets are
         # auto-placed by gen_esp32part.py, which is why the flasher reads them back from
-        # partition-table.bin instead of assuming (design §7).
+        # partition-table.bin instead of assuming (format §10).
         if name not in _get_data().partitions:
             add_partition(name, "data", 0x06, size)
             _get_data().partitions.add(name)
@@ -917,7 +917,7 @@ def polling_interval(value: object) -> core.TimePeriodMilliseconds:
 
 
 def binding_interval(config: ConfigType) -> int:
-    """`update_interval: never` means "read on demand only" (design §5), which the runtime spells 0."""
+    """`update_interval: never` means "read on demand only" (UDS-SCHED-1), which the runtime spells 0."""
     ms = config[CONF_UPDATE_INTERVAL].total_milliseconds
     return 0 if ms >= SCHEDULER_DONT_RUN else ms
 
