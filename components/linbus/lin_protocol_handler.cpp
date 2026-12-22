@@ -153,7 +153,7 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
 
   // Preferred checksum mode: the checksum type is a *static per-ID property* (defined in the
   // LDF), not a function of who transmits it. Prefer an explicitly declared RX mode (rx_ids /
-  // on_frame checksum, spec C2/B6); otherwise infer it from the response this node publishes
+  // on_frame checksum, LIN-RX-5); otherwise infer it from the response this node publishes
   // for the ID; otherwise default enhanced. If the preferred mode fails we retry the other
   // mode instead of dropping the frame, so a listener/sniffer still receives classic (LIN 1.x)
   // traffic it never transmits — counted as checksum_fallback.
