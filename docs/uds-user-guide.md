@@ -61,8 +61,7 @@ If you have a factory diagnostic database export (a vendor-specific conversion
 tool's JSON output; `tests/uds/fixtures/mini-source.json` is a hand-written
 stand-in showing the shape this repo expects), write a **profile**: a short YAML naming the ECU, which DIDs to
 include, and an optional per-row sentinel override (the compiler's sentinel
-heuristic proposes, the profile decides). `catalogs/*.profile.yaml`
-in this repo are worked examples. Then:
+heuristic proposes, the profile decides). Then, in your own private repo:
 
 ```bash
 script/uds_catalog.py compile BMS.json --profile catalogs/my-ecu.profile.yaml \
@@ -71,8 +70,8 @@ script/uds_catalog.py dump catalogs/my-ecu.dcat      # human-readable listing
 script/uds_catalog.py verify catalogs/my-ecu.dcat    # header/CRC/limit checks
 ```
 
-The vendor tool and its export stay in a private repo. What gets checked in is
-the compiled `.dcat`, the profile and the command in the profile's header.
+The export, the profile and the compiled `.dcat` of a real vehicle stay in that private repo, never in
+ESPCars.
 
 This also writes `catalogs/my-ecu.manifest.json` — **the discoverability
 surface**. It lists every group, every field's final name, its unit, its

@@ -124,8 +124,8 @@ var fetch = (path, opts) => {
     var shown = JSON.stringify(app.pend["demo/main"]), before = feedback;
     assert.ok(app.pend["demo/main"].s !== "running");
     assert.match(app.pend["demo/main"].t, /No answer in time/);
-    if (preset) assert.match(app.pend["demo/main"].t, /Preset refused: First/);
-    else assert.equal(app.pend["demo/main"].s, "unknown", "not claimed as refused");
+    assert.equal(app.pend["demo/main"].s, "unknown", "not claimed as refused");
+    if (preset) assert.match(app.pend["demo/main"].t, /^First \(/, "names the preset");
     assert.ok(feedback.includes(app.pend["demo/main"].t));
     assert.ok(signal && signal.aborted, "the request is given up, a later login cannot replay it");
     answer({ok:true, status:202, json:() => Promise.resolve({})});

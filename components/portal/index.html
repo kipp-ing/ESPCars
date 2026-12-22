@@ -609,7 +609,7 @@ function presets(list, k, cb) {
   var p = list[k] || {}, a = C.findAction(app.tree, p.action);
   if (!a || !a.path) return cb(p.action);
   send(a.path, p.value, function (r) {
-    if (r.s !== "running") return cb(a.label + " (" + r.t + ")");
+    if (r.s !== "running") return cb(a.label + " (" + r.t + ")", r.s);
     waitDone(p.action, function (error) {
       if (error) return cb(a.label + " (" + error + ")");
       presets(list, k + 1, cb);
@@ -623,8 +623,8 @@ function doAction(a, value) {
   function run() {
     app.pend[a.ref] = {s:"running", at:at + 3e4};
     render(true);
-    presets(Array.isArray(a.h.before) ? a.h.before : [], 0, function (fail) {
-      if (fail) return done({s:"refused", t:fill(L.before, {s:fail})});
+    presets(Array.isArray(a.h.before) ? a.h.before : [], 0, function (fail, s) {
+      if (fail) return done(s === "unknown" ? {s:s, t:fail} : {s:"refused", t:fill(L.before, {s:fail})});
       send(a.a.path, value, done);
     });
   }

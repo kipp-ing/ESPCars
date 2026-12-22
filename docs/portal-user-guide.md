@@ -21,7 +21,7 @@ that changes either makes every action fail with 401. With the logger at DEBUG, 
 reason (`action refused: ...`: malformed header, URI differs from the request target, nonce unknown or
 expired, nonce count not increasing, credentials do not match).
 
-If the device does not answer an action within 30 s, the page shows "No answer in time" (the
+If the device does not answer an action within 30 s (typing the password at the browser's prompt counts), the page shows "No answer in time" (the
 action may still have run) and does not send it again; a preset stops there and the main action is not sent. Check the current
 values before pressing again.
 
