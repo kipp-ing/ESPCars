@@ -112,6 +112,10 @@ ccp:
         ESP_LOGI("ccpc", "CCPC DAQ n=%u ok=%u anchor=%u frames=%u values=%s warn=%u", (unsigned) id(step), ok,
                  anchor_ok, frames_seen, hex.empty() ? "-" : hex.c_str(), id(hub).status_has_warning());
 
+sensor:
+  - id: !extend rail_adc
+    setup_priority: 799  # before rail_guard, which waits for its first measurement
+
 interval:
   # #322-4: keep the TX queue full while the slave blocks the bus. Runs before the hub's loop().
   - interval: 1ms
