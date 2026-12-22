@@ -261,18 +261,13 @@ struct DriverModel {
       return ESP_OK;
     };
     recover_node = [this] {
-#if SOC_TWAI_SUPPORT_FD
-      // HAL v2 has no orphan to order against recovery: the call runs outside the critical section,
-      // and the driver refuses it when the node has left bus-off by then.
-      std::lock_guard<std::mutex> masked(f.dest.mux_);
-      if (!bus_off)
-        return;
-#endif
       CHECK(bus_off);
       recovers++;
       recovering = true;
       // Recovery remounts from the queue: an orphan still tracked here stays for good.
       this->check_ownership();
+      // A frame held from before this bus-off must not survive into the recovery.
+      CHECK_EQ(f.dest.held_count_, 0);
     };
   }
   ~DriverModel() { recover_node = nullptr; }

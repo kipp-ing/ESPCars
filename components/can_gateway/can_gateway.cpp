@@ -575,18 +575,23 @@ void GatewayPort::loop_(uint32_t now_ms) {
   }
 
   const bool attempt = state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) && this->backoff_.should_attempt(now_ms);
-#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
   if (state == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
-    // Free the slot of a frame the driver halted without a completion (see
-    // OutstandingTracker), else the port can stay mute. Queued frames stay
-    // tracked: the driver replays them after recovery.
-    // bus_off_head_halted_ and not the edge above tells whether there is one: a
-    // recovery and the next bus-off can both fall between two passes (#298).
-    // Reclaim and recover are one step against the ISRs: a recovery started
-    // past an unhandled bus-off would leave its orphan in the tracker.
-    // twai_node_recover() cannot log here, state_ mirrors the driver's state.
+    // Drop, reclaim and recover are one step against the ISRs. A recovery and the next
+    // bus-off can both fall between two passes, or between the drop above and this point (#298).
+    // A recovery started past them would leave an orphan in the tracker or send a held
+    // frame from before the bus-off. twai_node_recover() cannot log here, state_ mirrors
+    // the driver's state.
     portENTER_CRITICAL(&this->mux_);
     if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
+#ifdef USE_CAN_GATEWAY_TX_PRIORITY
+      if (this->tx_priority_)
+        this->drop_held_(this->counters_.tx_fail);
+#endif
+#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+      // Free the slot of a frame the driver halted without a completion (see
+      // OutstandingTracker), else the port can stay mute. Queued frames stay
+      // tracked: the driver replays them after recovery. HAL v1 only: every
+      // mounted v2 frame completes through on_tx_done.
       TxSlot *orphan = nullptr;
       if (this->bus_off_head_halted_.load(std::memory_order_relaxed) && this->outstanding_.peek_head(orphan)) {
         if (this->owns_slot_(orphan)) {
@@ -597,15 +602,12 @@ void GatewayPort::loop_(uint32_t now_ms) {
         }
       }
       this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
+#endif
       if (attempt)
         twai_node_recover(this->node_);
     }
     portEXIT_CRITICAL(&this->mux_);
   }
-#else  // Every mounted v2 frame completes through on_tx_done.
-  if (attempt)
-    twai_node_recover(this->node_);
-#endif
 
   if (attempt) {
     // Re-arm at the doubled delay in case the bus stays dead; the schedule only

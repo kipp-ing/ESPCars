@@ -364,10 +364,12 @@ on both HALs. Schema tests cover the default, invalid values, listen-only reject
 **CG-TX-16** On HAL v1 the loop shall handle every entry into bus-off before it starts the next recovery, also when a
 recovery and a further bus-off both fall between two of its passes. The ISR marks the entry; a completion of the
 mounted frame clears the mark. The loop shall reclaim (CG-TX-11), clear the mark and call `twai_node_recover()`
-inside one `mux_` critical section.
+inside one `mux_` critical section. On both HALs that section shall first drop the frames held by
+`tx_order: priority`, counting them `tx_fail`.
 *Acceptance:* after one and after three further bus-offs hidden between passes, in both `tx_order` modes, the
 tracker holds exactly the frames the driver holds, a port with `tx_queue_depth: 1` sends again, and a frame
-submitted after a recovery that was not followed by a bus-off is not reclaimed.
+submitted after a recovery that was not followed by a bus-off is not reclaimed. No frame held from before a
+bus-off is left when its recovery starts, also with the ISRs racing the loop.
 *Rationale:* only the loop starts a recovery, so an entry cannot end unhandled. An orphan left in the tracker
 blocks `tx_order: priority` for good and takes a place of `tx_queue_depth` in `fifo` (#298).
 *Source:* `cpp` `loop_`, `handle_state_change_isr`, `handle_tx_done_isr`
