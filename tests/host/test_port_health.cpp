@@ -9,7 +9,7 @@ TEST(port_health_mapping) {
   CHECK_EQ(std::string(port_health_str(PortHealth::UP)), std::string("up"));
   CHECK_EQ(std::string(port_health_str(PortHealth::BUS_OFF)), std::string("bus-off"));
   CHECK_EQ(std::string(port_health_str(PortHealth::NOT_RUNNING)),
-           std::string("not running (can_gateway setup failed)"));
+           std::string("not running (can_gateway port not started)"));
 }
 TEST(health_watch_initial_up_no_edge) {
   HealthWatch watch;

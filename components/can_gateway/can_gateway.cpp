@@ -17,6 +17,10 @@
 
 #include <esp_idf_version.h>
 #include <soc/soc_caps.h>
+#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#include <esp_timer.h>
+#include <hal/twaifd_ll.h>
+#endif
 
 #include <cinttypes>
 #include <cmath>
@@ -294,6 +298,54 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *ga
     return false;
   }
 
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  if (!this->join_bus_()) {
+    this->waiting_for_bus_ = true;
+    ESP_LOGE(TAG,
+             "Port %u: not started, no bus idle on RXD (GPIO%d) within %" PRIu32
+             " bits: held dominant, or traffic without a gap (wrong bit rate?). Retrying every %" PRIu32 " ms",
+             this->index_, this->rx_pin_, JOIN_LIMIT_BITS, JOIN_RETRY_MS);
+    return true;
+  }
+#endif
+  return this->enable_();
+}
+
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+bool GatewayPort::join_bus_() {
+  // twai_node_enable() sets ENA and then polls FCSI without a limit (IDF 5.5.6 twai_hal_v2.c
+  // twai_hal_start). The controller raises FCSI once it has seen 11 recessive bits in a row.
+  // Do the same with a limit: after success the driver's own poll finds FCSI set and returns at
+  // once, so no RXD fault can block it, whenever it starts. The CPU interrupt is still off here,
+  // so nothing else clears FCSI.
+  auto *hw = TWAIFD_LL_GET_HW(this->index_);
+  const int64_t limit_us = static_cast<int64_t>(JOIN_LIMIT_BITS) * 1000000 / this->bit_rate_;
+  twaifd_ll_clr_intr_status(hw, TWAIFD_LL_INTR_FSM_CHANGE);
+  const int64_t start_us = esp_timer_get_time();
+  twaifd_ll_enable_hw(hw, true);
+  bool expired = false;
+  while ((twaifd_ll_get_intr_status(hw) & TWAIFD_LL_INTR_FSM_CHANGE) == 0) {
+    if (expired) {
+      // Off again: a waiting port neither acknowledges nor collects frames.
+      twaifd_ll_enable_hw(hw, false);
+      return false;
+    }
+    // One more look after the limit: a preempted loop must not discard a success.
+    expired = esp_timer_get_time() - start_us >= limit_us;
+  }
+  return true;
+}
+
+bool GatewayPort::retry_start_() {
+  if (!this->join_bus_() || !this->enable_())
+    return false;
+  this->waiting_for_bus_ = false;
+  ESP_LOGI(TAG, "Port %u: bus idle seen, started", this->index_);
+  return true;
+}
+#endif
+
+bool GatewayPort::enable_() {
   if (twai_node_enable(this->node_) != ESP_OK) {
     ESP_LOGE(TAG, "Port %u: enable failed", this->index_);
     return false;
@@ -1244,19 +1296,25 @@ void CanGateway::setup() {
       // ports only discard frames — and disabling their nodes removes the
       // interrupt sources entirely, since a FAILED component never runs
       // loop() again to service them.
-      for (size_t j = 0; j < i; j++)
+      for (size_t j = 0; j < i; j++) {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+        if (this->ports_[j]->waiting_for_bus_)
+          continue;  // never enabled
+#endif
         twai_node_disable(this->ports_[j]->node_);
+      }
       this->mark_failed(LOG_STR("CAN port startup failed"));
       return;
     }
   }
-  // Both nodes are up; make the ports forward. The ISRs may already be
-  // running: a single aligned pointer store publishes each route (a frame
-  // arriving mid-loop sees either nullptr — discarded — or the full route).
-  for (size_t i = 0; i < this->ports_.size(); i++) {
-    this->ports_[i]->running_.store(1, std::memory_order_relaxed);
-    this->ports_[i]->route_out_ = route_for[i];
+  this->publish_ports_();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  for (auto *port : this->ports_) {
+    if (port->waiting_for_bus_)
+      this->status_set_error(LOG_STR("CAN port waits for bus idle on RXD"));
   }
+  this->last_join_ms_ = millis();
+#endif
 #ifdef ESPT_MEMORY_GAUGE
   loop_metrics::memory_mark("cg_ports_started");
 #endif
@@ -1266,8 +1324,52 @@ void CanGateway::setup() {
 #endif
 }
 
+void CanGateway::publish_ports_() {
+  // The ISRs may already be running: a single aligned pointer store publishes each route (a frame
+  // arriving mid-loop sees either nullptr — discarded — or the full route). A route is wired only
+  // when both of its ports run, so nothing is queued for a port that still waits for its bus.
+  for (auto *port : this->ports_) {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    if (port->waiting_for_bus_)
+      continue;
+#endif
+    port->running_.store(1, std::memory_order_relaxed);
+  }
+  for (auto *route : this->routes_) {
+    if (route->from_->running_.load(std::memory_order_relaxed) != 0 &&
+        route->to_->running_.load(std::memory_order_relaxed) != 0)
+      route->from_->route_out_ = route;
+  }
+}
+
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+void CanGateway::retry_waiting_ports_(uint32_t now) {
+  if (now - this->last_join_ms_ < GatewayPort::JOIN_RETRY_MS)
+    return;
+  this->last_join_ms_ = now;
+  bool waiting = false, started = false;
+  for (auto *port : this->ports_) {
+    if (!port->waiting_for_bus_)
+      continue;
+    if (port->retry_start_()) {
+      started = true;
+    } else {
+      waiting = true;
+    }
+  }
+  if (!started)
+    return;
+  this->publish_ports_();
+  if (!waiting)
+    this->status_clear_error();
+}
+#endif
+
 void CanGateway::loop() {
   uint32_t now = millis();
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+  this->retry_waiting_ports_(now);
+#endif
   for (auto *port : this->ports_)
     port->loop_(now);
 #ifdef CAN_GATEWAY_HEALTH_LISTENER_COUNT
@@ -1353,6 +1455,11 @@ void CanGateway::dump_config() {
                   "    Hardware filter offload: %s",
                   port->index_, port->index_, port->tx_pin_, port->rx_pin_, port->bit_rate_, port->tx_queue_depth_,
                   YESNO(port->hw_filter_engaged_));
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    if (port->waiting_for_bus_) {
+      ESP_LOGCONFIG(TAG, "    NOT STARTED: waits for bus idle on RXD");
+    }
+#endif
 #ifdef USE_CAN_GATEWAY_IDLE_NOTIFY
     if (idle_notify_enabled(port->index_)) {
       ESP_LOGCONFIG(TAG, "    TX-idle suppression: on, %" PRIu32 " skipped", idle_notify_suppressed(port->index_));

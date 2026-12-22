@@ -239,7 +239,8 @@ TX gate matrix.
 *Rationale:* one choke point is what makes the switch and the health gates complete.
 *Source:* `h` `submit_to_driver_`, `submit_or_hold_`; `cpp` `inject`, `inject_task_`, `on_timer_`
 
-**CG-TX-2** `CanGateway::setup()` shall start every port before it publishes any route or sets any port running;
+**CG-TX-2** `CanGateway::setup()` shall start every port before it publishes any route or sets any port running,
+and wire a route only when both of its ports run (a waiting port: CG-HLT-10);
 on zero ports, a duplicate outbound route or any port start failure it shall disable the nodes already enabled,
 wire no route, leave every port `NOT_RUNNING` and mark the component failed.
 *Acceptance:* after a failed setup `route_out_ == nullptr` and `health() == NOT_RUNNING` on every port, nodes
@@ -375,7 +376,8 @@ blocks `tx_order: priority` for good and takes a place of `tx_queue_depth` in `f
 
 ### 4.1 Health (CG-HLT)
 
-**CG-HLT-1** `health()` shall be `NOT_RUNNING` until `setup()` succeeded for every port, `BUS_OFF` while the
+**CG-HLT-1** `health()` shall be `NOT_RUNNING` until `setup()` succeeded for every port and while the port waits
+for its bus (CG-HLT-10), `BUS_OFF` while the
 stored state is `TWAI_ERROR_BUS_OFF`, and `UP` otherwise (error-warning and error-passive are `UP`); it shall
 ignore the switch and `listen_only`. It is loop-only.
 *Acceptance:* before setup `NOT_RUNNING`; after setup `UP`; `BUS_OFF` with the state stored; the switch off or
@@ -416,12 +418,12 @@ the last recovery with no bus-off in between; due times are wrap-safe.
 *Acceptance:* a dead bus settles at one attempt per 3.2 s; a bus-off inside the 10 s window voids the reset.
 *Source:* `cpp` `loop_`; `core` `RecoveryBackoff`
 
-**CG-HLT-7** `start_()` shall publish the bus-off binary sensor once with the controller's state right after the
-node is enabled (CG-ENT-4).
-*Source:* `cpp` `start_`
+**CG-HLT-7** `enable_()` shall publish the bus-off binary sensor once with the controller's state right after the
+node is enabled (CG-ENT-4). While a port waits for its bus (CG-HLT-10) the sensor has no state.
+*Source:* `cpp` `enable_`
 
-**CG-HLT-8** `setup()` shall set `running_` on every port only after all nodes are up, together with route
-publication, so `NOT_RUNNING` covers the whole bring-up and any failed setup.
+**CG-HLT-8** `setup()` shall set `running_` on every started port only after all ports were brought up, together
+with route publication, so `NOT_RUNNING` covers the whole bring-up and any failed setup.
 *Acceptance:* inject before setup and after a failed setup is refused (`WRONG_TASK` if `start_()` never ran on
 that port, else `NOT_RUNNING`) and never reaches the driver.
 *Source:* `cpp` `setup`
@@ -442,6 +444,25 @@ switch; isotp on a listen-only port is not paused by the switch; a switch write 
 next gateway loop calls each once.
 *Source:* `core` `PortHealthListener`, `PortHealthNotifier`; `h` `add_health_listener`, `reported_up`; `cpp`
 `loop`; `py` `request_health_listener`
+
+**CG-HLT-10** On the TWAI-FD HAL (v2, ESP32-C5) no level or traffic on RXD shall block the bring-up. Before
+`twai_node_enable()` the port shall switch the controller on and wait at most 480 bit times for its
+fault-confinement interrupt flag, which rises after 11 recessive bits in a row. Without it the port shall switch
+the controller off again, log the cause once at ERROR and wait: `NOT_RUNNING`, no ACK, no frame received or
+queued, no route from or to it wired, and the component's error status set. The other port, and the node, start
+normally. The gateway loop shall try all waiting ports once per 1000 ms with the same limit; on success the port
+is enabled, set running, its routes are wired when the other end runs, `Port N: bus idle seen, started` is
+logged, and the error status is cleared when no port waits. On HAL v1 none of this is built.
+*Acceptance:* RXD dominant at boot: setup returns within the limit, the second port transmits and receives, the
+waiting port refuses injects and nothing it refused is sent later; released, it runs after at most one retry
+period; both ports stuck, they start independently; a saturated bus with 11 recessive bits per frame starts at
+setup from every phase at 10, 125 and 500 kbit/s; an RXD fault at any bit of the bring-up never blocks.
+*Rationale:* the driver polls that flag without a limit (IDF 5.5.6 `twai_hal_v2.c` `twai_hal_start`,
+`twaifd_ll.h` `twaifd_ll_waiting_state_change`), so a stuck RXD hung the loop until the watchdog reset the board
+([#329](https://github.com/kipp-ing/ESPCars/issues/329)). A check of the RXD level would leave a fault after the
+check, and traffic without a gap, blocking; the flag itself, once seen, makes the driver's poll return at once.
+480 bits are three maximum classic frames; a back-to-back bus is idle for 11 bits once per frame.
+*Source:* `cpp` `join_bus_`, `retry_start_`, `retry_waiting_ports_`, `publish_ports_`
 
 ### 4.2 TX gating (CG-GATE)
 
@@ -1054,7 +1075,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-RX-8 | `test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `test_glue_gateway_port.cpp: gateway_offload_each_runtime_disqualifier_blocks_filter`; `test_glue_gateway_forward.cpp: gateway_statistics_build_never_offloads_a_filter`; `test_glue_gateway_rx.cpp: gateway_observed_forwarding_start_marks_route_and_disables_offload` |  |
 | CG-RX-9 | `test_glue_gateway_forward.cpp: gateway_observe_wakes_the_loop_once_per_drain_and_rearms_a_bounded_drain` |  |
 | CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `test_runtime_contracts.py::test_transmit_has_one_gateway_choke_point` | The cyclic entry through `inject_task_` is checked by reading only. |
-| CG-TX-2 | `test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running` |  |
+| CG-TX-2 | `test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running`; `test_glue_gateway_port_v2.cpp: gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` |  |
 | CG-TX-3 | `test_rules.cpp: rules_first_match_wins_accept_before_drop`, `rules_first_match_wins_drop_before_accept`, `rules_standard_rule_never_matches_extended_frame`, `rules_extended_rule_never_matches_standard_frame`, `rules_no_match_honours_default_action`, `rules_drop_rule_skips_its_patch`, `patch_and_or_applied_below_dlc_only`, `patch_rtr_frame_gets_new_id_but_keeps_payload`, `patch_process_frame_leaves_dlc_out_of_scope`; `test_e2e.cpp: e2e_process_frame_patches_and_repairs`, `e2e_short_frame_is_left_alone` |  |
 | CG-TX-4 | `test_patch.cpp: banks_flip_is_atomic_old_visible_until_commit`, `banks_reader_never_aliases_the_staging_bank`; `test_glue_gateway_patch.cpp: rule_patch_changes_are_invisible_until_commit`, `rule_patch_drives_a_live_rule_through_process_frame`, `rule_patch_set_signal_disable_restores_pass_through`, `rule_patch_set_signal_cannot_leave_the_declared_bits`, `rule_patch_foreign_writer_is_refused_while_loop_reads`, `rule_patch_foreign_commit_cannot_publish_loop_stage`, `rule_patch_isr_with_loop_handle_cannot_stage_or_commit` | **bench**: writer refusal on hardware |
 | CG-TX-5 | `test_glue_gateway_port.cpp: gateway_inject_header_masks_clamps_and_zeroes_rtr_payload` |  |
@@ -1078,6 +1099,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-HLT-7 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published` |  |
 | CG-HLT-8 | `test_glue_gateway_port.cpp: gateway_inject_refused_before_running`, `gateway_health_follows_setup_and_bus_off`, `gateway_inject_before_start_reports_wrong_task_after_start_not_running` |  |
 | CG-HLT-9 | `test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines`; `test_port_health.cpp: port_health_notifier_tells_listeners_edges_only_and_ignores_overflow`; `test_glue_gateway_statistics.cpp: gateway_loop_reports_port_health_edges_to_listeners` |  |
+| CG-HLT-10 | `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_all_ports_stuck_then_released_one_by_one`, `gateway_v2_saturated_healthy_bus_is_never_taken_for_stuck`, `gateway_v2_rxd_fault_during_the_enable_cannot_block`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` | **bench**: `rxd-boot-yellow.yaml`, RXD dominant at boot |
 | CG-GATE-1 | `test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` |  |
 | CG-GATE-2 | `test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` |  |
 | CG-GATE-3 | `test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | **bench**: no frame on the wire beyond the admitted residue after switch-off, under traffic |

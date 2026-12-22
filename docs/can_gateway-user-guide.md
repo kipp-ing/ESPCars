@@ -449,6 +449,24 @@ is climbing while the *source* port's own `observed`/`bus_load` counters
 keep moving, that's the fixed, expected behavior — the source is fine, the
 destination is the one to look at.
 
+### 3.5a A port that waits for its bus (ESP32-C5)
+
+The C5 controller starts only after its RXD was recessive for 11 bits in a row. If that does not
+happen within 480 bit times at boot (shorted bus, unpowered or dead transceiver, traffic without
+a gap at a wrong bit rate), the port waits and the rest of the node runs:
+
+- log at ERROR: `Port N: not started, no bus idle on RXD (GPIOx) within 480 bits: ...`, the
+  component has the error status, and `dump_config` shows `NOT STARTED`
+- the port sends nothing, not even ACKs. Sends to it are refused with "port not running", isotp,
+  uds, ccp and `sd_logger` report it as `not running`, and its `bus_off` sensor has no state yet
+- routes from or to it are not wired, so the other port's `disabled`/`bus_off`/`tx_full` route
+  counters do not move
+- one attempt per second; when the bus is idle the port starts by itself and logs
+  `Port N: bus idle seen, started`. Nothing from the waiting time is sent late
+
+Each attempt holds the main loop for up to 480 bit times: 1 ms at 500 kbit/s, 48 ms at
+10 kbit/s. Other chips do not wait for the bus and start at once.
+
 ### 3.6 Flash, confirm from the log
 
 ```
@@ -824,6 +842,7 @@ and the log.
 
 | symptom | what it means |
 |---|---|
+| `Port N: not started, no bus idle on RXD ...` (ESP32-C5) | RXD is held dominant or the traffic never pauses for 11 bits. Check the transceiver supply, the bus and the bit rate; the port starts by itself afterwards (§3.5a) |
 | `can_gateway: the ESP32C5 is not supported — it builds the TWAI-FD HAL ...` (config error) | the C5 is rejected by default, at config time and again with a build `#error` — its TWAI-FD HAL completes a frame halted by bus-off, which the forwarding slot tracker isn't verified against. `allow_unverified_hal: true` lifts both as a temporary bench-only bypass, with the risk of transmitting a stale frame after a bus-off recovery; never on a vehicle bus. Don't remove the guard; use a C6/P4 for bridging or any other TWAI-capable variant for observe-only |
 | `can_gateway: N ports configured but the <variant> has M on-chip TWAI controller(s)` | too many ports for this chip — one-controller variants (ESP32, S2, S3, C3, H2) take exactly one port |
 | `routes require two ports; a single-port can_gateway is a monitor/node with no forwarding` | `routes:` declared with only one port — add a second port or drop `routes:` |
