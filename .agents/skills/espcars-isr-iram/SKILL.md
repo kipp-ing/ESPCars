@@ -13,10 +13,10 @@ Distinguish ISR, any-task and loop-only entry points. `gateway_core.h` stays
 ESPHome- and IDF-free. ISR/lock-free changes require new `tests/host/` cases;
 a concurrency change requires a case with a real thread.
 
-ESPCars pins ESP-IDF 5.5.6 (ESPHome 2026.12 defaults to 6.1.1). Keep the
+ESPCars pins ESP-IDF 6.1.1, the default of ESPHome 2026.12. Keep the
 versioned references for
-[IRAM-safe interrupt handlers](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers)
-and [external-RAM restrictions](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-guides/external-ram.html#restrictions).
+[IRAM-safe interrupt handlers](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers)
+and [external-RAM restrictions](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32/api-guides/external-ram.html#restrictions).
 The version matches the pinned framework.
 
 ## Checklist

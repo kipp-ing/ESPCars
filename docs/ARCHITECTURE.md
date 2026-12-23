@@ -65,7 +65,7 @@ As-is violations:
 
 | Context | Stack | Who runs there | Shares data through |
 |---|---|---|---|
-| TWAI ISRs (YAML `interrupt_priority`, 1–3) | ISR | `handle_rx_isr` (forwarding, taps, observation), `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`. The RX ISR wakes the loop once per batch of observations. On single-core variants with IDF 5.5.x a pend wrapper (`idle_notify.cpp`) drops the driver's unused TX-idle notifications | SPSC rings, atomics; loop code masks the ISR with the port's `mux_` |
+| TWAI ISRs (YAML `interrupt_priority`, 1–3) | ISR | `handle_rx_isr` (forwarding, taps, observation), `handle_tx_done_isr`, `handle_state_change_isr`, `handle_error_isr`. The RX ISR wakes the loop once per batch of observations. On single-core variants with IDF 5.5 and 6.1 a pend wrapper (`idle_notify.cpp`) drops the driver's unused TX-idle notifications | SPSC rings, atomics; loop code masks the ISR with the port's `mux_` |
 | `lin_uart_evt`, one per `linbus` | 4096 B, internal heap | LIN receive, commander headers, responses | `data_mutex_`, atomics |
 | `sdlog_vcc` (optional) | 3072 B, internal heap | supply sag monitor | atomics |
 | `sdlog_tap` | 3072 B, static internal | moves tap records into the record ring, polls every 5 ms, never touches the card | SPSC rings, `ring_mux_` |

@@ -110,12 +110,12 @@ def test_rec_clear_is_esp32_only_and_inside_the_recovery_step() -> None:
     guarded = re.findall(
         r"#ifdef USE_ESP32_VARIANT_ESP32\n(.*?)#endif", source, re.DOTALL
     )
-    for name in ("clear_rec_while_bus_off", "twai_ll_", "hal/twai_ll.h"):
+    for name in ("restart_bus_off", "twai_ll_", "hal/twai_ll.h"):
         assert source.count(name) == sum(block.count(name) for block in guarded) > 0
     v1 = _brace_block(source, "GatewayPort::loop_(").split("const bool attempt")[1]
     assert (
         v1.index("portENTER_CRITICAL")
-        < v1.index("clear_rec_while_bus_off()")
+        < v1.index("restart_bus_off()")
         < v1.index("twai_node_recover(")
         < v1.index("portEXIT_CRITICAL")
     )

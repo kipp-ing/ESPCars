@@ -160,7 +160,7 @@ def rxd(row="rxd-cyan"):
             c.add(
                 dut,
                 at,
-                f"RX {port} GOOD run={run} drv=0 hw=00 offs=2 early=1 odd=1 err=64 fail=2",
+                f"RX {port} GOOD run={run} drv=0 hw=00 offs=2 resets=1 early=1 odd=1 err=64 fail=2",
             )
         at += 0.1
         c.add(
@@ -286,9 +286,9 @@ BAD = {
     "errata reset without effect": (
         "errata-purple",
         "purple",
-        r"early=1 odd=1",
-        "early=0 odd=0",
-        "ended 3 bus-offs",
+        "resets=1",
+        "resets=0",
+        "errata reset in 3 runs",
     ),
     "mute after the errata reset": (
         "errata-purple",

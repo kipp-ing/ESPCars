@@ -11,6 +11,10 @@ A config or behaviour change that can break an existing setup is listed under "B
   needed. 5.5.x still works (#326).
 - `can_gateway`: on the classic ESP32 a port sends again after the driver's receive workaround has hit a bus-off, and
   always takes the full recovery time (#331).
+- `can_gateway`: with ESP-IDF 5.5.x the driver's hardware workarounds were missing unless another component, such as an
+  ADC sensor, happened to enable them. A `listen_only` port on the ESP32, S2, S3 or C3 could then send dominant error
+  frames. They are now always built in. v0.1 is affected.
+- `can_gateway`: an ESP-IDF version other than 5.5.x or 6.1.x is rejected by the configuration check.
 
 ## v0.1
 

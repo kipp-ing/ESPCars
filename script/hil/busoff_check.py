@@ -150,7 +150,7 @@ FULL = {"shots": 5, "fifo": 6, "gate": 6, "flap_s": 60, "rxd_runs": 10}
 QUICK = {"shots": 2, "fifo": 2, "gate": 2, "flap_s": 20, "rxd_runs": 4}
 RXD_FAULTS = {  # command letters, fault for ms, loop stall ms
     "rxd-cyan": (("RLP", 283, 20), ("RLP", 200, 0)),
-    "errata-purple": (("ELP", 50, 0), ("ELF", 50, 0)),
+    "errata-purple": (("ELP", 50, 0), ("ELF", 50, 0), ("SLF", 20, 0)),
 }
 MIN_SENDER_FPS = 40
 
@@ -573,10 +573,10 @@ def grade_rxd(row, logs, sizes, name):
             problems.append(
                 f"{label}: {len(good)} good, {offs} bus-off of {len(mine)} runs"
             )
-        if batch.words[2].startswith("E"):
-            lost = sum(r.kv["early"] + r.kv["odd"] >= 1 for r in good)
-            if lost != sizes["rxd_runs"]:
-                problems.append(f"{label}: the reset ended {lost} bus-offs")
+        if name == "errata-purple":
+            resets = sum(r.kv["resets"] == 1 for r in good)
+            if resets != sizes["rxd_runs"]:
+                problems.append(f"{label}: errata reset in {resets} runs")
         facts.append(
             f"{label}: mute {batch.kv['mute']}/{batch.kv['runs']}, bus-off in {offs}"
         )

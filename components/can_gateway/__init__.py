@@ -941,6 +941,20 @@ def validate_sna(config: ConfigType) -> ConfigType:
     return config
 
 
+# The driver contract is checked per minor version, see the guard in can_gateway.cpp.
+SUPPORTED_IDF = ((5, 5), (6, 1))
+
+
+def _validate_idf_checked(config: ConfigType) -> ConfigType:
+    version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
+    if (version.major, version.minor) not in SUPPORTED_IDF:
+        raise cv.Invalid(
+            f"can_gateway supports ESP-IDF 5.5.x and 6.1.x, not {version}; set "
+            "esp32: framework: version: 6.1.1"
+        )
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
@@ -981,6 +995,7 @@ CONFIG_SCHEMA = cv.All(
     # The node-based esp_driver_twai API this component is built on first
     # shipped in ESP-IDF 5.5.
     cv.require_framework_version(esp_idf=cv.Version(5, 5, 0)),
+    _validate_idf_checked,
 )
 
 
@@ -1526,7 +1541,7 @@ def idle_notify_build_flags() -> tuple[str, ...]:
     ):
         return ()
     version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
-    if (version.major, version.minor) not in ((5, 5), (6, 1)):
+    if (version.major, version.minor) not in SUPPORTED_IDF:
         return ()
     # Explicit undefined references keep the wrappers when linked from an archive.
     return (
@@ -1543,6 +1558,12 @@ async def to_code(config: ConfigType) -> None:
         cg.add_build_flag(flag)
     # The modern node-based TWAI driver lives in its own IDF component.
     include_builtin_idf_component("esp_driver_twai")
+    if CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION] < cv.Version(6, 0, 0):
+        # ESP-IDF 5.5 keeps the CONFIG_TWAI_ERRATA_FIX_* options of the TWAI HAL
+        # in the legacy driver's Kconfig. Without that component they are all
+        # off: a listen-only port can then send dominant error frames. ESP-IDF 6
+        # always builds the fixes in.
+        include_builtin_idf_component("driver")
     # Keep the data plane servicing while the flash cache is disabled
     # (OTA writes, NVS commits).
     add_idf_sdkconfig_option("CONFIG_TWAI_ISR_CACHE_SAFE", True)

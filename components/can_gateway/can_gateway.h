@@ -642,8 +642,9 @@ class GatewayPort {
   /// state-change ISR on entry, cleared by a completion or by the loop's reclaim.
   std::atomic<bool> bus_off_head_halted_{false};
 #ifdef USE_ESP32_VARIANT_ESP32
-  /// twai_node_recover() was called for the current bus-off: only then may it end (#331).
-  std::atomic<bool> recovering_{false};
+  /// Acceptance filter over a restarted bus-off (#331): ACR0-3, AMR0-3. State-change ISR only.
+  uint32_t saved_filter_[8]{};
+  bool filter_saved_{false};
 #endif
   /// Verify the candidate still belongs to this destination and its original pool.
   /// This cannot identify the driver's mounted pointer (no public API exposes it),

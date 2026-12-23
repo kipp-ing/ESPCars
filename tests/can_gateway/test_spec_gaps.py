@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from esphome import config_validation as cv
+from esphome.components.esp32.const import KEY_VARIANT
 from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
 
 from .common import PORT_A, PORT_B, gateway, port, route, setup_c6, validate
@@ -76,6 +77,8 @@ def test_v42_cyclic_enabled_by_default(set_core_config):
     [
         (PlatformFramework.ESP32_ARDUINO, cv.Version(3, 3, 0)),
         (PlatformFramework.ESP32_IDF, cv.Version(5, 4, 0)),
+        (PlatformFramework.ESP32_IDF, cv.Version(6, 0, 0)),
+        (PlatformFramework.ESP32_IDF, cv.Version(6, 2, 0)),
     ],
 )
 def test_v43_framework_rejected(set_core_config, framework, version):
@@ -83,6 +86,29 @@ def test_v43_framework_rejected(set_core_config, framework, version):
     set_core_config(framework, core_data={KEY_FRAMEWORK_VERSION: version})
     with pytest.raises(cv.Invalid, match="framework|ESP-IDF"):
         validate(gateway())
+
+
+@pytest.mark.parametrize("version,legacy", [((5, 5, 6), True), ((6, 1, 1), False)])
+def test_v43_errata_fixes_built_in(set_core_config, monkeypatch, version, legacy):
+    """IDF 5.5 has the HAL's errata options in the legacy driver's Kconfig."""
+    from esphome.components import can_gateway as module
+
+    setup_c6(set_core_config)
+    config = validate(gateway())
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        core_data={KEY_FRAMEWORK_VERSION: cv.Version(*version)},
+        platform_data={KEY_VARIANT: "ESP32C6"},
+    )
+    included = []
+    monkeypatch.setattr(module, "include_builtin_idf_component", included.append)
+    monkeypatch.setattr(module, "add_idf_sdkconfig_option", MagicMock())
+    for name in ("add_define", "add_build_flag", "new_Pvariable", "add"):
+        monkeypatch.setattr(module.cg, name, MagicMock())
+    monkeypatch.setattr(module.cg, "register_component", AsyncMock())
+    monkeypatch.setattr(module.cg, "get_variable", AsyncMock())
+    asyncio.run(module.to_code(config))
+    assert ("driver" in included) is legacy
 
 
 def test_v43_esp32_can_conflict(set_core_config):

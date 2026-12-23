@@ -30,7 +30,7 @@
 // may change any of it — e.g. mounting the next frame without a completion for
 // the last one would turn the head reclaim into a double release. Before raising
 // this bound, re-verify the contract points listed on OutstandingTracker, on
-// join_bus_() (HAL v2) and on clear_rec_while_bus_off() (classic ESP32).
+// join_bus_() (HAL v2) and on restart_bus_off() (classic ESP32).
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0) || \
     (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 1, 0))
 #error \
@@ -552,9 +552,12 @@ bool GatewayPort::inject_task_(uint32_t can_id, bool extended, bool rtr, const u
 // twai_node_recover() sets RECOVERING, so the reset leaves the flags true.
 // Call it under mux_, right before twai_node_recover(): that masks the TWAI ISR of this core.
 // https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html
-static void clear_rec_while_bus_off() {
+static void restart_bus_off() {
   twai_dev_t *hw = TWAI_LL_GET_HW(0);  // the only controller of this chip
-  if (!(twai_ll_get_status(hw) & TWAI_LL_STATUS_BS) || twai_ll_get_rec(hw) == 0)
+  // Off the bus with REC 0: a recovery can run and end. Back on it with TEC 0: the recovery is complete and its
+  // interrupt pending. Back on it with TEC left: the driver's errata reset ended the bus-off early, without a
+  // report, and the port would stay in BUS_OFF for good (#331).
+  if ((twai_ll_get_status(hw) & TWAI_LL_STATUS_BS) ? twai_ll_get_rec(hw) == 0 : twai_ll_get_tec(hw) == 0)
     return;
   twai_ll_reg_save_t regs;
   twai_ll_enter_reset_mode(hw);  // a stalled recovery has left it
@@ -643,8 +646,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
 #endif
       if (attempt) {
 #ifdef USE_ESP32_VARIANT_ESP32
-        clear_rec_while_bus_off();
-        this->recovering_.store(true, std::memory_order_relaxed);
+        restart_bus_off();
 #endif
         twai_node_recover(this->node_);
       }
@@ -1202,21 +1204,38 @@ void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
 void IRAM_ATTR GatewayPort::handle_state_change_isr(const twai_state_change_event_data_t *edata) {
   // Nothing but atomic stores happens in interrupt context, except in the case below.
 #ifdef USE_ESP32_VARIANT_ESP32
-  // The driver's workaround for an invalid receive frame resets the controller. In the bus-off interrupt that
-  // ends the bus-off without the 128 x 11 recessive bits, and the driver, which restarts TX only on BUS_OFF
-  // to ACTIVE, stays mute when it sees PASSIVE first (#331). Start the bus-off again: TEC 255 in reset mode
-  // raises its interrupt as soon as this one returns. state_ keeps BUS_OFF, so no frame is accepted, the loop
-  // sees one outage, and the second report marks no halted frame (the first one's completed).
-  // Same in ESP-IDF 5.5.6 and 6.1.1, _node_isr_main():
+  // The driver's workaround for an invalid receive frame resets the controller. During a bus-off that ends the
+  // bus-off without the 128 x 11 recessive bits, and the driver, which restarts TX only on BUS_OFF to ACTIVE,
+  // stays mute when it sees PASSIVE first (#331). Only a complete recovery leaves TEC at 0. After any other end
+  // start the bus-off again: TEC 255 in reset mode raises its interrupt as soon as this one returns. state_ keeps
+  // BUS_OFF, so no frame is accepted and the loop sees one outage. An end without any report is the loop's part,
+  // see restart_bus_off(). Same in ESP-IDF 5.5.6 and 6.1.1, _node_isr_main():
   // https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_twai/esp_twai_onchip.c
-  if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
-    this->recovering_.store(false, std::memory_order_relaxed);
-  } else if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) &&
-             (edata->new_sta != TWAI_ERROR_ACTIVE || !this->recovering_.load(std::memory_order_relaxed))) {
+  if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF)) {
     twai_dev_t *hw = TWAI_LL_GET_HW(0);  // the only controller of this chip
-    twai_ll_enter_reset_mode(hw);
-    twai_ll_set_tec(hw, 255);
-    return;
+    if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
+      if (this->filter_saved_ && twai_ll_is_in_reset_mode(hw)) {
+        this->filter_saved_ = false;
+        for (uint8_t i = 0; i < 4; i++) {
+          hw->acceptance_filter.acr[i].val = this->saved_filter_[i];
+          hw->acceptance_filter.amr[i].val = this->saved_filter_[i + 4];
+        }
+      }
+    } else if (edata->new_sta != TWAI_ERROR_ACTIVE || (twai_ll_get_status(hw) & TWAI_LL_STATUS_BS) ||
+               twai_ll_get_tec(hw) != 0) {
+      twai_ll_enter_reset_mode(hw);
+      // On ACTIVE the driver mounts its next frame when this returns. In reset mode the TX buffer registers are
+      // the acceptance filter: keep it for the bus-off report. That frame is lost and may get no completion.
+      for (uint8_t i = 0; i < 4 && !this->filter_saved_; i++) {
+        this->saved_filter_[i] = hw->acceptance_filter.acr[i].val;
+        this->saved_filter_[i + 4] = hw->acceptance_filter.amr[i].val;
+      }
+      this->filter_saved_ = true;
+      if (edata->new_sta == TWAI_ERROR_ACTIVE)
+        this->bus_off_head_halted_.store(true, std::memory_order_relaxed);
+      twai_ll_set_tec(hw, 255);
+      return;
+    }
   }
 #endif
 #if !CAN_GATEWAY_TWAI_FD
