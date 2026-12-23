@@ -64,7 +64,7 @@ UARTs it has.
 
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars@v0.1
+  - source: github://kipp-ing/ESPCars@v0.2
     components: [linbus]
 
 linbus:

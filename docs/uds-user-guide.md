@@ -87,7 +87,7 @@ worked example small enough to read in full.
 
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars@v0.1
+  - source: github://kipp-ing/ESPCars@v0.2
     components: [can_gateway, isotp, uds]
 
 can_gateway:
@@ -178,10 +178,10 @@ esp32:
   board: esp32-c6-devkitc-1
   framework:
     type: esp-idf
-    version: 5.5.6      # v0.1 needs 5.5.x
+    version: 6.1.1
 logger:
 external_components:
-  - source: github://kipp-ing/ESPCars@v0.1
+  - source: github://kipp-ing/ESPCars@v0.2
     components: [can_gateway, isotp, uds]
 
 packages:

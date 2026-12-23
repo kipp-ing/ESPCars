@@ -1,9 +1,11 @@
 # Changelog
 
-Releases are git tags. Pin one with `github://kipp-ing/ESPCars@v0.1`; `main` can change at any time.
+Releases are git tags. Pin one with `github://kipp-ing/ESPCars@v0.2`; `main` can change at any time.
 A config or behaviour change that can break an existing setup is listed under "Breaking".
 
-## Unreleased
+## v0.2
+
+Update from v0.1 if you use a `listen_only` port with ESP-IDF 5.5, see the third entry.
 
 **Tested with** ESPHome 2026.12.2 and ESP-IDF 6.1.1 on ESP32, ESP32-C6 and ESP32-C5.
 

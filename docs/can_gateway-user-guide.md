@@ -73,7 +73,7 @@ Two things make this different from a normal ESPHome sensor component:
 
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars@v0.1
+  - source: github://kipp-ing/ESPCars@v0.2
     components: [can_gateway]
 
 can_gateway:
