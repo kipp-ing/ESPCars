@@ -7,8 +7,7 @@ traffic and diagnostic data into ESPHome entities, records frames to an SD card,
 and can forward or modify frames between two CAN segments. Everything is
 configured in ESPHome YAML. The components load through `external_components:`
 and run against stock ESPHome; tested against ESPHome 2026.12.2 (pinned in `requirements_test.txt`)
-with ESP-IDF 6.1.1, its default. `can_gateway` accepts ESP-IDF 5.5.x and 6.1.x; release v0.1
-accepts 5.5.x only and needs `esp32: framework: version: 5.5.6`.
+with ESP-IDF 6.1.1, its default. `can_gateway` accepts ESP-IDF 5.5.x and 6.1.x.
 ESPHome 2026.11.0 is also the minimum: `portal` and `sd_logger` import constants
 added in that release.
 
@@ -135,7 +134,7 @@ Pin a release: `main` can change at any time. What changed is in the [changelog]
 
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars@v0.1
+  - source: github://kipp-ing/ESPCars@v0.2
     components: [can_gateway]
 
 can_gateway:
