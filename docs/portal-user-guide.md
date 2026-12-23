@@ -7,6 +7,17 @@ Worked configurations are in `tests/components/portal/common*.yaml`. Validate
 or compile them with `script/test_build_components.py` and the corresponding
 `test[-variant].<target>-idf.yaml` path. Schema reference expansion is P7.
 
+For a quicker page, turn WiFi power save off; ESPHome's default on ESP32 is `LIGHT`:
+
+```yaml
+wifi:
+  power_save_mode: none
+```
+
+ESP32-C5 under full load, `/api/v1/state` (22 KB) five times a second, two boots each: the median response fell from
+118 and 126 ms to 54 and 38 ms. The slowest responses did not clearly improve. The board draws more power with
+`none`; how much was not measured.
+
 Viewing is public. Declaring `actions:` requires `auth:` with nonempty `username` and `password`
 under `portal:`; add those credentials to migrate an older action config, or remove all actions.
 `auth:` over plain HTTP is not a guard against someone on the same network: Digest does not encrypt

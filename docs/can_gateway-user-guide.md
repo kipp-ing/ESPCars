@@ -631,7 +631,7 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `listen_only` | default `false` — never transmits, including `can_gateway.send`/cyclic; mutually exclusive with `self_test` |
 | `tx_queue_depth` | default `8`, `1`–`64` |
 | `tx_order` | per-port CAN transmit order, `fifo` (default) or `priority` |
-| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds and defaults `max_frames_per_loop` (V23) |
+| `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds and defaults `max_frames_per_loop` (V23). On a single-core chip a busy port also sheds observations while the loop is held: during boot (about 3900 frames on one port) and when WiFi connects with WPA2 (about 300 per port), measured on the ESP32-C5 at about 4000 frames/s per port; `observe_overflow` counts them |
 | `log_tap` | default `false` — arms the `sd_logger` native tap ring (§3.8) |
 | `log_tap_tx` | default `false` — also taps this port's own transmissions that completed successfully, into a separate TX ring; requires `log_tap: true`; records only, never transmits |
 | `max_frames_per_loop` | defaults to `observe_queue_depth`; cannot exceed it |

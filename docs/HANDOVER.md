@@ -8,6 +8,9 @@
 2. v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)): changes go into `CHANGELOG.md` with the PR that makes them.
 3. IDF 6.1 ([#326](https://github.com/kipp-ing/ESPCars/issues/326)), gated by the same script.
 
+The timing analysis of v0.1 found no cost in our code worth a change; its figures are under
+"Reference numbers".
+
 ## How we work
 
 Only what [`CLAUDE.md`](../CLAUDE.md), [`CONVENTIONS.md`](CONVENTIONS.md) and
@@ -24,8 +27,10 @@ Only what [`CLAUDE.md`](../CLAUDE.md), [`CONVENTIONS.md`](CONVENTIONS.md) and
   tests, review (two reviewers for a TX path or a changed default), re-measure
   with the same commands, and put the delta in the PR. Raw captures stay outside
   the repo.
-- **Comparing timings:** the RTT mean varies about 400 µs from boot to boot with
-  identical images. Compare 8 boots per side
+- **Comparing timings:** the RTT mean varies by up to about 570 µs from boot to boot with
+  identical images. Most of it comes from Yellow's own cyclic load on segment B: without
+  it the spread is 230 µs and the mean 530 µs lower. The load stays in the ring.
+  Compare 8 boots per side
   ([#295](https://github.com/kipp-ing/ESPCars/issues/295)).
 - **esp_timing** runs from the read-only clone
   `~/.local/state/kipp-bench/esp_timing-ro` inside `bench_lock.py run`; record its
@@ -51,12 +56,15 @@ comparison.
 |---|---|---|
 | Ring CAN RTT gate (Cyan) | mean ≤ 3900 µs, p99 ≤ 8500 µs, lost 0 | HIL.md |
 | Ring CAN RTT observed | mean 3087–3488 µs, p99 5600–6160 µs | [#310](https://github.com/kipp-ing/ESPCars/pull/310) |
-| `cg_obs` p50 (Yellow) | ≤ 14 µs | [#248](https://github.com/kipp-ing/ESPCars/pull/248) |
-| `cg_fwd` p99 / max (Yellow, `tx_order: priority`) | ≤ 1920 / 3417 µs | [#260](https://github.com/kipp-ing/ESPCars/pull/260) |
-| `lin_obs` p50 (Cyan) | 72–88 µs | [#294](https://github.com/kipp-ing/ESPCars/pull/294) |
+| `cg_obs` p50 / p99 (Yellow ring; full app) | 9 / 18–22 µs; 11–12 / 960–1024 µs | v0.1 timing analysis |
+| `cg_fwd` p99 / max (Yellow, `tx_order: priority`) | 1792–2304 µs / 3.3–5.9 ms | v0.1 timing analysis |
+| `lin_obs` p50 (Cyan) | 96–104 µs | v0.1 timing analysis |
 | `lin_rsp` min (Cyan) | about 2.65 ms, the wire floor | [#294](https://github.com/kipp-ing/ESPCars/pull/294) |
-| ISO-TP reply RTT, STmin 0, 7 / 62 / 180 B | 2.0 / 15.3 / 43.1 ms | [#319](https://github.com/kipp-ing/ESPCars/pull/319) |
-| UDS scheduler, `uds_gap` | 414–417 DIDs/s, 32 µs | [#302](https://github.com/kipp-ing/ESPCars/pull/302) |
+| ISO-TP reply RTT, STmin 0, 7 / 62 / 180 B | 1.75 / 16.0 / 43.7 ms | v0.1 timing analysis |
+| UDS scheduler, `uds_gap` p50 | 415 DIDs/s, 30 µs | v0.1 timing analysis |
+| Full app on the C5, 8000 records/s: idle | 52 %, 40 % with `/api/v1/state` 5/s | v0.1 timing analysis |
+| … SD writer task | 23.7 % of the core, 11.7 of it waiting for the card in ESP-IDF's `poll_busy` | v0.1 timing analysis |
+| … loop task, interrupts, tap drain | 11.0 %, 8.6 %, 3.3 % | v0.1 timing analysis |
 | SD full load (500 kbit/s, 90 %, Yellow) WiFi pull | 270–330 KB/s | full-load round, 2026-12-20 |
 
 ## Bench state

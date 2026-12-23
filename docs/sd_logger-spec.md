@@ -933,7 +933,12 @@ Behaviour pinned by tests without a requirement of its own:
   start until the log opens nothing drains the taps, and `esp_wifi_start()` then keeps the core for about 0.6 s,
   mostly in PHY calibration, so neither the tap drain nor the writer runs. A tap ring overflows meanwhile and
   counts in `tap_dropped`. ESP32-C5, two ports, about 8000 frames/s: 6100-6700 records once per boot, about
-  1700 of them before the log opens; none after that. Starting CAN after WiFi would lose the same frames uncounted.
+  1700 of them before the log opens. Starting CAN after WiFi would lose the same frames uncounted.
+- **Gap when WiFi connects, single core** ([#334](https://github.com/kipp-ing/ESPCars/issues/334)). Deriving the
+  WPA2 key from the passphrase keeps the core in the WiFi task for about 0.1 s. Same board and load: 325-350
+  records per connect after boot, in `tap_dropped`. The `can_gateway` observation rings overflow in the same gap, about
+  300 frames per port in `observe_overflow`. Accepted: the tap drain stays below LIN and WiFi, because the buses
+  matter more than the log.
 - **S15** has no test for the schema-extraction half.
 - **Bench gaps** of §10 (power cut, sag with hold-up, card inserted after boot, latched card, full card).
 

@@ -395,9 +395,10 @@ static RAM counts on top of the table above.
 `log_tap_queue_depth` under `can_gateway` defaults to 256 here, because PSRAM is
 guaranteed. That is 15 KB less per logged port than the 1024 used without PSRAM. The tap interrupt fills that ring, so it stays
 in internal RAM. With two buses at 89% load at 500 kbit/s, a 256-record ring
-dropped no records in steady state. It drops while the flash is written,
-for example when WiFi stores its connection after connecting (328 records in
-the test). `tap_dropped` counts every drop, and the file records the gap.
+dropped no records in steady state. It drops when WiFi connects to a WPA2
+network: deriving the key from the passphrase holds the single core for about
+0.1 s (325-350 records in the test). `tap_dropped` counts every drop, and the
+file records the gap.
 `wifi: use_psram: true` does not reduce the heap that WiFi takes at setup.
 
 ### 3.6 Profile queue and write latency (optional)
@@ -611,7 +612,7 @@ precedence over the reason.
 |---|---|
 | `recovery_state: scan_failed` | directory scan failed, including during a format remount. No log opens until a complete scan succeeds |
 | `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
-| `tap_dropped` rises once in the first second after boot, then stays | WiFi start holds a single core for about 0.6 s; on a busy bus the tap rings overflow meanwhile. Known boot limit |
+| `tap_dropped` rises once in the first second after boot and once more when WiFi connects, then stays | WiFi start holds a single core for about 0.6 s, the WPA2 key derivation at connect for about 0.1 s; on a busy bus the tap rings overflow meanwhile. Known limit |
 | `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` and, for CAN taps, `tap_dropped` to see the cost |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
 | `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth`. With `mounted=NO` it is the outage, not the ring size |
