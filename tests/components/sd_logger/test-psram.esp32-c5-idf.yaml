@@ -17,7 +17,6 @@ wifi:
   use_psram: true
 
 can_gateway:
-  allow_unverified_hal: true
   ports:
     - id: psram_tap_port
       rx_pin: GPIO0

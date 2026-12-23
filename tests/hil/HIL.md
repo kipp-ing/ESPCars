@@ -250,9 +250,6 @@ All segments carry cyclic high-priority background load (0x15x/0x16x at
 progress. Yellow never forwards beacons. Purple does not route via a nonexistent
 SPI `can_gateway` port. LIN remains on the critical path of every lap.
 
-Yellow test/ring configs set C1's (#67) bench-only `allow_unverified_hal: true`;
-C3 removes that opt-in after the C5 silicon gate ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
-
 ```bash
 # Routine gate, budget 15 min (cap 30). Build outside the lock: ring and selftest images
 # share node names and so build directories, and every switch between them rebuilds all.

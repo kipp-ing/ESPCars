@@ -6,11 +6,10 @@ The binding board/pin/power map is in `HIL.md`. Front-hub
 boards are foreign: never flash or reset. Purple requires targeted chip-MAC
 confirmation; White is registered only. All mutation entry points use ports.py.
 
-## First commissioning (after C1)
+## First commissioning
 
 1. Compile the six test images on the bench machine, which has the overridable
-   `usb_pd_components` directory. Yellow includes `allow_unverified_hal: true`;
-   C1 must be merged before validation/compilation. No component is vendored.
+   `usb_pd_components` directory. No component is vendored.
 
    ```bash
    for config in selftest-master selftest-yellow selftest-purple ring-cyan ring-yellow ring-purple; do
@@ -36,9 +35,8 @@ confirmation; White is registered only. All mutation entry points use ports.py.
    segC Purple.mcp2515↔Cyan.can2. 125kbps; both ends terminated, including
    Yellow CAN1's external 120Ω. Do not infer this wiring from error symptoms.
 
-4. Run C2's silicon bus-off gate on **both Yellow ports**, following its own
-   runbook once merged. R1 does not implement that gate or enable C5 by default.
-   Restore the ring images and recheck topology after C2's test firmware.
+4. Run the bus-off check, which covers **both Yellow ports** (HIL.md, "Bus-off
+   check"). It restores the ring images; recheck topology afterwards.
 
 5. Inside one held session (`bench_lock.py run … --` or `take`):
    `.venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75 --outdir /tmp/p9/first-green`
@@ -55,8 +53,9 @@ Supported mapping (9 images per reference):
 | selftest | `selftest-master.yaml` | `selftest-yellow.yaml` | `selftest-purple.yaml` |
 | profile | `p9-profile-cyan.yaml` | `p9-profile-yellow.yaml` | `p9-profile-purple.yaml` |
 
-Choose a **compatible green rig-v2 reference SHA**. Frozen rig-v2 YAML cannot
-validate against cb0db60's C5-rejecting schema. `p9_build.py --reference` is
+Choose a **compatible green rig-v2 reference SHA** that accepts the C5 by default
+(#70). The frozen Yellow YAML of an older one still sets the removed
+`allow_unverified_hal`, which HEAD refuses. `p9_build.py --reference` is
 explicit; do not compare different rigs. Preserve equal YAML hashes/tool/window.
 
 ```bash

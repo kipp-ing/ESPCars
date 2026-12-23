@@ -2,7 +2,6 @@ packages:
   uds: !include common.yaml
 
 can_gateway:
-  allow_unverified_hal: true
   ports:
     - id: !extend diag_bus
       tx_pin: GPIO8

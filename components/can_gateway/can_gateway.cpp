@@ -57,12 +57,7 @@
 // https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
 // https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
 // https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c
-// Temporary bench-only bypass emitted by allow_unverified_hal; removed by C3
-// only after C2 proves the hardware contract. C5 remains rejected by default.
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD && !defined(USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL)
-#error \
-    "can_gateway: unverified TWAI-FD HAL; C5 requires temporary bench-only allow_unverified_hal: true (see docs/CONVENTIONS.md)"
-#endif
+// The v2 part is proven on the C5 only (script/hil/busoff_check.py); V27 keeps other v2 chips out.
 
 namespace esphome::can_gateway {
 

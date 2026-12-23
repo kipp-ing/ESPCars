@@ -1,4 +1,4 @@
-# Requires C1 allow_unverified_hal; bench only. No LIN and no 12V rail connection.
+# Bench only. No LIN and no 12V rail connection.
 # GPIO9 is asserted and settled by yellow_common before CAN/LED setup.
 substitutions:
   node_name: mr-yellow
@@ -54,7 +54,6 @@ packages:
       beacon_id: '0x0C3'
 can_gateway:
   id: gw
-  allow_unverified_hal: true
   statistics:
     log_interval: 10s
   ports:

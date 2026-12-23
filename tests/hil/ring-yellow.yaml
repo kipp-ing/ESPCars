@@ -1,6 +1,5 @@
-# Requires C1: allow_unverified_hal is bench-only opt-in for C5.
 # segA can1 -> segB can2. Beacons MUST stay local; forward only token and segA load.
-# This config can validate only after C1. No LIN/12V/SD pin assumptions from C6.
+# No LIN/12V/SD pin assumptions from C6.
 packages:
   base: !include 'yellow_common.yaml'
   topo_rx_can1: !include
@@ -29,7 +28,6 @@ globals:
     initial_value: '0'
 can_gateway:
   id: gw
-  allow_unverified_hal: true
   ports:
     - id: can1
       tx_order: priority

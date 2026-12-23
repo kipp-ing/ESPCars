@@ -6,7 +6,7 @@ description: "Observe the result of the LIN loopback exerciser."
 import APIRef from '@components/APIRef.astro';
 
 Requires [LIN Bus](/components/linbus/) on ESP32 with ESP-IDF only. Use a parent in `mode: listener`
-for passive observation. There is no independent ESP32-C5 exclusion; CAN Gateway rejects C5 if also present.
+for passive observation. ESP32-C5 is accepted but not tested.
 This entity observes status; declaring it does not start self-test.
 
 ## Passive Observation

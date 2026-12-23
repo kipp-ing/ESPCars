@@ -504,7 +504,7 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
     assert purple["esphome"]["on_boot"][0]["priority"] > 1000
     assert "light" not in read("purple_common.yaml")
     for name in ("selftest-yellow.yaml", "ring-yellow.yaml"):
-        assert read(name)["can_gateway"]["allow_unverified_hal"] is True
+        assert "allow_unverified_hal" not in read(name)["can_gateway"]
 
 
 def test_verify_lifetime_scars_are_not_current_faults():

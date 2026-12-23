@@ -6,7 +6,7 @@ description: "Observe LIN frames and optionally schedule headers or publish resp
 import APIRef from '@components/APIRef.astro';
 
 The `linbus` component supports ESP32 with ESP-IDF only. Tested targets are classic ESP32, ESP32-C3 and ESP32-C6.
-There is no independent ESP32-C5 exclusion; CAN Gateway rejects C5 if also configured.
+Other variants such as ESP32-C5 are accepted but not tested.
 Each segment needs a distinct UART and distinct GPIO pins. This component manages its own UART rather than using
 [UART Bus](/components/uart/). Configuration rejects ports used by an active hardware logger or allocated
 to a stock UART component. An already installed driver also fails LIN setup before UART reconfiguration.

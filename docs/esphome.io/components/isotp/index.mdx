@@ -6,7 +6,7 @@ description: "ISO 15765-2 message transport over a CAN gateway port."
 import APIRef from '@components/APIRef.astro';
 
 The `isotp` component reassembles classic CAN messages on a [CAN Gateway](/components/can_gateway/) port.
-It supports ESP32 with ESP-IDF only; the gateway rejects ESP32-C5. The maximum message length is 4095 bytes.
+It supports ESP32, including ESP32-C5, with ESP-IDF only. The maximum message length is 4095 bytes.
 Remote (RTR) frames on `rx_id` are ignored, whatever their DLC: they start no transfer and trigger no flow control.
 
 `isotp.send` is a configuration error on a `listen_only` port because the action transmits.

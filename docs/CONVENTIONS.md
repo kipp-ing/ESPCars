@@ -428,14 +428,10 @@ tool pins (`requirements_lint.txt`, `.pre-commit-config.yaml`) to match.
 
 ## Known sharp edges
 
-- A healthy TWAI port delivering no RX while its sibling cycles bus-off was fixed on 2026-07-25, but
-  its bus-off entry path has **not yet run on the bench** ([#77](https://github.com/kipp-ing/ESPCars/issues/77)). Open
-  work is tracked in GitHub issues, not in docs.
-- The ESP32-C5 stays rejected by default at config time (V27) and by an
-  `#error`: its TWAI-FD HAL v2 contract is host-tested but still silicon-pending.
-  C1 (#67) added the temporary `allow_unverified_hal: true` for the bench only;
-  C3 removes the bypass and rejection after the silicon gate C2
-  ([#70](https://github.com/kipp-ing/ESPCars/issues/70)). Don't delete the guard early.
+- A chip with the TWAI-FD HAL (v2) is accepted only after the bus-off gate
+  (`script/hil/busoff_check.py`, HIL.md) passed on it. Today that is the ESP32-C5
+  ([#70](https://github.com/kipp-ing/ESPCars/issues/70)); do not add another to
+  `TWAI_CONTROLLERS` because it compiles (CG-V27).
 - A shed forward still gets received and tapped, so observation, snapshot and
   bus load survive a shed — except in a build with no diagnostics at all, where
   `CAN_GATEWAY_HAS_RX_TAPS` compiles the whole tap path away. Keep

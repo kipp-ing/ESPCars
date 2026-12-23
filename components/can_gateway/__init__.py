@@ -406,6 +406,11 @@ def _validate_tx_frame(config: ConfigType) -> ConfigType:
 # (`SOC_TWAI_CONTROLLER_NUM`). A variant absent from this table has no TWAI at
 # all — `only_on_variant` rejects it with a clearer message than a link error.
 #
+# V27: this table is also the list of accepted chips. The C5 is the only one with
+# the TWAI-FD HAL (v2). The next ones (H4 and S31, from ESP-IDF 6) enter only
+# after script/hil/busoff_check.py passed on them: a wrong bus-off contract can
+# transmit a stale frame after recovery.
+#
 # Note the P4 really has three; the component's own data plane is built for at
 # most two ports (`route_for[2]` in CanGateway::setup), so MAX_PORTS caps every
 # entry. Raising that cap is a component change, not a table edit.
@@ -431,33 +436,12 @@ IDLE_NOTIFY_VARIANTS = TWAI_CONTROLLERS.keys() & {
     VARIANT_ESP32S2,
 }
 
-# C5 remains unverified on silicon under IDF 5.5.6. The temporary, explicit
-# bench-only bypass and matching build define are removed by C3 (issue #70).
+# Removed option: it accepted the ESP32-C5 before its bus-off gate was green (#70).
 CONF_ALLOW_UNVERIFIED_HAL = "allow_unverified_hal"
-UNVERIFIED_HAL_VARIANTS = {
-    VARIANT_ESP32C5: (
-        "builds the TWAI-FD HAL (twai_hal_v2.c), whose bus-off completion "
-        "behavior the forwarding slot tracker is not verified against; "
-        "running it risks transmitting a stale frame after a bus-off recovery"
-    ),
-}
 
 
 def _ports_for_variant(variant: str) -> int:
     return min(TWAI_CONTROLLERS.get(variant, 0), MAX_PORTS)
-
-
-def _validate_hal_variant(config: ConfigType) -> ConfigType:
-    """V27: reject unverified HALs unless explicitly enabled for the C2 bench."""
-    variant = get_esp32_variant()
-    reason = UNVERIFIED_HAL_VARIANTS.get(variant)
-    if reason is not None and not config[CONF_ALLOW_UNVERIFIED_HAL]:
-        raise cv.Invalid(
-            f"can_gateway: the {variant} is not supported — it {reason}. "
-            "See docs/CONVENTIONS.md, Known sharp edges. Temporary bench-only bypass: "
-            "allow_unverified_hal: true (removed by C3)."
-        )
-    return config
 
 
 def _validate_port_count_for_variant(config: ConfigType) -> ConfigType:
@@ -964,7 +948,10 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(CanGateway),
             cv.Required(CONF_PORTS): cv.ensure_list(PORT_SCHEMA),
-            cv.Optional(CONF_ALLOW_UNVERIFIED_HAL, default=False): cv.boolean,
+            cv.Optional(CONF_ALLOW_UNVERIFIED_HAL): cv.invalid(
+                "allow_unverified_hal was removed: the ESP32-C5 is supported without "
+                "it. Delete this line."
+            ),
             # V18: routes are optional (a single-port block is a monitor/node
             # with no forwarding). Two ports remain required to declare any.
             cv.Optional(CONF_ROUTES): cv.All(
@@ -990,7 +977,6 @@ CONFIG_SCHEMA = cv.All(
     # (ESP32 classic, S2, S3, C3, H2) are perfectly good single-bus monitors.
     # Forwarding still needs two controllers — enforced just below.
     only_on_variant(supported=list(TWAI_CONTROLLERS), msg_prefix="can_gateway"),
-    _validate_hal_variant,
     _validate_port_count_for_variant,
     # The node-based esp_driver_twai API this component is built on first
     # shipped in ESP-IDF 5.5.
@@ -1555,8 +1541,6 @@ def idle_notify_build_flags() -> tuple[str, ...]:
 async def to_code(config: ConfigType) -> None:
     for flag in idle_notify_build_flags():
         cg.add_build_flag(flag)
-    if config[CONF_ALLOW_UNVERIFIED_HAL]:
-        cg.add_define("USE_CAN_GATEWAY_ALLOW_UNVERIFIED_HAL")
     # The modern node-based TWAI driver lives in its own IDF component.
     include_builtin_idf_component("esp_driver_twai")
     # Keep the data plane servicing while the flash cache is disabled

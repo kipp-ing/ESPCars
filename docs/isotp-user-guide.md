@@ -1,7 +1,7 @@
 # isotp — ISO-TP transport
 
 Supported platform: **ESP32 with ESP-IDF only**. Arduino and non-ESP32
-targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply, including the ESP32-C5 opt-in for unverified HAL support.
+targets are rejected during config validation. Requires a can_gateway port; its TWAI variant limits apply.
 
 With guaranteed `psram:` (`ignore_not_found: false`, with PSRAM enabled), each
 ISO-TP instance allocates its transport buffers in PSRAM at setup. TX and RX

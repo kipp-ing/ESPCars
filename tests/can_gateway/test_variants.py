@@ -29,7 +29,9 @@ from esphome.components.esp32.const import (
     VARIANT_ESP32C6,
     VARIANT_ESP32H2,
     VARIANT_ESP32P4,
+    VARIANT_ESP32S2,
     VARIANT_ESP32S3,
+    VARIANTS,
 )
 import esphome.config_validation as cv
 from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
@@ -69,6 +71,16 @@ GENERIC_PORT_B: dict[str, Any] = {
 }
 
 SINGLE_CONTROLLER = [VARIANT_ESP32, VARIANT_ESP32S3, VARIANT_ESP32C3, VARIANT_ESP32H2]
+
+# Every variant can_gateway accepts. All but the C5 build the TWAI HAL v1; the C5
+# is the only TWAI-FD (HAL v2) chip that passed the bus-off gate.
+ACCEPTED_VARIANTS = {
+    *SINGLE_CONTROLLER,
+    VARIANT_ESP32S2,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+    VARIANT_ESP32P4,
+}
 
 
 def setup_variant(set_core_config, variant: str) -> None:
@@ -188,66 +200,73 @@ def test_unknown_variant_reports_zero_ports(set_core_config) -> None:
     assert _ports_for_variant(VARIANT_ESP32C2) == 0
 
 
-# ------------------------------------------------- V27: unverified HAL variant
+# ------------------------------------ V27: TWAI-FD HAL variants need a bench gate
 
 
-def test_v27_c5_rejected_for_unverified_hal(set_core_config) -> None:
-    """The C5 builds twai_hal_v2.c, where a bus-off-halted frame still completes.
-
-    OutstandingTracker's eager reclaim assumes it never does, so the slot would
-    be freed while the driver still owns it — a stale frame on a vehicle bus
-    after recovery, then a double release. can_gateway.cpp has an #error for the
-    same condition; this keeps the failure at config time where it is readable.
-    """
+def test_v27_c5_accepted_by_default_with_two_ports(set_core_config) -> None:
+    """The C5 bus-off gate (#70) is green: it bridges like the C6, no opt-in."""
     setup_variant(set_core_config, VARIANT_ESP32C5)
 
-    with pytest.raises(cv.Invalid, match=r"the ESP32C5 is not supported"):
-        validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
+    config = validate(
+        gateway(
+            ports=[dict(GENERIC_PORT), dict(GENERIC_PORT_B)],
+            routes=[{"from": "bus", "to": "bus_b"}],
+        )
+    )
+
+    assert len(config["ports"]) == 2
+    assert "allow_unverified_hal" not in config
 
 
-def test_v27_rejection_names_the_reason_and_the_pointer(set_core_config) -> None:
-    """A bare "not supported" would read as an oversight rather than a hazard."""
-    setup_variant(set_core_config, VARIANT_ESP32C5)
-
-    with pytest.raises(
-        cv.Invalid, match=r"TWAI-FD HAL.*CONVENTIONS\.md, Known sharp edges"
-    ):
-        validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
-
-
-def test_v27_does_not_reject_verified_two_controller_variants(set_core_config) -> None:
-    """The guard must be C5-specific: the C6 is the same port count, verified."""
-    setup_variant(set_core_config, VARIANT_ESP32C6)
-
-    validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
-
-    from esphome.components.can_gateway import UNVERIFIED_HAL_VARIANTS
-
-    assert VARIANT_ESP32C6 not in UNVERIFIED_HAL_VARIANTS
-    assert VARIANT_ESP32C5 in UNVERIFIED_HAL_VARIANTS
-
-
-@pytest.mark.parametrize("variant", [VARIANT_ESP32C5, VARIANT_ESP32C6, VARIANT_ESP32])
-def test_temporary_bench_hal_opt_in_accepts_without_changing_defaults(
+@pytest.mark.parametrize("variant", [VARIANT_ESP32C5, VARIANT_ESP32C6])
+def test_v27_accepting_the_c5_changes_no_transmit_default(
     set_core_config, variant: str
 ) -> None:
+    """Same port defaults as on the C6, the reference for the data plane."""
     setup_variant(set_core_config, variant)
-    config = validate(
-        gateway(ports=[dict(GENERIC_PORT)], routes=[], allow_unverified_hal=True)
-    )
-    assert config["allow_unverified_hal"] is True
+
+    config = validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
+
+    assert config["ports"][0]["listen_only"] is False
     assert config["ports"][0]["tx_queue_depth"] == 8
-    if variant != VARIANT_ESP32C5:
-        default = validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
-        assert default["allow_unverified_hal"] is False
+    assert "cyclic_sends" not in config
 
 
-def test_c5_explicit_false_is_still_rejected(set_core_config) -> None:
-    setup_variant(set_core_config, VARIANT_ESP32C5)
-    with pytest.raises(cv.Invalid, match="allow_unverified_hal: true"):
+@pytest.mark.parametrize("variant", sorted(set(VARIANTS) - ACCEPTED_VARIANTS))
+def test_v27_variant_without_bench_evidence_rejected(
+    set_core_config, variant: str
+) -> None:
+    """A new chip is refused by name until someone adds it to the table.
+
+    The H4 and S31 also have a TWAI-FD controller. ESP-IDF 5.5.6 has no TWAI
+    support for them, and no such board has passed the bus-off gate. A variant
+    that ESPHome adds later lands here by itself.
+    """
+    setup_variant(set_core_config, variant)
+
+    with pytest.raises(cv.Invalid, match=r"can_gateway is only available on .*ESP32C5"):
+        validate(gateway(ports=[dict(GENERIC_PORT)], routes=[]))
+
+
+def test_v27_table_is_exactly_the_accepted_variants() -> None:
+    from esphome.components.can_gateway import TWAI_CONTROLLERS
+
+    assert set(TWAI_CONTROLLERS) == ACCEPTED_VARIANTS
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("variant", [VARIANT_ESP32C5, VARIANT_ESP32C6, VARIANT_ESP32])
+def test_v27_removed_option_says_delete_the_line(
+    set_core_config, variant: str, value: bool
+) -> None:
+    setup_variant(set_core_config, variant)
+
+    with pytest.raises(cv.Invalid, match="removed.*Delete this line") as excinfo:
         validate(
-            gateway(ports=[dict(GENERIC_PORT)], routes=[], allow_unverified_hal=False)
+            gateway(ports=[dict(GENERIC_PORT)], routes=[], allow_unverified_hal=value)
         )
+
+    assert "allow_unverified_hal" in str(excinfo.value)
 
 
 def test_c5_batch_does_not_inflate_total_admission_or_pool_sizing(
@@ -257,11 +276,7 @@ def test_c5_batch_does_not_inflate_total_admission_or_pool_sizing(
 
     setup_variant(set_core_config, VARIANT_ESP32C5)
     config = validate(
-        gateway(
-            ports=[{**GENERIC_PORT, "tx_queue_depth": 64}],
-            routes=[],
-            allow_unverified_hal=True,
-        )
+        gateway(ports=[{**GENERIC_PORT, "tx_queue_depth": 64}], routes=[])
     )
     # The gate counts mounted + queued together, conservatively capped at 64,
     # so a batch of up to eight consumes existing entries rather than extra ones.

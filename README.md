@@ -90,7 +90,7 @@ the wire is understood. See the safety model in the
 
 | Component | Function | Standard | Targets |
 |---|---|---|---|
-| [`can_gateway`](docs/can_gateway-user-guide.md) | CAN observe, decode, send, gateway | CAN 2.0A/B (classic CAN), 10 kbit/s – 1 Mbit/s | Observe/decode: any ESP32 with TWAI (ESP32, S2, S3, C3, C6, H2, P4). Gateway: two controllers (C6, P4). Not the C5. |
+| [`can_gateway`](docs/can_gateway-user-guide.md) | CAN observe, decode, send, gateway | CAN 2.0A/B (classic CAN), 10 kbit/s – 1 Mbit/s | Observe/decode: any ESP32 with TWAI (ESP32, S2, S3, C3, C5, C6, H2, P4). Gateway: two controllers (C5, C6, P4). |
 | [`linbus`](docs/linbus-user-guide.md) | LIN master, slave, sniffer | LIN 1.x / 2.x, 1–20 kbit/s | ESP32, C3, C6 |
 | [`isotp`](docs/isotp-user-guide.md) | Diagnostic transport | ISO 15765-2 | ESP32-C6 |
 | [`uds`](docs/uds-user-guide.md) | Diagnostic client | ISO 14229 | ESP32-C6 |
@@ -131,9 +131,11 @@ LIN transceiver (e.g. TJA1021) works.
 
 ## Quick start
 
+Pin a release: `main` can change at any time. What changed is in the [changelog](CHANGELOG.md).
+
 ```yaml
 external_components:
-  - source: github://kipp-ing/ESPCars
+  - source: github://kipp-ing/ESPCars@v0.1
     components: [can_gateway]
 
 can_gateway:
