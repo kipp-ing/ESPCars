@@ -38,7 +38,7 @@
 #endif
 
 // Private driver headers, below the guard so that a newer IDF reports the reason first.
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 #include <esp_timer.h>
 #include <hal/twaifd_ll.h>
 #endif
@@ -628,7 +628,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
       if (this->tx_priority_)
         this->drop_held_(this->counters_.tx_fail);
 #endif
-#if !CAN_GATEWAY_TWAI_FD
+#ifndef CAN_GATEWAY_TWAI_FD
       // Free the slot of a frame the driver halted without a completion (see
       // OutstandingTracker), else the port can stay mute. Queued frames stay
       // tracked: the driver replays them after recovery. HAL v1 only: every
@@ -1105,7 +1105,7 @@ void IRAM_ATTR GatewayPort::tap_shed_frame_() {
 #endif  // CAN_GATEWAY_HAS_RX_TAPS
 
 void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *edata) {
-#if !CAN_GATEWAY_TWAI_FD
+#ifndef CAN_GATEWAY_TWAI_FD
   // The one mounted frame completed after all: the classic ESP32 reports it in the
   // bus-off interrupt, after the state change. The next tracked frame is still queued.
   this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
@@ -1238,7 +1238,7 @@ void IRAM_ATTR GatewayPort::handle_state_change_isr(const twai_state_change_even
     }
   }
 #endif
-#if !CAN_GATEWAY_TWAI_FD
+#ifndef CAN_GATEWAY_TWAI_FD
   // Entry only: while bus-off the driver mounts nothing, so a repeated report halts nothing.
   if (edata->new_sta == TWAI_ERROR_BUS_OFF &&
       this->state_.load(std::memory_order_relaxed) != static_cast<uint8_t>(TWAI_ERROR_BUS_OFF))

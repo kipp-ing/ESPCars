@@ -6,7 +6,7 @@
 #include "soc/soc_caps.h"
 #include "hal/twai_types.h"
 #include "busoff_bench.h"  // CAN_GATEWAY_TWAI_FD
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 #include "hal/twaifd_ll.h"
 #endif
 
@@ -68,7 +68,7 @@ class TxWatch {
   };
 
   unsigned slots_() const {
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
     return twaifd_ll_get_tx_buffer_total(TWAIFD_LL_GET_HW(port_->index()));
 #else
     return 1;

@@ -2,7 +2,6 @@
 // The register model follows the traces in #328 and the SJA1000 rules the chip inherits: the counters are writable
 // in reset mode only, REC not while bus-off, and TEC = 255 starts a new bus-off, which clears REC. Receive errors
 // while bus-off also leave `dirty` state inside: TEC then rises with every frame sent. Only a peripheral reset ends it.
-#define CAN_GATEWAY_TWAI_FD 0
 #define USE_ESP32_VARIANT_ESP32
 #include "harness.h"
 #include <cstdint>

@@ -14,7 +14,7 @@
 #include "soc/soc_caps.h"
 #include "busoff_bench.h"  // CAN_GATEWAY_TWAI_FD
 #include "twai_rx_signal.h"
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 #include "hal/twaifd_ll.h"
 #else
 #include "esp_private/periph_ctrl.h"
@@ -256,7 +256,7 @@ class RxFault {
       case RECLAIMED:
         if (in_phase >= 1500) {
           this->snapshot_(ok_ >= 20 ? "RECLAIM_OK" : "RECLAIM_MUTE");
-#if !CAN_GATEWAY_TWAI_FD
+#ifndef CAN_GATEWAY_TWAI_FD
           if (ok_ < 20) {
             // Reset mode by register, because twai_node_disable() refuses a node that is bus-off.
             twai_ll_enter_reset_mode(TWAI_LL_GET_HW(port_->index()));
@@ -308,7 +308,7 @@ class RxFault {
 
   inline __attribute__((always_inline)) Hw hw_() const {
     Hw h{};
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
     auto *dev = TWAIFD_LL_GET_HW(port_->index());
     const auto fault = twaifd_ll_get_fault_state(dev);
     const uint32_t tec = twaifd_ll_get_tec(dev), rec = twaifd_ll_get_rec(dev);

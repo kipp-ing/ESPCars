@@ -93,7 +93,7 @@ def test_recovery_starts_only_past_the_drop_and_the_orphan_reclaim() -> None:
     steps = [
         "portENTER_CRITICAL",
         "drop_held_(",
-        "#if !CAN_GATEWAY_TWAI_FD",
+        "#ifndef CAN_GATEWAY_TWAI_FD",
         "reclaim_head(",
         "#endif",
         "twai_node_recover(",

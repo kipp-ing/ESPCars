@@ -2,11 +2,12 @@
 
 ## Focus
 
-1. Bus-off round: `script/hil/busoff_check.py` is the gate for every change to the bus-off path
-   (HIL.md, "Bus-off check"). Left over: [#331](https://github.com/kipp-ing/ESPCars/issues/331).
-   The C5 passed it and is accepted by default ([#70](https://github.com/kipp-ing/ESPCars/issues/70)).
-2. v0.1 ([#91](https://github.com/kipp-ing/ESPCars/issues/91)): changes go into `CHANGELOG.md` with the PR that makes them.
-3. IDF 6.1 ([#326](https://github.com/kipp-ing/ESPCars/issues/326)), gated by the same script.
+1. SD card state as Home Assistant entities (`sd_logger`).
+2. The next release: `CHANGELOG.md`, "Unreleased". v0.1 lacks the ESP32 bus-off fix (#331) and, with ESP-IDF 5.5,
+   the driver's hardware workarounds. Changes go into the changelog with the PR that makes them.
+
+`script/hil/busoff_check.py` is the gate for every change to the bus-off path and for every new ESP-IDF minor version
+(HIL.md, "Bus-off check").
 
 The timing analysis of v0.1 found no cost in our code worth a change; its figures are under
 "Reference numbers".

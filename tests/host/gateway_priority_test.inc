@@ -208,7 +208,7 @@ TEST(gateway_priority_bus_off_discards_held_and_recovers_cleanly) {
   f.forward(0x200);
   CHECK(f.inject(0x100));
   f.state(TWAI_ERROR_BUS_OFF);
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
   f.complete(false);
 #else
   f.mounted = nullptr;  // HAL v1 abandons the head without a completion.
@@ -325,7 +325,7 @@ struct DriverModel {
   }
 };
 
-#if CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 static constexpr bool BUS_OFF_VARIANTS[] = {true};
 #else
 static constexpr bool BUS_OFF_VARIANTS[] = {false, true};
