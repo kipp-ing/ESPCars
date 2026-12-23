@@ -122,8 +122,8 @@ def _validate_mode(value: Any) -> str:
 # LIN 2.1 caps the bus at 20 kbit/s; 0 would divide-by-zero in the driver.
 UARTPort = cg.global_ns.enum("uart_port_t")
 UART_PORTS = ["UART_NUM_0", "UART_NUM_1", "UART_NUM_2"]
-# Source: ESP-IDF v5.5.6 components/soc/<variant>/include/soc/soc_caps.h,
-# the IDF this repo's configs pin. S31 is absent there; verified
+# Source: ESP-IDF v5.5.6 components/soc/<variant>/include/soc/soc_caps.h.
+# S31 is absent there; verified
 # against cached IDF v6.1.1's esp32s31 header instead. SOC_UART_HP_NUM is 3 for
 # ESP32/S3/C61, 5 for P4, 4 for S31, and 2 for S2/C2/C3/C5/C6/H2/H4/H21.
 # Stock uart's IDF allocator checks SOC_UART_NUM in C++. LIN uses HP UARTs

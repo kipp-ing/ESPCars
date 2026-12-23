@@ -546,10 +546,10 @@ def test_isr_links_are_final():
     )
     assert "live URL checks remain required" not in text
     assert (
-        "v5.5.6/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers"
+        "v6.1.1/esp32/api-reference/system/intr_alloc.html#iram-safe-interrupt-handlers"
         in text
     )
-    assert "v5.5.6/esp32/api-guides/external-ram.html#restrictions" in text
+    assert "v6.1.1/esp32/api-guides/external-ram.html#restrictions" in text
 
 
 @pytest.mark.parametrize("status", [0, 1])

@@ -451,26 +451,26 @@ template<uint8_t N> class SlotPool {
 // Outstanding-TX tracker (bus-off orphan reclamation)
 // ---------------------------------------------------------------------------------------------
 
-/// Tracks accepted driver pointers under the ESP-IDF 5.5.6 contracts:
+/// Tracks accepted driver pointers under these contracts, the same in ESP-IDF 5.5.6 and 6.1.1:
 ///  - HAL v1 (C6/classic ESP32): one mounted frame, FIFO completions. On the C6 bus-off
 ///    clears TX_BUFF_OCCUPIED without TX0_DONE; recovery replaces p_curr_tx[0]. The
 ///    halted frame never completes. complete() reclaims older orphans (lazy self-healing),
 ///    or the loop reclaims the head once per bus-off entry, before it starts recovery.
-///    On the classic ESP32, CONFIG_TWAI_ERRATA_FIX_TX_INTR_LOST adds TX0_DONE to the same
+///    On the classic ESP32, the driver's fix for a lost TX interrupt adds TX0_DONE to the same
 ///    interrupt, after the state change: on_tx_done(false) pops the frame and the new
 ///    head is a pointer the driver still queues, so the loop must not reclaim it.
-///  - HAL v2 (SOC_TWAI_SUPPORT_FD): up to tx_slot_num mounted frames (HAL limit 8).
-///    SETTINGS.TBFBO defaults to 1 and IDF never changes it: bus-off fails every
+///  - HAL v2 (CAN_GATEWAY_TWAI_FD): up to tx_slot_num mounted frames (HAL limit 8).
+///    SETTINGS.TBFBO defaults to 1 and IDF 6.1.1 sets it again: bus-off fails every
 ///    mounted frame, each with on_tx_done(false). FSM callbacks precede TX callbacks
 ///    in the ISR. Queued frames remain owned and restart on recovery on BOTH HALs.
 ///    AllComplete=true therefore forbids eager reclaim and removes only `done`;
 ///    submission order within a batch is NOT assumed. Earlier entries cannot be
 ///    inferred to be orphans: missing callbacks retain ownership, visible at idle.
-/// Sources (ESP-IDF 5.5.6, pinned in the repo's configs):
-/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
-/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
-/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c
-/// https://github.com/espressif/esp-idf/blob/v5.5.6/components/soc/esp32c5/register/soc/twaifd_struct.h
+/// Sources (ESP-IDF 6.1.1, pinned in the repo's configs):
+/// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_twai/esp_twai_onchip.c
+/// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_hal_twai/twai_hal_v1.c
+/// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_hal_twai/twai_hal_v2.c
+/// https://github.com/espressif/esp-idf/blob/v6.1.1/components/soc/esp32c5/register/soc/twaifd_struct.h
 /// CTU CAN FD datasheet v2.7.0 sections 2.9.6 / 2.12.3:
 /// https://canbus.pages.fel.cvut.cz/ctucanfd_ip_core/doc/Datasheet.pdf
 ///

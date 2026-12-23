@@ -150,28 +150,29 @@ def flap(row="flap-can1"):
     return c.close(end + 5.5)
 
 
-def rxd():
-    c = Consoles("rxd-cyan")
+def rxd(row="rxd-cyan"):
+    c = Consoles(row)
+    dut, port, witness = B.ROWS[row].dut, B.ROWS[row].port, B.ROWS[row].sibling
     at = 1.0
-    for dur, stall in B.RXD_FAULTS:
+    for how, dur, stall in B.RXD_FAULTS[row]:
         for run in range(SIZES["rxd_runs"]):
             at += 0.5
             c.add(
-                "cyan",
+                dut,
                 at,
-                f"RX can1 GOOD run={run} drv=0 hw=00 offs=2 err=64 fail=2 untr=0",
+                f"RX {port} GOOD run={run} drv=0 hw=00 offs=2 resets=1 early=1 odd=1 err=64 fail=2",
             )
         at += 0.1
         c.add(
-            "cyan",
+            dut,
             at,
-            f"RX can1 BATCH RLP dur={dur} stall={stall} runs={SIZES['rxd_runs']} mute=0",
+            f"RX {port} BATCH {how} dur={dur} stall={stall} runs={SIZES['rxd_runs']} mute=0",
         )
     for k in range(3):
         c.add(
             "yellow",
             1 + 5 * k,
-            f"RX can1 last=none offs=0 idle=1 heard={200 * k} peer={200 * k} foreign=0 up=1",
+            f"RX {witness} last=none offs=0 idle=1 heard={200 * k} peer={200 * k} foreign=0 up=1",
         )
     return c.close(13)
 
@@ -186,6 +187,7 @@ BUILD = {
     "flap-can1": flap,
     "flap-can2": lambda: flap("flap-can2"),
     "rxd-cyan": rxd,
+    "errata-purple": lambda: rxd("errata-purple"),
 }
 
 
@@ -280,6 +282,20 @@ BAD = {
         r"(run=\d.*)offs=2",
         r"\1offs=0",
         "3 bus-off",
+    ),
+    "errata reset without effect": (
+        "errata-purple",
+        "purple",
+        "resets=1",
+        "resets=0",
+        "errata reset in 3 runs",
+    ),
+    "mute after the errata reset": (
+        "errata-purple",
+        "purple",
+        "mute=0",
+        "mute=1",
+        "mute 1/4",
     ),
 }
 

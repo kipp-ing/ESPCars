@@ -6,7 +6,7 @@ description: "Observe, decode and optionally forward classic CAN traffic on ESP3
 import APIRef from '@components/APIRef.astro';
 
 The `can_gateway` component observes classic CAN frames, decodes signals and optionally forwards between two
-on-chip TWAI controllers. It requires ESP32 with ESP-IDF 5.5 or later. Classic ESP32, S2, S3, C3 and H2 allow one port;
+on-chip TWAI controllers. It requires ESP32 with ESP-IDF 5.5 or 6.1. Classic ESP32, S2, S3, C3 and H2 allow one port;
 C5 and C6 allow two; P4 has three controllers but this component uses at most two. It conflicts with `esp32_can`.
 An external CAN transceiver is required for each port.
 

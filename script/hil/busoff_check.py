@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The bus-off gate for can_gateway on rig v2 (#298, #70, #77) with the tests/hil/busoff-* images.
+"""The bus-off gate for can_gateway on rig v2 (#298, #70, #77, #331) with the tests/hil/busoff-* images.
 
 --out captures every selected row whose images the held session has flashed and that DIR does not
 hold yet, then grades DIR. --grade grades DIR alone. Exit 0: every selected row passed, 1: a row
@@ -46,11 +46,12 @@ IMAGES = {
     "victim-purple": {"purple": "vic-purple", "yellow": "inj-yellow-b"},
     "victim-cyan": {"cyan": "vic-cyan", "yellow": "inj-yellow"},
     "rxd-cyan": {"cyan": "rx-cyan", "yellow": "rx-yellow"},
+    "rxd-purple": {"purple": "rx-purple", "yellow": "rx-yellow"},
 }
 
 
 # kind selects the plan and the grader; inj drives port of dut; peer is the witness on the
-# sibling segment (flap rows only).
+# sibling segment (flap rows only). An rxd row names the witness's port as sibling.
 class Row(NamedTuple):
     setup: str
     kind: str
@@ -132,12 +133,25 @@ ROWS = {
         "cyan",
         "can1",
         "yellow",
+        sibling="can1",
         proves="#298: no mute port after RXD loss",
+    ),
+    "errata-purple": Row(
+        "rxd-purple",
+        "rxd",
+        "purple",
+        "can0",
+        "yellow",
+        sibling="can2",
+        proves="#331: no mute port after the errata reset at bus-off",
     ),
 }
 FULL = {"shots": 5, "fifo": 6, "gate": 6, "flap_s": 60, "rxd_runs": 10}
 QUICK = {"shots": 2, "fifo": 2, "gate": 2, "flap_s": 20, "rxd_runs": 4}
-RXD_FAULTS = ((283, 20), (200, 0))  # recessive for ms, loop stall ms
+RXD_FAULTS = {  # command letters, fault for ms, loop stall ms
+    "rxd-cyan": (("RLP", 283, 20), ("RLP", 200, 0)),
+    "errata-purple": (("ELP", 50, 0), ("ELF", 50, 0), ("SLF", 20, 0)),
+}
 MIN_SENDER_FPS = 40
 
 
@@ -267,9 +281,11 @@ def plan(bench, name, sizes):
         bench.seen(row.dut, r"12V rail \S+ V (-> )?OK", seconds=30)
         time.sleep(6)
         bench.mark(MARK)
-        for dur, stall in RXD_FAULTS:
+        for how, dur, stall in RXD_FAULTS[name]:
             runs = sizes["rxd_runs"]
-            mark = bench.send(row.dut, f"RX {row.port} R L P {dur} {stall} {runs} 5")
+            mark = bench.send(
+                row.dut, f"RX {row.port} {' '.join(how)} {dur} {stall} {runs} 5"
+            )
             bench.seen(row.dut, r"RX \w+ (BATCH|REFUSED)", mark, 10 + 10 * runs)
         time.sleep(6)  # the witness reports every 5 s
         bench.mark(END)
@@ -541,8 +557,9 @@ def grade_rxd(row, logs, sizes, name):
     problems, facts, dut = [], [], logs[row.dut]
     runs = [r for r in dut.all(row.port) if "run" in r.kv]
     batches = dut.all(row.port, "BATCH")
-    if [(b.kv["dur"], b.kv["stall"]) for b in batches] != list(RXD_FAULTS):
-        problems.append(f"{len(batches)} of {len(RXD_FAULTS)} batches finished")
+    faults = RXD_FAULTS[name]
+    if [(b.words[2], b.kv["dur"], b.kv["stall"]) for b in batches] != list(faults):
+        problems.append(f"{len(batches)} of {len(faults)} batches finished")
     previous = 0.0
     for batch in batches:
         mine = [r for r in runs if previous < r.at <= batch.at]
@@ -556,11 +573,15 @@ def grade_rxd(row, logs, sizes, name):
             problems.append(
                 f"{label}: {len(good)} good, {offs} bus-off of {len(mine)} runs"
             )
+        if name == "errata-purple":
+            resets = sum(r.kv["resets"] == 1 for r in good)
+            if resets != sizes["rxd_runs"]:
+                problems.append(f"{label}: errata reset in {resets} runs")
         facts.append(
             f"{label}: mute {batch.kv['mute']}/{batch.kv['runs']}, bus-off in {offs}"
         )
     # The peer never sends here; it counts what reaches the wire.
-    heard = [r.kv for r in logs[row.inj].all("can1") if "heard" in r.kv]
+    heard = [r.kv for r in logs[row.inj].all(row.sibling) if "heard" in r.kv]
     if len(heard) < 2 or heard[-1]["heard"] - heard[0]["heard"] < 20:
         problems.append("witness silent")
     if heard:

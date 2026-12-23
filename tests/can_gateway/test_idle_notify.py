@@ -23,7 +23,16 @@ from esphome.const import KEY_FRAMEWORK_VERSION, PlatformFramework
 
 
 @pytest.mark.parametrize(
-    "version", [(5, 5, 0), (5, 5, 6), (5, 4, 9), (5, 6, 0), (6, 0, 0)]
+    "version",
+    [
+        (5, 5, 0),
+        (5, 5, 6),
+        (6, 1, 1),
+        (5, 4, 9),
+        (5, 6, 0),
+        (6, 0, 0),
+        (6, 2, 0),
+    ],
 )
 @pytest.mark.parametrize("variant", [*TWAI_CONTROLLERS, VARIANT_ESP32C2])
 def test_idle_notify_flags(set_core_config, variant, version):
@@ -33,7 +42,7 @@ def test_idle_notify_flags(set_core_config, variant, version):
         platform_data={KEY_VARIANT: variant},
     )
     flags = idle_notify_build_flags()
-    if version[:2] == (5, 5) and variant in {
+    if version[:2] in ((5, 5), (6, 1)) and variant in {
         VARIANT_ESP32C3,
         VARIANT_ESP32C5,
         VARIANT_ESP32C6,

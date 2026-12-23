@@ -7,7 +7,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_twai.h"
-#include "soc/twai_periph.h"
+#include "twai_rx_signal.h"
 
 namespace rxd_boot {
 static constexpr uint32_t HOLD_MS = 12000;  // the task watchdog fires after 5 s
@@ -16,9 +16,7 @@ static constexpr gpio_num_t RX_PIN = GPIO_NUM_12;
 inline volatile bool held = false;
 inline int registered = 0;
 
-inline void connect(uint32_t source) {
-  esp_rom_gpio_connect_in_signal(source, twai_controller_periph_signals.controllers[CONTROLLER].rx_sig, false);
-}
+inline void connect(uint32_t source) { esp_rom_gpio_connect_in_signal(source, TWAI_RX_SIGNAL(CONTROLLER), false); }
 inline void hold() {
   const esp_reset_reason_t reason = esp_reset_reason();
   if (reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT || reason == ESP_RST_PANIC)

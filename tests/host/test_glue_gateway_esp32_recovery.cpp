@@ -1,8 +1,7 @@
-// CG-HLT-11: the classic ESP32 counts receive errors while bus-off and then never ends its recovery (#328).
+// CG-HLT-11, CG-HLT-12: the classic ESP32 counts receive errors while bus-off and then never ends its recovery (#328).
 // The register model follows the traces in #328 and the SJA1000 rules the chip inherits: the counters are writable
 // in reset mode only, REC not while bus-off, and TEC = 255 starts a new bus-off, which clears REC. Receive errors
 // while bus-off also leave `dirty` state inside: TEC then rises with every frame sent. Only a peripheral reset ends it.
-#define SOC_TWAI_SUPPORT_FD 0
 #define USE_ESP32_VARIANT_ESP32
 #include "harness.h"
 #include <cstdint>
@@ -11,6 +10,11 @@ struct twai_dev_t {
   static constexpr uint32_t SEQUENCES = 128;  // of 11 recessive bits, ISO 11898-1
   bool reset = false, bus_off = false, irq = false, dirty = false, configured = true;
   uint32_t tec = 0, rec = 0, writes = 0;
+  struct {
+    struct {
+      uint32_t val;
+    } acr[4], amr[4];
+  } acceptance_filter{{{1}, {2}, {3}, {4}}, {{5}, {6}, {7}, {8}}};  // in reset mode also the TX buffer
 
   void enter_bus_off() {
     bus_off = reset = irq = true;
@@ -36,6 +40,8 @@ static twai_dev_t twai_hw;
 static constexpr uint32_t TWAI_LL_STATUS_BS = 0x80;
 static uint32_t twai_ll_get_status(twai_dev_t *hw) { return hw->bus_off ? TWAI_LL_STATUS_BS : 0; }
 static uint32_t twai_ll_get_rec(twai_dev_t *hw) { return hw->rec; }
+static uint32_t twai_ll_get_tec(twai_dev_t *hw) { return hw->tec; }
+static bool twai_ll_is_in_reset_mode(twai_dev_t *hw) { return hw->reset; }
 static void twai_ll_enter_reset_mode(twai_dev_t *hw) {
   hw->reset = true;
   hw->writes++;
@@ -103,6 +109,53 @@ struct Esp32Fixture : PriorityFixture {
     if (twai_hw.irq && !twai_hw.bus_off)
       driver.recovered();
     twai_hw.irq = false;
+  }
+  // The driver's workaround for an invalid receive frame resets the controller in the bus-off interrupt (#331):
+  // the bus-off is over, TEC stays at 128, and the driver then reports each `state` it sees.
+  void lose_bus_off(std::initializer_list<int> states, uint32_t tec = 128) {
+    twai_hw.bus_off = twai_hw.reset = false;
+    twai_hw.tec = tec;
+    for (int sta : states) {
+      if (sta == TWAI_ERROR_ACTIVE && driver_state == TWAI_ERROR_BUS_OFF) {
+        driver.recovering = true;
+        driver.recovered();  // restarts TX on exactly this transition
+        if (driver.mounted != nullptr && twai_hw.reset)
+          twai_hw.acceptance_filter.acr[0].val = 0xEE;
+      } else {
+        state(sta);
+      }
+      driver_state = sta;
+      if (!twai_hw.irq || !twai_hw.bus_off)
+        continue;
+      twai_hw.irq = false;
+      driver_state = TWAI_ERROR_BUS_OFF;
+      if (driver.mounted != nullptr) {
+        driver.enter_bus_off();
+      } else {
+        driver.bus_off = true;
+        state(TWAI_ERROR_BUS_OFF);
+      }
+      return;
+    }
+  }
+  int driver_state = TWAI_ERROR_BUS_OFF;
+  void check_full_recovery(uint32_t due) {
+    CHECK(dest.is_bus_off());
+    CHECK(twai_hw.bus_off);
+    dest.loop_(due - 1);
+    const unsigned before = driver.recovers;
+    dest.loop_(due);
+    CHECK_EQ(driver.recovers, before + 1);
+    twai_hw.idle(twai_dev_t::SEQUENCES - 1);
+    isr();
+    CHECK(dest.is_bus_off());  // never early
+    twai_hw.idle(1);
+    isr();
+    CHECK(!dest.is_bus_off());
+    dest.loop_(due + 1);
+    CHECK_EQ(dest.counters_.recoveries.load(), 1u);
+    CHECK_EQ(twai_hw.acceptance_filter.acr[0].val, 1u);
+    driver.check_ownership();
   }
 };
 
@@ -186,6 +239,100 @@ TEST(esp32_finished_recovery_keeps_its_interrupt) {
   CHECK(twai_hw.irq);
   f.isr();
   CHECK(!f.dest.is_bus_off());
+}
+
+// Traced on Purple: BUS_OFF, 6 us later PASSIVE, then ACTIVE. The driver restarts TX on BUS_OFF to ACTIVE only.
+TEST(esp32_bus_off_lost_to_passive_takes_the_full_recovery) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.lose_bus_off({TWAI_ERROR_PASSIVE, TWAI_ERROR_ACTIVE});
+  f.dest.loop_(1);
+  f.check_full_recovery(101);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
+  CHECK_EQ(f.dest.counters_.tx_fail.load(), 1u);
+  CHECK_EQ(f.dest.tx_pending_(), 0);
+}
+
+// Straight to ACTIVE the driver would send at once, without the 128 x 11 recessive bits.
+TEST(esp32_bus_off_lost_to_active_takes_the_full_recovery) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  CHECK(f.inject(0x400, 0xA6));
+  f.enter_bus_off();
+  f.lose_bus_off({TWAI_ERROR_ACTIVE});
+  f.dest.loop_(1);
+  f.check_full_recovery(101);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x400, 0xA6}}));  // the driver had mounted 0x500: failed
+  CHECK_EQ(f.dest.counters_.tx_fail.load(), 2u);
+  CHECK_EQ(f.dest.tx_pending_(), 0);
+}
+
+TEST(esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.dest.loop_(1);
+  f.dest.loop_(101);
+  CHECK_EQ(f.driver.recovers, 1u);
+  f.lose_bus_off({TWAI_ERROR_PASSIVE, TWAI_ERROR_ACTIVE});
+  f.check_full_recovery(301);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
+}
+
+// TEC 0 alone does not make it a recovery: after PASSIVE the driver never restarts TX.
+TEST(esp32_bus_off_lost_to_passive_with_tec_0_is_restarted) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.lose_bus_off({TWAI_ERROR_PASSIVE, TWAI_ERROR_ACTIVE}, 0);
+  f.dest.loop_(1);
+  f.check_full_recovery(101);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
+}
+
+// The reset can also hit a running recovery, or a second bus-off after a good recovery.
+TEST(esp32_bus_off_lost_to_active_during_the_recovery_is_restarted) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.dest.loop_(1);
+  f.dest.loop_(101);
+  f.lose_bus_off({TWAI_ERROR_ACTIVE}, 50);
+  f.check_full_recovery(301);
+  CHECK_EQ(f.dest.tx_pending_(), 0);
+}
+
+// TEC below every threshold: no interrupt, so no report. The next attempt finds the port on the bus with TEC left.
+TEST(esp32_bus_off_lost_without_a_report_is_restarted_by_the_next_attempt) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.dest.loop_(1);
+  f.dest.loop_(101);
+  f.lose_bus_off({}, 50);
+  f.dest.loop_(300);
+  CHECK(!twai_hw.bus_off);
+  f.dest.loop_(301);
+  CHECK(twai_hw.bus_off);
+  twai_hw.idle(twai_dev_t::SEQUENCES - 1);
+  f.isr();
+  CHECK(f.dest.is_bus_off());
+  twai_hw.idle(1);
+  f.isr();
+  CHECK(!f.dest.is_bus_off());
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
 }
 
 }  // namespace gateway_diagnostics_test

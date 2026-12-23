@@ -119,7 +119,7 @@ static TaskHandle_t current_task = nullptr;
 static bool in_isr = false;
 static TaskHandle_t xTaskGetCurrentTaskHandle() { return current_task; }
 static bool xPortInIsrContext() { return in_isr; }
-static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1;
+static constexpr int ESP_OK = 0, TWAI_ERROR_ACTIVE = 0, TWAI_ERROR_BUS_OFF = 1, TWAI_ERROR_PASSIVE = 2;
 static constexpr int GPIO_NUM_NC = -1, GPIO_MODE_INPUT_OUTPUT_OD = 1;
 using gpio_num_t = int;
 static void gpio_set_direction(int, int) {}

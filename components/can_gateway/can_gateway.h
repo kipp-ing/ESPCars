@@ -53,9 +53,18 @@
 #define CAN_GATEWAY_HAS_RX_TAPS
 #endif
 
+// The TWAI-FD controller and HAL v2 (ESP32-C5). ESP-IDF 6 renamed the capability: testing the old name
+// alone would build the HAL v1 path for the C5 without an error (#326).
+#if (defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD) || (defined(SOC_TWAI_FD_SUPPORTED) && SOC_TWAI_FD_SUPPORTED)
+#define CAN_GATEWAY_TWAI_FD
+#endif
+#if defined(USE_ESP32_VARIANT_ESP32C5) && !defined(CAN_GATEWAY_TWAI_FD)
+#error "can_gateway: the ESP32-C5 needs the TWAI-FD path; this ESP-IDF names the capability differently"
+#endif
+
 // TWAI-FD HAL (v2) only: twai_node_enable() blocks until RXD has been idle. On v1 it only leaves
 // reset mode and never waits, so none of the waiting-port code is built there.
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 #define CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
 #endif
 
@@ -619,7 +628,7 @@ class GatewayPort {
   /// from the inbound route + own injects), for bus-off orphan reclamation
   /// (see OutstandingTracker's driver-contract comment). Mutated from the
   /// peer's RX ISR, this port's tx_done ISR, and loop context under mux_.
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
   OutstandingTracker<TxSlot *, CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS, true> outstanding_{};
 #else
   OutstandingTracker<TxSlot *, CAN_GATEWAY_TX_SLOTS + CAN_GATEWAY_INJECT_SLOTS> outstanding_{};
@@ -630,6 +639,11 @@ class GatewayPort {
   /// HAL v1: bus-off halted the mounted frame and no completion came for it. Set by the
   /// state-change ISR on entry, cleared by a completion or by the loop's reclaim.
   std::atomic<bool> bus_off_head_halted_{false};
+#ifdef USE_ESP32_VARIANT_ESP32
+  /// Acceptance filter over a restarted bus-off (#331): ACR0-3, AMR0-3. State-change ISR only.
+  uint32_t saved_filter_[8]{};
+  bool filter_saved_{false};
+#endif
   /// Verify the candidate still belongs to this destination and its original pool.
   /// This cannot identify the driver's mounted pointer (no public API exposes it),
   /// but it refuses an invalid index, wrong owner or already-free slot before pop.

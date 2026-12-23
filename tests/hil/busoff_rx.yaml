@@ -4,6 +4,7 @@
 esphome:
   includes:
     - busoff_bench.h
+    - twai_rx_signal.h
     - busoff_rx.h
   on_boot:
     - priority: 700

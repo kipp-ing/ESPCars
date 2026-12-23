@@ -208,7 +208,7 @@ TEST(gateway_priority_bus_off_discards_held_and_recovers_cleanly) {
   f.forward(0x200);
   CHECK(f.inject(0x100));
   f.state(TWAI_ERROR_BUS_OFF);
-#if SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
   f.complete(false);
 #else
   f.mounted = nullptr;  // HAL v1 abandons the head without a completion.
@@ -221,8 +221,9 @@ TEST(gateway_priority_bus_off_discards_held_and_recovers_cleanly) {
   CHECK_EQ(f.dest.tx_pending_(), 0);
   f.dest.loop_(2);
   CHECK_EQ(f.dest.counters_.tx_fail.load(), 3u);
+  f.dest.loop_(101);  // the recovery: without one the classic ESP32 refuses the end of a bus-off (#331)
   f.state(TWAI_ERROR_ACTIVE);
-  f.dest.loop_(3);
+  f.dest.loop_(102);
   CHECK_EQ(f.attempts, 1u);
   CHECK(f.inject(0x400));
   f.check_mounted(0x400, 0xB2);
@@ -324,7 +325,7 @@ struct DriverModel {
   }
 };
 
-#if SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 static constexpr bool BUS_OFF_VARIANTS[] = {true};
 #else
 static constexpr bool BUS_OFF_VARIANTS[] = {false, true};

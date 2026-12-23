@@ -12,15 +12,14 @@
 #include "esp_twai.h"
 #include "hal/twai_types.h"
 #include "soc/soc_caps.h"
-#include "soc/twai_periph.h"
-#if SOC_TWAI_SUPPORT_FD
+#include "busoff_bench.h"  // CAN_GATEWAY_TWAI_FD
+#include "twai_rx_signal.h"
+#ifdef CAN_GATEWAY_TWAI_FD
 #include "hal/twaifd_ll.h"
 #else
 #include "esp_private/periph_ctrl.h"
 #include "hal/twai_ll.h"
 #endif
-
-#include "busoff_bench.h"
 
 namespace busoff {
 
@@ -102,9 +101,11 @@ class RxFault {
   /// D dominant, R recessive, N no fault, X dominant 10 ms then recessive (REC >= 128 at bus-off),
   /// Z recessive 5 ms then dominant (dominant during recovery), T random level every 250 us; L live, S node enabled
   /// under the fault; P priority, F fifo. Kind Y is recessive until bus-off and then
-  /// random, so receive errors come only while bus-off. Mode Q is L for many runs (#328, classic ESP32 only): one RXQ
-  /// line per run; a stalled recovery is probed with a repeated recover and then with the way to clear REC that
-  /// <watch_s> selects (see clear_rec_()).
+  /// random, so receive errors come only while bus-off. E is T (#331, classic ESP32
+  /// only), and the first bus-off of a run gets the driver's errata reset, done here by the same register
+  /// sequence; S is E with TEC left at 50, an end that no interrupt reports.
+  /// Mode Q is L for many runs (#328, classic ESP32 only): one RXQ line per run; a stalled recovery is probed with a
+  /// repeated recover and then with the way to clear REC that <watch_s> selects (see clear_rec_()).
   void command(const char *line, bool rail_ok) {
     char port[8], kind, mode, order;
     unsigned dur, stall, runs, watch;
@@ -255,7 +256,7 @@ class RxFault {
       case RECLAIMED:
         if (in_phase >= 1500) {
           this->snapshot_(ok_ >= 20 ? "RECLAIM_OK" : "RECLAIM_MUTE");
-#if !SOC_TWAI_SUPPORT_FD
+#ifndef CAN_GATEWAY_TWAI_FD
           if (ok_ < 20) {
             // Reset mode by register, because twai_node_disable() refuses a node that is bus-off.
             twai_ll_enter_reset_mode(TWAI_LL_GET_HW(port_->index()));
@@ -307,7 +308,7 @@ class RxFault {
 
   inline __attribute__((always_inline)) Hw hw_() const {
     Hw h{};
-#if SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
     auto *dev = TWAIFD_LL_GET_HW(port_->index());
     const auto fault = twaifd_ll_get_fault_state(dev);
     const uint32_t tec = twaifd_ll_get_tec(dev), rec = twaifd_ll_get_rec(dev);
@@ -357,7 +358,7 @@ class RxFault {
   }
 
   void sample_() {
-    if ((kind_ == 'T' || (kind_ == 'Y' && offs_ != 0)) && !restored_)
+    if ((kind_ == 'T' || (kind_ == 'E' || kind_ == 'S') || (kind_ == 'Y' && offs_ != 0)) && !restored_)
       this->connect_(esp_random() & 1 ? GPIO_MATRIX_CONST_ONE_INPUT : GPIO_MATRIX_CONST_ZERO_INPUT);
     const Hw h = hw_();
     if (active_us_ != 0 && (h.status & 0x80) == 0 && h.tec > post_tec_)
@@ -380,9 +381,7 @@ class RxFault {
     this->rec_('H', 0, 0);
   }
 
-  void connect_(uint32_t source) {
-    esp_rom_gpio_connect_in_signal(source, twai_controller_periph_signals.controllers[port_->index()].rx_sig, false);
-  }
+  void connect_(uint32_t source) { esp_rom_gpio_connect_in_signal(source, TWAI_RX_SIGNAL(port_->index()), false); }
   void restore_() {
     if (restored_)
       return;
@@ -415,6 +414,7 @@ class RxFault {
     n_ = 0;
     err_ = 0;
     offs_ = 0;
+    resets_ = early_ = odd_ = 0;
     ok_ = 0;
     max_age_ = 0;
     first_age_ = 0;
@@ -429,6 +429,7 @@ class RxFault {
     active_us_ = first_us_ = 0;
     was_ = {};
     start_us_ = (uint32_t) esp_timer_get_time();
+    errata_ = (kind_ == 'E' || kind_ == 'S');
     esp_timer_start_periodic(sample_timer_, 250);
     if (kind_ == 'X' || kind_ == 'Z')
       esp_timer_start_once(swap_timer_, kind_ == 'X' ? 10000 : 5000);
@@ -473,13 +474,14 @@ class RxFault {
     const auto &c = port_->counters();
     ESP_LOGW("busoff",
              "RX %s %s run=%u drv=%u hw=%02X rm=%u tec=%u rec=%u qfree=%u idle=%u out=%u held=%u pool=%u loop=%u "
-             "offs=%u err=%u fail=%u recov=%u untr=%u ok=%u age1=%u agemax=%u stalls=%u",
+             "offs=%u resets=%u early=%u odd=%u err=%u fail=%u recov=%u untr=%u ok=%u age1=%u agemax=%u stalls=%u",
              name_, what, (unsigned) run_, (unsigned) s.state, h.status, h.reset, h.tec, h.rec,
              (unsigned) s.tx_queue_remaining, twai_node_transmit_wait_all_done(port_->*Peek::NODE, 0) == ESP_OK,
              (port_->*Peek::TRACKER).size(), port_->*Peek::HELD, (port_->*Peek::POOL).in_use(),
-             port_->*Peek::LOOP_STATE, (unsigned) offs_, (unsigned) err_, (unsigned) (c.tx_fail.load() - fail0_),
-             (unsigned) (c.recoveries.load() - recov0_), (unsigned) (c.untracked_completions.load() - untracked0_),
-             (unsigned) ok_, (unsigned) first_age_, (unsigned) max_age_, (unsigned) stalls_);
+             port_->*Peek::LOOP_STATE, (unsigned) offs_, (unsigned) resets_, (unsigned) early_, (unsigned) odd_,
+             (unsigned) err_, (unsigned) (c.tx_fail.load() - fail0_), (unsigned) (c.recoveries.load() - recov0_),
+             (unsigned) (c.untracked_completions.load() - untracked0_), (unsigned) ok_, (unsigned) first_age_,
+             (unsigned) max_age_, (unsigned) stalls_);
   }
 
   /// us since the fault: event a>b, hardware status, tec/rec, tracker/held, error count.
@@ -574,7 +576,7 @@ class RxFault {
   Hw was_{};
   volatile uint32_t go_us_{0}, go_n_{0}, active_us_{0}, first_us_{0};
   volatile uint8_t go_rec_before_{0}, go_rec_{0}, post_tec_{0};
-  volatile bool toggle_{false};
+  volatile bool toggle_{false}, errata_{false};
   uint32_t heals_{0};
   Phase phase_{IDLE};
   uint32_t phase_ms_{0};
@@ -583,6 +585,8 @@ class RxFault {
   uint32_t heard_{0}, peer_n_{0}, foreign_{0}, ok_mark_{0};
   uint32_t fail0_{0}, recov0_{0}, untracked0_{0}, start_us_{0};
   volatile bool restored_{true}, tracing_{false}, first_inject_{false};
+  volatile uint32_t off_us_{0}, resets_{0}, early_{0},
+      odd_{0};  // exits from bus-off without a recovery, or not to active (#331)
   volatile uint32_t ok_{0}, offs_{0}, first_age_{0}, max_age_{0};
   volatile uint16_t err_{0};
   uint8_t key_{0};
@@ -605,11 +609,40 @@ bool IRAM_ATTR RxFault::on_error(twai_node_handle_t, const twai_error_event_data
 
 bool IRAM_ATTR RxFault::on_state(twai_node_handle_t, const twai_state_change_event_data_t *e, void *ctx) {
   auto *self = static_cast<RxFault *>(ctx);
+#if CONFIG_IDF_TARGET_ESP32
+  if (self->errata_ && e->new_sta == TWAI_ERROR_BUS_OFF) {
+    // twai_hal_prepare_for_reset() to twai_hal_recover_from_reset(). The driver runs them earlier in this interrupt.
+    self->errata_ = false;
+    self->resets_ = self->resets_ + 1;
+    auto *dev = TWAI_LL_GET_HW(0);
+    twai_ll_reg_save_t regs;
+    twai_ll_enter_reset_mode(dev);
+    twai_ll_save_reg(dev, &regs);
+    if (self->kind_ == 'S')
+      regs.tx_error_counter_reg = 50;  // as in a recovery that has counted down to here: nothing reports the end
+    PERIPH_RCC_ATOMIC() { twai_ll_reset_register(0); }
+    twai_ll_enter_reset_mode(dev);
+    twai_ll_enable_extended_reg_layout(dev);
+    twai_ll_restore_reg(dev, &regs);
+    twai_ll_exit_reset_mode(dev);
+    (void) twai_ll_get_and_clear_intrs(dev);
+  }
+#endif
   (self->port_->*Peek::ON_STATE)(e);
   self->rec_('S', e->old_sta, e->new_sta);
   self->first_inject_ = true;
-  if (e->new_sta == TWAI_ERROR_BUS_OFF)
+  if (e->new_sta == TWAI_ERROR_BUS_OFF) {
     self->offs_ = self->offs_ + 1;
+    if (e->old_sta != TWAI_ERROR_BUS_OFF)
+      self->off_us_ = (uint32_t) esp_timer_get_time();
+  }
+  if (e->old_sta == TWAI_ERROR_BUS_OFF && e->new_sta != TWAI_ERROR_BUS_OFF) {
+    // The first recovery attempt comes 100 ms after the bus-off: any earlier exit was none (#331).
+    if ((uint32_t) esp_timer_get_time() - self->off_us_ < 90000)
+      self->early_ = self->early_ + 1;
+    if (e->new_sta != TWAI_ERROR_ACTIVE)
+      self->odd_ = self->odd_ + 1;
+  }
   if (e->old_sta == TWAI_ERROR_BUS_OFF && e->new_sta != TWAI_ERROR_BUS_OFF) {
     self->active_us_ = (uint32_t) esp_timer_get_time();
     self->first_us_ = 0;

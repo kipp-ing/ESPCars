@@ -5,11 +5,10 @@
 #include "esp_twai.h"
 #include "soc/soc_caps.h"
 #include "hal/twai_types.h"
-#if SOC_TWAI_SUPPORT_FD
+#include "busoff_bench.h"  // CAN_GATEWAY_TWAI_FD
+#ifdef CAN_GATEWAY_TWAI_FD
 #include "hal/twaifd_ll.h"
 #endif
-
-#include "busoff_bench.h"
 
 namespace busoff {
 
@@ -69,7 +68,7 @@ class TxWatch {
   };
 
   unsigned slots_() const {
-#if SOC_TWAI_SUPPORT_FD
+#ifdef CAN_GATEWAY_TWAI_FD
     return twaifd_ll_get_tx_buffer_total(TWAIFD_LL_GET_HW(port_->index()));
 #else
     return 1;
