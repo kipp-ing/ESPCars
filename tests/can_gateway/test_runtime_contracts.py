@@ -72,6 +72,11 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
     # State-change is the only reaction-free ISR: relaxed stores of the state and of the
     # halted-frame mark (CG-ISR-3), nothing else.
     body = _brace_block(source, "GatewayPort::handle_state_change_isr(")
+    # The classic ESP32 also starts a bus-off again that ended without a recovery (CG-HLT-12).
+    body, esp32 = re.subn(
+        r"#ifdef USE_ESP32_VARIANT_ESP32\n.*?#endif\n", "", body, flags=re.DOTALL
+    )
+    assert esp32 == 1
     assert body.count(";") == 2
     assert re.findall(r"this->(\w+)\.store\(", body) == [
         "bus_off_head_halted_",
@@ -88,7 +93,7 @@ def test_recovery_starts_only_past_the_drop_and_the_orphan_reclaim() -> None:
     steps = [
         "portENTER_CRITICAL",
         "drop_held_(",
-        "#if !defined(SOC_TWAI_SUPPORT_FD)",
+        "#if !CAN_GATEWAY_TWAI_FD",
         "reclaim_head(",
         "#endif",
         "twai_node_recover(",

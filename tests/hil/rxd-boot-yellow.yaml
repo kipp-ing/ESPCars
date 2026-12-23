@@ -4,6 +4,7 @@ packages:
 esphome:
   name: mr-yellow-rxd-boot
   includes:
+    - twai_rx_signal.h
     - rxd_boot.h
   build_flags:
     - -Wl,--wrap=twai_node_register_event_callbacks

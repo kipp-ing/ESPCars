@@ -35,7 +35,7 @@ relative to `components/can_gateway/`, with these short forms:
 | switch | `CanGateway::enabled_`, written by `switch: platform: can_gateway` or `set_enabled()` |
 | TX slot | a static `TxSlot` (driver frame + payload) held from admission to completion; route pool (forwarding) or port pool (inject) |
 | outstanding | the per-port `OutstandingTracker` that mirrors the frames the driver holds (mounted + queued) |
-| HAL v1 / v2 | ESP-IDF 5.5.6 TWAI HALs: v1 (C6, classic ESP32) mounts one frame; v2 (`SOC_TWAI_SUPPORT_FD`, C5) mounts a batch |
+| HAL v1 / v2 | ESP-IDF 5.5.6 and 6.1.1 TWAI HALs: v1 (C6, classic ESP32) mounts one frame; v2 (`CAN_GATEWAY_TWAI_FD`, C5) mounts a batch |
 
 Contexts (ISR, loop, any-task, pre-setup) and their priorities are defined in
 [ARCHITECTURE.md §Execution contexts](ARCHITECTURE.md#execution-contexts). Path names (a)–(n)
@@ -72,7 +72,7 @@ values above.
 `h` `take_rx_isr_yield`
 
 **CG-ISR-3** The state-change ISR shall only store the new controller state in the atomic `state_` and, on HAL v1,
-mark an entry into bus-off (CG-TX-16); every reaction (log, trigger, sensor, reclaim, recovery) shall run in loop
+mark an entry into bus-off (CG-TX-16), and on the classic ESP32 start a lost bus-off again (CG-HLT-12); every reaction (log, trigger, sensor, reclaim, recovery) shall run in loop
 context.
 *Acceptance:* the handler body holds these relaxed stores and nothing else. The loop compares the latest stored
 state with the one it saw on the previous pass, so it can miss intermediate states between passes.
@@ -148,7 +148,7 @@ them (tracker, orphan reclaim) shall run under `portENTER_CRITICAL(&mux_)`.
 are allocated from `setup()` with one priority.
 *Source:* `cpp` `start_`, `inject_task_`, `loop_`; `h` `mux_`; `core` `OutstandingTracker`
 
-**CG-ISR-12** On single-core TWAI-capable ESP32 variants with ESP-IDF 5.5.x, can_gateway shall suppress the
+**CG-ISR-12** On single-core TWAI-capable ESP32 variants with ESP-IDF 5.5 and 6.1, can_gateway shall suppress the
 driver's deferred BIT0 set for its own node's TX-idle event group (TX drain or empty bus-off recovery). Capture
 shall be scoped to the node creation task; a capture that cannot start shall fail the port start. After
 successful node creation, ownership is published only if exactly one non-null group was captured. Otherwise the
@@ -460,7 +460,7 @@ shall switch the controller off again. On HAL v1 none of this is built.
 waiting port refuses injects and nothing it refused is sent later; released, it runs after at most one retry
 period; both ports stuck, they start independently; a saturated bus with 11 recessive bits per frame starts at
 setup from every phase at 10, 125 and 500 kbit/s; an RXD fault at any bit of the bring-up never blocks.
-*Rationale:* the driver polls that flag without a limit (IDF 5.5.6 `twai_hal_v2.c` `twai_hal_start`,
+*Rationale:* the driver polls that flag without a limit (IDF 5.5.6 and 6.1.1 `twai_hal_v2.c` `twai_hal_start`,
 `twaifd_ll.h` `twaifd_ll_waiting_state_change`), so a stuck RXD hung the loop until the watchdog reset the board
 ([#329](https://github.com/kipp-ing/ESPCars/issues/329)). A check of the RXD level would leave a fault after the
 check, and traffic without a gap, blocking; the flag itself, once seen, makes the driver's poll return at once.
@@ -484,6 +484,20 @@ or more until the attempt raises it again, and the port stayed bus-off for good
 Starting the bus-off again without the controller reset ended the outage, but TEC then rose by about 70 with every
 frame sent, up to the next bus-off after three frames (Purple, 2026-12-22).
 *Source:* `cpp` `clear_rec_while_bus_off`, `loop_`
+
+**CG-HLT-12** On the classic ESP32, when the driver reports the end of a bus-off for which `twai_node_recover()` was
+not called, or an end in any state but `ACTIVE`, the state-change ISR shall not take over that state. It shall start
+the bus-off again (TEC 255 in reset mode) and leave its interrupt pending. `state_` stays `BUS_OFF` throughout, so
+the loop sees one outage and the schedule of CG-HLT-6 is unchanged. On every other chip none of this is built.
+*Acceptance:* a bus-off that ends in `PASSIVE` or in `ACTIVE` without a recovery, and one that ends in `PASSIVE`
+during a recovery, each take the full 128 sequences of 11 recessive bits from the next attempt on; the port then
+sends its queued frames once, with one `recoveries` and an empty tracker.
+*Rationale:* the driver's workaround for an invalid receive frame
+(`CONFIG_TWAI_ERRATA_FIX_RX_FRAME_INVALID` in 5.5.6) resets the controller. In the
+bus-off interrupt that ends the bus-off at once. The driver restarts TX only on `BUS_OFF` to `ACTIVE`, sees `PASSIVE`
+first and never sends again; not even disabling and enabling the node helped
+([#331](https://github.com/kipp-ing/ESPCars/issues/331), Purple, 2026-12-23). ESP-IDF 5.5.6 and 6.1.1 behave the same.
+*Source:* `cpp` `handle_state_change_isr`, `loop_`
 
 ### 4.2 TX gating (CG-GATE)
 
@@ -1123,6 +1137,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-HLT-9 | `test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines`; `test_port_health.cpp: port_health_notifier_tells_listeners_edges_only_and_ignores_overflow`; `test_glue_gateway_statistics.cpp: gateway_loop_reports_port_health_edges_to_listeners` |  |
 | CG-HLT-10 | `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_all_ports_stuck_then_released_one_by_one`, `gateway_v2_saturated_healthy_bus_is_never_taken_for_stuck`, `gateway_v2_rxd_fault_during_the_enable_cannot_block`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` | **bench**: `rxd-boot-yellow.yaml`, RXD dominant at boot |
 | CG-HLT-11 | `test_glue_gateway_esp32_recovery.cpp: esp32_rec_risen_before_the_recovery_does_not_block_it`, `esp32_rec_risen_during_the_recovery_restarts_it_in_full`, `esp32_running_recovery_is_not_restarted`, `esp32_finished_recovery_keeps_its_interrupt`; `test_runtime_contracts.py::test_rec_clear_is_esp32_only_and_inside_the_recovery_step` | **bench**: `busoff-rx-purple`, mode Q |
+| CG-HLT-12 | `test_glue_gateway_esp32_recovery.cpp: esp32_bus_off_lost_to_passive_takes_the_full_recovery`, `esp32_bus_off_lost_to_active_takes_the_full_recovery`, `esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | **bench**: `busoff_check.py` `errata-purple` |
 | CG-GATE-1 | `test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` |  |
 | CG-GATE-2 | `test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` |  |
 | CG-GATE-3 | `test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | **bench**: no frame on the wire beyond the admitted residue after switch-off, under traffic |

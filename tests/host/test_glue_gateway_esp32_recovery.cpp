@@ -1,8 +1,8 @@
-// CG-HLT-11: the classic ESP32 counts receive errors while bus-off and then never ends its recovery (#328).
+// CG-HLT-11, CG-HLT-12: the classic ESP32 counts receive errors while bus-off and then never ends its recovery (#328).
 // The register model follows the traces in #328 and the SJA1000 rules the chip inherits: the counters are writable
 // in reset mode only, REC not while bus-off, and TEC = 255 starts a new bus-off, which clears REC. Receive errors
 // while bus-off also leave `dirty` state inside: TEC then rises with every frame sent. Only a peripheral reset ends it.
-#define SOC_TWAI_SUPPORT_FD 0
+#define CAN_GATEWAY_TWAI_FD 0
 #define USE_ESP32_VARIANT_ESP32
 #include "harness.h"
 #include <cstdint>
@@ -104,6 +104,50 @@ struct Esp32Fixture : PriorityFixture {
       driver.recovered();
     twai_hw.irq = false;
   }
+  // The driver's workaround for an invalid receive frame resets the controller in the bus-off interrupt (#331):
+  // the bus-off is over, TEC stays at 128, and the driver then reports each `state` it sees.
+  void lose_bus_off(std::initializer_list<int> states) {
+    twai_hw.bus_off = twai_hw.reset = false;
+    twai_hw.tec = 128;
+    for (int sta : states) {
+      if (sta == TWAI_ERROR_ACTIVE && driver_state == TWAI_ERROR_BUS_OFF) {
+        driver.recovering = true;
+        driver.recovered();  // restarts TX on exactly this transition
+      } else {
+        state(sta);
+      }
+      driver_state = sta;
+      if (!twai_hw.irq || !twai_hw.bus_off)
+        continue;
+      twai_hw.irq = false;
+      driver_state = TWAI_ERROR_BUS_OFF;
+      if (driver.mounted != nullptr) {
+        driver.enter_bus_off();
+      } else {
+        driver.bus_off = true;
+        state(TWAI_ERROR_BUS_OFF);
+      }
+      return;
+    }
+  }
+  int driver_state = TWAI_ERROR_BUS_OFF;
+  void check_full_recovery(uint32_t due) {
+    CHECK(dest.is_bus_off());
+    CHECK(twai_hw.bus_off);
+    dest.loop_(due - 1);
+    const unsigned before = driver.recovers;
+    dest.loop_(due);
+    CHECK_EQ(driver.recovers, before + 1);
+    twai_hw.idle(twai_dev_t::SEQUENCES - 1);
+    isr();
+    CHECK(dest.is_bus_off());  // never early
+    twai_hw.idle(1);
+    isr();
+    CHECK(!dest.is_bus_off());
+    dest.loop_(due + 1);
+    CHECK_EQ(dest.counters_.recoveries.load(), 1u);
+    driver.check_ownership();
+  }
 };
 
 // Traced on Purple: the workaround at bus-off entry leaves REC 0, 1.6 ms later noise has it at 128.
@@ -186,6 +230,51 @@ TEST(esp32_finished_recovery_keeps_its_interrupt) {
   CHECK(twai_hw.irq);
   f.isr();
   CHECK(!f.dest.is_bus_off());
+}
+
+// Traced on Purple: BUS_OFF, 6 us later PASSIVE, then ACTIVE. The driver restarts TX on BUS_OFF to ACTIVE only.
+TEST(esp32_bus_off_lost_to_passive_takes_the_full_recovery) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.lose_bus_off({TWAI_ERROR_PASSIVE, TWAI_ERROR_ACTIVE});
+  f.dest.loop_(1);
+  f.check_full_recovery(101);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
+  CHECK_EQ(f.dest.counters_.tx_fail.load(), 1u);
+  CHECK_EQ(f.dest.tx_pending_(), 0);
+}
+
+// Straight to ACTIVE the driver would send at once, without the 128 x 11 recessive bits.
+TEST(esp32_bus_off_lost_to_active_takes_the_full_recovery) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  CHECK(f.inject(0x400, 0xA6));
+  f.enter_bus_off();
+  f.lose_bus_off({TWAI_ERROR_ACTIVE});
+  f.dest.loop_(1);
+  f.check_full_recovery(101);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x400, 0xA6}}));  // the driver had mounted 0x500: failed
+  CHECK_EQ(f.dest.counters_.tx_fail.load(), 2u);
+  CHECK_EQ(f.dest.tx_pending_(), 0);
+}
+
+TEST(esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt) {
+  Esp32Fixture f;
+  CHECK(f.inject(0x700));
+  CHECK(f.inject(0x500, 0xA5));
+  f.enter_bus_off();
+  f.dest.loop_(1);
+  f.dest.loop_(101);
+  CHECK_EQ(f.driver.recovers, 1u);
+  f.lose_bus_off({TWAI_ERROR_PASSIVE, TWAI_ERROR_ACTIVE});
+  f.check_full_recovery(301);
+  f.driver.sent();
+  CHECK(f.driver.wire == (std::vector<DriverModel::Wire>{{0x500, 0xA5}}));
 }
 
 }  // namespace gateway_diagnostics_test

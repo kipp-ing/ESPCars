@@ -1,5 +1,5 @@
 // The port harness on the TWAI-FD HAL, plus the bring-up with an RXD that is not idle (#329).
-#define SOC_TWAI_SUPPORT_FD 1
+#define CAN_GATEWAY_TWAI_FD 1
 #include "test_glue_gateway_port.cpp"
 
 namespace gateway_port_test {

@@ -23,7 +23,7 @@
 #define portENTER_CRITICAL(mux) enter_critical(mux)
 #define portEXIT_CRITICAL(mux) ((void) (mux))
 
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#if CAN_GATEWAY_TWAI_FD
 #define CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
 #endif
 

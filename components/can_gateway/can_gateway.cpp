@@ -26,18 +26,19 @@
 
 // The bus-off orphan reclamation (OutstandingTracker, gateway_core.h) and the
 // TX-queue occupancy gates encode driver-internal behavior of esp_driver_twai
-// that was established by reading and hardware-testing IDF 5.5.x. A newer IDF
+// that was established by reading and hardware-testing IDF 5.5.6 and 6.1.1. A newer IDF
 // may change any of it — e.g. mounting the next frame without a completion for
 // the last one would turn the head reclaim into a double release. Before raising
 // this bound, re-verify the contract points listed on OutstandingTracker, on
 // join_bus_() (HAL v2) and on clear_rec_while_bus_off() (classic ESP32).
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0) || \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 1, 0))
 #error \
-    "can_gateway: revalidate the esp_driver_twai driver contract before building with ESP-IDF > 5.5.x; set esp32: framework: version: 5.5.6"
+    "can_gateway: revalidate the esp_driver_twai driver contract before building with an ESP-IDF other than 5.5.x or 6.1.x; set esp32: framework: version: 6.1.1"
 #endif
 
 // Private driver headers, below the guard so that a newer IDF reports the reason first.
-#if defined(SOC_TWAI_SUPPORT_FD) && SOC_TWAI_SUPPORT_FD
+#if CAN_GATEWAY_TWAI_FD
 #include <esp_timer.h>
 #include <hal/twaifd_ll.h>
 #endif
@@ -46,7 +47,7 @@
 #include <hal/twai_ll.h>
 #endif
 
-// IDF 5.5.6: v1 has one mounted frame. The C6 halts it silently at bus-off:
+// IDF 5.5.6 and 6.1.1: v1 has one mounted frame. The C6 halts it silently at bus-off:
 // eager reclaim + complete() self-healing remain required. The classic ESP32
 // reports it failed (TX_INTR_LOST errata fix): no reclaim then. v2 (C5)
 // mounts batches up to tx_slot_num; TBFBO=1 fails every mounted frame with a
@@ -54,9 +55,9 @@
 // infer an orphan from completion order inside a batch. Both retain queued
 // pointers and restart them on recovery. Sources and synchronization contract:
 // OutstandingTracker in gateway_core.h; driver FSM precedes TX callbacks:
-// https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_driver_twai/esp_twai_onchip.c
-// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v1.c
-// https://github.com/espressif/esp-idf/blob/v5.5.6/components/hal/twai_hal_v2.c
+// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_twai/esp_twai_onchip.c
+// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_hal_twai/twai_hal_v1.c
+// https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_hal_twai/twai_hal_v2.c
 // The v2 part is proven on the C5 only (script/hil/busoff_check.py); V27 keeps other v2 chips out.
 
 namespace esphome::can_gateway {
@@ -245,7 +246,7 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *ga
   config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
   config.bit_timing.bitrate = this->bit_rate_;
   // Keep unlimited retries: a bus without an ACKing peer is outside the design
-  // envelope (F-069, #161). IDF 5.5.6 has no TX flush; see ARCHITECTURE row (n).
+  // envelope (F-069, #161). IDF 6.1.1 has no TX flush; see ARCHITECTURE row (n).
   config.fail_retry_cnt = -1;
   config.tx_queue_depth = this->tx_queue_depth_;
   config.intr_priority = interrupt_priority;
@@ -315,7 +316,7 @@ bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *ga
 
 #ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
 bool GatewayPort::join_bus_() {
-  // twai_node_enable() sets ENA and then polls FCSI without a limit (IDF 5.5.6 twai_hal_v2.c
+  // twai_node_enable() sets ENA and then polls FCSI without a limit (IDF 6.1.1 twai_hal_v2.c
   // twai_hal_start). The controller raises FCSI once it has seen 11 recessive bits in a row.
   // Do the same with a limit: after success the driver's own poll finds FCSI set and returns at
   // once, so no RXD fault can block it, whenever it starts. The CPU interrupt is still off here,
@@ -624,7 +625,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
       if (this->tx_priority_)
         this->drop_held_(this->counters_.tx_fail);
 #endif
-#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+#if !CAN_GATEWAY_TWAI_FD
       // Free the slot of a frame the driver halted without a completion (see
       // OutstandingTracker), else the port can stay mute. Queued frames stay
       // tracked: the driver replays them after recovery. HAL v1 only: every
@@ -643,6 +644,7 @@ void GatewayPort::loop_(uint32_t now_ms) {
       if (attempt) {
 #ifdef USE_ESP32_VARIANT_ESP32
         clear_rec_while_bus_off();
+        this->recovering_.store(true, std::memory_order_relaxed);
 #endif
         twai_node_recover(this->node_);
       }
@@ -1101,7 +1103,7 @@ void IRAM_ATTR GatewayPort::tap_shed_frame_() {
 #endif  // CAN_GATEWAY_HAS_RX_TAPS
 
 void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *edata) {
-#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+#if !CAN_GATEWAY_TWAI_FD
   // The one mounted frame completed after all: the classic ESP32 reports it in the
   // bus-off interrupt, after the state change. The next tracked frame is still queued.
   this->bus_off_head_halted_.store(false, std::memory_order_relaxed);
@@ -1198,8 +1200,26 @@ void IRAM_ATTR GatewayPort::reclaim_orphan_(TxSlot *orphan) {
 }
 
 void IRAM_ATTR GatewayPort::handle_state_change_isr(const twai_state_change_event_data_t *edata) {
-  // Nothing but atomic stores happens in interrupt context.
-#if !defined(SOC_TWAI_SUPPORT_FD) || !SOC_TWAI_SUPPORT_FD
+  // Nothing but atomic stores happens in interrupt context, except in the case below.
+#ifdef USE_ESP32_VARIANT_ESP32
+  // The driver's workaround for an invalid receive frame resets the controller. In the bus-off interrupt that
+  // ends the bus-off without the 128 x 11 recessive bits, and the driver, which restarts TX only on BUS_OFF
+  // to ACTIVE, stays mute when it sees PASSIVE first (#331). Start the bus-off again: TEC 255 in reset mode
+  // raises its interrupt as soon as this one returns. state_ keeps BUS_OFF, so no frame is accepted, the loop
+  // sees one outage, and the second report marks no halted frame (the first one's completed).
+  // Same in ESP-IDF 5.5.6 and 6.1.1, _node_isr_main():
+  // https://github.com/espressif/esp-idf/blob/v6.1.1/components/esp_driver_twai/esp_twai_onchip.c
+  if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
+    this->recovering_.store(false, std::memory_order_relaxed);
+  } else if (this->state_.load(std::memory_order_relaxed) == static_cast<uint8_t>(TWAI_ERROR_BUS_OFF) &&
+             (edata->new_sta != TWAI_ERROR_ACTIVE || !this->recovering_.load(std::memory_order_relaxed))) {
+    twai_dev_t *hw = TWAI_LL_GET_HW(0);  // the only controller of this chip
+    twai_ll_enter_reset_mode(hw);
+    twai_ll_set_tec(hw, 255);
+    return;
+  }
+#endif
+#if !CAN_GATEWAY_TWAI_FD
   // Entry only: while bus-off the driver mounts nothing, so a repeated report halts nothing.
   if (edata->new_sta == TWAI_ERROR_BUS_OFF &&
       this->state_.load(std::memory_order_relaxed) != static_cast<uint8_t>(TWAI_ERROR_BUS_OFF))

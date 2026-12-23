@@ -550,7 +550,7 @@ script/hil/flash.sh cyan purple && .venv/bin/python script/hil/hil_flash.py yell
 .venv/bin/python script/hil/verify.py --seconds 45 --min-laps 75
 ```
 
-## Bus-off check (#298, #70, #77)
+## Bus-off check (#298, #70, #77, #331)
 
 `script/hil/busoff_check.py` is the bus-off gate for can_gateway. A neighbour hits the frames of the
 port under test with a short dominant pulse until its TEC passes 255, or the board loses its own RXD
@@ -563,6 +563,7 @@ in the GPIO matrix; no cable or supply is touched. `--list` prints the rows and 
 | `c5-can1`, `c5-can2` | [#70](https://github.com/kipp-ing/ESPCars/issues/70): bus-off with frames mounted and queued, then a full drain of `outstanding` and the pool. Prints `tx_slot_num`, the failed completions while bus-off and their order. |
 | `flap-can1`, `flap-can2` | [#77](https://github.com/kipp-ing/ESPCars/issues/77): one forwarding port flaps for 60 s, the sibling loses no received frame, its shed counter follows the wire and its decode sensor keeps updating. |
 | `rxd-cyan` | [#298](https://github.com/kipp-ing/ESPCars/issues/298): no mute port after 283 ms and 200 ms of recessive RXD. |
+| `errata-purple` | [#331](https://github.com/kipp-ing/ESPCars/issues/331): the classic ESP32 takes the full recovery and sends again after the driver's errata reset has ended a bus-off. The image does that reset itself at every first bus-off: noise alone gave none in 230 runs. |
 
 The flapping rows ask for one bus-off per second, but the recovery backoff doubles from 100 ms to
 3.2 s and resets only after 10 s without bus-off. That allows about 21 bus-offs in 60 s, one per 3.4 s
@@ -577,7 +578,7 @@ restores the ring images and runs `verify.py`:
 
 ```bash
 for f in inj-cyan inj-purple inj-yellow inj-yellow-b vic-cyan vic-purple vic-yellow \
-         gate-yellow flap-yellow rx-cyan rx-yellow; do
+         gate-yellow flap-yellow rx-cyan rx-purple rx-yellow; do
   .venv/bin/esphome compile "tests/hil/busoff-$f.yaml" || break
 done
 for b in cyan yellow purple; do .venv/bin/esphome compile "tests/hil/ring-$b.yaml" & done; wait

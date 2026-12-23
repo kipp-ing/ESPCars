@@ -3,6 +3,15 @@
 Releases are git tags. Pin one with `github://kipp-ing/ESPCars@v0.1`; `main` can change at any time.
 A config or behaviour change that can break an existing setup is listed under "Breaking".
 
+## Unreleased
+
+**Tested with** ESPHome 2026.12.2 and ESP-IDF 6.1.1 on ESP32, ESP32-C6 and ESP32-C5.
+
+- `can_gateway`: supports ESP-IDF 6.1, the default of ESPHome 2026.12; `esp32: framework: version: 5.5.6` is no longer
+  needed. 5.5.x still works (#326).
+- `can_gateway`: on the classic ESP32 a port sends again after the driver's receive workaround has hit a bus-off, and
+  always takes the full recovery time (#331).
+
 ## v0.1
 
 First release. Before it, `external_components` could only follow `main`.

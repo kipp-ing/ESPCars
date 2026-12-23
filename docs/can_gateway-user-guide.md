@@ -525,7 +525,7 @@ when the next interval restarts it.
 [I][can_gateway:XXX]: Port 0 stats: bus load 24.3% (rx 11.9% / tx 12.4%), bus_err 0, err_events 3, tx_fail 0, TEC 0, REC 0; TX ownership: untracked_completions 0, double_release_refusals 0, outstanding 0, inject_pool_used 0, inject_isr_refusals 0, idle_skip N
 ```
 
-On single-core variants with ESP-IDF 5.5.x, the gateway skips the FreeRTOS timer task notification for its
+On single-core variants with ESP-IDF 5.5 and 6.1, the gateway skips the FreeRTOS timer task notification for its
 unused TWAI TX-idle event when it captures exactly one non-null event group.
 The configuration dump then shows `TX-idle suppression: on, N skipped`. If
 capture fails, the port starts with stock IDF notifications, logs one warning

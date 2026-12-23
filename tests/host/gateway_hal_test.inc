@@ -5,8 +5,8 @@
 #include <mutex>
 #include <thread>
 
-#ifndef SOC_TWAI_SUPPORT_FD
-#define SOC_TWAI_SUPPORT_FD 1
+#ifndef CAN_GATEWAY_TWAI_FD
+#define CAN_GATEWAY_TWAI_FD 1
 #endif
 #define CAN_GATEWAY_TX_SLOTS 16
 #define CAN_GATEWAY_INJECT_SLOTS 16
@@ -59,7 +59,7 @@ struct GatewayPort {
   RecoveryBackoff backoff_;
   Callback bus_off_callback_, recovered_callback_;
   std::atomic<bool> bus_off_head_halted_{false};
-#if SOC_TWAI_SUPPORT_FD
+#if CAN_GATEWAY_TWAI_FD
   OutstandingTracker<TxSlot *, 16, true> outstanding_;
 #else
   OutstandingTracker<TxSlot *, 16> outstanding_;
@@ -102,7 +102,7 @@ static void twai_node_recover(int) {}
 #include "gateway_reclaim.inc"
 #include "gateway_state_change.inc"
 
-#if SOC_TWAI_SUPPORT_FD
+#if CAN_GATEWAY_TWAI_FD
 TEST(gateway_null_release_preserves_live_slot) {
   GatewayPort port;
   port.submit(1);

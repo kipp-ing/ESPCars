@@ -7,8 +7,7 @@ traffic and diagnostic data into ESPHome entities, records frames to an SD card,
 and can forward or modify frames between two CAN segments. Everything is
 configured in ESPHome YAML. The components load through `external_components:`
 and run against stock ESPHome; tested against ESPHome 2026.12.2 (pinned in `requirements_test.txt`)
-with ESP-IDF 5.5.6. ESPHome 2026.12 defaults to ESP-IDF 6.1, which `can_gateway` does not support yet; set
-`esp32: framework: version: 5.5.6`.
+with ESP-IDF 6.1.1, its default. `can_gateway` accepts ESP-IDF 5.5.x and 6.1.x.
 ESPHome 2026.11.0 is also the minimum: `portal` and `sd_logger` import constants
 added in that release.
 
@@ -98,7 +97,7 @@ the wire is understood. See the safety model in the
 | [`sd_logger`](docs/sd_logger-user-guide.md) | Frame and log recording | — | ESP32-C6 |
 | [`portal`](docs/portal-user-guide.md) | Local web page and state API | HTTP/JSON | ESP32 (ESP-IDF), tested on C6 |
 
-Framework: ESP-IDF 5.5.6; tested against ESPHome 2026.12.2 (pinned in `requirements_test.txt`). Test packages for every
+Framework: ESP-IDF 6.1.1; tested against ESPHome 2026.12.2 (pinned in `requirements_test.txt`). Test packages for every
 feature are in [`tests/components/`](tests/components/). Compose them with their
 shared platform base using `.venv/bin/python script/test_build_components.py
 config` or `compile`, optionally followed by fixture paths.

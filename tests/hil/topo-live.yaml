@@ -34,7 +34,7 @@ esp32:
   board: ${board}
   framework:
     type: esp-idf
-    version: 5.5.6
+    version: 6.1.1
 
 logger:
   hardware_uart: USB_SERIAL_JTAG

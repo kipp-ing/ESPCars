@@ -178,7 +178,7 @@ esp32:
   board: esp32-c6-devkitc-1
   framework:
     type: esp-idf
-    version: 5.5.6
+    version: 6.1.1
 logger:
 external_components:
   - source: github://kipp-ing/ESPCars@v0.1

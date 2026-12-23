@@ -1519,14 +1519,14 @@ def _declared_mask(modify: ConfigType | None) -> int:
 
 
 def idle_notify_build_flags() -> tuple[str, ...]:
-    """Wrap the TWAI idle notification ABI on single-core ESP-IDF 5.5 targets."""
+    """Wrap the TWAI idle notification ABI on single-core ESP-IDF 5.5 and 6.1 targets."""
     if (
         CORE.target_framework != "esp-idf"
         or get_esp32_variant() not in IDLE_NOTIFY_VARIANTS
     ):
         return ()
     version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
-    if not cv.Version(5, 5, 0) <= version < cv.Version(5, 6, 0):
+    if (version.major, version.minor) not in ((5, 5), (6, 1)):
         return ()
     # Explicit undefined references keep the wrappers when linked from an archive.
     return (

@@ -356,9 +356,9 @@ to match.
 - Pin esphome and every direct test dependency exactly (`==`) in
   `requirements_test.txt`; `tests/ci_custom/test_tooling.py` rejects any other
   specifier. The esphome pin also fixes PlatformIO and esptool. The ESP-IDF
-  version is pinned separately: every ESP32 config sets `framework: version: 5.5.6`,
-  because `can_gateway` rejects a newer IDF until its TWAI driver contract is
-  revalidated (ESPHome 2026.12 defaults to 6.1.1). Transitive deps of the test tools are not
+  version is pinned separately: every ESP32 config sets `framework: version: 6.1.1`,
+  because `can_gateway` rejects an IDF whose TWAI driver contract was not
+  checked (it accepts 5.5.x and 6.1.x). Transitive deps of the test tools are not
   locked. The esphome pin is **bumped regularly**: every esphome release, in its
   own PR, with the full compile matrix (decided 2026-11-22). That PR also runs
   `clang-tidy` n/n, updates README's tested version, and needs `verify.py` exit 0
