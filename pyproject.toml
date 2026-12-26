@@ -1,6 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["tests/components"]
+norecursedirs = ["tests/components", ".*"]
 
 # Only activated by script/coverage_py.sh; default pytest/check.sh stays unchanged.
 [tool.coverage.run]

@@ -8,8 +8,7 @@ confirmation; White is registered only. All mutation entry points use ports.py.
 
 ## First commissioning
 
-1. Compile the six test images on the bench machine, which has the overridable
-   `usb_pd_components` directory. No component is vendored.
+1. Compile the six test images.
 
    ```bash
    for config in selftest-master selftest-yellow selftest-purple ring-cyan ring-yellow ring-purple; do

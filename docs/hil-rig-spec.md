@@ -22,7 +22,7 @@ reset targets. Purple's CP2102 serial `0001` is only a candidate: the single
 rear-hub bridge must pass a chip-MAC read before mutation. See ports.py.
 
 Cyan's GPIO0/21/22 are exclusively FUSB302 interrupt/I2C, through the shared
-`cyan_power.yaml` package. It requests a fixed 12V/2A ceiling. Its selftest
+`cyan_power.yaml` package. It requests a fixed 12V. Its selftest
 never probes SD. Yellow's GPIO9 AWAKE enables its CAN/SD domain before setup;
 its console is USB-Serial-JTAG because CAN2 occupies UART0. The sample's CAN1
 requires an external 120Ω termination; KL30 is disconnected, so rail is n/a.

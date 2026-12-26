@@ -64,15 +64,17 @@ def test_required_checks_cover_every_gating_job():
     assert "skipped" not in script
 
 
-def test_bench_ring_images_compile_except_cyan():
+def test_bench_ring_images_compile():
     job = _jobs()["hil-images"]
     configs = job["strategy"]["matrix"]["config"]
-    assert configs == ["tests/hil/ring-yellow.yaml", "tests/hil/ring-purple.yaml"]
+    assert configs == [
+        "tests/hil/ring-cyan.yaml",
+        "tests/hil/ring-yellow.yaml",
+        "tests/hil/ring-purple.yaml",
+    ]
     assert all((ROOT / config).is_file() for config in configs)
     run = "\n".join(step.get("run", "") for step in job["steps"])
     assert 'python -m esphome compile "$CONFIG"' in run
-    # Cyan's usb_pd fork is a local path (#95): the image cannot build in CI.
-    assert "#95" in WORKFLOW.read_text(encoding="utf-8")
 
 
 def _git(repo, *args):

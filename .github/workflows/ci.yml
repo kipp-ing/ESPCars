@@ -325,8 +325,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ring-cyan.yaml cannot build here: cyan_power.yaml pulls usb_pd from a local path (#95).
-        config: [tests/hil/ring-yellow.yaml, tests/hil/ring-purple.yaml]
+        config: [tests/hil/ring-cyan.yaml, tests/hil/ring-yellow.yaml, tests/hil/ring-purple.yaml]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

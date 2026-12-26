@@ -110,10 +110,10 @@ test-only: do not set it for bench work, because it hides the shared lock.
 
 ## Power and bring-up order
 
-Cyan negotiates the bench's own **12V, at most 2A**, using FUSB302 U16 at I2C
+Cyan negotiates the bench's own **12V** using FUSB302 U16 at I2C
 `0x22`: SCL GPIO22 via JP14, SDA GPIO21 via JP15, INT_N GPIO0. Both Cyan test
-images include `cyan_power.yaml`. Its sole bench-local external-component path
-is overridable with `esphome -s usb_pd_components DIR`; it is not vendored here.
+images include `cyan_power.yaml`, which pulls ESPHome's `fusb302b` at a pinned
+commit. The driver requests the full current the source offers at 12V.
 Never request more than 12V. **The measured rail gate remains the guard.**
 
 Cyan's GPIO7 must be high before its GPIO6 divider (×10.8673) is meaningful.

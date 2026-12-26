@@ -273,10 +273,9 @@ to match.
   every merge. It runs on every PR, whatever its base: a job the tier skipped
   reads as passed, a failed or cancelled one fails it. Nightly-only jobs (Fuzz,
   Coverage) and the report-only size delta are not in its `needs:`.
-- The bench ring images `tests/hil/ring-yellow.yaml` and `ring-purple.yaml`
-  compile in the full tier (`hil-images`) exactly as `script/hil/flash.sh` builds
-  them. `ring-cyan.yaml` cannot: `cyan_power.yaml` pulls the usb_pd fork from a
-  local path ([#95](https://github.com/kipp-ing/ESPCars/issues/95)).
+- The bench ring images `tests/hil/ring-cyan.yaml`, `ring-yellow.yaml` and
+  `ring-purple.yaml` compile in the full tier (`hil-images`) exactly as
+  `script/hil/flash.sh` builds them.
 - CI runs everything `script/check.sh` runs, plus the compile matrix. When you
   add a step to one of them, add it to the other too. Until 2026-10-10 the
   private-data guard ran only in `check.sh`.
