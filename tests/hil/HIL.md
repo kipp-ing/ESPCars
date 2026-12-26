@@ -114,6 +114,9 @@ Cyan negotiates the bench's own **12V** using FUSB302 U16 at I2C
 `0x22`: SCL GPIO22 via JP14, SDA GPIO21 via JP15, INT_N GPIO0. Both Cyan test
 images include `cyan_power.yaml`, which pulls ESPHome's `fusb302b` at a pinned
 commit. The driver requests the full current the source offers at 12V.
+Leave the other ports of a multi-port charger empty: it cuts Cyan's VBUS for
+about 1 s each time it shares its power anew. A second device once caused this
+every 13.5 s, with every driver and at 5, 9 and 12V (2026-12-26).
 Never request more than 12V. **The measured rail gate remains the guard.**
 
 Cyan's GPIO7 must be high before its GPIO6 divider (×10.8673) is meaningful.
