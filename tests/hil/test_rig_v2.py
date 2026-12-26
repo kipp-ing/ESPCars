@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -480,9 +481,12 @@ def test_board_configs_keep_binding_power_pins_and_probe_order():
         return yaml.load((root / name).read_text(), Loader=Loader)
 
     power = read("cyan_power.yaml")
-    assert power["usb_pd"]["voltage"] == "12V"
-    assert power["usb_pd"]["max_current"] == "2A"
-    assert power["usb_pd"]["interrupt_pin"] == "GPIO0"
+    assert power["fusb302b"]["request_voltage"] == 12
+    assert power["fusb302b"]["interrupt_pin"] == "GPIO0"
+    # A pinned commit, never a local path or a moving branch (#95).
+    (external,) = power["external_components"]
+    assert external["source"]["type"] == "git"
+    assert re.fullmatch(r"[0-9a-f]{40}", external["source"]["ref"])
     assert power["i2c"]["sda"] == "GPIO21" and power["i2c"]["scl"] == "GPIO22"
     for name in ("selftest.yaml", "ring-cyan.yaml"):
         config = read(name)

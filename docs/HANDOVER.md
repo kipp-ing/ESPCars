@@ -73,10 +73,9 @@ comparison.
 - Opening a console reboots the board
   ([#164](https://github.com/kipp-ing/ESPCars/issues/164)). A step that depends
   on uptime or state since boot keeps one capture open from the flash on.
-- `tests/hil/cyan_power.yaml` pulls `usb_pd` from a local fork by fixed path, and
-  the fork is on no remote
-  ([#95](https://github.com/kipp-ing/ESPCars/issues/95)); CI therefore does not
-  build `ring-cyan`.
+- `tests/hil/cyan_power.yaml` uses ESPHome's `fusb302b`, pinned to the commit of
+  [esphome#23881](https://github.com/esphome/esphome/pull/23881) until a release
+  has it.
 - Yellow has 8 MB PSRAM and carries the bench SD card. Cyan's card pins are its
   USB-PD pins: comparison runs only, without `cyan_power`, then reflash
   `ring-cyan`.

@@ -1,27 +1,37 @@
-# Cyan only. Bench-local default; override with esphome -s usb_pd_components DIR.
-# These are the FUSB302 pins, never SD/GPIO probes. Fixed 12V ceiling, no voltage action.
-substitutions:
-  usb_pd_components: /Users/jan/dev/repos/esphome-usb-pd/esphome/components
+# Cyan only. These are the FUSB302 pins, never SD/GPIO probes. Fixed 12V ceiling, no voltage action.
+# ESPHome's own fusb302b, pinned to esphome/esphome#23881: without it the driver waits about 5 s
+# for a contract after every restart. Drop external_components once a release has the PR.
+# The driver requests the full current the source offers at 12V.
 external_components:
   - source:
-      type: local
-      path: ${usb_pd_components}
+      type: git
+      url: https://github.com/swifty99/esphome
+      ref: a1f551eb6473bf181111859104da544d97ef6ba7
     components:
-      - usb_pd
+      - fusb302b
 i2c:
   id: pd_i2c
   scl: GPIO22
   sda: GPIO21
   frequency: 400kHz
-usb_pd:
+fusb302b:
   id: cyan_pd
-  type: fusb302
   i2c_id: pd_i2c
-  address: 34
+  address: 0x22
   interrupt_pin: GPIO0
-  voltage: 12V
-  max_current: 2A
-  on_contract:
-    - lambda: ESP_LOGI("power", "PD contract %.1fV %.1fA", voltage, current);
-  on_contract_lost:
-    - lambda: ESP_LOGE("power", "PD contract lost (%u); rail gate blocks CAN verdicts", (unsigned) reason);
+  request_voltage: 12
+  on_connect:
+    - lambda: ESP_LOGI("power", "PD source attached");
+  # Also fires when a source offers no PD contract, so report what is in place.
+  on_power_ready:
+    - if:
+        condition:
+          lambda: return id(cyan_pd).get_state() == fusb302b::PdState::PD_STATE_EXPLICIT_CONTRACT;
+        then:
+          - lambda: ESP_LOGI("power", "PD contract in place");
+        else:
+          - lambda: ESP_LOGE("power", "No PD contract; rail gate blocks CAN verdicts");
+  on_disconnect:
+    - lambda: ESP_LOGE("power", "PD source lost; rail gate blocks CAN verdicts");
+  on_request_failed:
+    - lambda: ESP_LOGE("power", "PD request failed; rail gate blocks CAN verdicts");
