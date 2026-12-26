@@ -253,7 +253,7 @@ bool mounted_volume_bounds(sdmmc_card_t *card, uint32_t *first_lba_out, uint32_t
   if (card == nullptr || first_lba_out == nullptr || sector_count_out == nullptr ||
       card->csd.sector_size != SD_LOGGER_CARD_SECTOR_BYTES)
     return false;
-  uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
   if (sdmmc_read_sectors(card, boot, 0, 1) != ESP_OK)
     return false;
   uint32_t first_lba = 0;
@@ -297,7 +297,7 @@ void log_fat_geometry(sdmmc_card_t *card) {
     return;
   }
 
-  uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
   esp_err_t err = sdmmc_read_sectors(card, boot, 0, 1);
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "mounted FAT: BPB read at LBA 0 failed (%s)", esp_err_to_name(err));
@@ -404,7 +404,7 @@ bool load_raw_fat32_geometry(sdmmc_card_t *card, RawFat32Geometry *geometry, cha
              static_cast<unsigned>(card->csd.sector_size));
     return false;
   }
-  uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t boot[SD_LOGGER_CARD_SECTOR_BYTES];
   if (!raw_read_sector(card, 0, boot, error, error_size))
     return false;
   if (parse_raw_fat32_bpb(boot, 0, geometry, error, error_size))
@@ -432,7 +432,7 @@ uint32_t raw_cluster_lba(const RawFat32Geometry &geometry, uint32_t cluster) {
 bool raw_fat_link(sdmmc_card_t *card, const RawFat32Geometry &geometry, uint32_t cluster, uint32_t *next, char *error,
                   size_t error_size) {
   const uint32_t byte_offset = cluster * 4;
-  uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
   if (!raw_read_sector(card, geometry.fat_lba + byte_offset / SD_LOGGER_CARD_SECTOR_BYTES, sector, error, error_size))
     return false;
   *next = encode_value_le<uint32_t>(sector + byte_offset % SD_LOGGER_CARD_SECTOR_BYTES) & 0x0FFFFFFFu;
@@ -452,7 +452,7 @@ RawDirectoryResult raw_find_chunk_directory(sdmmc_card_t *card, const RawFat32Ge
   char short_name[11];
   std::memcpy(short_name, name, 8);
   std::memcpy(short_name + 8, name + 9, 3);
-  uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
   bool found = false;
   bool root_end = false;
   uint32_t root_chain_cluster = geometry.root_cluster;
@@ -1039,6 +1039,13 @@ bool SdLogger::mount_card_(bool allow_format) {
   // Always interpose the trace. The idle-bit behaviour inside the wrapper remains inert unless a
   // readiness probe has armed it, so a healthy mount still makes the driver's exact commands.
   host.do_transaction = &sd_forced_do_transaction;
+  // FatFs buffers the SPI DMA cannot read (PSRAM on ESP-IDF 5.5) go through a bounce buffer. The driver
+  // would allocate one per access, and a write then fails when the heap is empty. One sector, kept for
+  // good. The driver has no lock for it: FatFs serializes its own accesses, and the raw readers pass
+  // aligned internal buffers, which never use it.
+  if (this->dma_sector_ == nullptr)
+    this->dma_sector_ = heap_caps_malloc(SD_LOGGER_CARD_SECTOR_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  host.dma_aligned_buffer = this->dma_sector_;  // null: the driver allocates as before
 
   spi_bus_config_t bus_cfg = {};
   bus_cfg.mosi_io_num = this->mosi_pin_;
@@ -1228,12 +1235,12 @@ bool SdLogger::run_capacity_self_test_(uint64_t *volume_bytes_out) {
     return false;
   }
   const uint32_t target_lba = first_lba + sector_count - 1;
-  uint8_t primer_a[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t primer_a[SD_LOGGER_CARD_SECTOR_BYTES];
   // Zeroed so a failed read never leaves the copies below reading indeterminate bytes; the
   // verdict ignores the buffers whenever reads_ok is false.
-  uint8_t target_first[SD_LOGGER_CARD_SECTOR_BYTES] = {};
-  uint8_t primer_b[SD_LOGGER_CARD_SECTOR_BYTES];
-  uint8_t target_second[SD_LOGGER_CARD_SECTOR_BYTES] = {};
+  alignas(4) uint8_t target_first[SD_LOGGER_CARD_SECTOR_BYTES] = {};
+  alignas(4) uint8_t primer_b[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t target_second[SD_LOGGER_CARD_SECTOR_BYTES] = {};
   char error[96] = "";
   // Reuse the just-primed destination for each high-LBA command. A counterfeit
   // read that returns ESP_OK without touching its destination then becomes an
@@ -1459,7 +1466,7 @@ void SdLogger::confine_format(const std::string &confirmation) {
     this->restart_after_format_(false, 0);
     return;
   }
-  uint8_t mbr[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t mbr[SD_LOGGER_CARD_SECTOR_BYTES];
   const bool mbr_ok = sdmmc_read_sectors(&card, mbr, 0, 1) == ESP_OK && mbr[510] == 0x55 && mbr[511] == 0xAA &&
                       mbr[FAT_PARTITION_TABLE_OFFSET + 4] != 0xEE &&
                       encode_value_le<uint32_t>(mbr + FAT_PARTITION_TABLE_OFFSET + 12) == sectors;
@@ -2889,7 +2896,7 @@ void SdLogger::capture_write_failure_(int32_t result, int err_no, uint32_t len, 
   facts.heap_default_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
   facts.heap_dma_free = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_DMA));
   facts.heap_dma_largest = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
-  facts.action = classify_write_failure(err_no, facts.spi.commands);
+  facts.action = classify_write_failure(err_no, facts.spi.commands, this->dma_sector_ != nullptr);
   this->last_write_failure_ = facts;
   portENTER_CRITICAL(&this->status_mux_);
   this->write_failure_pub_.facts = facts;
@@ -3949,7 +3956,7 @@ SdLogger::FsDebugResult SdLogger::collection_fs_debug(const char *name, char *ou
 
   uint32_t chain[FSDEBUG_CHAIN_LINKS] = {};
   uint32_t next[FSDEBUG_CHAIN_LINKS] = {};
-  uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
+  alignas(4) uint8_t sector[SD_LOGGER_CARD_SECTOR_BYTES];
   uint8_t chain_count = 0;
   uint32_t cluster = start_cluster;
   while (chain_count < FSDEBUG_CHAIN_LINKS && cluster >= 2 && cluster < 0x0FFFFFF8u) {

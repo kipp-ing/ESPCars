@@ -9,6 +9,9 @@ A config or behaviour change that can break an existing setup is listed under "B
   `uncollected_files`. See "State entities" in the user guide.
 - `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is
   full.
+- `sd_logger`: a write no longer fails because the heap is empty; that stopped the log until the next restart. The
+  SD driver's buffer is now allocated once. Seen on the ESP32-C5 with ESP-IDF 5.5.6 and PSRAM.
+- `sd_logger`: chunk downloads are refused (`503`) or paused while the DMA-capable internal heap is low.
 
 ## v0.2
 

@@ -121,11 +121,15 @@ inline const char *write_failure_action_str(WriteFailureAction action) {
 /// inside FatFs/VFS before the ladder's remount work can change the outcome. A real card-gone
 /// failure has to be discovered by asking the card something, so it advances the trace and remains
 /// recoverable by the existing ladder.
-inline WriteFailureAction classify_write_failure(int write_errno, uint32_t spi_commands_issued) {
+///
+/// One refusal without a command does pass by itself: the SD driver found no memory for its bounce buffer. It
+/// reaches write() as a plain EIO. It cannot happen while the logger's own buffer exists.
+inline WriteFailureAction classify_write_failure(int write_errno, uint32_t spi_commands_issued,
+                                                 bool has_bounce_buffer) {
   if (write_errno == ENOSPC)
     return WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL;
-  return spi_commands_issued == 0 ? WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC
-                                  : WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY;
+  return spi_commands_issued == 0 && has_bounce_buffer ? WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC
+                                                       : WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY;
 }
 
 enum class CardFullAction : uint8_t {

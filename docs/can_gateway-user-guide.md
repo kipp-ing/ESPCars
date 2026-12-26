@@ -466,6 +466,27 @@ a gap at a wrong bit rate), the port waits and the rest of the node runs:
 Each attempt holds the main loop for up to 480 bit times: 1 ms at 500 kbit/s, 48 ms at
 10 kbit/s. Other chips do not wait for the bus and start at once.
 
+### 3.5b A TX pin that is also U0TXD
+
+The boot ROM prints its log on U0TXD (GPIO11 on the ESP32-C5, GPIO16 on the C6, GPIO1 on the ESP32). If a transceiver
+hangs on that pin, every restart by software, OTA or panic puts the log on the bus. Measured on the C5 at 500 kbit/s:
+22 ms of dominant pulses, and the sending peer went bus-off in 11 of 11 restarts. A pull-down on the standby pin does
+not help, because the transceiver is still active when the ROM starts to print. Choose another pin if you can.
+Otherwise suppress the log at boot:
+
+```yaml
+esphome:
+  includes:
+    - rom_log.h # contains: #include "esp32c5/rom/rtc.h"
+  on_boot:
+    - priority: 900
+      then:
+        - lambda: rtc_suppress_rom_log();
+```
+
+The setting survives a restart by software and a panic, not a power loss. With it, 6 of 6 restarts under traffic caused no
+bus-off. The first update to such an image still restarts from the old one and prints once more. Power-up is not measured.
+
 ### 3.6 Flash, confirm from the log
 
 ```

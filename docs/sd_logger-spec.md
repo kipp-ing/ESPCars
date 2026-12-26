@@ -382,10 +382,13 @@ the block reset, and the next `loop()` raises the component warning, cleared on 
 
 **SDL-W-7** — Classify `ENOSPC` from `write()` as `CARD_FULL` before applying the SPI command-count rule.
 For other write failures, the logger shall stop recovery for the run (log one error,
-`write_recovery_stopped`) when no SD command was issued during the call. When any command was issued, it
-shall keep the ladder.
+`write_recovery_stopped`) when no SD command was issued during the call and the logger's bounce buffer exists.
+Otherwise it shall keep the ladder: without that buffer the SD driver allocates one per access, and a lack of
+memory passes. The buffer (one sector) is allocated at the first mount and kept, so that an empty heap does not
+fail a write in the first place.
 *Acceptance:* `ENOSPC` yields `CARD_FULL` at any command count. For other failures, 0 traced commands yields
-`STOP_NO_BUS_TRAFFIC`, and 1 or more yields `RETRY_RECOVERY`.
+`STOP_NO_BUS_TRAFFIC` with the buffer and `RETRY_RECOVERY` without it; 1 or more commands yield
+`RETRY_RECOVERY`.
 *Source:* `flush_block_`, `capture_write_failure_`; `sd_diagnostics.h` `classify_write_failure`.
 
 **SDL-W-8** — A card that fails to mount, or mounts with no file openable, at boot shall not stop the
@@ -834,6 +837,14 @@ rotates too; an unset bound shall be unbounded, not immediate.
 *Acceptance:* rotation happens exactly at the size bound and exactly at the time bound.
 *Source:* `maybe_rotate_`; `collection_policy.h` `should_rotate`.
 
+**SDL-COL-11** — The server shall answer a chunk request with 503 while less than 20 KB of DMA-capable internal
+heap is free. A running transfer shall pause before a 4 KB block while less than 6 KB is free, for at most 20 times
+50 ms, and then end; it shall not wait once the unmount has cancelled transfers. The client resumes by `Range`.
+Total internal heap is the wrong measure: on the C5 and C6 it includes about 16 KB of RTC RAM. Measured on the
+ESP32-C5: a transfer holds about 15 KB; started at 24 KB it leaves 9 KB, at 20 KB 5 KB, at 16 KB under 2 KB.
+*Acceptance:* no transfer starts below the first limit, and no block is read below the second.
+*Source:* `collection_server.cpp` `serve_chunk_`, `wait_for_heap_`.
+
 ## 9a. State entities
 
 Optional platforms `binary_sensor`, `text_sensor` and `sensor`. Without them nothing is polled or published. The
@@ -912,7 +923,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-W-4 | `TCS::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `TSR::test_each_close_reason_is_read_back` (reader side); `glue: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals`, `sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (rotation driven through `maybe_rotate_()` past the size and the time bound) | covered |
 | SDL-W-5 | `test_torn_seal.cpp: torn_seal_R1_R2_a_clean_close_is_never_written`, `torn_seal_R1_a_power_cut_between_lines_gets_a_close`, `torn_seal_R1_a_torn_last_line_is_dropped`, `torn_seal_R1_a_nul_padded_tail_is_dropped`, `torn_seal_R1_a_torn_close_line_is_replaced`, `torn_seal_R1_no_timed_line_seals_at_zero`, `torn_seal_R2_idempotent_a_second_boot_changes_nothing`, `torn_seal_R3_a_read_error_writes_nothing`, `torn_seal_R3_each_failing_step_is_named_and_the_next_boot_recovers` | partial. **GAP (bench)**: power-cut while logging, reboot, the fetched chunk ends `close recovered` (F2c R1 HIL). |
 | SDL-W-6 | `TCS::test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_records`; `glue: sdc14_card_warning_on_loop_and_recovery`; `test_log_format.cpp: unflushed_frame_records_survive_partial_write_accounting_until_their_line_finishes`; `glue: sdl_w6_failure_accounts_before_reset_and_arms_ladder`, `sdl_w6_rotation_successor_open_failure_enters_failed`, `sdl_card_full_with_retention_off_stops_without_recovery` | covered |
-| SDL-W-7 | `test_write_failure_recovery.cpp: write_failure_without_spi_traffic_stops_recovery`, `write_failure_with_any_spi_traffic_keeps_the_ladder`, `write_failure_trace_summary_pins_the_failing_span`; `glue: sdl_w7_no_bus_traffic_stops_configured_recovery`; `test_write_failure_recovery.cpp: write_failure_enospc_takes_precedence_over_spi_traffic` | covered |
+| SDL-W-7 | `test_write_failure_recovery.cpp: write_failure_without_spi_traffic_stops_recovery`, `write_failure_with_any_spi_traffic_keeps_the_ladder`, `write_failure_without_a_bounce_buffer_keeps_the_ladder`, `write_failure_trace_summary_pins_the_failing_span`; `glue: sdl_w7_no_bus_traffic_stops_configured_recovery`, `sdl_w7_write_failure_without_a_bounce_buffer_arms_the_ladder`; `test_write_failure_recovery.cpp: write_failure_enospc_takes_precedence_over_spi_traffic` | covered |
 | SDL-W-8 | `glue: sdl_w8_boot_without_card_arms_ladder_and_logs_once_a_card_appears` (extracted boot mount branch, then the writer's ladder with a faked mount); `sdc7_writer_creation_failure_releases_card` (writer creation failure, not the acceptance) | partial. **GAP (bench)**: boot with no card, insert a real one, logging starts without a reboot. |
 | SDL-W-9 | `glue: sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing`, `sdl_w9_unmounted_tap_records_stay_queued_and_overflow_at_the_tap_ring`, `sdc10_tap_queues_expire_while_unmounted`, `sd_tap_ignores_switch`, `sdc7_writer_creation_failure_releases_card` | covered. The `tap_dropped` increment itself is the gateway's (`log_tap_`). |
 | SDL-W-10 | `test_recovery_policy.cpp: recovery_default_constructed_is_disabled`, `recovery_configure_clamps_max_below_initial`, `recovery_arm_schedules_first_retry`, `recovery_due_is_exact_at_the_deadline`, `recovery_arm_while_waiting_does_not_restart_the_ladder`, `recovery_ladder_doubles_to_the_cap`, `recovery_ladder_does_not_overflow_at_a_huge_cap`, `recovery_unlimited_never_exhausts`, `recovery_budget_spends_exactly_max_attempts`, `recovery_exhausted_is_never_due_again`, `recovery_reset_clears_the_ladder_and_the_budget`, `recovery_deadline_across_the_millis_wrap`, `recovery_ladder_across_the_millis_wrap` | covered |
@@ -941,6 +952,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-COL-8 | `glue: sdl_col8_backpressure_threshold_and_sleep_budget` | partial. **GAP (bench)**: `dropped == 0` during a transfer at production load. |
 | SDL-COL-9 | `test_collection_concurrency.cpp: sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down`, `sdlog_no_transfer_is_granted_after_the_unmount_drain`; `glue: sdc1_reader_outlives_drain_deadline`, `sdc1_raw_transfer_cancels_before_next_card_read`; `sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_col9_production_gate_refuses_after_unmount` | covered |
 | SDL-COL-10 | `test_collection_policy.cpp: collection_rotation_is_unbounded_until_configured`, `collection_rotates_exactly_at_the_size_bound`, `collection_rotates_exactly_at_the_time_bound`, `collection_either_bound_rotates`, `collection_a_zero_bound_is_unbounded_not_immediate`, `collection_time_bound_does_not_overflow_thirty_two_bits`; `glue: sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (the per-record wiring: one below each bound nothing happens, at it the file rotates) | covered |
+| SDL-COL-11 | `glue: sdl_col11_transfer_pauses_on_a_low_heap_and_ends_if_it_stays_low` | partial. The 503 before the grant is checked on the bench only. |
 | SDL-E-1 | `test_log_state.cpp`; `glue: sdl_e1_state_entities_agree_and_publish_changes_only`, `sdl_e1_failure_reason_is_out_before_the_file_closes` | partial. **GAP**: the publish after a failed setup has no test. |
 | SDL-E-2 | `glue: sdl_e2_card_fill_sensor_reads_the_fill_at_mount_without_retention` | covered |
 | SDL-E-3 | `glue: sdl_e3_number_entities_publish_changes_and_unknown_without_a_card`, `sdl_e3_a_block_held_at_the_close_counts_as_lost` | covered |
