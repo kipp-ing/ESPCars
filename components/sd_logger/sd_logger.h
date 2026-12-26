@@ -987,6 +987,7 @@ class SdLogger final : public Component {
 
   // sdmmc / tasks
   sdmmc_card_t *card_{nullptr};
+  void *dma_sector_{nullptr};  // the SD driver's bounce buffer, allocated at the first mount and never freed
   // Mount-failure instrument (contract: sd_diagnostics.h MountFailureFacts). Writer-task/setup
   // only, like the counters above — never read from another task, so no atomics.
   uint32_t mounts_ok_{0};

@@ -24,6 +24,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 
 // `serve_chunk_()` has to measure the httpd-owned task from inside its handler. Require the
@@ -397,6 +398,10 @@ bool CollectionServer::send_all_(httpd_req_t *req, const char *buf, size_t len) 
   return true;
 }
 
+/// DMA-capable only: on the C5 and C6 the internal heap also counts about 16 KB of RTC RAM, which neither WiFi nor
+/// the SD driver can use.
+static size_t free_dma_heap() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA); }
+
 void CollectionServer::backpressure_() {
   for (uint8_t i = 0; i < SD_LOG_BACKPRESSURE_MAX_SLEEPS; i++) {
     // Sleeping only helps while somebody is emptying the ring. The writer drains it into the open
@@ -412,6 +417,15 @@ void CollectionServer::backpressure_() {
       return;
     vTaskDelay(pdMS_TO_TICKS(SD_LOG_BACKPRESSURE_SLEEP_MS));
   }
+}
+
+bool CollectionServer::wait_for_heap_() {
+  for (uint8_t i = 0; free_dma_heap() < SD_LOG_SEND_MIN_HEAP; i++) {
+    if (i == SD_LOG_LOW_HEAP_MAX_SLEEPS || this->parent_->collection_transfer_cancelled())
+      return false;
+    vTaskDelay(pdMS_TO_TICKS(SD_LOG_LOW_HEAP_SLEEP_MS));
+  }
+  return true;
 }
 
 // -------------------------------------------------------------------------------- GET /sdlog/index
@@ -482,6 +496,17 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
   uint32_t seq = 0;
   if (!decode_chunk_name(req->uri, PREFIX_CHUNK, name, &seq))
     return reply_json(req, "404 Not Found", R"({"error":"no such chunk"})");
+
+  // Before the grant. 503 is retryable for the collector.
+  const size_t heap = free_dma_heap();
+  if (heap < SD_LOG_SERVE_MIN_HEAP) {
+    uint32_t suppressed;
+    if (this->low_heap_warning_.allow(esp_timer_get_time(), &suppressed)) {
+      ESP_LOGW(TAG, "%s refused: %u B DMA heap free, a transfer needs %u B (%" PRIu32 " suppressed)", name,
+               static_cast<unsigned>(heap), static_cast<unsigned>(SD_LOG_SERVE_MIN_HEAP), suppressed);
+    }
+    return reply_json(req, "503 Service Unavailable", R"({"error":"low memory"})");
+  }
 
   uint32_t indexed_bytes = 0;
   ChunkState state = ChunkState::CHUNK_STATE_NONE;
@@ -652,6 +677,10 @@ esp_err_t CollectionServer::serve_chunk_(httpd_req_t *req) {
     // SPI2, so the sleep has to happen before it (§6). Bounded, so a busy ring throttles the
     // transfer instead of stalling it past the client's 10 s socket timeout.
     this->backpressure_();
+    if (!this->wait_for_heap_()) {
+      ESP_LOGW(TAG, "%s: transfer ended, %" PRIu32 " B left (DMA heap low or card closing)", on_card, remaining);
+      return ESP_FAIL;
+    }
     // Read an aligned block, including the prefix before an odd Range start.
     const auto [skip, want] = range_read_window(start, read_offset, remaining);
     // Timed like the writer's write(): when the writer is spinning out a card stall it holds the

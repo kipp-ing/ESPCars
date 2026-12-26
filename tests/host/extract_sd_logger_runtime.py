@@ -155,7 +155,9 @@ parts.append(
     + "\nreturn mount_cfg.allocation_unit_size; }\n"
 )
 server = MappedText.read(ROOT / "components/sd_logger/collection_server.cpp")
+parts.append(function("static size_t free_dma_heap()", server))
 parts.append(function("void CollectionServer::backpressure_()", server))
+parts.append(function("bool CollectionServer::wait_for_heap_()", server))
 parts.append(function("esp_err_t reply_json(", server))
 parts.append(function("esp_err_t CollectionServer::serve_index_(", server))
 server_header = MappedText.read(ROOT / "components/sd_logger/collection_server.h")
@@ -231,6 +233,9 @@ for source, names in (
             "SD_LOG_BACKPRESSURE_PERCENT",
             "SD_LOG_BACKPRESSURE_SLEEP_MS",
             "SD_LOG_BACKPRESSURE_MAX_SLEEPS",
+            "SD_LOG_SEND_MIN_HEAP",
+            "SD_LOG_LOW_HEAP_SLEEP_MS",
+            "SD_LOG_LOW_HEAP_MAX_SLEEPS",
         ),
     ),
 ):

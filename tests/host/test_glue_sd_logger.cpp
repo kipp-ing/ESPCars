@@ -110,7 +110,8 @@ constexpr size_t FAT_PARTITION_COUNT = 4;
 constexpr size_t FAT_PARTITION_TABLE_OFFSET = 446, FAT_PARTITION_ENTRY_BYTES = 16;
 using esp_err_t = int;
 using spi_host_device_t = int;
-constexpr int SDSPI_DEFAULT_HOST = 0, MALLOC_CAP_DEFAULT = 0, MALLOC_CAP_DMA = 1;
+constexpr int SDSPI_DEFAULT_HOST = 0, MALLOC_CAP_DEFAULT = 0, MALLOC_CAP_DMA = 1, MALLOC_CAP_INTERNAL = 2,
+              MALLOC_CAP_8BIT = 4;
 using TaskHandle_t = void *;
 struct sdmmc_card_t {
   struct {
@@ -247,8 +248,10 @@ static void spi_bus_free(int) { events.push_back("bus_free"); }
 static void vTaskDelete(void *) {}
 constexpr uint32_t TAP_DRAIN_POLL_MS = 5;
 static const char *esp_err_to_name(int) { return "fake"; }
-static size_t heap_caps_get_free_size(int) { return 100; }
-static size_t heap_caps_get_largest_free_block(int) { return 100; }
+static size_t free_heap = 100000;
+// RTC RAM is internal but not DMA-capable, and must not count.
+static size_t heap_caps_get_free_size(int caps) { return free_heap + ((caps & MALLOC_CAP_DMA) != 0 ? 0 : 16384); }
+static size_t heap_caps_get_largest_free_block(int) { return 65536; }
 struct {
   SdSpiTraceSummary summarize(uint32_t, uint32_t) {
     if (trace_hook)
@@ -465,6 +468,7 @@ class SdLogger {
   bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
   void restart_after_format_(bool success, uint64_t total);
   const char *card_failure_{nullptr};
+  void *dma_sector_{nullptr};
   void format_remount();
   std::atomic<uint32_t> index_refused_{0};
   void learn_clock_() { events.push_back("learn_clock"); }
@@ -734,6 +738,7 @@ class CollectionServer {
   const char *device_{"host"};
   esp_err_t serve_index_(httpd_req_t *req);
   void backpressure_();
+  bool wait_for_heap_();
 };
 enum class ScanFault { NONE, OPEN, READ };
 static ScanFault scan_fault;
@@ -777,6 +782,7 @@ void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for
 #undef rename
 
 static void reset_fakes() {
+  free_heap = 100000;
   scan_fault = ScanFault::NONE;
   scan_extra_chunk = false;
   events.clear();
@@ -2157,6 +2163,47 @@ TEST(sdl_col8_backpressure_threshold_and_sleep_budget) {
   reset_fakes();
 }
 
+TEST(sdl_col11_transfer_pauses_on_a_low_heap_and_ends_if_it_stays_low) {
+  reset_fakes();
+  SdLogger log;
+  CollectionServer server{&log};
+  free_heap = SD_LOG_SEND_MIN_HEAP;
+  CHECK(server.wait_for_heap_());
+  CHECK(sleeps.empty());
+  free_heap = SD_LOG_SEND_MIN_HEAP - 1;
+  CHECK(!server.wait_for_heap_());
+  CHECK_EQ(sleeps.size(), 20u);
+  for (auto ms : sleeps)
+    CHECK_EQ(ms, 50);
+  reset_fakes();
+  free_heap = 0;
+  delay_hook = [] { free_heap = SD_LOG_SEND_MIN_HEAP; };
+  CHECK(server.wait_for_heap_());
+  CHECK_EQ(sleeps.size(), 1u);
+  reset_fakes();
+  free_heap = 0;
+  log.transfers_cancelled_ = true;  // an unmount does not wait for the pause
+  CHECK(!server.wait_for_heap_());
+  CHECK(sleeps.empty());
+  reset_fakes();
+}
+
+TEST(sdl_w7_write_failure_without_a_bounce_buffer_arms_the_ladder) {
+  reset_fakes();
+  SdLogger log;
+  log.recovery_.configure(1000, 30000, 0);
+  log.write_record_(LogRecord{}, 0);
+  log.commit_line_(SdLogger::BLOCK_BATCH_SIZE - log.block_.pending());
+  write_result = -1;
+  spi_commands = 0;
+  log.write_record_(LogRecord{}, 1);
+  CHECK_EQ(std::string(log.get_last_write_action()), std::string("retry_recovery"));
+  CHECK(log.recovery_.armed());
+  CHECK(!log.write_recovery_stopped_);
+  CHECK_EQ(std::string(log.recovery_state_pub_.load()), std::string("retrying"));
+  reset_fakes();
+}
+
 TEST(sdl_col9_production_gate_refuses_after_unmount) {
   reset_fakes();
   SdLogger log;
@@ -2937,6 +2984,8 @@ TEST(sd_write_failure) {
   for (int result : {0, -1}) {
     reset_fakes();
     SdLogger log;
+    char sector;
+    log.dma_sector_ = &sector;  // the driver needs no memory: a refusal without a command is final
     log.recovery_.configure(1000, 30000, 0);
     log.write_record_(LogRecord{}, 0);
     log.commit_line_(SdLogger::BLOCK_BATCH_SIZE - log.block_.pending());

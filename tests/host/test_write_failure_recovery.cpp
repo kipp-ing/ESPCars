@@ -12,33 +12,42 @@ using esphome::sd_logger::SdSpiTraceEntry;
 using esphome::sd_logger::SdSpiTraceRing;
 using esphome::sd_logger::WriteFailureAction;
 
+namespace {
+constexpr bool BUFFER = true;  // the bounce buffer exists
+}
+
 TEST(write_failure_without_spi_traffic_stops_recovery) {
-  CHECK(classify_write_failure(EIO, 0) == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
+  CHECK(classify_write_failure(EIO, 0, BUFFER) == WriteFailureAction::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC);
 }
 
 TEST(write_failure_with_any_spi_traffic_keeps_the_ladder) {
-  CHECK(classify_write_failure(EIO, 1) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
-  CHECK(classify_write_failure(EIO, 3) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(EIO, 1, BUFFER) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(EIO, 3, BUFFER) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+}
+
+TEST(write_failure_without_a_bounce_buffer_keeps_the_ladder) {
+  CHECK(classify_write_failure(EIO, 0, false) == WriteFailureAction::WRITE_FAILURE_ACTION_RETRY_RECOVERY);
+  CHECK(classify_write_failure(ENOSPC, 0, false) == WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL);
 }
 
 TEST(write_failure_enospc_takes_precedence_over_spi_traffic) {
   const auto full = WriteFailureAction::WRITE_FAILURE_ACTION_CARD_FULL;
-  CHECK(classify_write_failure(ENOSPC, 0) == full);
-  CHECK(classify_write_failure(ENOSPC, 3) == full);
+  CHECK(classify_write_failure(ENOSPC, 0, BUFFER) == full);
+  CHECK(classify_write_failure(ENOSPC, 3, BUFFER) == full);
 }
 
 TEST(card_full_action_requires_retention_and_an_available_victim_to_retry) {
   for (bool retaining : {false, true}) {
     for (bool reclaimed : {false, true}) {
-      const auto failure = classify_write_failure(ENOSPC, 0);
+      const auto failure = classify_write_failure(ENOSPC, 0, BUFFER);
       const auto action = card_full_action(failure, retaining, reclaimed);
       const auto expected =
           !retaining ? CardFullAction::CARD_FULL_ACTION_STOP
                      : (reclaimed ? CardFullAction::CARD_FULL_ACTION_RETRY : CardFullAction::CARD_FULL_ACTION_HOLD);
       CHECK(action == expected);
-      CHECK(card_full_action(classify_write_failure(EIO, 0), retaining, reclaimed) ==
+      CHECK(card_full_action(classify_write_failure(EIO, 0, BUFFER), retaining, reclaimed) ==
             CardFullAction::CARD_FULL_ACTION_STOP);
-      CHECK(card_full_action(classify_write_failure(EIO, 1), retaining, reclaimed) ==
+      CHECK(card_full_action(classify_write_failure(EIO, 1, BUFFER), retaining, reclaimed) ==
             CardFullAction::CARD_FULL_ACTION_STOP);
     }
   }

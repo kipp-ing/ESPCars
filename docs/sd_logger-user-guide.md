@@ -547,7 +547,10 @@ exists and the card just fills.
 With retention on, a full card is reclaimed at mount or on demand while writing, and the writer waits if no chunk can be reclaimed. With retention off, the card fills and the writer stops for the run.
 
 **ESP32-C5 with WiFi serving needs heap headroom.** On the C5, chunk downloads
-can stall below about 25 KB of free heap. When `collection.serve: true`, sd_logger
+can stall below about 25 KB of free heap. One download holds about 15 KB. On every chip the
+server therefore refuses a download (`503`) while less than 20 KB of DMA-capable internal heap is free, and pauses
+or ends a running one below 6 KB; the collector retries and resumes. The server sends one file at a time: parallel
+downloads wait and can run into their timeout. When `collection.serve: true`, sd_logger
 defaults WiFi static RX, dynamic RX, and dynamic TX buffer counts to 6, 12, and
 18, and disables the WiFi, WiFi RX, and lwIP IRAM optimizations on all supported
 chips. Set any of these keys under `esp32.framework.sdkconfig_options` to
@@ -558,7 +561,7 @@ override that default individually.
 | route | purpose |
 |---|---|
 | `GET /sdlog/index` | JSON: every SEALED chunk — name, seq, bytes. OPEN and CONFIRMED are never listed |
-| `GET /sdlog/f/<name>` | raw bytes, `Range` supported for resume; SEALED only, `409` for the still-open file |
+| `GET /sdlog/f/<name>` | raw bytes, `Range` supported for resume; SEALED only, `409` for the still-open file, `503` while the heap is low |
 | `POST /sdlog/done/<name>` | the confirm — marks the chunk CONFIRMED and queues the `.LOG` → `.UPL` rename for the writer task; idempotent |
 | `GET /sdlog/status` | counters, card fill, oldest-un-collected seq, discarded totals (not used by `script/sdlog_collect.py` itself — a manual/monitoring endpoint). `card_percent` is `null` while no card is mounted and after a failed fill read, never the previous card's value. With retention on, a mount (also a read-only one) publishes its own reading; with retention off (`collection.enabled: false`) the mount skips that FAT walk, so it stays `null` until the first retention pass reads it — and on a read-only mount, which opens no file, for the whole mount |
 
@@ -648,6 +651,7 @@ precedence over the reason.
 | `recovery_state: format_failed` | `confine_format` failed after stopping the writer. The restarted writer never retries the erase |
 | `tap_dropped` rises once in the first second after boot and once more when WiFi connects, then stays | WiFi start holds a single core for about 0.6 s, the WPA2 key derivation at connect for about 0.1 s; on a busy bus the tap rings overflow meanwhile. Known limit |
 | `mounted=NO (logging disabled)` at boot, `recovery` retrying | no card, or a failed mount — non-fatal; `recovery:` keeps trying (§3.3). Check `card_dropped` and, for CAN taps, `tap_dropped` to see the cost |
+| `L#######.LOG refused: ... DMA heap free` | too little memory for a download; logging goes on and the collector retries. If it stays, free internal heap: fewer API clients, PSRAM, smaller WiFi buffers |
 | `dropped` climbing | the logger's own RAM ring is full — raise `buffer_depth`, or the producer rate genuinely exceeds the writer's throughput ceiling |
 | `tap_dropped` climbing | the `can_gateway` tap ring is full — raise that port's `log_tap_queue_depth`, a `can_gateway` key. The drain also leaves records there while the logger's ring is full: if `ring_hw` is at the top of `buffer_depth`, raise `buffer_depth`. With `mounted=NO` it is the outage, not the ring size |
 | `text_dropped` climbing | the captured-log ring is full — raise `esphome_logs.buffer_depth`, or the board is logging faster than the writer can drain |

@@ -48,6 +48,7 @@
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
 
 #include "collection_policy.h"
+#include "sd_diagnostics.h"
 
 #include <atomic>
 #include <cstddef>
@@ -98,6 +99,14 @@ static constexpr uint8_t SD_LOG_BACKPRESSURE_PERCENT = 50;
 /// orders of magnitude inside it, and the throughput it gives up is throughput the writer needs.
 static constexpr uint32_t SD_LOG_BACKPRESSURE_SLEEP_MS = 5;
 static constexpr uint8_t SD_LOG_BACKPRESSURE_MAX_SLEEPS = 8;
+/// Limits in free DMA-capable internal heap. A transfer holds about 15 KB of it in TCP and WiFi buffers. Measured on
+/// the ESP32-C5: started at 24 KB it leaves 9 KB, at 20 KB 5 KB, at 16 KB under 2 KB. A new one is refused below this.
+static constexpr size_t SD_LOG_SERVE_MIN_HEAP = 20 * 1024;
+/// A running transfer pauses below this. Its buffers drain meanwhile; if the heap stays low for all sleeps, the
+/// transfer ends and the client resumes it later.
+static constexpr size_t SD_LOG_SEND_MIN_HEAP = 6 * 1024;
+static constexpr uint32_t SD_LOG_LOW_HEAP_SLEEP_MS = 50;
+static constexpr uint8_t SD_LOG_LOW_HEAP_MAX_SLEEPS = 20;
 
 /// A single card read held longer than this gets a warning with its duration — the same 50 ms
 /// threshold the writer uses for write()/fsync (STALL_WARN_US in sd_logger.cpp), so one grep
@@ -151,11 +160,14 @@ class CollectionServer {
   bool send_all_(httpd_req_t *req, const char *buf, size_t len);
   /// §6: hold the card still while the ring drains. Bounded — see the constants above.
   void backpressure_();
+  /// Pause while the internal heap is low. False: end the transfer.
+  bool wait_for_heap_();
 
   SdLogger *parent_;
   /// Atomic because `stop()` can be entered from the main loop and the writer task at once; see
   /// there. `httpd_handle_t` is a `void *`, so this is a lock-free word on every target.
   std::atomic<httpd_handle_t> handle_{nullptr};
+  StallWarning low_heap_warning_;  // httpd task only
   alignas(4) char block_[SD_LOG_SERVE_BLOCK];
   uint16_t port_{0};
   /// Half the collector's dedup key (§2.4), so it has to be stable across reboots and DHCP leases.
