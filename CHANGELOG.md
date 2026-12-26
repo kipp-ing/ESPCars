@@ -3,6 +3,13 @@
 Releases are git tags. Pin one with `github://kipp-ing/ESPCars@v0.2`; `main` can change at any time.
 A config or behaviour change that can break an existing setup is listed under "Breaking".
 
+## Unreleased
+
+- `sd_logger`: optional entities for Home Assistant: `logging`, `state`, `card_fill`, `lost_records` and
+  `uncollected_files`. See "State entities" in the user guide.
+- `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is
+  full.
+
 ## v0.2
 
 Update from v0.1 if you use a `listen_only` port with ESP-IDF 5.5, see the third entry.

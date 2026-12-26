@@ -1,0 +1,39 @@
+---
+title: "SD Logger Text Sensor"
+description: "Report the state of the SD card log in one word."
+---
+
+import APIRef from '@components/APIRef.astro';
+
+Requires [SD Logger](/components/sd_logger/) on ESP32-C5 or ESP32-C6 with ESP-IDF 5.5 or later.
+The entity reads the logger state and sends no vehicle-bus frames.
+
+## Passive Logging
+
+```yaml
+text_sensor:
+  - platform: sd_logger
+    state:
+      name: "SD State"
+```
+
+## Configuration variables
+
+- **sd_logger_id** (*Optional*, [ID](/guides/configuration-types/#id)): Observed logger; inferred when unambiguous.
+- **state** (**Required**, text sensor): State of the log, updated within a second.
+  - `logging`: records are written to a file.
+  - `retrying`: no card or a card error; recovery tries again.
+  - `exhausted`: `recovery.max_attempts` is used up.
+  - `card_full`: the card has no free space.
+  - `read_only`: the card failed the capacity check; nothing is written to it.
+  - `stopped_no_bus_traffic`, `scan_failed`, `format_failed`: failure reasons, as in `/sdlog/status`.
+  - `closed`: the log was closed for a shutdown or low supply voltage.
+  - `frozen`: the [writer freeze switch](/components/sd_logger/switch/) is on.
+  - `failed`: logging does not run and no retry is pending.
+- All other options from [Text Sensor](/components/text_sensor/) apply to the nested entity.
+
+## See Also
+
+- [SD Logger](/components/sd_logger/)
+- [Text Sensor](/components/text_sensor/)
+- <APIRef text="sd_logger.h" path="sd_logger/sd_logger.h" />

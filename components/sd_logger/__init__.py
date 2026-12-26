@@ -136,6 +136,7 @@ CONF_SERVE = "serve"
 CONF_ORIGIN = "origin"
 CONF_CONFINE_BYTES = "confine_bytes"
 CONF_CONFIRMATION = "confirmation"
+CONF_SD_LOGGER_ID = "sd_logger_id"
 
 # Source tag 0 is the `sd_logger.log` action (S1). Native taps start at 1 so a
 # record's origin stays readable in the file without a side table (V11).

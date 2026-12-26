@@ -1,0 +1,31 @@
+---
+title: "SD Logger Binary Sensor"
+description: "Report whether records are being written to the SD card."
+---
+
+import APIRef from '@components/APIRef.astro';
+
+Requires [SD Logger](/components/sd_logger/) on ESP32-C5 or ESP32-C6 with ESP-IDF 5.5 or later.
+The entity reads the logger state and sends no vehicle-bus frames.
+
+## Passive Logging
+
+```yaml
+binary_sensor:
+  - platform: sd_logger
+    logging:
+      name: "SD Logging"
+```
+
+## Configuration variables
+
+- **sd_logger_id** (*Optional*, [ID](/guides/configuration-types/#id)): Observed logger; inferred when unambiguous.
+- **logging** (**Required**, binary sensor): On while records are written to a file, updated within a second. The
+  [state text sensor](/components/sd_logger/text_sensor/) names the reason when it is off.
+- All other options from [Binary Sensor](/components/binary_sensor/) apply to the nested entity.
+
+## See Also
+
+- [SD Logger](/components/sd_logger/)
+- [Binary Sensor](/components/binary_sensor/)
+- <APIRef text="sd_logger.h" path="sd_logger/sd_logger.h" />

@@ -15,9 +15,7 @@ from esphome.const import (
 from esphome.core.entity_helpers import RESTORE_STATE_INITIAL
 from esphome.types import ConfigType
 
-from . import SdLogger, sd_logger_ns
-
-CONF_SD_LOGGER_ID = "sd_logger_id"
+from . import CONF_SD_LOGGER_ID, SdLogger, sd_logger_ns
 
 DebugWriterFreezeSwitch = sd_logger_ns.class_(
     "DebugWriterFreezeSwitch", switch.Switch, cg.Component

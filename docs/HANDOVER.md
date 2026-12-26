@@ -2,8 +2,7 @@
 
 ## Focus
 
-1. SD card state as Home Assistant entities (`sd_logger`).
-2. Releases: v0.2 is the current one. Changes go into `CHANGELOG.md` under "Unreleased" with the PR that makes them.
+1. Releases: v0.2 is the current one. Changes go into `CHANGELOG.md` under "Unreleased" with the PR that makes them.
 
 `script/hil/busoff_check.py` is the gate for every change to the bus-off path and for every new ESP-IDF minor version
 (HIL.md, "Bus-off check").

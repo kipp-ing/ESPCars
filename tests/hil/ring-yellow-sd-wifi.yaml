@@ -19,6 +19,15 @@ interval:
       - lambda: |-
           ESP_LOGI("sd_check", "heap load=%zu/%zu", heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
                    heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+  - interval: 5s
+    then:
+      - lambda: ESP_LOGI("sd_check", "entities files=%.0f", id(sd_ent_files).state);
+
+sensor:
+  - platform: sd_logger
+    uncollected_files:
+      id: sd_ent_files
+      name: SD Uncollected Files
 
 sd_logger:
   confine_bytes: 400MB
@@ -40,6 +49,7 @@ api:
 
 switch:
   - platform: sd_logger
+    id: sd_bench_freeze
     name: SD Bench Freeze
     sd_logger_id: sd_log
     restore_mode: ALWAYS_OFF

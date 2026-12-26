@@ -32,6 +32,7 @@ V29  confine_bytes is a whole-sector, small FAT volume size.
 
 V32  default FAT sectors to 512 bytes and warn on an explicit 4096-byte choice.
 V35  spi_trace_depth is a power of two in range.
+V37  the uncollected_files sensor needs the collection server (final validate).
 
 V10 is still deferred.
 """
@@ -523,6 +524,52 @@ def test_freeze_switch_accepts_boot_off_aliases(set_core_config, options) -> Non
         {"name": "Freeze writer", "sd_logger_id": "card_log", **options}
     )
     assert config["initial_state"] is False
+
+
+# --------------------------------------------------------------- state entities
+
+
+def _entity_final_validate(collection: dict | None, **sensors: dict) -> None:
+    from esphome.components.sd_logger import sensor as module
+    import esphome.final_validate as fv
+
+    options = {} if collection is None else {"collection": collection}
+    token = fv.full_config.set({"sd_logger": validate(sd_logger(**options))})
+    try:
+        module.FINAL_VALIDATE_SCHEMA(module.CONFIG_SCHEMA(sensors))
+    finally:
+        fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize("collection", [None, {"serve": False}])
+def test_v37_uncollected_files_needs_the_collection_server(
+    set_core_config, collection
+) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="serve: true"):
+        _entity_final_validate(collection, uncollected_files={"name": "Files"})
+
+
+def test_v37_accepts_the_server_and_the_other_sensors_without_it(
+    set_core_config,
+) -> None:
+    setup_c6(set_core_config)
+    _entity_final_validate({"serve": True}, uncollected_files={"name": "Files"})
+    _entity_final_validate(
+        None, card_fill={"name": "Fill"}, lost_records={"name": "Lost"}
+    )
+
+
+@pytest.mark.parametrize("platform", ["binary_sensor", "sensor", "text_sensor"])
+def test_v37_entity_platform_without_an_entity_is_rejected(
+    set_core_config, platform
+) -> None:
+    import importlib
+
+    setup_c6(set_core_config)
+    module = importlib.import_module(f"esphome.components.sd_logger.{platform}")
+    with pytest.raises(cv.Invalid):
+        module.CONFIG_SCHEMA({})
 
 
 # -------------------------------------------------------------------------- V29

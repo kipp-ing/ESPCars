@@ -1,0 +1,38 @@
+---
+title: "SD Logger Sensors"
+description: "Report card fill, lost records and files waiting for collection."
+---
+
+import APIRef from '@components/APIRef.astro';
+
+Requires [SD Logger](/components/sd_logger/) on ESP32-C5 or ESP32-C6 with ESP-IDF 5.5 or later.
+These entities read counters of the logger and send no vehicle-bus frames. Values update every 5 seconds on change.
+
+## Passive Logging
+
+```yaml
+sensor:
+  - platform: sd_logger
+    card_fill:
+      name: "SD Card Fill"
+    lost_records:
+      name: "SD Lost Records"
+```
+
+## Configuration variables
+
+At least one sensor is required.
+
+- **sd_logger_id** (*Optional*, [ID](/guides/configuration-types/#id)): Observed logger; inferred when unambiguous.
+- **card_fill** (*Optional*, sensor): Used space in percent; unknown without a card.
+- **lost_records** (*Optional*, sensor): Records and captured log lines lost since boot, all causes added up. Files
+  that retention deleted before their collection are not included.
+- **uncollected_files** (*Optional*, sensor): Finished files not yet fetched and confirmed; unknown without a card.
+  Requires `collection` with `serve: true`. Files beyond `max_chunks` are not counted.
+- All other options from [Sensor](/components/sensor/) apply to each nested entity.
+
+## See Also
+
+- [SD Logger](/components/sd_logger/)
+- [Sensor](/components/sensor/)
+- <APIRef text="sd_logger.h" path="sd_logger/sd_logger.h" />

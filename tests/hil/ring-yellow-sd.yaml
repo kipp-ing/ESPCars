@@ -34,3 +34,32 @@ sd_logger:
     - can2
   statistics:
     log_interval: 10s
+
+binary_sensor:
+  - platform: sd_logger
+    logging:
+      id: sd_ent_logging
+      name: SD Logging
+
+text_sensor:
+  - platform: sd_logger
+    state:
+      id: sd_ent_state
+      name: SD State
+
+sensor:
+  - platform: sd_logger
+    card_fill:
+      id: sd_ent_fill
+      name: SD Card Fill
+    lost_records:
+      id: sd_ent_lost
+      name: SD Lost Records
+
+interval:
+  # The entities next to /sdlog/status: no sensor state reaches the log at INFO.
+  - interval: 5s
+    then:
+      - lambda: |-
+          ESP_LOGI("sd_check", "entities logging=%d state=%s fill=%.0f lost=%.0f", id(sd_ent_logging).state,
+                   id(sd_ent_state).get_raw_state().c_str(), id(sd_ent_fill).state, id(sd_ent_lost).state);

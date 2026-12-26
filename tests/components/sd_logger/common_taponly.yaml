@@ -49,3 +49,21 @@ sd_logger:
     - seg2
   statistics:
     log_interval: 10s
+
+# Without `collection:` the card fill sensor alone makes the writer read the fill.
+binary_sensor:
+  - platform: sd_logger
+    logging:
+      name: SD logging
+
+text_sensor:
+  - platform: sd_logger
+    state:
+      name: SD state
+
+sensor:
+  - platform: sd_logger
+    card_fill:
+      name: SD card fill
+    lost_records:
+      name: SD lost records

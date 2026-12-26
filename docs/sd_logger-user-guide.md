@@ -572,6 +572,40 @@ and provides a longer window for debugging with this endpoint. Write-failure
 summaries use the retained slots for `worst_err` and count older or unavailable
 entries as missing. Failure classification uses the command counter.
 
+### State entities for Home Assistant
+
+All optional. Leave out what you do not need.
+
+```yaml
+binary_sensor:
+  - platform: sd_logger
+    logging:
+      name: SD logging
+text_sensor:
+  - platform: sd_logger
+    state:
+      name: SD state
+sensor:
+  - platform: sd_logger
+    card_fill:
+      name: SD card fill
+    lost_records:
+      name: SD lost records
+    uncollected_files:        # needs collection: with serve: true
+      name: SD uncollected files
+```
+
+| key | meaning |
+|---|---|
+| `logging` | on while records are written to a file |
+| `state` | `logging`, or why not: `retrying` (no card or a card error, it tries again), `exhausted` (retries used up), `card_full`, `read_only` (the card failed the capacity check), `stopped_no_bus_traffic`, `scan_failed`, `format_failed`, `closed` (shutdown or low supply voltage), `frozen` (the debug switch is on), `failed` (no retry is running) |
+| `card_fill` | used space in %, every 5 s; unknown without a card |
+| `lost_records` | records and captured log lines lost since boot, all causes added up. `/sdlog/status` and the statistics line name the cause. Files that retention deleted before they were collected are not in it |
+| `uncollected_files` | finished files that nobody has fetched and confirmed yet, every 5 s; unknown without a card. Files beyond `max_chunks` are not counted |
+
+`logging` and `state` follow within a second. An alarm needs only `logging`: off means that nothing is being
+written.
+
 ### Action: `sd_logger.log`
 
 | key | meaning |
