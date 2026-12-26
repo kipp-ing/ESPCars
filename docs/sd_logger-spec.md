@@ -11,7 +11,7 @@ collection over WiFi in [sdlog-collection-design.md](sdlog-collection-design.md)
 How to read it:
 
 - Numbered requirements are the contract: `SDL-V<n>` (configuration, §8), `SDL-W-<n>` (writing, recovery,
-  emergency close, §7), `SDL-COL-<n>` (collection, §9), and `I<n>`/`R<n>` inside the file format (§6). Each
+  emergency close, §7), `SDL-COL-<n>` (collection, §9), `SDL-E-<n>` (entities, §9a), and `I<n>`/`R<n>` inside the file format (§6). Each
   is one *shall* rule, then *Acceptance* and *Source* (file and symbol, never lines). §10 maps each to its tests.
 - `G`, `C2`, `H`, `S`, `D` and `F` items are design statements that code comments cite by number.
 - Older comments name milestones: M1 is the first format (`.CSV` files), M5 is format v1, M6 is collection.
@@ -752,6 +752,12 @@ leaves the other five defaults in effect. With serving off or collection absent,
 the six.
 *Source:* `to_code`.
 
+**SDL-V37** — The `uncollected_files` sensor shall need `collection:` with `serve: true` (final validate), and
+each entity platform shall need at least one entity.
+*Acceptance:* the sensor without `collection:` or with `serve: false` is rejected with "serve: true"; the other
+sensors are accepted without `collection:`.
+*Source:* `sensor.py` `_final_validate`, `CONFIG_SCHEMA`.
+
 ## 9. Collection contract
 
 Lifecycle, `#gap` semantics and the reasons are in [sdlog-collection-design.md](sdlog-collection-design.md).
@@ -828,6 +834,31 @@ rotates too; an unset bound shall be unbounded, not immediate.
 *Acceptance:* rotation happens exactly at the size bound and exactly at the time bound.
 *Source:* `maybe_rotate_`; `collection_policy.h` `should_rotate`.
 
+## 9a. State entities
+
+Optional platforms `binary_sensor`, `text_sensor` and `sensor`. Without them nothing is polled or published. The
+main loop publishes from atomics; it never touches the card or takes the index lock.
+
+**SDL-E-1** — The `logging` binary sensor and the `state` text sensor shall come from the same evaluation,
+once per second, and `logging` shall be on exactly when `state` is `logging`. The words are `logging`, `card_full`,
+`read_only`, `closed`, `frozen`, `failed`, or the `recovery_state` of `/sdlog/status`. A failed setup is
+published at once, because the scheduler skips a failed component.
+A write failure publishes its reason before `mounted_` falls, so no poll sees `failed` in between.
+*Acceptance:* a full-card hold, a write failure, a debug freeze and a failed capacity check each switch `logging`
+off and name the reason; an unchanged state is not sent again.
+*Source:* `log_state.h` `log_state`, `publish_state_entities_`, `enter_failed_`.
+
+**SDL-E-2** — With the `card_fill` sensor the fill shall be read at mount and every 5 s on the writer task,
+also without `collection:`.
+*Acceptance:* the fill is known after a mount with retention off.
+*Source:* `mount_card_`, `read_card_fill_`, `retention_pass_`, `writer_loop_`.
+
+**SDL-E-3** — `card_fill` and `uncollected_files` shall be unknown without a mounted card, never the last value.
+`uncollected_files` counts the SEALED chunks in the index. `lost_records` shall be the sum of all loss counters
+of §5, each counted once, including a block still held when the log closes; chunks deleted by retention are not in it.
+*Acceptance:* both read NaN after an unmount; a sum with a distinct value per counter matches.
+*Source:* `publish_number_entities_`, `publish_uncollected_`, `discard_block_`.
+
 ## 10. Traceability
 
 **covered**: the tests assert the acceptance criterion. **partial**: the GAP names the rest. Abbreviations:
@@ -874,6 +905,7 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-V34 | `TS::test_action_source_accepts_a_declared_label`, `::test_action_source_rejects_an_undeclared_label` | covered |
 | SDL-V35 | `TS::test_defaults`, `::test_v35_spi_trace_depth_accepted`, `::test_v35_spi_trace_depth_rejected`, `::test_wl_sector_size_and_spi_trace_codegen` | covered |
 | SDL-V36 | `TS::test_v36_serving_wifi_heap_codegen` | covered |
+| SDL-V37 | `TS::test_v37_uncollected_files_needs_the_collection_server`, `::test_v37_accepts_the_server_and_the_other_sensors_without_it`, `::test_v37_entity_platform_without_an_entity_is_rejected` | covered |
 | SDL-W-1 | `test_log_format.cpp: the_block_buffer_only_ever_offers_whole_sectors`, `consuming_a_flush_keeps_the_sub_sector_remainder`, `a_full_pass_of_records_stays_sector_aligned_end_to_end`, `the_pad_line_puts_the_stream_on_a_sector_boundary`; `TCS::test_sdl_w1_only_closing_flush_can_write_partial_sectors`; `glue: sdl_w1_open_append_and_sector_writes`, `sdl_w1_short_write_retries_the_remainder_to_a_sector_boundary` | covered |
 | SDL-W-2 | `glue: sdl_w2_writer_sync_cadence`, `sdl_w2_sync_cadence_reads_the_clock_after_the_drain`, `sdl_w2_writer_pass_is_bounded_under_an_endless_producer`, `sdl_w2_writer_waits_on_a_backlog_it_cannot_write`, `sdl_w2_batch_waits_for_eight_sectors_and_carries_line_suffix`, `sdl_w2_batch_ages_from_first_full_sector`, `sdl_w2_sync_flushes_a_young_sector_and_keeps_partial_tail`; `TCS::test_sdl_w2_codegen_does_not_enable_immediate_fsync`; `TS::test_v10_immediate_fsync_validates_as_is` | partial. **GAP (bench)**: a hard cut mid-run loses at most the records committed since the last fsync (FATFS power-loss behaviour; no host fake can show it). |
 | SDL-W-3 | `glue: sdl_w3_mount_allocation_unit_is_16k`; `TCS::test_sdl_w3_no_preallocation_as_is` | covered |
@@ -909,6 +941,9 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-COL-8 | `glue: sdl_col8_backpressure_threshold_and_sleep_budget` | partial. **GAP (bench)**: `dropped == 0` during a transfer at production load. |
 | SDL-COL-9 | `test_collection_concurrency.cpp: sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down`, `sdlog_no_transfer_is_granted_after_the_unmount_drain`; `glue: sdc1_reader_outlives_drain_deadline`, `sdc1_raw_transfer_cancels_before_next_card_read`; `sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_col9_production_gate_refuses_after_unmount` | covered |
 | SDL-COL-10 | `test_collection_policy.cpp: collection_rotation_is_unbounded_until_configured`, `collection_rotates_exactly_at_the_size_bound`, `collection_rotates_exactly_at_the_time_bound`, `collection_either_bound_rotates`, `collection_a_zero_bound_is_unbounded_not_immediate`, `collection_time_bound_does_not_overflow_thirty_two_bits`; `glue: sdl_w4_rotation_through_maybe_rotate_seals_and_opens_successor` (the per-record wiring: one below each bound nothing happens, at it the file rotates) | covered |
+| SDL-E-1 | `test_log_state.cpp`; `glue: sdl_e1_state_entities_agree_and_publish_changes_only`, `sdl_e1_failure_reason_is_out_before_the_file_closes` | partial. **GAP**: the publish after a failed setup has no test. |
+| SDL-E-2 | `glue: sdl_e2_card_fill_sensor_reads_the_fill_at_mount_without_retention` | covered |
+| SDL-E-3 | `glue: sdl_e3_number_entities_publish_changes_and_unknown_without_a_card`, `sdl_e3_a_block_held_at_the_close_counts_as_lost` | covered |
 
 Behaviour pinned by tests without a requirement of its own:
 

@@ -8,8 +8,17 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/optional.h"
 
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
 #endif
 
 #include "card_reset.h"
@@ -529,6 +538,18 @@ class SdLogger final : public Component {
   uint32_t collection_card_percent() const { return this->card_fill_pub_.load(std::memory_order_relaxed); }
 #endif
 
+#ifdef USE_BINARY_SENSOR
+  SUB_BINARY_SENSOR(logging)
+#endif
+#ifdef USE_TEXT_SENSOR
+  SUB_TEXT_SENSOR(state)
+#endif
+#ifdef USE_SENSOR
+  SUB_SENSOR(card_fill)
+  SUB_SENSOR(lost_records)
+  SUB_SENSOR(uncollected_files)
+#endif
+
  protected:
   bool start_writer_();
   static void writer_trampoline(void *arg) { static_cast<SdLogger *>(arg)->writer_loop_(); }
@@ -554,6 +575,8 @@ class SdLogger final : public Component {
   // would do it repeatedly. Only the boot mount honours the option (V21 says so out loud).
   bool mount_card_(bool allow_format);
   void unmount_card_();
+  // Empties the block buffer and counts the records and log lines in it as lost.
+  void discard_block_();
   // Run one card-initialisation attempt, and on the one timeout which can mean a latched ACMD41
   // handshake, require card_probe_ready() evidence before arming the response mask and retrying.
   // `cleanup_failed_attempt` releases anything the attempt owns before the raw-SPI probe borrows
@@ -585,6 +608,18 @@ class SdLogger final : public Component {
   void apply_rotation_bounds_() { this->collection_.configure_rotation(this->max_file_size_, this->max_file_seconds_); }
   // Card fill in percent, straight off the mounted FAT volume. False when the volume cannot answer.
   bool card_fill_percent_(uint8_t *fill_out) const;
+  // The same, and publishes the result (or "unknown") for the status route and the sensor. Card
+  // access: only the writer task, or setup() before it exists.
+  bool read_card_fill_(uint8_t *fill_out);
+#ifdef USE_SD_LOGGER_UNCOLLECTED
+  // Number of SEALED chunks in the index, published for the sensor. Same callers.
+  void publish_uncollected_();
+#endif
+#ifdef USE_SD_LOGGER_ENTITIES
+  // Main loop only, from atomics: no card access and no index lock.
+  void publish_state_entities_();
+  void publish_number_entities_();
+#endif
 #ifdef USE_SD_LOGGER_COLLECTION
   // Retention (design §7): above the fill threshold, ask the policy for a victim and unlink it.
   // **Writer task only** — §8 gives every filesystem mutation to the writer, and an unlink from
@@ -816,9 +851,10 @@ class SdLogger final : public Component {
   uint32_t marked_write_lost_{0};
   uint32_t marked_tap_shutdown_lost_{0};
   // Record- and text-ring entries a close discarded still queued (emergency budget spent, or the
-  // file gone). Writer-task only; surfaced as `#drop,…,ring_shutdown` / `text_shutdown`.
-  uint32_t ring_shutdown_lost_{0};
-  uint32_t text_shutdown_lost_{0};
+  // file gone). Written by the writer task, read by the main loop; surfaced as `#drop,…,ring_shutdown` /
+  // `text_shutdown`.
+  std::atomic<uint32_t> ring_shutdown_lost_{0};
+  std::atomic<uint32_t> text_shutdown_lost_{0};
   uint32_t marked_ring_shutdown_lost_{0};
   uint32_t marked_text_shutdown_lost_{0};
 
@@ -872,6 +908,13 @@ class SdLogger final : public Component {
   // without the server so dump_config can say what the config asked for.
   uint16_t collection_port_{0};
   bool collection_serve_{false};
+  // Card fill, published by the writer for `GET /sdlog/status` and the sensor. > 100 is "not known
+  // yet". Published rather than read on demand because reading it is an SD access, which neither the
+  // httpd task nor the main loop may make (§9.4).
+  static constexpr uint32_t CARD_FILL_UNKNOWN = 0xFFFFFFFFu;
+  std::atomic<uint32_t> card_fill_pub_{CARD_FILL_UNKNOWN};
+  static constexpr uint32_t UNCOLLECTED_UNKNOWN = 0xFFFFFFFFu;
+  std::atomic<uint32_t> uncollected_pub_{UNCOLLECTED_UNKNOWN};
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   CollectionServer collection_server_{this};
   // Set by setup(), consumed by the first loop() pass — the server may NOT be started from setup().
@@ -905,11 +948,6 @@ class SdLogger final : public Component {
   // Protected by index_mux_; changes before each successful mount opens its serving gate.
   uint32_t mount_generation_{0};
   QueueHandle_t confirm_q_{nullptr};
-  // Card fill, published by the writer for `GET /sdlog/status`. > 100 is "not known yet". Published
-  // rather than read on demand because reading it is an SD access and the httpd task may not make
-  // one (§9.4).
-  static constexpr uint32_t CARD_FILL_UNKNOWN = 0xFFFFFFFFu;
-  std::atomic<uint32_t> card_fill_pub_{CARD_FILL_UNKNOWN};
   // Chunk transfers the httpd task currently holds a read fd for. Not a diagnostic: it is what
   // `unmount_card_()` waits on, because unmounting frees the VFS context those fds live in.
   std::atomic<uint32_t> transfers_in_flight_{0};

@@ -105,6 +105,26 @@ switch:
     name: SD logger debug writer freeze
     sd_logger_id: sd_log
 
+# The state entities. common_taponly.yaml compiles them without `collection:`.
+binary_sensor:
+  - platform: sd_logger
+    logging:
+      name: SD logging
+
+text_sensor:
+  - platform: sd_logger
+    state:
+      name: SD state
+
+sensor:
+  - platform: sd_logger
+    card_fill:
+      name: SD card fill
+    lost_records:
+      name: SD lost records
+    uncollected_files:
+      name: SD uncollected files
+
 # V22: a `collection:` block is a server reached over WiFi, so the config must
 # actually bring WiFi up. Placeholder credentials — this target is compiled, never
 # flashed; the bench configs under tests/hil/ carry the real ones.

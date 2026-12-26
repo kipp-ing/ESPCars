@@ -3,6 +3,7 @@
 #include "espcars_task_priorities.h"
 #include "collection_policy.h"
 #include "log_record.h"
+#include "log_state.h"
 #include "log_format.h"
 #include "clock_basis.h"
 #include "card_reset.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -55,6 +57,30 @@ using namespace esphome::sd_logger;
 #define USE_SWITCH
 #define USE_SD_LOGGER_CAN_TAP
 #define USE_SD_LOGGER_COLLECTION_SERVER
+#define USE_SD_LOGGER_UNCOLLECTED
+#define USE_BINARY_SENSOR
+#define USE_SENSOR
+#define USE_TEXT_SENSOR
+// A compile-time constant in the firmware; the tests need both values.
+static bool CARD_FILL_SENSOR = false;  // NOLINT(readability-identifier-naming)
+// Counts what goes out to the API, one entry per publish_state().
+template<typename T, typename Arg = T> struct FakeEntity {
+  std::vector<T> published;
+  bool has_state() const { return !published.empty(); }
+  T get_raw_state() const { return published.back(); }
+  void publish_state(Arg state) { published.push_back(state); }
+};
+namespace binary_sensor {
+using BinarySensor = FakeEntity<bool>;
+}
+namespace text_sensor {
+using TextSensor = FakeEntity<std::string, const char *>;
+}
+namespace sensor {
+struct Sensor : FakeEntity<float> {
+  float get_raw_state() const { return published.empty() ? NAN : published.back(); }
+};
+}  // namespace sensor
 static constexpr const char *TAG = "sd_logger";
 static std::vector<std::string> logs;
 static std::vector<char> log_levels;
@@ -457,6 +483,20 @@ class SdLogger {
     *fill = 99;
     return fill_ok;
   }
+  bool read_card_fill_(uint8_t *fill_out);
+  void discard_block_();
+  void publish_uncollected_();
+  void publish_state_entities_();
+  void publish_number_entities_();
+  binary_sensor::BinarySensor *logging_binary_sensor_{nullptr};
+  text_sensor::TextSensor *state_text_sensor_{nullptr};
+  sensor::Sensor *card_fill_sensor_{nullptr}, *lost_records_sensor_{nullptr}, *uncollected_files_sensor_{nullptr};
+  bool is_failed() const { return failed; }
+  uint32_t get_write_lost_records() const { return write_lost_; }
+  uint32_t get_write_lost_text_records() const { return write_lost_text_; }
+  uint32_t get_tap_shutdown_lost_records() const { return 0; }
+  bool capacity_degraded() const { return !writable; }
+  const char *get_recovery_state() const { return mounted_ ? "mounted" : recovery_state_pub_.load(); }
   bool discard_reserved_chunk_(uint32_t seq, uint64_t, ChunkState, const char *, uint8_t, bool) {
     events.push_back("discard");
     if (reclaim_victims) {
@@ -626,6 +666,8 @@ class SdLogger {
   bool seed_size(const char *path);
   void mount_fill();
   static constexpr uint32_t CARD_FILL_UNKNOWN = 0xFFFFFFFFu;
+  static constexpr uint32_t UNCOLLECTED_UNKNOWN = 0xFFFFFFFFu;
+  std::atomic<uint32_t> uncollected_pub_{UNCOLLECTED_UNKNOWN};
   uint32_t collection_server_backoff_ms_ = 0, collection_server_failed_ms_ = 0;
   std::atomic<uint32_t> write_lost_text_{0}, vcc_read_failures_{0}, confirm_rename_failed_{0};
   std::atomic<bool> vcc_read_failing_{false};
@@ -653,7 +695,7 @@ class SdLogger {
   std::atomic<uint32_t> write_lost_{0};
   std::atomic<uint32_t> dropped_records_{0}, card_dropped_{0}, text_dropped_{0};
   uint32_t marked_text_dropped_ = 0;
-  uint32_t ring_shutdown_lost_ = 0, text_shutdown_lost_ = 0;
+  std::atomic<uint32_t> ring_shutdown_lost_{0}, text_shutdown_lost_{0};
   uint32_t marked_ring_shutdown_lost_ = 0, marked_text_shutdown_lost_ = 0;
   uint32_t mounted_card_sectors_ = 0, mounted_volume_first_lba_ = 0, mounted_volume_sectors_ = 0;
   LastWriteFailure last_write_failure_{};
@@ -1763,7 +1805,7 @@ TEST(sdl_w9_unmounted_push_counts_one_and_writer_drains_nothing) {
   log.writer_loop_();
   // It reaches the shutdown still queued (not routed through card_dropped_), where the close
   // discards it counted as a ring_shutdown loss.
-  CHECK_EQ(log.ring_shutdown_lost_, 1u);
+  CHECK_EQ(log.ring_shutdown_lost_.load(), 1u);
   CHECK_EQ(log.tail_.load(), 1u);
   CHECK_EQ(log.records_written_.load(), 0u);
   CHECK_EQ(log.card_dropped_.load(), 10u);
@@ -1958,8 +2000,8 @@ TEST(sdl_w19_emergency_orders_gate_drain_unmount_power) {
     // Drained into the file, or (no file) discarded counted: either way nothing stays queued.
     CHECK_EQ(log.tail_.load(), 1u);
     CHECK_EQ(log.text_tail_, 1u);
-    CHECK_EQ(log.ring_shutdown_lost_, file ? 0u : 1u);
-    CHECK_EQ(log.text_shutdown_lost_, file ? 0u : 1u);
+    CHECK_EQ(log.ring_shutdown_lost_.load(), file ? 0u : 1u);
+    CHECK_EQ(log.text_shutdown_lost_.load(), file ? 0u : 1u);
     CHECK_EQ(log.records_written_.load(), file ? 1u : 0u);
     CHECK_EQ(log.reopens, 0);
     CHECK((gpio_levels == std::vector<std::pair<int, int>>({{2, 0}})));
@@ -2214,8 +2256,8 @@ TEST(sdl_w19_emergency_syncs_before_a_bounded_ring_drain) {
     // The undrained tail is discarded *counted*, and the file says so before its `#close`.
     CHECK_EQ(log.tail_.load(), log.head_.load());
     CHECK_EQ(log.text_tail_, log.text_head_);
-    CHECK_EQ(log.ring_shutdown_lost_, text_only ? 0u : pushed - 1);
-    CHECK_EQ(log.text_shutdown_lost_, text_only ? 2u : 3u);
+    CHECK_EQ(log.ring_shutdown_lost_.load(), text_only ? 0u : pushed - 1);
+    CHECK_EQ(log.text_shutdown_lost_.load(), text_only ? 2u : 3u);
     const size_t close_at = written_bytes.find(",emergency\n");
     CHECK(close_at != std::string::npos);
     const size_t ring_at = written_bytes.find(",ring_shutdown,2,2\n");
@@ -2254,8 +2296,8 @@ TEST(sdl_w19_clean_close_drains_the_whole_ring_without_the_budget) {
   CHECK_EQ(log.records_written_.load(), pushed);
   CHECK_EQ(log.tail_.load(), log.head_.load());
   CHECK_EQ(log.text_tail_, 3u);
-  CHECK_EQ(log.ring_shutdown_lost_, 0u);
-  CHECK_EQ(log.text_shutdown_lost_, 0u);
+  CHECK_EQ(log.ring_shutdown_lost_.load(), 0u);
+  CHECK_EQ(log.text_shutdown_lost_.load(), 0u);
   CHECK(timer_us.load() >= 50000u);
   CHECK_EQ(written_bytes.find("_shutdown,"), std::string::npos);
   CHECK(written_bytes.find(",clean\n") != std::string::npos);
@@ -2277,7 +2319,7 @@ TEST(sdl_w19_custom_close_reason_is_budgeted_like_a_sag) {
   write_hook = [&] { timer_us += 1000000; };
   log.emergency_close_();
   CHECK_EQ(log.records_written_.load(), 1u);
-  CHECK_EQ(log.ring_shutdown_lost_, pushed - 1);
+  CHECK_EQ(log.ring_shutdown_lost_.load(), pushed - 1);
   CHECK(written_bytes.find(",ring_shutdown,") != std::string::npos);
   CHECK(written_bytes.find(",low_battery\n") != std::string::npos);
   reset_fakes();
@@ -2295,8 +2337,8 @@ TEST(sdl_w19_emergency_initial_sync_spends_the_shared_drain_budget) {
     log.emergency_close_();
     const bool spent = sync_us >= 50000;
     CHECK_EQ(log.records_written_.load(), spent ? 0u : 1u);
-    CHECK_EQ(log.ring_shutdown_lost_, spent ? 1u : 0u);
-    CHECK_EQ(log.text_shutdown_lost_, spent ? 1u : 0u);
+    CHECK_EQ(log.ring_shutdown_lost_.load(), spent ? 1u : 0u);
+    CHECK_EQ(log.text_shutdown_lost_.load(), spent ? 1u : 0u);
     CHECK_EQ(written_bytes.find(",ring_shutdown,1,1\n") != std::string::npos, spent);
     CHECK_EQ(written_bytes.find(",text_shutdown,1,1\n") != std::string::npos, spent);
     CHECK(written_bytes.find(",emergency\n") != std::string::npos);
@@ -2316,8 +2358,8 @@ TEST(sdl_w19_emergency_initial_sync_failure_skips_the_drain) {
   CHECK_EQ(log.tail_.load(), 1u);
   CHECK_EQ(log.text_tail_, 1u);
   CHECK_EQ(log.records_written_.load(), 0u);
-  CHECK_EQ(log.ring_shutdown_lost_, 1u);
-  CHECK_EQ(log.text_shutdown_lost_, 1u);
+  CHECK_EQ(log.ring_shutdown_lost_.load(), 1u);
+  CHECK_EQ(log.text_shutdown_lost_.load(), 1u);
   CHECK(write_lengths.empty());
   CHECK_EQ(sd_glue_test_health::count_logs("fsync failed"), 1u);
   CHECK_EQ(sd_glue_test_health::count_logs("discarded 1 queued records, 1 queued log lines (no file to mark)"), 1u);
@@ -2632,6 +2674,118 @@ TEST(sdl_col_card_fill_is_unknown_without_a_card_and_read_at_mount) {
   log.fill_ok = false;
   log.mount_fill();
   CHECK_EQ(log.card_fill_pub_.load(), SdLogger::CARD_FILL_UNKNOWN);
+  reset_fakes();
+}
+
+TEST(sdl_e2_card_fill_sensor_reads_the_fill_at_mount_without_retention) {
+  // The first f_getfree walks the FAT, so it has to happen here and not in a pass that is logging.
+  reset_fakes();
+  SdLogger log;
+  CARD_FILL_SENSOR = true;
+  log.mount_fill();
+  CARD_FILL_SENSOR = false;
+  CHECK_EQ(log.card_fill_pub_.load(), 99u);
+  CHECK_EQ(sd_glue_test_health::count_logs("retention arms"), 0u);
+  reset_fakes();
+}
+
+TEST(sdl_e1_state_entities_agree_and_publish_changes_only) {
+  reset_fakes();
+  SdLogger log;
+  binary_sensor::BinarySensor logging;
+  text_sensor::TextSensor state;
+  log.publish_state_entities_();  // no entity configured
+  log.logging_binary_sensor_ = &logging;
+  log.state_text_sensor_ = &state;
+  log.mounted_ = true;
+  log.publish_state_entities_();
+  log.publish_state_entities_();
+  CHECK(state.published == std::vector<std::string>({"logging"}));
+  CHECK(logging.published.back());
+  log.card_full_hold_ = true;
+  log.publish_state_entities_();
+  CHECK_EQ(state.published.back(), "card_full");
+  CHECK(!logging.published.back());
+  log.card_full_hold_ = false;
+  log.recovery_.configure(1000, 30000, 0);
+  log.enter_failed_("write");
+  log.publish_state_entities_();
+  CHECK_EQ(state.published.back(), "retrying");
+  CHECK(!logging.published.back());
+  CHECK_EQ(state.published.size(), 3u);
+  reset_fakes();
+}
+
+TEST(sdl_e3_a_block_held_at_the_close_counts_as_lost) {
+  // enter_failed_() counts the block once; a close during a card-full hold reaches only the unmount.
+  reset_fakes();
+  SdLogger log;
+  log.unflushed_records_.commit_record(100);
+  log.unflushed_records_.commit_text(200);
+  log.unmount_card_();
+  log.unmount_card_();
+  CHECK_EQ(log.write_lost_.load(), 1u);
+  CHECK_EQ(log.write_lost_text_.load(), 1u);
+  reset_fakes();
+}
+
+TEST(sdl_e1_failure_reason_is_out_before_the_file_closes) {
+  reset_fakes();
+  using Action = WriteFailureAction;
+  for (const auto &[action, word] :
+       {std::pair{Action::WRITE_FAILURE_ACTION_RETRY_RECOVERY, "retrying"},
+        std::pair{Action::WRITE_FAILURE_ACTION_CARD_FULL, "card_full"},
+        std::pair{Action::WRITE_FAILURE_ACTION_STOP_NO_BUS_TRAFFIC, "stopped_no_bus_traffic"}}) {
+    SdLogger log;
+    log.mounted_ = true;
+    log.fd_ = 10;
+    log.recovery_.configure(1000, 30000, 0);
+    std::string seen;
+    close_hook = [&] { seen = log.get_recovery_state(); };
+    log.enter_failed_("write", action);
+    close_hook = nullptr;
+    CHECK_EQ(seen, word);
+    CHECK_EQ(std::string(log.get_recovery_state()), word);
+  }
+  reset_fakes();
+}
+
+TEST(sdl_e3_number_entities_publish_changes_and_unknown_without_a_card) {
+  reset_fakes();
+  SdLogger log;
+  sensor::Sensor fill, lost, files;
+  log.publish_number_entities_();  // no entity configured
+  log.card_fill_sensor_ = &fill;
+  log.lost_records_sensor_ = &lost;
+  log.uncollected_files_sensor_ = &files;
+  log.card_fill_pub_ = 42;
+  log.collection_.add(1, 100, ChunkState::CHUNK_STATE_CONFIRMED);
+  log.collection_.add(2, 100, ChunkState::CHUNK_STATE_SEALED);
+  log.collection_.add(3, 100, ChunkState::CHUNK_STATE_SEALED);
+  log.collection_.add(4, 0, ChunkState::CHUNK_STATE_OPEN);
+  log.publish_uncollected_();
+  log.publish_number_entities_();
+  log.publish_number_entities_();
+  CHECK(fill.published == std::vector<float>({42.0f}));
+  CHECK(files.published == std::vector<float>({2.0f}));
+  CHECK(lost.published == std::vector<float>({0.0f}));
+  // Every counter once, each with its own power of two.
+  log.dropped_records_ = 1;
+  log.text_dropped_ = 2;
+  log.card_dropped_ = 4;
+  log.write_lost_ = 8;
+  log.write_lost_text_ = 16;
+  log.ring_shutdown_lost_ = 32;
+  log.text_shutdown_lost_ = 64;
+  log.publish_number_entities_();
+  CHECK_EQ(lost.published.back(), 127.0f);
+  log.unmount_card_();
+  log.publish_number_entities_();
+  log.publish_number_entities_();
+  CHECK_EQ(fill.published.size(), 2u);
+  CHECK(std::isnan(fill.published.back()));
+  CHECK_EQ(files.published.size(), 2u);
+  CHECK(std::isnan(files.published.back()));
   reset_fakes();
 }
 

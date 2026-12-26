@@ -124,8 +124,12 @@ def test_fsync_failure_enters_the_single_failure_path_and_counts_buffered_record
         assert "if (this->sync_fd_() != 0)" in body
         assert 'this->enter_failed_("fsync")' in body
     failed = _function_body(source, "void SdLogger::enter_failed_")
-    assert "this->write_lost_.fetch_add(this->unflushed_records_.count()" in failed
-    assert failed.index("write_lost_.fetch_add") < failed.index("this->block_.reset()")
+    assert "this->discard_block_()" in failed
+    discard = _function_body(source, "void SdLogger::discard_block_")
+    assert "this->write_lost_.fetch_add(this->unflushed_records_.count()" in discard
+    assert discard.index("write_lost_.fetch_add") < discard.index(
+        "this->block_.reset()"
+    )
 
 
 def test_outage_marker_baselines_are_not_reset_by_a_new_file_header() -> None:
