@@ -336,6 +336,8 @@ chunk. The open chunk and active transfers are protected. Deleting an uncollecte
 chunk records its loss in `#gap`, shown by `script/sdlog.py check --verbose`.
 Size `max_chunks` for the longest stretch the device will run without
 confirmations.
+Removing a large surplus delays that one boot by about 10 ms per file; CAN records
+of that time can be lost and count in `tap_dropped`.
 
 #### ESP32-C5 with PSRAM
 
