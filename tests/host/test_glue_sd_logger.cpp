@@ -290,6 +290,19 @@ static std::vector<size_t> write_lengths;
 static size_t write_cap = 0;
 static std::string written_bytes, rename_from, rename_to;
 static std::function<void()> write_hook, sync_hook, gpio_hook, file_ok_hook;
+struct FakeCardFile {
+  std::string name;
+  uint64_t bytes;
+  int unlink_error = 0;
+  bool present = true;
+};
+static std::optional<std::vector<FakeCardFile>> card_files;
+static size_t open_card_file;
+static auto find_card_file(const char *path) {
+  const char *name = std::strrchr(path, '/') + 1;
+  return std::find_if(card_files->begin(), card_files->end(),
+                      [name](const FakeCardFile &file) { return file.present && file.name == name; });
+}
 static int fake_fsync(int) {
   events.push_back("fsync");
   if (sync_hook)
@@ -311,12 +324,23 @@ static ssize_t fake_write(int, const void *buf, size_t n) {
     write_cap = 0;
   }
   written_bytes.append(static_cast<const char *>(buf), n);
+  if (card_files)
+    (*card_files)[open_card_file].bytes += n;
   return static_cast<ssize_t>(n);
 }
 static bool seek_error = false;
-static off_t fake_lseek(int, off_t, int) { return seek_error ? -1 : static_cast<off_t>(written_bytes.size()); }
-static int fake_open(const char *, int flags, int) {
+static off_t fake_lseek(int, off_t, int) {
+  const auto bytes = card_files ? (*card_files)[open_card_file].bytes : written_bytes.size();
+  return seek_error ? -1 : static_cast<off_t>(bytes);
+}
+static int fake_open(const char *path, int flags, int) {
   open_flags = flags;
+  if (card_files) {
+    auto file = find_card_file(path);
+    open_card_file = file - card_files->begin();
+    if (file == card_files->end())
+      card_files->push_back({std::strrchr(path, '/') + 1, 0});
+  }
   return 10;
 }
 static int fake_rename(const char *from, const char *to) {
@@ -440,6 +464,11 @@ class SdLogger {
   void finish_card_full_hold_();
   void retention_pass_();
   void retention_at_mount_();
+  void prune_surplus_at_mount_();
+  bool reclaim_index_pressure_slot_();
+  uint32_t mount_surplus_ = 0;
+  uint32_t mount_newest_surplus_ = 0;
+  std::atomic<uint32_t> discarded_chunks_{0}, discarded_kib_{0};
   bool discard_retention_victim_(uint8_t, const uint32_t *keep = nullptr);
   void writer_loop_();
   void write_record_(const LogRecord &, uint64_t);
@@ -448,6 +477,7 @@ class SdLogger {
   void owe_gap_(const DiscardStats &);
   void retire_gap_if_durable_();
   bool collection_begin_serve(uint32_t, uint32_t *, ChunkState *, bool * = nullptr);
+  void collection_end_serve(uint32_t);
   bool collection_snapshot(CollectionIndexCursor &, CollectionIndexPage &) const;
   bool collection_status(uint32_t *, uint32_t *, uint32_t *, uint64_t *, bool *, uint32_t *) const;
   bool is_mounted() const { return mounted_; }
@@ -466,6 +496,7 @@ class SdLogger {
   }
   bool mount_result = true;
   bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
+  void finish_mount_();
   void restart_after_format_(bool success, uint64_t total);
   const char *card_failure_{nullptr};
   void *dma_sector_{nullptr};
@@ -473,6 +504,7 @@ class SdLogger {
   std::atomic<uint32_t> index_refused_{0};
   void learn_clock_() { events.push_back("learn_clock"); }
   bool writable = true, fill_ok = true;
+  uint8_t card_fill = 99;
   bool logging_permitted_() const { return writable; }
   const char *capacity_status() const { return "healthy"; }
   CardResetResult run_card_reset_(uint32_t budget) {
@@ -484,7 +516,7 @@ class SdLogger {
   CardResetResult reset_result{};
   bool card_fill_percent_(uint8_t *fill) {
     events.push_back("fill");
-    *fill = 99;
+    *fill = card_fill;
     return fill_ok;
   }
   bool read_card_fill_(uint8_t *fill_out);
@@ -501,7 +533,11 @@ class SdLogger {
   uint32_t get_tap_shutdown_lost_records() const { return 0; }
   bool capacity_degraded() const { return !writable; }
   const char *get_recovery_state() const { return mounted_ ? "mounted" : recovery_state_pub_.load(); }
-  bool discard_reserved_chunk_(uint32_t seq, uint64_t, ChunkState, const char *, uint8_t, bool) {
+  bool discard_reserved_chunk_on_card_(uint32_t, uint64_t, ChunkState, const char *, uint8_t, bool);
+  bool discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState state, const char *reason, uint8_t fill,
+                               bool have_fill) {
+    if (card_files)
+      return this->discard_reserved_chunk_on_card_(seq, bytes, state, reason, fill, have_fill);
     events.push_back("discard");
     if (reclaim_victims) {
       collection_.clear_serving(seq);
@@ -587,9 +623,13 @@ class SdLogger {
     return fd_ >= 0;
   }
   bool close_file_(const char *);
+  bool open_next_file_on_card_();
+  void write_file_header_() {}
   bool open_next_file_() {
     events.push_back("open_next");
     reopens++;
+    if (card_files)
+      return this->open_next_file_on_card_();
     // A refused open leaves no fd, as `open()` returning -1 does in production.
     fd_ = open_next_ok ? 10 : -1;
     return open_next_ok;
@@ -741,24 +781,44 @@ class CollectionServer {
   bool wait_for_heap_();
 };
 enum class ScanFault { NONE, OPEN, READ };
-static ScanFault scan_fault;
+static ScanFault scan_fault, prune_fault;
+static size_t prune_read_limit;
+static unsigned directory_walks;
+static std::vector<std::string> stat_names, unlink_names;
+static std::function<void(const char *)> stat_hook, unlink_hook;
 static bool scan_extra_chunk;
 struct DIR {
-  unsigned entries_read;
+  size_t entries_read;
+  bool pruning;
 };
 struct dirent {
   char d_name[13];
 };
 static DIR *opendir(const char *) {
   static DIR dir;
-  dir.entries_read = 0;
-  if (scan_fault == ScanFault::OPEN) {
+  dir = {0, ++directory_walks > 1};
+  if (scan_fault == ScanFault::OPEN || (dir.pruning && prune_fault == ScanFault::OPEN)) {
     errno = EIO;
     return nullptr;
   }
   return &dir;
 }
 static dirent *readdir(DIR *dir) {
+  if (card_files) {
+    static dirent card_entry;
+    if (dir->pruning && prune_fault == ScanFault::READ && dir->entries_read >= prune_read_limit) {
+      errno = EIO;
+      return nullptr;
+    }
+    while (dir->entries_read < card_files->size()) {
+      const auto &file = (*card_files)[dir->entries_read++];
+      if (file.present) {
+        snprintf(card_entry.d_name, sizeof(card_entry.d_name), "%s", file.name.c_str());
+        return &card_entry;
+      }
+    }
+    return nullptr;
+  }
   static dirent entry{"L0000041.LOG"};
   static dirent older{"L0000040.LOG"};
   if (dir->entries_read++ == 0) {
@@ -771,9 +831,43 @@ static dirent *readdir(DIR *dir) {
   return nullptr;
 }
 static int closedir(DIR *) { return 0; }
+static int fake_stat(const char *path, struct stat *st) {
+  if (card_files) {
+    stat_names.emplace_back(std::strrchr(path, '/') + 1);
+    if (stat_hook)
+      stat_hook(path);
+    auto file = find_card_file(path);
+    if (file != card_files->end()) {
+      st->st_size = static_cast<off_t>(file->bytes);
+      return 0;
+    }
+  }
+  errno = ENOENT;
+  return -1;
+}
+static int fake_unlink(const char *path) {
+  CHECK(card_files.has_value());
+  unlink_names.emplace_back(std::strrchr(path, '/') + 1);
+  events.push_back("unlink");
+  if (unlink_hook)
+    unlink_hook(path);
+  auto file = find_card_file(path);
+  if (file == card_files->end()) {
+    errno = ENOENT;
+    return -1;
+  }
+  if (file->unlink_error == 0 || file->unlink_error == ENOENT)
+    file->present = false;
+  errno = file->unlink_error;
+  return errno == 0 ? 0 : -1;
+}
+#define stat(...) fake_stat(__VA_ARGS__)
+#define unlink fake_unlink
 static int esp_vfs_fat_info(const char *, uint64_t *, uint64_t *) { return ESP_OK; }
 void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for at least 1 s"); }
 #include "sd_logger_runtime.inc"
+#undef unlink
+#undef stat
 #undef close
 #undef fsync
 #undef write
@@ -783,7 +877,13 @@ void report_index_lock_stall() { logs.emplace_back("chunk index lock stalled for
 
 static void reset_fakes() {
   free_heap = 100000;
-  scan_fault = ScanFault::NONE;
+  scan_fault = prune_fault = ScanFault::NONE;
+  prune_read_limit = directory_walks = 0;
+  card_files.reset();
+  open_card_file = 0;
+  stat_names.clear();
+  unlink_names.clear();
+  stat_hook = unlink_hook = {};
   scan_extra_chunk = false;
   events.clear();
   sleeps.clear();
@@ -3034,6 +3134,332 @@ TEST(sdl_mount_discards_before_opening_the_first_log) {
   CHECK_EQ(log.collection_.count(), 1u);
   CHECK(log.collection_.has_pending_discards());
   CHECK(written_bytes.empty());
+}
+
+static void add_card_chunk(uint32_t seq, ChunkState state, uint64_t bytes, int error = 0) {
+  char name[SD_LOG_NAME_LEN];
+  format_chunk_name(name, seq, state);
+  card_files->push_back({name, bytes, error});
+}
+
+static size_t live_card_files() {
+  return std::count_if(card_files->begin(), card_files->end(), [](const FakeCardFile &file) { return file.present; });
+}
+
+static void seed_mount_surplus(int unlink_error = 0) {
+  card_files.emplace();
+  add_card_chunk(4, ChunkState::CHUNK_STATE_SEALED, 4096, unlink_error);
+  add_card_chunk(9000, ChunkState::CHUNK_STATE_CONFIRMED, 512);
+  for (uint32_t i = SD_LOG_MAX_CHUNKS - 1; i > 0; --i)
+    add_card_chunk(99 + i, ChunkState::CHUNK_STATE_SEALED, 512);
+  add_card_chunk(2, ChunkState::CHUNK_STATE_SEALED, 2048);
+  add_card_chunk(50, ChunkState::CHUNK_STATE_CONFIRMED, 512);
+}
+
+TEST(sdl_mount_scan_prunes_unordered_surplus_before_clock_and_open) {
+  for (const bool recovery : {false, true}) {
+    reset_fakes();
+    seed_mount_surplus();
+    SdLogger log;
+    log.fd_ = -1;
+    log.mounted_ = false;
+    log.card_fill = 25;
+    log.collection_.configure(90);
+    if (recovery)
+      CHECK(log.try_recover_());
+    else
+      log.setup_mount();
+    CHECK(log.mounted_);
+    CHECK_EQ(directory_walks, 2u);
+    CHECK_EQ(log.seq_.load(), 9001u);
+    CHECK_EQ(log.collection_.count(), SD_LOG_MAX_CHUNKS);
+    CHECK_EQ(log.index_refused_.load(), 1u);
+    CHECK_EQ(live_card_files(), SD_LOG_MAX_CHUNKS + 1u);
+    CHECK_EQ(unlink_names.size(), 3u);
+    for (uint32_t seq = 100; seq < 99 + SD_LOG_MAX_CHUNKS; ++seq)
+      CHECK(log.collection_.is_servable(seq));
+    CHECK(log.collection_.find(4) == nullptr);
+    CHECK(log.collection_.find(9001)->state == ChunkState::CHUNK_STATE_OPEN);
+    CHECK(std::find(events.begin(), events.end(), "unlink") < std::find(events.begin(), events.end(), "fill"));
+    CHECK(std::find(events.begin(), events.end(), "fill") < std::find(events.begin(), events.end(), "learn_clock"));
+    CHECK(std::find(events.begin(), events.end(), "learn_clock") <
+          std::find(events.begin(), events.end(), "open_next"));
+    CHECK_EQ(log.collection_.discarded_chunks(), 2u);
+    CHECK_EQ(log.collection_.discarded_bytes(), 6144u);
+    CHECK_EQ(log.discarded_chunks_.load(), 2u);
+    CHECK_EQ(log.discarded_kib_.load(), 6u);
+    const auto gap = log.collection_.take_pending_discards();
+    CHECK_EQ(gap.chunks, 2u);
+    CHECK_EQ(gap.bytes, 6144u);
+    CHECK_EQ(gap.first_seq, 2u);
+    CHECK_EQ(gap.last_seq, 4u);
+    CHECK_EQ(sd_glue_test_health::count_logs("deleted confirmed=1, deleted never collected=2, failed=0, kept newest=1"),
+             1u);
+  }
+}
+
+TEST(sdl_mount_prune_preserves_next_seq_across_a_power_cut) {
+  for (const auto fault : {ScanFault::NONE, ScanFault::READ}) {
+    reset_fakes();
+    seed_mount_surplus();
+    prune_fault = fault;
+    prune_read_limit = 1;  // Fail before the second walk reaches the newest name.
+    SdLogger log;
+    log.fd_ = -1;
+    log.card_fill = 25;
+    log.collection_.configure(90);
+    CHECK(log.scan_next_seq_());
+    CHECK_EQ(log.seq_.load(), 9001u);
+    CHECK(log.collection_.find(9000) == nullptr);
+    log.retention_at_mount_();
+    CHECK_EQ(log.index_refused_.load(), fault == ScanFault::READ ? 3u : 1u);
+    CHECK_EQ(sd_glue_test_health::count_logs(fault == ScanFault::READ ? "failed=2, kept newest=1"
+                                                                      : "failed=0, kept newest=1"),
+             1u);
+    CHECK(std::find(events.begin(), events.end(), "open_next") == events.end());
+
+    // A fresh logger sees only the files on the card. The next log has never been created.
+    prune_fault = ScanFault::NONE;
+    SdLogger rebooted;
+    rebooted.fd_ = -1;
+    CHECK(rebooted.scan_next_seq_());
+    CHECK_EQ(rebooted.seq_.load(), 9001u);
+
+    if (fault == ScanFault::NONE) {
+      CHECK(rebooted.open_next_file_());
+      SdLogger next_mount;
+      next_mount.fd_ = -1;
+      next_mount.card_fill = 25;
+      next_mount.collection_.configure(90);
+      CHECK(next_mount.scan_next_seq_());
+      CHECK_EQ(next_mount.seq_.load(), 9002u);
+      next_mount.retention_at_mount_();
+      CHECK(find_card_file("/L0009000.UPL") == card_files->end());
+      CHECK_EQ(next_mount.index_refused_.load(), 0u);
+    }
+  }
+}
+
+TEST(sdl_recovery_finishes_mount_retention_before_granting_transfers) {
+  reset_fakes();
+  seed_mount_surplus();
+  SdLogger log;
+  log.fd_ = -1;
+  log.mounted_ = false;
+  log.card_fill = 25;
+  log.collection_.configure(90);
+  uint32_t bytes = 0;
+  ChunkState state = ChunkState::CHUNK_STATE_NONE;
+  stat_hook = [&](const char *) {
+    CHECK(!log.collection_begin_serve(100, &bytes, &state));
+    CHECK(log.collection_confirm(100) == SdLogger::ConfirmResult::CONFIRM_RESULT_BUSY);
+    CollectionIndexCursor cursor{};
+    CollectionIndexPage page{};
+    CHECK(log.collection_snapshot(cursor, page));
+    CHECK_EQ(page.count, 0u);
+  };
+  unlink_hook = stat_hook;
+  CHECK(log.try_recover_());
+  CHECK_EQ(unlink_names.size(), 3u);
+  CHECK(!stat_names.empty());
+  CHECK(log.collection_begin_serve(100, &bytes, &state));
+  CHECK_EQ(bytes, 512u);
+  log.collection_end_serve(100);
+}
+
+TEST(sdl_mount_scan_counts_only_unkept_seqs_as_surplus) {
+  for (const bool retention : {false, true}) {
+    reset_fakes();
+    card_files.emplace();
+    add_card_chunk(100, ChunkState::CHUNK_STATE_CONFIRMED, 384);
+    for (uint32_t i = 0; i + 1 < SD_LOG_MAX_CHUNKS; ++i)
+      add_card_chunk(100 + i, ChunkState::CHUNK_STATE_SEALED, 512);
+    card_files->push_back({"L0009000.CSV", 100});
+    SdLogger log;
+    log.fd_ = -1;
+    log.card_fill = 25;
+    if (retention)
+      log.collection_.configure(90);
+    log.setup_mount();
+    CHECK(log.mounted_);
+    CHECK_EQ(log.seq_.load(), 9001u);
+    CHECK_EQ(log.collection_.count(), SD_LOG_MAX_CHUNKS);
+    CHECK_EQ(log.collection_.find(100)->bytes, 512u);
+    CHECK(log.collection_.is_servable(100));
+    CHECK_EQ(directory_walks, 1u);
+    CHECK_EQ(log.index_refused_.load(), 0u);
+    CHECK(unlink_names.empty());
+  }
+}
+
+TEST(sdl_mount_prune_unlink_errors_and_missing_files_are_distinct) {
+  for (const int error : {EIO, ENOENT}) {
+    reset_fakes();
+    seed_mount_surplus(error);
+    SdLogger log;
+    log.fd_ = -1;
+    log.card_fill = 25;
+    log.collection_.configure(90);
+    log.setup_mount();
+    CHECK(log.mounted_);
+    CHECK_EQ(directory_walks, 2u);
+    CHECK_EQ(unlink_names.size(), 3u);
+    CHECK_EQ(log.index_refused_.load(), error == EIO ? 2u : 1u);
+    CHECK_EQ(live_card_files(), SD_LOG_MAX_CHUNKS + (error == EIO ? 2u : 1u));
+    CHECK_EQ(log.collection_.discarded_chunks(), 1u);
+    CHECK_EQ(log.collection_.discarded_bytes(), 2048u);
+    const auto gap = log.collection_.take_pending_discards();
+    CHECK_EQ(gap.first_seq, 2u);
+    CHECK_EQ(gap.last_seq, 2u);
+    CHECK_EQ(gap.chunks, 1u);
+    CHECK_EQ(gap.bytes, 2048u);
+  }
+}
+
+TEST(sdl_mount_prune_counts_leftovers_after_directory_failure) {
+  for (const auto fault : {ScanFault::OPEN, ScanFault::READ}) {
+    reset_fakes();
+    seed_mount_surplus();
+    prune_fault = fault;
+    prune_read_limit = 1;
+    SdLogger log;
+    log.fd_ = -1;
+    log.card_fill = 25;
+    log.collection_.configure(90);
+    log.setup_mount();
+    const uint32_t removed = fault == ScanFault::READ ? 1 : 0;
+    CHECK(log.mounted_);
+    CHECK_EQ(directory_walks, 2u);
+    CHECK_EQ(unlink_names.size(), removed);
+    CHECK_EQ(log.collection_.discarded_chunks(), removed);
+    CHECK_EQ(log.index_refused_.load(), 4u - removed);
+    CHECK_EQ(live_card_files(), SD_LOG_MAX_CHUNKS + 4u - removed);
+    CHECK_EQ(sd_glue_test_health::count_logs("walk incomplete, errno"), 1u);
+  }
+}
+
+TEST(sdl_mount_prune_stops_as_soon_as_the_logger_is_dying) {
+  reset_fakes();
+  seed_mount_surplus();
+  SdLogger log;
+  log.fd_ = -1;
+  log.collection_.configure(90);
+  unlink_hook = [&](const char *) { log.dying_ = true; };
+  log.setup_mount();
+  CHECK_EQ(directory_walks, 2u);
+  CHECK_EQ(unlink_names.size(), 1u);
+  CHECK_EQ(log.collection_.discarded_chunks(), 1u);
+  CHECK_EQ(log.index_refused_.load(), 3u);
+  CHECK(std::find(events.begin(), events.end(), "fill") == events.end());
+}
+
+TEST(sdl_mount_scan_leaves_surplus_with_retention_off_or_card_read_only) {
+  for (const bool writable : {false, true}) {
+    reset_fakes();
+    seed_mount_surplus();
+    SdLogger log;
+    log.fd_ = -1;
+    log.mounted_ = false;
+    log.writable = writable;
+    if (!writable)
+      log.collection_.configure(90);
+    log.setup_mount();
+    CHECK_EQ(log.mounted_.load(), writable);
+    CHECK_EQ(directory_walks, 1u);
+    CHECK_EQ(stat_names.size(), (SD_LOG_MAX_CHUNKS - 1) * 2);
+    for (const auto &name : stat_names) {
+      uint32_t seq = 0;
+      CHECK(parse_chunk_name(name.c_str(), &seq, nullptr));
+      CHECK(log.collection_.find(seq) != nullptr);
+    }
+    CHECK(log.collection_.is_servable(100));
+    CHECK(log.collection_.is_servable(98 + SD_LOG_MAX_CHUNKS));
+    CHECK(unlink_names.empty());
+    CHECK_EQ(log.collection_.discarded_chunks(), 0u);
+    CHECK_EQ(log.index_refused_.load(), 4u);
+  }
+}
+
+TEST(sdl_mount_prune_yields_during_long_card_work) {
+  reset_fakes();
+  seed_mount_surplus();
+  for (uint32_t i = 0; i < 1600; ++i)
+    add_card_chunk(10000 + i, ChunkState::CHUNK_STATE_CONFIRMED, 512);
+  SdLogger log;
+  log.fd_ = -1;
+  log.card_fill = 25;
+  log.collection_.configure(90);
+  CHECK(log.scan_next_seq_());
+  sleeps.clear();
+  unlink_hook = [](const char *) { timer_us += 4000; };
+  log.retention_at_mount_();
+  CHECK_EQ(unlink_names.size(), 1603u);
+  CHECK(sleeps.size() > 500u);
+  CHECK_EQ(log.index_refused_.load(), 1u);
+}
+
+TEST(sdl_rotation_keeps_the_newest_chunks_tracked_without_confirms) {
+  for (const bool retention : {false, true}) {
+    reset_fakes();
+    card_files.emplace();
+    SdLogger log;
+    log.fd_ = -1;
+    log.card_fill = 25;
+    if (retention)
+      log.collection_.configure(90);
+    log.setup_mount();
+    const uint32_t rotations = SD_LOG_MAX_CHUNKS + 5;
+    for (uint32_t i = 1; i <= rotations; ++i) {
+      log.rotate_file_();
+      CHECK_EQ(log.seq_.load(), i);
+      const auto *current = log.collection_.find(i);
+      if (retention || i < SD_LOG_MAX_CHUNKS)
+        CHECK(current != nullptr && current->state == ChunkState::CHUNK_STATE_OPEN);
+      else
+        CHECK(current == nullptr);
+    }
+    const uint32_t overflow = rotations + 1 - SD_LOG_MAX_CHUNKS;
+    CHECK_EQ(log.collection_.count(), SD_LOG_MAX_CHUNKS);
+    CHECK_EQ(log.index_refused_.load(), retention ? 0u : overflow);
+    CHECK_EQ(log.collection_.discarded_chunks(), retention ? overflow : 0u);
+    CHECK_EQ(live_card_files(), retention ? SD_LOG_MAX_CHUNKS : rotations + 1);
+    CHECK_EQ(unlink_names.size(), retention ? overflow : 0u);
+    for (uint32_t seq = overflow; seq < rotations; ++seq)
+      CHECK_EQ(log.collection_.is_servable(seq), retention || seq < SD_LOG_MAX_CHUNKS);
+  }
+}
+
+TEST(sdl_rotation_retries_unlink_in_both_tiers_with_a_serving_guard) {
+  reset_fakes();
+  card_files.emplace();
+  SdLogger log;
+  log.fd_ = -1;
+  log.collection_.configure(90);
+  for (uint32_t seq = 0; seq < SD_LOG_MAX_CHUNKS; ++seq) {
+    const auto state = seq < 2 ? ChunkState::CHUNK_STATE_CONFIRMED : ChunkState::CHUNK_STATE_SEALED;
+    CHECK(log.collection_.add(seq, 4096, state));
+    // Seq 1 was acknowledged but its rename failed. Both its .LOG and the oldest SEALED
+    // chunk refuse unlink, so rotation has to advance within the SEALED tier.
+    add_card_chunk(seq, seq == 1 ? ChunkState::CHUNK_STATE_SEALED : state, 4096, (seq == 1 || seq == 2) ? EIO : 0);
+  }
+  CHECK(log.collection_.mark_serving(0));
+  unlink_hook = [&](const char *path) {
+    uint32_t seq = 0;
+    CHECK(parse_chunk_name(std::strrchr(path, '/') + 1, &seq, nullptr));
+    IndexLock lock(log.index_mux_, log.index_lock_stalls_);
+    CHECK(log.collection_.is_serving(seq));
+  };
+  log.seq_ = SD_LOG_MAX_CHUNKS;
+  CHECK(log.open_next_file_());
+  CHECK(unlink_names == std::vector<std::string>({"L0000001.UPL", "L0000001.LOG", "L0000002.LOG", "L0000003.LOG"}));
+  CHECK(log.collection_.is_serving(0));
+  CHECK(!log.collection_.is_serving(1));
+  CHECK(!log.collection_.is_serving(2));
+  CHECK(log.collection_.find(3) == nullptr);
+  CHECK(log.collection_.find(SD_LOG_MAX_CHUNKS)->state == ChunkState::CHUNK_STATE_OPEN);
+  CHECK_EQ(log.index_refused_.load(), 0u);
+  CHECK_EQ(log.collection_.discarded_chunks(), 1u);
+  CHECK_EQ(log.collection_.discarded_bytes(), 4096u);
 }
 
 TEST(sdl_mount_retention_keeps_newest_indexed_chunk) {

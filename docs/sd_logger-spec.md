@@ -299,6 +299,18 @@ Write format **v2**. `script/sdlog.py` is the reader and refuses a version it do
   sealed file projects the same time as the torn one. A window that starts mid-file and holds no line boundary
   has no known cut point and is left as it is (R3). A file with no complete line is unlinked and leaves the
   index, unless a transfer holds it; then it stays indexed and counts as `torn_unsealed`.
+- **F2d — The mount index keeps the newest chunks.** In one directory walk, keep up to `max_chunks - 1`
+  entries, newest SEALED first and then newest CONFIRMED, ordered by `seq_before` within each state.
+  A `.LOG` and `.UPL` sharing a sequence occupy one slot, with the `.LOG` indexed. Read sizes for the
+  selected entries after the walk. Recovery admits transfers after mount retention and clock learning.
+  The next sequence follows F2.
+- **F2e — Mount prunes surplus with retention enabled.** Before fill-based retention and clock learning,
+  a writable mount with surplus walks the directory again and unlinks chunk names whose sequence is absent
+  from the index, preserving the sequence immediately before the scan's next sequence so a power cut
+  before the first open cannot roll the sequence back. It stops on shutdown and yields during long runs.
+  Only successful `.LOG` deletions count as loss, using the size read before unlink. All unremoved surplus
+  counts in `index_refused`. The summary reports the preserved newest names separately from failures.
+  Cleanup errors leave the mount usable. Retention disabled leaves the surplus on the card and counts it.
 - **F3 — One card-spanning FAT32 partition.** Small partitions restrict wear distribution. Formatting is for
   recovery, never routine.
 
@@ -777,7 +789,8 @@ a boot-sealed torn file shall be restated at its sealed size.
 *Acceptance:* only the OPEN chunk can be sealed; a boot seal restates the index size.
 *Source:* `close_file_`, `seal_torn_file_`; `collection_policy.h` `seal`, `restate_sealed_bytes`.
 
-**SDL-COL-3** — Every filesystem mutation (rename, unlink) shall run on the writer task; the httpd task
+**SDL-COL-3** — Filesystem mutations shall run in setup before the writer starts or on the writer task;
+the httpd task
 shall only post confirm intents into a queue the writer drains, and an intent from an older mount generation
 or one pending across an unmount shall be dropped.
 *Acceptance:* a confirm queued before a remount, or for a replaced card, leaves the chunk SEALED.
@@ -795,20 +808,22 @@ second confirm changes nothing.
 
 **SDL-COL-5** — Above `retention_percent` card fill, checked every 5 s, retention shall delete the oldest
 CONFIRMED chunk first, else the oldest SEALED one, never the OPEN chunk and never one being served, choosing
-and reserving under one lock. A CONFIRMED chunk that is busy blocks the SEALED fallback. When the chunk
-index is full, the oldest free CONFIRMED chunk, never a SEALED one, shall also make room before a new file
-opens.
-*Acceptance:* a served chunk is never unlinked under a live reader; with all chunks confirmed the oldest
-goes first and no loss is billed.
+and reserving under one lock. A busy CONFIRMED chunk blocks the fill-based SEALED fallback.
+At rotation with retention enabled, a full index reclaims the oldest non-serving CONFIRMED chunk or
+falls back to the oldest non-serving SEALED chunk. A failed unlink advances to the next eligible chunk,
+with retries bounded by the index count.
+*Acceptance:* serving and OPEN chunks are protected. A full index of SEALED chunks keeps tracking new
+chunks at rotation, bills the oldest eligible SEALED chunk as loss and counts an untracked file if no
+slot can be reclaimed.
 *Source:* `retention_pass_`, `discard_retention_victim_`, `reclaim_index_pressure_slot_`;
 `collection_policy.h` `next_victim`, `index_pressure_victim`.
 
-**SDL-COL-6** — Only discarded SEALED chunks shall be billed as loss, and the marker pass shall emit
-`#gap,<t>,<chunks>,<bytes>,<first_seq>,<last_seq>` only when that window moved, with the endpoints in the
-order retention emptied them (§7a: a width, not a loss claim).
+**SDL-COL-6** — Retention bills discarded SEALED chunks and pruned surplus `.LOG` files as loss. The
+marker pass shall emit `#gap,<t>,<chunks>,<bytes>,<first_seq>,<last_seq>` only when that window moves.
+The endpoints are the oldest and newest discarded sequences by `seq_before` (§7a).
 *Acceptance:* discarding a CONFIRMED chunk bills nothing; a confirm mid-run punctures the window without
 widening the loss; a window across the seq wrap is not read as the whole card; a healthy run has no `#gap`.
-*Source:* `write_drop_markers_`, `owe_gap_`; `collection_policy.h` `discard`; `log_format.h` `format_gap`.
+*Source:* `write_drop_markers_`, `owe_gap_`; `collection_policy.h` `discard`, `record_discards`; `log_format.h` `format_gap`.
 
 **SDL-COL-7** — The writer shall hold a taken `#gap` window until the bytes behind its line have passed
 `write()`, fold it back into the next file if a failure discards the block first, and never state a window
@@ -881,6 +896,8 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 
 | ID | Tests | Status |
 |---|---|---|
+| F2d | `test_collection_policy.cpp: collection_mount_scan_matches_a_sorted_reference`, `collection_mount_scan_selects_the_newest_across_wrap`; `glue: sdl_mount_scan_counts_only_unkept_seqs_as_surplus`, `sdl_mount_scan_prunes_unordered_surplus_before_clock_and_open` | covered |
+| F2e | `glue: sdl_mount_prune_preserves_next_seq_across_a_power_cut`, `sdl_mount_scan_prunes_unordered_surplus_before_clock_and_open`, `sdl_mount_prune_unlink_errors_and_missing_files_are_distinct`, `sdl_mount_prune_counts_leftovers_after_directory_failure`, `sdl_mount_prune_stops_as_soon_as_the_logger_is_dying`, `sdl_mount_scan_leaves_surplus_with_retention_off_or_card_read_only`, `sdl_mount_prune_yields_during_long_card_work` | partial. **GAP (bench)**: prune a large directory at setup and on recovery without a watchdog reset. |
 | SDL-V1 | `TS::test_spi_pins_required`, `::test_v1_duplicate_spi_pins_rejected`, `::test_distinct_pins_accepted`, `::test_pins_are_resolved_to_numbers` | covered |
 | SDL-V2 | `TS::test_v2_clock_accepted`, `::test_v2_clock_out_of_range_rejected`, `::test_defaults`; `tests/hil/test_rig_v2.py::test_board_configs_keep_binding_power_pins_and_probe_order` | covered |
 | SDL-V3 | `TS::test_v3_adc_pin_accepted`, `::test_v3_adc_pin_off_adc1_rejected`, `::test_vcc_monitor_requires_threshold_and_divider`, `::test_vcc_monitor_absent_by_default`, `::test_v3_adc_full_scale_bounds`, `::test_v3_adc_full_scale_default` | covered |
@@ -946,8 +963,8 @@ prove that every key generates and builds; they assert no behaviour. `I` and `R`
 | SDL-COL-2 | `test_collection_policy.cpp: collection_seal_closes_the_open_chunk`, `collection_seal_refuses_anything_but_the_open_chunk`, `collection_restate_sealed_bytes_after_a_boot_seal`; `glue: sdl_w4_close_orders_flush_sync_close_seal`, `sdl_w4_sync_failure_never_seals` | covered |
 | SDL-COL-3 | `glue: sdc2_remount_drops_overlapping_confirm`, `sdc2_old_generation_cannot_confirm_replacement_card`; `test_collection_concurrency.cpp: sdlog_confirm_queue_models_the_freertos_semantics`, `sdlog_confirm_intents_survive_a_second_producer` | covered |
 | SDL-COL-4 | `test_collection_policy.cpp: collection_confirm_promotes_a_sealed_chunk`, `collection_confirm_is_idempotent`, `collection_confirm_of_a_discarded_seq_does_not_resurrect_it`; `TCS::test_a_successful_confirm_is_exactly_200_and_never_204`; puller side: `tests/sd_logger/test_collect.py::test_a_confirm_never_precedes_the_verified_bytes_on_disk`, `::test_the_wire_order_is_serve_then_confirm`; `glue: sdl_col4_handler_confirms_on_enqueue_and_a_failed_rename_is_counted` | covered |
-| SDL-COL-5 | `test_collection_policy.cpp: collection_retention_is_off_until_configured`, `collection_next_victim_arms_at_the_threshold_not_before`, `collection_next_victim_prefers_the_oldest_confirmed`, `collection_next_victim_takes_a_confirmed_chunk_newer_than_every_sealed_one`, `collection_next_victim_falls_back_to_the_oldest_sealed`, `collection_next_victim_is_never_the_open_chunk`, `collection_next_victim_skips_a_chunk_being_served`, `collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback`, `collection_next_victim_across_the_seq_wrap`, `collection_every_chunk_confirmed_drains_oldest_first_and_costs_nothing`; `test_collection_concurrency.cpp: sdlog_retention_never_unlinks_a_chunk_a_reader_holds` | covered |
-| SDL-COL-6 | `test_collection_policy.cpp: collection_discard_of_a_confirmed_chunk_is_not_a_gap`, `collection_discard_of_a_sealed_chunk_bills_the_gap`, `collection_every_chunk_sealed_over_threshold_is_billed_as_loss`, `collection_a_confirm_mid_run_punctures_the_window_without_widening_the_loss`, `collection_discard_window_spans_the_seq_wrap`, `collection_take_pending_discards_clears_the_window_but_not_the_totals`; `test_log_format.cpp: the_gap_line_is_the_documented_shape`; `TSR::test_a_punctured_window_never_claims_the_seqs_inside_it`, `::test_a_window_that_straddles_the_seq_wrap_is_not_the_whole_card`, `::test_a_healthy_run_carries_no_gap_markers` | covered |
+| SDL-COL-5 | `test_collection_policy.cpp: collection_retention_is_off_until_configured`, `collection_next_victim_arms_at_the_threshold_not_before`, `collection_next_victim_prefers_the_oldest_confirmed`, `collection_next_victim_takes_a_confirmed_chunk_newer_than_every_sealed_one`, `collection_next_victim_falls_back_to_the_oldest_sealed`, `collection_next_victim_is_never_the_open_chunk`, `collection_next_victim_skips_a_chunk_being_served`, `collection_next_victim_skips_a_served_chunk_in_the_sealed_fallback`, `collection_next_victim_across_the_seq_wrap`, `collection_every_chunk_confirmed_drains_oldest_first_and_costs_nothing`, `collection_index_pressure_overwrites_the_oldest_sealed_chunk`, `collection_index_pressure_falls_back_when_confirmed_is_busy`; `glue: sdl_rotation_keeps_the_newest_chunks_tracked_without_confirms`, `sdl_rotation_retries_unlink_in_both_tiers_with_a_serving_guard`; `test_collection_concurrency.cpp: sdlog_retention_never_unlinks_a_chunk_a_reader_holds` | covered |
+| SDL-COL-6 | `test_collection_policy.cpp: collection_discard_of_a_confirmed_chunk_is_not_a_gap`, `collection_discard_of_a_sealed_chunk_bills_the_gap`, `collection_every_chunk_sealed_over_threshold_is_billed_as_loss`, `collection_a_confirm_mid_run_punctures_the_window_without_widening_the_loss`, `collection_discard_window_spans_the_seq_wrap`, `collection_unordered_discard_window_merges_endpoints_and_billing`, `collection_take_pending_discards_clears_the_window_but_not_the_totals`; `test_log_format.cpp: the_gap_line_is_the_documented_shape`; `TSR::test_a_punctured_window_never_claims_the_seqs_inside_it`, `::test_a_window_that_straddles_the_seq_wrap_is_not_the_whole_card`, `::test_a_healthy_run_carries_no_gap_markers` | covered |
 | SDL-COL-7 | `test_collection_policy.cpp: collection_clear_forgets_the_chunks_but_not_the_losses`; `glue: sdl_col7_gap_restatement_depends_on_written_bytes` | covered |
 | SDL-COL-8 | `glue: sdl_col8_backpressure_threshold_and_sleep_budget` | partial. **GAP (bench)**: `dropped == 0` during a transfer at production load. |
 | SDL-COL-9 | `test_collection_concurrency.cpp: sdlog_serving_gate_refuses_every_transfer_while_the_card_is_down`, `sdlog_no_transfer_is_granted_after_the_unmount_drain`; `glue: sdc1_reader_outlives_drain_deadline`, `sdc1_raw_transfer_cancels_before_next_card_read`; `sdl_w19_emergency_orders_gate_drain_unmount_power`, `sdl_col9_production_gate_refuses_after_unmount` | covered |

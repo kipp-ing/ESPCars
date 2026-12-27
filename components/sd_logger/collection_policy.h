@@ -23,38 +23,16 @@
 /// puller dedups on `(device, seq)`. The inverse order (rename first, serve later) loses the chunk
 /// permanently on the same crash.
 ///
-/// Nothing here touches a filesystem. §8 gives every mutation (open, append, rotate, rename,
-/// unlink) to the writer task; this class is the bookkeeping that task consults, so the httpd task
-/// can post intents without ever holding an opinion about what is on the card.
+/// Setup handles the first mount and the writer owns later filesystem mutations (§8).
+/// This class tracks the files and reservations shared with the collection server.
 ///
-/// **Index capacity is a known, deliberate limit.** `SD_LOG_MAX_CHUNKS` entries is not a full card:
-/// a 32 GB card at the 4 MB chunk size §4 targets holds ~8000 chunks, and the default 256 entries
-/// index only ~1 GB of it. `add()` therefore *refuses* when full rather than evicting anything on its
-/// own — forgetting a file that still exists is the one failure retention cannot recover from,
-/// because that chunk is then never listed, never served and never deleted while the card fills
-/// behind it. The writer may answer that refusal by deleting the oldest non-serving CONFIRMED chunk
-/// and retrying: the file is already collected, the unlink happens before the slot is freed, and if
-/// no such chunk exists the refusal stands. Index pressure never spends a SEALED or OPEN chunk; only
-/// the fill-triggered retention path may decide to lose never-collected data, and `discard()` bills
-/// that through the `#gap` window.
+/// The mount scan reserves one slot for OPEN and keeps the newest SEALED chunks first, then the
+/// newest CONFIRMED ones. The writer prunes surplus files at mount when retention is enabled.
+/// At rotation a full index recycles the oldest non-serving CONFIRMED chunk, then the oldest
+/// non-serving SEALED chunk. SEALED deletions are billed to the `#gap` window.
 ///
-/// The default was 64 until a 12-minute PERF soak on the bench (2026-07-28) rotated 29 times and
-/// found the index **already full at the first rotation**: every chunk of that run was untracked,
-/// retention could reclaim nothing, and the only witness was one `chunk index full` warning that
-/// scrolls past. At the 4 MB / 60 s bounds that run used, a chunk lands every ~25 s, so 64 entries
-/// was ~27 minutes of cumulative logging — less than a drive to work. 256 entries is ~1.8 hours and
-/// costs 3 KB (12 B an entry, below) against the 1.5 KB the old default spent. Confirmed chunks now
-/// recycle slots under index pressure, so capacity is sized for the longest stretch the collector has
-/// not yet confirmed, not for the whole card. Refusals are still counted and printed in sd_logger's
-/// periodic stats line (`index_refused=`), so a run that outgrows even that window says so every stats
-/// interval rather than once.
-///
-/// Two ways further out: raise the macro from the build — `collection: max_chunks:` does exactly
-/// that, and even the 2048 the schema allows is only 24 KB of the ~100–200 KB free — or have the
-/// writer re-scan the directory and rebuild the index in seq order each retention pass so the set it
-/// holds is always the *oldest* window rather than the first one the boot scan happened to see. The
-/// second is the honest fix for a card that outruns any fixed index, and is a decision about SD
-/// access cost, not about this header.
+/// The index uses 12 bytes per entry. Runtime `add()` refuses a full index until the writer has
+/// unlinked a file and released its slot. Files left untracked are counted in `index_refused`.
 
 #include <algorithm>
 #include <cstddef>
@@ -64,9 +42,7 @@
 
 /// How many chunks the in-RAM index holds. Static, like every other allocation in this component.
 /// Overridable from the build — `collection: max_chunks:` emits this define from the component's
-/// Python, the same way `SD_LOG_MAX_SOURCES` is sized. `add()` still refuses when it is reached; the
-/// writer may first delete a collected CONFIRMED chunk to make room, but this class never silently
-/// forgets a file that may still exist.
+/// Python, the same way `SD_LOG_MAX_SOURCES` is sized.
 #ifndef SD_LOG_MAX_CHUNKS
 static constexpr int SD_LOG_MAX_CHUNKS = 256;
 #endif
@@ -220,6 +196,22 @@ inline bool seq_before(uint32_t a, uint32_t b) {
   return aa < bb;  // too far apart to be neighbours across the wrap; magnitude decides.
 }
 
+/// Combine loss windows by sequence age, including batches deleted out of sequence order.
+inline void merge_discard_stats(DiscardStats &window, const DiscardStats &added) {
+  if (added.chunks == 0)
+    return;
+  if (window.chunks == 0) {
+    window = added;
+    return;
+  }
+  window.chunks += added.chunks;
+  window.bytes += added.bytes;
+  if (seq_before(added.first_seq, window.first_seq))
+    window.first_seq = added.first_seq;
+  if (seq_before(window.last_seq, added.last_seq))
+    window.last_seq = added.last_seq;
+}
+
 /// Parse a chunk filename into its sequence number and the state its *name* implies.
 ///
 /// Accepts `L#######.LOG` (SEALED) and `L#######.UPL` (CONFIRMED), and nothing else. Note what it
@@ -358,7 +350,7 @@ class CollectionPolicy {
 
   /// `collection: {enabled: false}`, or no `collection:` block at all — the card fills and the
   /// writer stops, which is what every release before this one did. The index stays: listing and
-  /// serving are useful without retention, and only `next_victim()` goes quiet.
+  /// serving are useful without retention, and victim selection is disabled.
   void disable() { this->enabled_ = false; }
 
   bool enabled() const { return this->enabled_; }
@@ -397,12 +389,36 @@ class CollectionPolicy {
     return true;
   }
 
-  /// The boot scan's entry point: parse a directory entry and track it if it is a chunk. `false`
-  /// for anything `parse_chunk_name()` rejects, and the set is left untouched.
-  ///
-  /// This is the one path whose `bytes` did not come from this component's own writer — it is
-  /// `st_size` off the card, and the file may be a stranger. Sizes past 4 GiB are saturated rather
-  /// than truncated on the way into the entry; see `ChunkEntry`.
+  /// Keep one slot free for OPEN. A matching .LOG takes precedence over .UPL for the same seq.
+  /// Only the directory scan calls this, before opening the current file or admitting transfers.
+  void consider_scanned_chunk(uint32_t seq, ChunkState state) {
+    if (seq > SD_LOG_SEQ_MAX || (state != ChunkState::CHUNK_STATE_SEALED && state != ChunkState::CHUNK_STATE_CONFIRMED))
+      return;
+    ChunkEntry *entry = this->find_mut_(seq);
+    if (entry != nullptr) {
+      if (state == ChunkState::CHUNK_STATE_SEALED && entry->state == ChunkState::CHUNK_STATE_CONFIRMED &&
+          !entry->serving)
+        entry->state = state;
+      return;
+    }
+    const ChunkEntry candidate{seq, 0, state, false};
+    if (this->count_ + 1 < SD_LOG_MAX_CHUNKS) {
+      this->chunks_[this->count_++] = candidate;
+      return;
+    }
+    const ChunkEntry *worst = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true);
+    if (worst == nullptr)
+      worst = this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
+    if (worst != nullptr &&
+        (worst->state == state ? seq_before(worst->seq, seq) : state == ChunkState::CHUNK_STATE_SEALED)) {
+      this->chunks_[worst - this->chunks_] = candidate;
+    }
+  }
+
+  /// Set the size after the scan has finished selecting entries.
+  void set_scanned_bytes(uint16_t index, uint64_t bytes) { this->chunks_[index].bytes = chunk_bytes(bytes); }
+
+  /// Parse and add one chunk. The size saturates at the field limit.
   bool add_name(const char *name, uint64_t bytes) {
     uint32_t seq = 0;
     ChunkState state = ChunkState::CHUNK_STATE_NONE;
@@ -473,8 +489,8 @@ class CollectionPolicy {
   uint16_t count() const { return this->count_; }
   bool full() const { return this->count_ >= SD_LOG_MAX_CHUNKS; }
 
-  /// Index into the tracked set, in insertion order — `nullptr` past the end. Iteration order is
-  /// not sequence order; ask `oldest_uncollected()` or `next_victim()` for that.
+  /// Index into the tracked set in storage order, with `nullptr` past the end.
+  /// Use `oldest_uncollected()` or `next_victim()` for sequence order.
   const ChunkEntry *at(uint16_t index) const { return index < this->count_ ? &this->chunks_[index] : nullptr; }
 
   const ChunkEntry *find(uint32_t seq) const {
@@ -493,8 +509,7 @@ class CollectionPolicy {
   }
 
   /// Deletable under the *normal* flow: CONFIRMED, and not currently being served. The pressure
-  /// path that deletes SEALED chunks is data loss and goes through `next_victim()` alone, so that
-  /// no caller can reach it by asking a question this innocuous.
+  /// paths that delete SEALED chunks select their victims explicitly and bill the loss.
   bool is_deletable(uint32_t seq) const {
     const ChunkEntry *entry = this->find(seq);
     return entry != nullptr && entry->state == ChunkState::CHUNK_STATE_CONFIRMED && !entry->serving;
@@ -574,14 +589,15 @@ class CollectionPolicy {
     return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, nullptr, keep);
   }
 
-  /// Which chunk may be deleted solely to free an index slot. This is retention pressure, but not
-  /// card-fill pressure: it is allowed to spend only the collected free list, never the
-  /// never-collected SEALED fallback. A busy CONFIRMED chunk is skipped the same way
-  /// `next_victim()` skips it, and if all confirmed chunks are busy the answer is "wait/refuse".
-  const ChunkEntry *index_pressure_victim() const {
+  /// Reclaim a slot at rotation even when the card's fill is below the retention threshold.
+  /// Try eligible CONFIRMED chunks before SEALED ones. `after` advances past a failed unlink.
+  const ChunkEntry *index_pressure_victim(const ChunkEntry *after = nullptr) const {
     if (!this->enabled_ || !this->full())
       return nullptr;
-    return this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true);
+    if (after != nullptr && after->state == ChunkState::CHUNK_STATE_SEALED)
+      return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, after);
+    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true, after);
+    return victim != nullptr ? victim : this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
   }
 
   /// The file is gone: drop the entry and, if it was SEALED, bill it to the discard window.
@@ -595,16 +611,8 @@ class CollectionPolicy {
     ChunkEntry *entry = this->find_mut_(seq);
     if (entry == nullptr || entry->state == ChunkState::CHUNK_STATE_OPEN || entry->serving)
       return false;
-    if (entry->state == ChunkState::CHUNK_STATE_SEALED) {
-      // Never collected: this is the loss the `#gap` line exists to state in-band.
-      if (this->pending_chunks_ == 0)
-        this->pending_first_seq_ = entry->seq;
-      this->pending_last_seq_ = entry->seq;
-      this->pending_chunks_++;
-      this->pending_bytes_ += entry->bytes;
-      this->discarded_chunks_++;
-      this->discarded_bytes_ += entry->bytes;
-    }
+    if (entry->state == ChunkState::CHUNK_STATE_SEALED)
+      this->record_discards({1, entry->bytes, entry->seq, entry->seq});
     this->erase_(entry);
     return true;
   }
@@ -624,7 +632,14 @@ class CollectionPolicy {
   /// room, exactly like the `#drop` pass compares against its `marked_` baseline: taking the window
   /// and then discovering the line does not fit would drop the only in-band record that the data
   /// was lost. A pure peek — it consumes nothing, however often it is called.
-  bool has_pending_discards() const { return this->pending_chunks_ != 0; }
+  bool has_pending_discards() const { return this->pending_discards_.chunks != 0; }
+
+  /// Bill never-collected files that have gone, including surplus .LOG files outside the index.
+  void record_discards(const DiscardStats &window) {
+    merge_discard_stats(this->pending_discards_, window);
+    this->discarded_chunks_ += window.chunks;
+    this->discarded_bytes_ += window.bytes;
+  }
 
   /// Read **and clear** the window: chunk count, byte total and the seq range that went away since
   /// the last call. Read-and-clear rather than the `#drop` pass's read-and-mark because the seq
@@ -632,9 +647,7 @@ class CollectionPolicy {
   /// reconstruct a delta but not a first/last pair. A second call on an empty window is zeroed, not
   /// a repeat, or a loss would print a duplicate `#gap` into every file that rotates after it.
   ///
-  /// `first_seq`/`last_seq` are the ends **in the order retention emptied the window**, not a
-  /// numeric min and max: sorting them prints `#gap,…,0,9999999` across the wrap and claims the
-  /// entire card went away.
+  /// `first_seq`/`last_seq` are the oldest and newest discarded seqs by `seq_before()`.
   ///
   /// They are also not a claim that everything between them is gone. Only SEALED discards are
   /// billed here, so a chunk the puller confirmed mid-window never enters the count while the
@@ -646,12 +659,8 @@ class CollectionPolicy {
   ///
   /// Call it only when the `#gap` line is definitely going to be written.
   DiscardStats take_pending_discards() {
-    const DiscardStats window{this->pending_chunks_, this->pending_bytes_, this->pending_first_seq_,
-                              this->pending_last_seq_};
-    this->pending_chunks_ = 0;
-    this->pending_bytes_ = 0;
-    this->pending_first_seq_ = 0;
-    this->pending_last_seq_ = 0;
+    const DiscardStats window = this->pending_discards_;
+    this->pending_discards_ = {};
     return window;
   }
 
@@ -678,8 +687,7 @@ class CollectionPolicy {
     return nullptr;
   }
 
-  /// Close the hole rather than swapping the last entry in: `at()` promises insertion order, and
-  /// the boot scan's order is the only clue a dump gives about how the card was found.
+  /// Close the hole and preserve the relative order of the remaining entries.
   void erase_(ChunkEntry *entry) {
     std::move(entry + 1, this->chunks_ + this->count_, entry);
     this->count_--;
@@ -714,10 +722,7 @@ class CollectionPolicy {
   uint64_t max_file_us_{0};
 
   /// The un-emitted `#gap` window.
-  uint32_t pending_chunks_{0};
-  uint64_t pending_bytes_{0};
-  uint32_t pending_first_seq_{0};
-  uint32_t pending_last_seq_{0};
+  DiscardStats pending_discards_{};
 
   /// Lifetime, never cleared.
   uint32_t discarded_chunks_{0};

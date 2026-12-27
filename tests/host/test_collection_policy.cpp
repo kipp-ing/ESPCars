@@ -24,10 +24,13 @@
 #include "harness.h"
 #include "collection_policy.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <random>
 #include <string>
+#include <vector>
 
 using esphome::sd_logger::chunk_bytes;
 using esphome::sd_logger::ChunkEntry;
@@ -444,32 +447,110 @@ TEST(collection_index_pressure_reclaims_one_confirmed_chunk_and_add_retries) {
   CHECK_EQ(policy.discarded_bytes(), 0u);
 }
 
-TEST(collection_index_pressure_refuses_when_only_sealed_chunks_exist) {
+TEST(collection_index_pressure_overwrites_the_oldest_sealed_chunk) {
   CollectionPolicy policy = make_policy(90);
   for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
-  CHECK(policy.full());
+    CHECK(policy.add(i, i + 1, ChunkState::CHUNK_STATE_SEALED));
 
-  CHECK(policy.index_pressure_victim() == nullptr);
-  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
-  CHECK_EQ(policy.count(), CAP);
-  CHECK_EQ(policy.discarded_chunks(), 0u);
-  CHECK(!policy.has_pending_discards());
+  const ChunkEntry *victim = policy.index_pressure_victim();
+  CHECK_EQ(seq_of(victim), 0u);
+  CHECK(policy.discard(seq_of(victim)));
+  CHECK(policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
+  CHECK(policy.full());
+  CHECK_EQ(policy.discarded_chunks(), 1u);
+  CHECK_EQ(policy.discarded_bytes(), 1u);
 }
 
-TEST(collection_index_pressure_skips_a_confirmed_chunk_being_served) {
+TEST(collection_index_pressure_falls_back_when_confirmed_is_busy) {
   CollectionPolicy policy = make_policy(90);
-  for (uint32_t i = 0; i < CAP; i++)
-    CHECK_MSG(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED), std::to_string(i));
+  for (uint32_t i = 0; i + 1 < CAP; i++)
+    CHECK(policy.add(i, 1, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.add(CAP - 1, 1, ChunkState::CHUNK_STATE_OPEN));
   CHECK(policy.confirm(0));
   CHECK(policy.mark_serving(0));
+  CHECK(policy.mark_serving(1));
 
-  CHECK(policy.index_pressure_victim() == nullptr);
-  CHECK(!policy.add(CAP, 1, ChunkState::CHUNK_STATE_OPEN));
-  CHECK_EQ(policy.count(), CAP);
+  CHECK_EQ(seq_of(policy.index_pressure_victim()), 2u);
+  CHECK(policy.next_victim(100) == nullptr);
+  for (uint32_t i = 2; i + 1 < CAP; i++)
+    CHECK(policy.mark_serving(i));
+  CHECK(policy.index_pressure_victim() == nullptr);  // Only OPEN and busy chunks remain.
 
   policy.clear_serving(0);
   CHECK_EQ(seq_of(policy.index_pressure_victim()), 0u);
+  policy.disable();
+  CHECK(policy.index_pressure_victim() == nullptr);
+}
+
+TEST(collection_mount_scan_matches_a_sorted_reference) {
+  constexpr auto SEALED = ChunkState::CHUNK_STATE_SEALED;
+  constexpr auto CONFIRMED = ChunkState::CHUNK_STATE_CONFIRMED;
+  std::mt19937 rng(31);
+  for (const uint32_t sealed_stride : {1u, 3u}) {
+    std::vector<std::pair<uint32_t, ChunkState>> input, expected;
+    for (uint32_t seq = 0; seq < CAP + 43; ++seq) {
+      const auto state = seq % sealed_stride == 0 ? SEALED : CONFIRMED;
+      expected.emplace_back(seq, state);
+      input.emplace_back(seq, state);
+      if (state == SEALED && seq % 9 == 0)
+        input.emplace_back(seq, CONFIRMED);
+    }
+    std::sort(expected.begin(), expected.end(), [](const auto &a, const auto &b) {
+      return a.second != b.second ? a.second == SEALED : a.first > b.first;
+    });
+    for (const bool enabled : {false, true}) {
+      for (int permutation = 0; permutation < 20; ++permutation) {
+        std::shuffle(input.begin(), input.end(), rng);
+        CollectionPolicy policy;
+        if (enabled)
+          policy.configure(90);
+        for (const auto &[seq, state] : input)
+          policy.consider_scanned_chunk(seq, state);
+        CHECK_EQ(policy.count(), CAP - 1);
+        CHECK_EQ(policy.discarded_chunks(), 0u);
+        for (uint32_t i = 0; i < expected.size(); ++i) {
+          const auto &[seq, state] = expected[i];
+          const auto *entry = policy.find(seq);
+          if (i < CAP - 1)
+            CHECK_EQ(state_of(entry), state);
+          else
+            CHECK(entry == nullptr);
+        }
+      }
+    }
+  }
+}
+
+TEST(collection_mount_scan_selects_the_newest_across_wrap) {
+  CollectionPolicy policy;
+  constexpr uint32_t first = SD_LOG_SEQ_MODULUS - CAP / 2;
+  for (uint32_t i = CAP; i > 0; --i)
+    policy.consider_scanned_chunk((first + i - 1) % SD_LOG_SEQ_MODULUS, ChunkState::CHUNK_STATE_SEALED);
+  CHECK_EQ(policy.count(), CAP - 1);
+  CHECK(policy.find(first) == nullptr);
+  CHECK(policy.find(first + 1) != nullptr);
+  CHECK(policy.find(0) != nullptr);
+  policy.configure(90);
+  CHECK(policy.add(CAP, 0, ChunkState::CHUNK_STATE_OPEN));
+  CHECK_EQ(seq_of(policy.index_pressure_victim()), first + 1);
+}
+
+TEST(collection_unordered_discard_window_merges_endpoints_and_billing) {
+  CollectionPolicy policy;
+  policy.record_discards({1, 2048, 0, 0});
+  policy.record_discards({1, 1024, SD_LOG_SEQ_MAX, SD_LOG_SEQ_MAX});
+  CHECK(policy.add(1, 30, ChunkState::CHUNK_STATE_CONFIRMED));
+  CHECK(policy.discard(1));
+  CHECK(policy.add(2, 60, ChunkState::CHUNK_STATE_SEALED));
+  CHECK(policy.discard(2));
+  const DiscardStats gap = policy.take_pending_discards();
+  CHECK_EQ(gap.chunks, 3u);
+  CHECK_EQ(gap.bytes, 3132u);
+  CHECK_EQ(gap.first_seq, SD_LOG_SEQ_MAX);
+  CHECK_EQ(gap.last_seq, 2u);
+  CHECK_EQ(policy.discarded_chunks(), gap.chunks);
+  CHECK_EQ(policy.discarded_bytes(), gap.bytes);
+  CHECK(!policy.has_pending_discards());
 }
 
 TEST(collection_index_pressure_and_fill_retention_do_not_double_count) {

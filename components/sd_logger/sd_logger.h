@@ -622,10 +622,11 @@ class SdLogger final : public Component {
 #endif
 #ifdef USE_SD_LOGGER_COLLECTION
   // Retention (design §7): above the fill threshold, ask the policy for a victim and unlink it.
-  // **Writer task only** — §8 gives every filesystem mutation to the writer, and an unlink from
-  // loop() would race the remount that card recovery runs on exactly this card.
+  // Setup before the writer starts, then writer task only. The main loop may not race recovery
+  // with an unlink.
   void retention_pass_();
   void retention_at_mount_();
+  void prune_surplus_at_mount_();
   bool discard_retention_victim_(uint8_t fill, const uint32_t *keep = nullptr);
   bool reclaim_index_pressure_slot_();
   bool discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState state, const char *reason, uint8_t fill_percent,
@@ -639,6 +640,7 @@ class SdLogger final : public Component {
   void drain_confirms_();
 #endif
   bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
+  void finish_mount_();
   void restart_after_format_(bool success, uint64_t total);
   const char *card_failure_{nullptr};
   void emergency_close_();
@@ -836,9 +838,7 @@ class SdLogger final : public Component {
   std::atomic<uint32_t> write_lost_text_{0};
   // Confirm renames that failed with an error other than ENOENT. Writer task writes, httpd reads.
   std::atomic<uint32_t> confirm_rename_failed_{0};
-  // Chunks the index would not take: the boot scan past capacity, and every rotation once the index
-  // is full. Written by the writer task (and setup's scan), read from loop() — atomic for the same
-  // reason the drop counters are, not because it is hot. It moves once per rotation at worst.
+  // Untracked files left on the card after mount or rotation. Writer/boot increments, loop reads.
   std::atomic<uint32_t> index_refused_{0};
   // F2c R3. Written once per boot read (setup, or the writer task after a first-mount recovery),
   // read from loop() and the httpd task.
@@ -898,6 +898,11 @@ class SdLogger final : public Component {
   // `index_mux_`, including the writer's own, and `dump_config`/the stats line still report
   // configured values only because those are written by codegen before any task exists.
   CollectionPolicy collection_;
+#ifdef USE_SD_LOGGER_COLLECTION
+  // Counts from the scan, consumed by mount retention.
+  uint32_t mount_surplus_{0};
+  uint32_t mount_newest_surplus_{0};
+#endif
   // §8a. Created in setup() only when a server was asked for; null otherwise, and `IndexLock` is
   // then a null check. Guards every `this->collection_.` in this component bar the accessors that
   // only read configuration — `enabled()`, `retention_percent()`, `should_rotate()` — which codegen
@@ -966,8 +971,8 @@ class SdLogger final : public Component {
   // can. Also gates `collection_confirm()`, so a confirm cannot be answered 200 into an intent queue
   // whose draining task is on its way out (the emergency path).
   //
-  // Cleared by `unmount_card_()` before the drain and set by `mount_card_()` after a successful
-  // mount, so it is false for the whole teardown/remount window and for the whole emergency close.
+  // Closed by `unmount_card_()` before the drain and opened by `finish_mount_()` after the scan,
+  // retention and clock learning. It stays closed throughout an emergency close.
   bool serving_open_{false};
 #endif
 

@@ -380,6 +380,11 @@ def test_every_extract_line_has_an_origin_or_explicit_synthetic_allowance(tmp_pa
                 '#include "espcars_task_priorities.h"': 1,
                 "using esphome::sd_logger::SD_WRITER_PRIORITY;": 1,
                 "using esphome::sd_logger::SD_VCC_MONITOR_PRIORITY;": 1,
+                # Alias the two real card paths behind the fixture's canned paths.
+                "#define open_next_file_ open_next_file_on_card_": 1,
+                "#undef open_next_file_": 1,
+                "#define discard_reserved_chunk_ discard_reserved_chunk_on_card_": 1,
+                "#undef discard_reserved_chunk_": 1,
                 # Ten wrapper heads, with one synthetic closing brace each, plus the stats excerpt.
                 "void SdLogger::setup_stats() {": 1,
                 "void SdLogger::setup_writer() {": 1,

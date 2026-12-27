@@ -178,10 +178,8 @@ is a captured log line finding the text ring full (raise
 `esphome_logs.buffer_depth`), `card_dropped` is what was lost because
 there was no writable file at all — the card is gone, not merely slow, and
 `mounted=0` is why. CAN tap records wait in their tap rings meanwhile, so
-what overflows there during an outage counts in `tap_dropped`. `index_refused` is not a drop: it counts chunks the
-collection index couldn't track even after trying to reclaim a confirmed
-chunk (§3.5), which is a `collection.max_chunks` / collection cadence
-question, never a throughput one. `tap_hw` is the highest combined RX and TX
+what overflows there during an outage counts in `tap_dropped`. `index_refused` counts untracked files left on the card after mount or rotation
+(§3.5). `tap_hw` is the highest combined RX and TX
 tap occupancy observed on any one port since boot. `ring_hw` is the highest
 record-ring occupancy since boot. Both are counts of records.
 
@@ -330,18 +328,14 @@ task's priority, and the effect on bus timing is unmeasured (see
 `sdlog-collection-design.md` §9.1), so don't add `serve: true` to a
 bus-critical board casually.
 
-**Watch the card, not just the logs, once retention is armed.** Above
-`retention_percent`, retention deletes CONFIRMED chunks first. If none are
-available, it deletes never-collected SEALED chunks and states that loss
-in-band as a `#gap,<t_us>,<chunks>,<bytes>,<first_seq>,<last_seq>` line so a
-card found later doesn't read as a quiet period. `script/sdlog.py check
---verbose` reports it. Separately, if the index fills below the card-fill
-threshold, confirmed `.UPL` chunks are also the free list: the oldest
-non-serving confirmed file is deleted and the new chunk is tracked. A card
-that produces chunks faster than they are confirmed will still hit
-`collection.max_chunks`; those refused chunks are untracked and unservable
-until a remount can see them. Size `max_chunks` for the longest stretch the
-device will run **without confirmations**, not for a single drive.
+At mount the index keeps the newest unconfirmed chunks, then the newest confirmed
+chunks, with one slot reserved for the new file. With retention enabled the
+logger removes surplus at mount. At rotation a full index reclaims the oldest
+confirmed chunk available for deletion, then the oldest available unconfirmed
+chunk. The open chunk and active transfers are protected. Deleting an uncollected
+chunk records its loss in `#gap`, shown by `script/sdlog.py check --verbose`.
+Size `max_chunks` for the longest stretch the device will run without
+confirmations.
 
 #### ESP32-C5 with PSRAM
 
@@ -535,11 +529,11 @@ rings fully.
 
 | key | meaning |
 |---|---|
-| `enabled` | default `true`; the **card** half — chunk index, retention, the `#gap` marker. `false` is declared-but-down: nothing indexed, retained or served |
+| `enabled` | default `true`; enables retention and its `#gap` reporting. With `false`, the index still tracks chunks and retention leaves surplus on the card |
 | `serve` | default `true`; the **network** half — whether the `esp_http_server` runs at all. `false` is a real config: chunks collected by pulling the card, or a bench soak that must not add WiFi's effect on bus timing to what it's measuring |
 | `port` | default `8080`; must not collide with `web_server`'s port (V25) |
 | `retention_percent` | default `80`, strictly 1–99; card fill that arms "drop oldest un-collected" |
-| `max_chunks` | default `256`, 16–2048; in-RAM index capacity, 12 bytes/entry. Confirmed chunks act as the free list when the index is full: the oldest non-serving `.UPL` is deleted and the new chunk is tracked. Size this for the longest unconfirmed stretch; if the index fills with only `.LOG` chunks, new chunks are still refused rather than forgetting files that remain on the card |
+| `max_chunks` | default `256`, 16–2048; RAM index capacity at 12 bytes per entry, including the open chunk. With retention enabled, mount removes surplus and rotation recycles the oldest available confirmed chunk or falls back to the oldest available unconfirmed chunk |
 
 `collection.enabled: true` with `serve: true` (the default) requires a
 `wifi:` block (V22) — otherwise the server binds an interface that never
@@ -660,7 +654,7 @@ precedence over the reason.
 | `vcc_read_failures` (stats line when nonzero, `/sdlog/status`) | VCC monitor ADC reads that returned no sample. A failed read never counts as low and breaks a low streak, so it cannot trip a false power loss. Four in a row raise the component warning and one `W` line per boot ("power-loss protection blind") until a read succeeds |
 | `confirm_rename_failed` (stats line when nonzero, `/sdlog/status`) | a confirmed chunk the card could not rename to `.UPL`. With retention on it stays confirmed and retention reclaims the `.LOG`; with retention off it goes back to SEALED and is listed again, so the collector's next confirm retries the rename |
 | `collection server not running — retrying in <n> s` | the collection server failed to start (heap or sockets — the `E` line before it says which). It is retried with a doubling backoff up to 5 min, and the component warning stays up until it runs; `/sdlog/status` cannot say this, because that server serves it |
-| `index_refused` climbing (or nonzero) | the in-RAM index filled and had no confirmed, non-serving chunk to reclaim for at least one rotation — raise `collection.max_chunks`, collect more often, or shorten the unconfirmed stretch. Refused chunks are not listed, served or reclaimed until a remount can see them |
+| `index_refused` climbing (or nonzero) | untracked files were left on the card after a mount or rotation. If the highest-numbered chunk on the card is surplus, mount keeps it until a successor exists and reports it as `kept newest` |
 | a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c) if it has a complete line, or removes it if it has none. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
 | `boot: Lxxxxxxx.LOG held no complete line (reset before its first flush) — removed` | the reset left no complete header or records, and boot removed the file from the card and the chunk index |
 | `#close,@<t>,recovered` as the last line | the file was cut by a power loss and sealed by the next boot (F2c): complete up to its last whole line, and collected like any other chunk |
