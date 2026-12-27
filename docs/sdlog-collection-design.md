@@ -270,8 +270,9 @@ On `ENOSPC` the writer reclaims a victim and retries the same write. With no
 victim it holds the open file and buffered bytes for the next retention pass.
 With retention off, a full card stops logging for the run.
 
-**Index capacity.** A single directory scan keeps the newest SEALED chunks,
-then the newest CONFIRMED chunks, reserving one slot for OPEN. Both names of a
+**Index capacity.** A single FatFs directory scan reads names and sizes and
+keeps the newest SEALED chunks, then the newest CONFIRMED chunks, reserving one
+slot for OPEN. Both names of a
 selected sequence stay on the card, with `.LOG` taking the index slot.
 At a writable mount with retention enabled, a second walk runs only if there is
 surplus, unlinks surplus files and bills deleted `.LOG` files as loss. It runs
@@ -280,9 +281,10 @@ predecessor on the card until a successor exists. Surplus left behind counts
 in `index_refused`, including when retention is disabled.
 
 With retention enabled, a full index at rotation reclaims the oldest non-serving
-CONFIRMED chunk or the oldest non-serving SEALED chunk. It tries the next
-eligible candidate after an unlink failure, bounded by the index count. The OPEN
-chunk and chunks being served are protected.
+CONFIRMED chunk or the oldest non-serving SEALED chunk. With unambiguous numbering,
+an open blocked by a full directory or card uses the same order below index
+capacity. The eight victim attempts are shared across both paths. Mount's first
+open protects the newest chunk. The OPEN chunk and chunks being served are protected.
 
 **The gap must be stated in-band.** This mirrors the design already in the file
 format: `#drop` markers are emitted when a counter moves, and `card_dropped` is

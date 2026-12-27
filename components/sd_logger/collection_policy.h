@@ -112,9 +112,8 @@ enum class ChunkState : uint8_t {
 /// chunk is bounded by `max_file_bytes_`, which is itself a `uint32_t`, so no file this component
 /// writes reaches 4 GiB.
 ///
-/// The one caller that can present a larger number is the boot scan, which takes `st_size` from
-/// `stat()` — and that file may be a stale or foreign one that merely happens to be named
-/// `L#######.LOG`. Such a size is **saturated on the way in, never truncated** (`chunk_bytes()`),
+/// The mount scan reads the size from the directory entry. A stale or foreign file named
+/// `L#######.LOG` can exceed that bound. Its size is **saturated, never truncated** (`chunk_bytes()`),
 /// because saturation is the only narrowing that stays monotone: `min(x, 0xFFFFFFFF)` never orders
 /// two sizes the wrong way round, while truncation wraps a 4 GiB file to **0 bytes** and bills a
 /// discarded chunk as costing nothing at all. Both narrowings under-state an oversized file; only
@@ -391,17 +390,19 @@ class CollectionPolicy {
 
   /// Keep one slot free for OPEN. A matching .LOG takes precedence over .UPL for the same seq.
   /// Only the directory scan calls this, before opening the current file or admitting transfers.
-  void consider_scanned_chunk(uint32_t seq, ChunkState state) {
+  void consider_scanned_chunk(uint32_t seq, ChunkState state, uint64_t bytes) {
     if (seq > SD_LOG_SEQ_MAX || (state != ChunkState::CHUNK_STATE_SEALED && state != ChunkState::CHUNK_STATE_CONFIRMED))
       return;
     ChunkEntry *entry = this->find_mut_(seq);
     if (entry != nullptr) {
       if (state == ChunkState::CHUNK_STATE_SEALED && entry->state == ChunkState::CHUNK_STATE_CONFIRMED &&
-          !entry->serving)
+          !entry->serving) {
         entry->state = state;
+        entry->bytes = chunk_bytes(bytes);
+      }
       return;
     }
-    const ChunkEntry candidate{seq, 0, state, false};
+    const ChunkEntry candidate{seq, chunk_bytes(bytes), state, false};
     if (this->count_ + 1 < SD_LOG_MAX_CHUNKS) {
       this->chunks_[this->count_++] = candidate;
       return;
@@ -414,9 +415,6 @@ class CollectionPolicy {
       this->chunks_[worst - this->chunks_] = candidate;
     }
   }
-
-  /// Set the size after the scan has finished selecting entries.
-  void set_scanned_bytes(uint16_t index, uint64_t bytes) { this->chunks_[index].bytes = chunk_bytes(bytes); }
 
   /// Parse and add one chunk. The size saturates at the field limit.
   bool add_name(const char *name, uint64_t bytes) {
@@ -589,17 +587,18 @@ class CollectionPolicy {
     return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, nullptr, keep);
   }
 
-  /// Reclaim a slot at rotation even when the card's fill is below the retention threshold.
-  /// Try eligible CONFIRMED chunks before SEALED ones. `after` advances past a failed unlink.
-  const ChunkEntry *index_pressure_victim(const ChunkEntry *after = nullptr, bool allow_sealed = true) const {
-    if (!this->enabled_ || !this->full())
+  /// Reclaim a slot at rotation or after an open fails for lack of directory space.
+  /// Try eligible CONFIRMED chunks before SEALED ones. An initial open may protect the predecessor.
+  const ChunkEntry *index_pressure_victim(const ChunkEntry *after = nullptr, bool allow_sealed = true,
+                                          bool under_capacity = false, const uint32_t *keep = nullptr) const {
+    if (!this->enabled_ || (!under_capacity && !this->full()))
       return nullptr;
     if (after != nullptr && after->state == ChunkState::CHUNK_STATE_SEALED)
-      return allow_sealed ? this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, after) : nullptr;
-    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true, after);
+      return allow_sealed ? this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, after, keep) : nullptr;
+    const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true, after, keep);
     if (victim != nullptr || !allow_sealed)
       return victim;
-    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
+    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, nullptr, keep);
   }
 
   /// The file is gone: drop the entry and, if it was SEALED, bill it to the discard window.

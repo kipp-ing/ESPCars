@@ -505,15 +505,17 @@ TEST(collection_mount_scan_matches_a_sorted_reference) {
         if (enabled)
           policy.configure(90);
         for (const auto &[seq, state] : input)
-          policy.consider_scanned_chunk(seq, state);
+          policy.consider_scanned_chunk(seq, state, state == SEALED ? seq + 1 : seq + 2);
         CHECK_EQ(policy.count(), CAP - 1);
         CHECK_EQ(policy.discarded_chunks(), 0u);
         for (uint32_t i = 0; i < expected.size(); ++i) {
           const auto &[seq, state] = expected[i];
           const auto *entry = policy.find(seq);
-          if (i < CAP - 1)
+          if (i < CAP - 1) {
             CHECK_EQ(state_of(entry), state);
-          else
+            if (entry != nullptr)
+              CHECK_EQ(entry->bytes, state == SEALED ? seq + 1 : seq + 2);
+          } else
             CHECK(entry == nullptr);
         }
       }
@@ -525,7 +527,7 @@ TEST(collection_mount_scan_selects_the_newest_across_wrap) {
   CollectionPolicy policy;
   constexpr uint32_t first = SD_LOG_SEQ_MODULUS - CAP / 2;
   for (uint32_t i = CAP; i > 0; --i)
-    policy.consider_scanned_chunk((first + i - 1) % SD_LOG_SEQ_MODULUS, ChunkState::CHUNK_STATE_SEALED);
+    policy.consider_scanned_chunk((first + i - 1) % SD_LOG_SEQ_MODULUS, ChunkState::CHUNK_STATE_SEALED, i);
   CHECK_EQ(policy.count(), CAP - 1);
   CHECK(policy.find(first) == nullptr);
   CHECK(policy.find(first + 1) != nullptr);

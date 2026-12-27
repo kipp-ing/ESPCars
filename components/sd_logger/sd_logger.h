@@ -596,7 +596,7 @@ class SdLogger final : public Component {
   // Raw 400 kHz SPI on the logger's own pins with CS as a plain GPIO, shared by both of the above.
   bool open_raw_spi_(spi_device_handle_t *dev, bool *owns_bus);
   void close_raw_spi_(spi_device_handle_t dev, bool owns_bus);
-  bool open_next_file_();
+  bool open_next_file_(bool at_mount = false);
   void rotate_file_();
   void open_rotated_file_();
   // Both rotation bounds, tested against the writer pass's single clock read. Rotation is decided
@@ -626,7 +626,7 @@ class SdLogger final : public Component {
   // with an unlink.
   void retention_pass_();
   bool discard_retention_victim_(uint8_t fill, const uint32_t *keep = nullptr);
-  bool reclaim_index_pressure_slot_();
+  bool reclaim_index_pressure_slot_(uint16_t &attempts, bool under_capacity, const uint32_t *keep = nullptr);
   bool discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState state, const char *reason, uint8_t fill_percent,
                                bool have_fill);
 #endif
@@ -901,6 +901,7 @@ class SdLogger final : public Component {
   // Counts from the scan, consumed by mount retention.
   uint32_t mount_surplus_{0};
   uint32_t mount_newest_surplus_{0};
+  uint32_t mount_newest_chunk_{0};
   bool ambiguous_numbering_{false};
   // §8a. Created in setup() only when a server was asked for; null otherwise, and `IndexLock` is
   // then a null check. Guards every `this->collection_.` in this component bar the accessors that

@@ -332,15 +332,16 @@ At mount the index keeps the newest unconfirmed chunks, then the newest confirme
 chunks, with one slot reserved for the new file. With retention enabled the
 logger removes surplus at mount. At rotation a full index reclaims the oldest
 confirmed chunk available for deletion, then the oldest available unconfirmed
-chunk, with up to eight attempts per rotation. A card whose numbers span more
+chunk. The same order applies when a full card or root directory prevents
+opening a new file, with up to eight victim attempts per open. A card whose numbers span more
 than five million sequences or exhaust the seven-digit range keeps its surplus
 at mount and skips unconfirmed reclamation for index pressure. The open chunk
 and active transfers are protected. Deleting an uncollected
 chunk records its loss in `#gap`, shown by `script/sdlog.py check --verbose`.
 Size `max_chunks` for the longest stretch the device will run without
 confirmations.
-A C5 measurement of 155 files took 1.6 s at mount. CAN records can be lost during
-mount and count in `tap_dropped`.
+The mount walks read names and sizes directly from the directory. CAN records
+can be lost during mount and count in `tap_dropped`.
 
 #### ESP32-C5 with PSRAM
 
@@ -538,7 +539,7 @@ rings fully.
 | `serve` | default `true`; the **network** half — whether the `esp_http_server` runs at all. `false` is a real config: chunks collected by pulling the card, or a bench soak that must not add WiFi's effect on bus timing to what it's measuring |
 | `port` | default `8080`; must not collide with `web_server`'s port (V25) |
 | `retention_percent` | default `80`, strictly 1–99; card fill that arms "drop oldest un-collected" |
-| `max_chunks` | default `256`, 16–2048; RAM index capacity at 12 bytes per entry, including the open chunk. With retention enabled, mount removes surplus and rotation recycles the oldest available confirmed chunk or falls back to the oldest available unconfirmed chunk |
+| `max_chunks` | default `256`, 16–2048; RAM index capacity at 12 bytes per entry, including the open chunk. A FAT16 root with 512 entries can fill before this index. With retention enabled and unambiguous numbering, the logger can reclaim a chunk and retry the open |
 
 `collection.enabled: true` with `serve: true` (the default) requires a
 `wifi:` block (V22) — otherwise the server binds an interface that never
