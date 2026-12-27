@@ -1623,8 +1623,7 @@ static FRESULT walk_card_root(sdmmc_card_t *card, Visit visit, bool &complete,
       complete = true;
       break;
     }
-    if ((info.fattrib & AM_DIR) == 0)
-      visit(info);
+    visit(info);
   }
   const FRESULT close_result = f_closedir(&dir);
   complete = complete && close_result == FR_OK;
@@ -1664,7 +1663,7 @@ bool SdLogger::scan_next_seq_() {
           next = seq + 1;
           newest_chunk_names = 0;
         }
-        if (!is_chunk)
+        if (!is_chunk || (info.fattrib & AM_DIR) != 0)
           return;
         newest_chunk = std::max(newest_chunk, seq);
         if (seq + 1 == next)
@@ -1736,8 +1735,7 @@ bool SdLogger::open_next_file_([[maybe_unused]] bool at_mount) {
 #ifdef USE_SD_LOGGER_COLLECTION
   // Index pressure and filesystem pressure share the same victim budget.
   uint16_t attempts = 8;
-  const uint32_t *keep = at_mount ? &this->mount_newest_chunk_ : nullptr;
-  this->reclaim_index_pressure_slot_(attempts, false, keep);
+  const uint32_t *keep = at_mount ? &this->mount_newest_chunk_ : &seq;
   bool space_reported = false;
 #endif
   char name[SD_LOG_NAME_LEN];
@@ -1753,17 +1751,25 @@ bool SdLogger::open_next_file_([[maybe_unused]] bool at_mount) {
     const int open_error = errno;
 #ifdef USE_SD_LOGGER_COLLECTION
     if (this->collection_.enabled() && !this->ambiguous_numbering_ && (open_error == EACCES || open_error == ENOSPC)) {
-      if (!space_reported) {
-        ESP_LOGW(TAG, "open %s: directory or card is full (errno %d)", path, open_error);
-        space_reported = true;
+      struct stat target;
+      // FatFs also reports EACCES when a directory or a protected file owns the name.
+      if (open_error == ENOSPC || (::stat(path, &target) != 0 && errno == ENOENT)) {
+        if (!space_reported) {
+          ESP_LOGW(TAG, "open %s: directory or card is full (errno %d)", path, open_error);
+          space_reported = true;
+        }
+        if (this->reclaim_index_pressure_slot_(attempts, true, keep))
+          continue;
       }
-      if (this->reclaim_index_pressure_slot_(attempts, true, keep))
-        continue;
     }
 #endif
     ESP_LOGE(TAG, "open %s failed (errno %d)", path, open_error);
     return false;
   }
+#ifdef USE_SD_LOGGER_COLLECTION
+  // Reclaim index space after the open so a name collision cannot evict a chunk.
+  this->reclaim_index_pressure_slot_(attempts, false, keep);
+#endif
   // Seed the rotation counter from the real size, once: the file is opened for
   // append, so a resumed sequence may already hold data. This is also what the
   // header pad is measured against, so an appended file stays sector-aligned.
@@ -2218,7 +2224,7 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
         read_window(SD_LOG_CLOCK_TAIL_BYTES, nullptr, &tail);
       }
       close(fd);
-      if (is_log && !this->ambiguous_numbering_)
+      if (is_log)
         this->seal_torn_file_(seq, path, tail);
       break;  // one name per seq exists; the other extension is not a second file
     }
@@ -3482,18 +3488,20 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
   char path[SD_LOG_PATH_SIZE];
   snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
   int unlink_error = unlink(path) == 0 ? 0 : errno;
-#ifdef USE_SD_LOGGER_COLLECTION_SERVER
-  if (!never_collected && unlink_error == ENOENT) {
-    // A failed confirm rename can leave collected bytes under the .LOG name.
-    char sealed_name[SD_LOG_NAME_LEN];
-    format_chunk_name(sealed_name, seq, ChunkState::CHUNK_STATE_SEALED);
-    snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), sealed_name);
-    unlink_error = unlink(path) == 0 ? 0 : errno;
-    if (unlink_error == 0) {
-      ESP_LOGW(TAG, "%s: %s was never renamed; reclaimed it as %s", reason, name, sealed_name);
+  if (unlink_error == 0 || unlink_error == ENOENT) {
+    // Twins left by an interrupted rename can share a chain. Remove the twin before reusing clusters.
+    char twin_name[SD_LOG_NAME_LEN];
+    format_chunk_name(twin_name, seq,
+                      never_collected ? ChunkState::CHUNK_STATE_CONFIRMED : ChunkState::CHUNK_STATE_SEALED);
+    snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), twin_name);
+    const int twin_error = unlink(path) == 0 ? 0 : errno;
+    if (!never_collected && unlink_error == ENOENT) {
+      // A failed confirm rename can leave collected bytes under the .LOG name.
+      unlink_error = twin_error;
+    } else if (twin_error != 0 && twin_error != ENOENT) {
+      ESP_LOGW(TAG, "%s: unlink twin %s failed (errno %d)", reason, path, twin_error);
     }
   }
-#endif
   if (unlink_error != 0 && unlink_error != ENOENT) {
     // Keep a failed victim tracked and release its reservation so it can be served or retried.
     {
@@ -3502,15 +3510,6 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     }
     ESP_LOGW(TAG, "%s: unlink %s failed (errno %d)", reason, path, unlink_error);
     return false;
-  }
-  if (never_collected) {
-    // Twins left by an interrupted rename can share a chain. Remove the twin before reusing clusters.
-    char twin_name[SD_LOG_NAME_LEN];
-    format_chunk_name(twin_name, seq, ChunkState::CHUNK_STATE_CONFIRMED);
-    snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), twin_name);
-    if (unlink(path) != 0 && errno != ENOENT) {
-      ESP_LOGW(TAG, "%s: unlink twin %s failed (errno %d)", reason, path, errno);
-    }
   }
   // ENOENT lands here too: the file is gone either way, and an entry naming a file that does not
   // exist would be chosen again on every pass.
@@ -3646,7 +3645,7 @@ void SdLogger::prune_surplus_at_mount_() {
       [&](const FILINFO &info) {
         uint32_t seq;
         ChunkState state;
-        if (!parse_chunk_name(info.fname, &seq, &state))
+        if ((info.fattrib & AM_DIR) != 0 || !parse_chunk_name(info.fname, &seq, &state))
           return;
         {
           IndexLock lock(this->index_mux_, this->index_lock_stalls_);
