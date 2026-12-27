@@ -3667,10 +3667,11 @@ void SdLogger::prune_surplus_at_mount_() {
         if (this->dying_.load(std::memory_order_relaxed))
           return;
         if (unlink(path) == 0) {
-          if (sealed)
+          if (sealed) {
             merge_discard_stats(losses, {1, info.fsize, seq, seq});
-          else
+          } else {
             ++confirmed;
+          }
         } else if (errno == ENOENT) {
           ++missing;
         } else {
