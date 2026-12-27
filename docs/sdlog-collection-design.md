@@ -222,9 +222,8 @@ client's source. The authority throughout is `script/sdlog_collect.py` and the
   and reading each file's `#sdlog` header at index time would put card I/O on the
   httpd path for a display nicety. The keys are optional to the client; only
   `sdlog_collect.py index` notices, printing `span=-`.
-- **A confirm for an untracked seq** (§11.5): 404, for both readings — retention
-  discarded it mid-transfer, or the index was full when the file appeared and the
-  firmware cannot rename what it is not tracking. Neither loses data.
+- **A confirm for an untracked seq** (§11.5): 404. The firmware confirms indexed
+  chunks only.
 - **An unparseable `Range`** (§3.7 of the wire contract): ignored, and the whole
   file is served as 200. The client tolerates exactly that; the fake's 400 would
   be fatal for the chunk, because every non-416 4xx is.
@@ -263,16 +262,29 @@ At ~148 KB/s: **~520 MB/hour, ~12.4 GB/day continuous.** A 32 GB card holds
 about 60 hours. So "store everything all the time" is bounded by collection, and
 the policy for what happens when collection does not keep up *is* the feature.
 
-**Decision: drop oldest un-collected.** Above a fill threshold, delete
-oldest-first — CONFIRMED chunks preferentially, then SEALED ones that were never
-collected. The card is a circular buffer in which collected chunks are the free
-list. At mount the writer reclaims chunks until fill is below the threshold
-or no victim is available, then opens the first log. When a write hits
-`ENOSPC`, the writer discards a victim and retries the same write. If it runs
-out of victims, it holds the open file and buffered bytes
-and retries on the retention cadence. Producers keep counting ring overflows
-for the next `#drop` pass. With retention off, a full card stops logging for
-the run.
+**Card-fill retention.** At the threshold, reclaim the oldest eligible CONFIRMED
+chunk first. The oldest eligible SEALED chunk is the fallback when no CONFIRMED
+chunk exists. At mount, reclaim until fill falls below the threshold or no
+victim is available, preserving the newest indexed chunk for clock learning.
+On `ENOSPC` the writer reclaims a victim and retries the same write. With no
+victim it holds the open file and buffered bytes for the next retention pass.
+With retention off, a full card stops logging for the run.
+
+**Index capacity.** A single FatFs directory scan reads names and sizes and
+keeps the newest SEALED chunks, then the newest CONFIRMED chunks, reserving one
+slot for OPEN. Both names of a
+selected sequence stay on the card, with `.LOG` taking the index slot.
+At a writable mount with retention enabled, a second walk runs only if there is
+surplus, unlinks surplus files and bills deleted `.LOG` files as loss. It runs
+before fill-based retention and clock learning. It keeps the scan's sequence
+predecessor on the card until a successor exists. Surplus left behind counts
+in `index_refused`, including when retention is disabled.
+
+With retention enabled, a full index at rotation reclaims the oldest non-serving
+CONFIRMED chunk or the oldest non-serving SEALED chunk. With unambiguous numbering,
+an open blocked by a full directory or card uses the same order below index
+capacity. The eight victim attempts are shared across both paths. Mount's first
+open protects the newest chunk. The OPEN chunk and chunks being served are protected.
 
 **The gap must be stated in-band.** This mirrors the design already in the file
 format: `#drop` markers are emitted when a counter moves, and `card_dropped` is
@@ -299,16 +311,12 @@ binding: a window whose line *did* reach the card must never be stated twice.
 
 ### 7a. What the `#gap` fields mean — and what they deliberately do not
 
-`chunks` and `bytes` are the delta since the last marker, the same column `#drop`
-carries. `first_seq`/`last_seq` are **the endpoints of the window retention
-emptied, in the order it emptied it** — not a numeric min and max, and *not* a
-promise that every sequence number between them is missing.
+`chunks` and `bytes` are the loss since the last marker. `first_seq` and
+`last_seq` are the oldest and newest discarded sequences by `seq_before`,
+including when the mount walk deletes files in directory order.
 
-Two properties follow, and both have to be honoured by every reader:
-
-- **The endpoints are unsorted.** `seq` wraps at 9999999. A two-chunk window that
-  straddles the ceiling is `9999998..0`; sorting it first prints `0..9999999` and
-  claims the entire card went away.
+- **The endpoints follow sequence age across wrap.** A window that straddles the
+  ceiling can read `9999998..0`.
 - **The window can be punctured.** Only never-collected (SEALED) chunks are billed
   to the counters — deleting a CONFIRMED chunk is not a gap, because the collector
   already has it. So a confirm landing in the middle of a retention run leaves a
@@ -335,18 +343,17 @@ This section exists because it was missing: `log_format.h` and
 readings disagreed about whether the span was a loss claim, and nothing in the
 design doc arbitrated. The header docstrings now defer here.
 
-**Deleting must not race a read.** Retention only ever deletes CONFIRMED chunks,
-and a chunk becomes CONFIRMED only after the puller finished with it — so under
-normal flow the two never overlap. The exception is the pressure case where
-retention deletes SEALED chunks that were never collected; that path needs a
-"currently serving" guard so it skips a file with a transfer in flight.
+**Deleting must not race a read.** Rotation and fill-based retention choose and
+reserve the victim under the index lock, then release the lock for card I/O.
+During recovery, the serving gate opens after the scan, mount retention and
+clock learning. Mount pruning skips every indexed sequence.
 
 ---
 
 ## 8. Ownership — one mutator
 
-All filesystem mutations (open, append, rotate, rename, unlink) belong to the
-**writer task**. The httpd task only opens files read-only and posts intents
+Setup owns filesystem mutations before the writer starts. The **writer task**
+owns them after that. The httpd task opens files read-only and posts intents
 (`confirm <name>`) into a small queue the writer drains.
 
 This is not ceremony. The component already has a hard-won invariant that
@@ -367,7 +374,7 @@ The httpd handler needs `find()`, `at()`, `count()` and `is_servable()` to answe
 `/sdlog/index` and `/sdlog/f/<name>`. Those are plain `const` reads of `chunks_[]`
 and `count_`, taken with no lock, while the writer task may be inside
 `discard()` — which **memmoves the array** to close a hole rather than swapping
-the last entry in, precisely so `at()` keeps insertion order. A handler iterating
+the last entry in, so `at()` preserves the order of the remaining entries. A handler iterating
 `at()` during that memmove can hand out a torn entry: a name from one chunk with
 the length of another. That is a genuine data race, and `sd_logger.h`'s current
 comment — *"Nothing outside that task may read it either"* — is today an accurate
@@ -429,14 +436,6 @@ arguments:
    never having fired on hardware — and whose silent-record-eating reopen bug was
    found by reading rather than running — now has an hour of rotations behind it.
    Collection can be built on top of it.
-
-   It also found the thing that would have made collection useless anyway: the
-   chunk index was **full at the first of those 29 rotations**, so every chunk was
-   untracked, retention could reclaim nothing, and `/sdlog/index` would have
-   listed nothing at all. Fixed by V26 (§11) — 12 B an entry, 256 by default,
-   `collection: max_chunks:` up to 2048 — and the refusals are now counted in the
-   periodic stats line (`index_refused=`) rather than costing one warning that
-   scrolls past.
 
 5. **MEASURED 2026-12-19 on the ESP32-C5 (Yellow, `ring-yellow-sd-wifi`, both CAN
    ports tapped under ring load, #84/#85).**
@@ -530,14 +529,8 @@ This is the design sketch. The rules as built are stated in
 - **V26** `max_chunks` between **16 and 2048**, default 256. It sizes the static
   chunk index (`SD_LOG_MAX_CHUNKS`, emitted as a define from the component's
   Python, never from esphome core), so it is RAM against coverage: 12 B an entry,
-  hence 3 KB at the default and 24 KB at the ceiling. The default was 64 until a
-  PERF soak on the bench (2026-07-28) found the index full at the *first* of 29
-  rotations — every chunk of that run untracked, so retention could reclaim
-  nothing and `/sdlog/index` would have listed nothing. At the 4 MB / 60 s bounds
-  a chunk lands roughly every 25 s: 64 entries was ~27 minutes of cumulative
-  logging, 256 is ~1.8 hours. Refusals are counted and printed as
-  `index_refused=` in the periodic stats line, because the one warning per
-  rotation that used to be the only witness scrolls past on a soak.
+  hence 3 KB at the default and 24 KB at the ceiling. The scan reserves one
+  entry for the next open file. Mount and rotation reclaim rules are in §7.
 
 Per the repo's definition of done, each ships with acceptance *and* rejection
 tests in `tests/sd_logger/`, and every new key appears in a `tests/components/` yaml

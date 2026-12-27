@@ -1147,20 +1147,10 @@ def _final_validate(config: ConfigType) -> ConfigType:
     allocates a ring, sd_logger drains nothing, and the failure looks exactly
     like a bus with no traffic — a very expensive thing to debug on a bench.
 
-    Also declares this component's need for VFS directory support — see the
-    note on `require_vfs_dir` below. It has to happen in a validator rather
-    than in `to_code()`: the esp32 component reads the flag inside its own
-    `to_code()`, and neither coroutine is priority-ordered against the other,
-    so setting it from ours lands too late to matter. openthread and zigbee
-    call their equivalents from validators for the same reason.
+    Declare VFS directory support in validation so ESP32 codegen sees the flag.
+    The mount scan uses FatFs directly, but VFS unlink, rename and torn-tail
+    repair still require CONFIG_VFS_SUPPORT_DIR.
     """
-    # ESPHome disables CONFIG_VFS_SUPPORT_DIR by default (esp32/__init__.py: it
-    # saves ~0.5 KB and core ESPHome never enumerates directories). With it off,
-    # opendir() is compiled out and returns nullptr *without setting errno*, so
-    # scan_next_seq_() would silently restart at sequence 0 on every boot and the
-    # writer would then walk the whole existing file set one fopen at a time,
-    # dropping every record produced during the walk — a loss that grows with
-    # the file set, every boot.
     require_vfs_dir()
 
     full_config = fv.full_config.get()

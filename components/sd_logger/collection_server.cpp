@@ -459,9 +459,7 @@ esp_err_t CollectionServer::serve_index_(httpd_req_t *req) {
       // expensive one — cannot take the "a previous run got every byte and died before the rename"
       // shortcut, so it re-reads the whole chunk over the air.
       //
-      // Emitted verbatim, saturation included: a `bytes` of 4294967295 can only come from the boot
-      // scan `stat()`ing a foreign 4 GiB+ file that happens to be named like a chunk, and
-      // over-reporting a stranger's size is the deliberate direction (see `ChunkEntry`).
+      // Emit the indexed size, including saturation for oversized files (see `ChunkEntry`).
       //
       // No `first_t_us`/`last_t_us`: `ChunkEntry` has no timestamp to report and reading each file's
       // `#sdlog` header at index time would put card I/O on the httpd path for a display nicety

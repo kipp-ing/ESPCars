@@ -12,6 +12,9 @@ A config or behaviour change that can break an existing setup is listed under "B
 - `sd_logger`: a write no longer fails because the heap is empty; that stopped the log until the next restart. The
   SD driver's buffer is now allocated once. Seen on the ESP32-C5 with ESP-IDF 5.5.6 and PSRAM.
 - `sd_logger`: chunk downloads are refused (`503`) or paused while the DMA-capable internal heap is low.
+- `sd_logger`: mount indexes the newest unconfirmed chunks first. With retention enabled, mount prunes
+  surplus and rotation recycles the oldest eligible chunk, preferring confirmed chunks. Uncollected
+  deletions appear in `#gap`.
 
 ## v0.2
 

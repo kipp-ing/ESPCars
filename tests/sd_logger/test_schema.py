@@ -787,20 +787,7 @@ def test_v12_noop_without_can_ports(set_core_config) -> None:
 
 @pytest.mark.parametrize("can_ports", [None, ["seg1", "seg2"]])
 def test_final_validate_requires_vfs_dir(set_core_config, can_ports) -> None:
-    """The component must declare its need for CONFIG_VFS_SUPPORT_DIR.
-
-    ESPHome disables that option by default, and with it off `opendir()` is
-    compiled out and returns nullptr *without setting errno*. `scan_next_seq_()`
-    now refuses to open a log in that case. Restarting at sequence 0 used to
-    open existing files for append and lose records during the rotation walk.
-
-    Two things this pins down, both of which were the actual bug:
-      * it happens in a validator, not `to_code()` — the esp32 component reads
-        the flag inside its own `to_code()` and the two are not priority-ordered,
-        so declaring it from ours lands too late to have any effect;
-      * it happens *before* the `can_ports` early return, so a plain S1 logger
-        with no CAN tap still gets directory support.
-    """
+    """FatFs scans bypass VFS, but unlink, rename and torn-tail repair need it."""
     from esphome.components.esp32 import KEY_VFS_DIR_REQUIRED
     from esphome.core import CORE
 

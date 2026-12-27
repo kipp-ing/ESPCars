@@ -39,7 +39,10 @@ parts = [
         "void SdLogger::publish_uncollected_()",
         "void SdLogger::publish_state_entities_()",
         "void SdLogger::publish_number_entities_()",
+        "static void service_mount_io(",
+        "template<typename Visit>\nstatic FRESULT walk_card_root(",
         "bool SdLogger::scan_next_seq_()",
+        "void SdLogger::finish_mount_()",
         "void SdLogger::restart_after_format_(",
         "void SdLogger::discard_block_()",
         "void SdLogger::unmount_card_()",
@@ -70,9 +73,12 @@ parts = [
         "void SdLogger::open_rotated_file_()",
         "void SdLogger::retention_pass_()",
         "void SdLogger::retention_at_mount_()",
+        "void SdLogger::prune_surplus_at_mount_()",
+        "bool SdLogger::reclaim_index_pressure_slot_(",
         "bool SdLogger::discard_retention_victim_(",
         "void SdLogger::writer_loop_()",
         "bool SdLogger::collection_begin_serve(",
+        "void SdLogger::collection_end_serve(",
         "esp_err_t sd_forced_do_transaction(",
         "void SdLogger::publish_debug_writer_frozen_(",
         "void SdLogger::debug_freeze_writer_()",
@@ -92,6 +98,13 @@ parts = [
         "void SdLogger::report_tap_health_()",
     )
 ]
+# The fake card exercises these bodies behind the canned paths used by other tests.
+parts.extend(
+    f"#define {method} {method[:-1]}_on_card_\n"
+    + function(f"bool SdLogger::{method}(")
+    + f"#undef {method}\n"
+    for method in ("open_next_file_", "discard_reserved_chunk_")
+)
 # The primary stats line. The hardware-specific warning lines are outside this fixture.
 begin = SOURCE.index("void SdLogger::log_stats_()")
 end = SOURCE.index("\n#endif", begin) + len("\n#endif")
@@ -105,9 +118,7 @@ parts.append(
     + "  return true;\n}\n"
 )
 begin = SOURCE.index("  // Read the fill once, here")
-end = SOURCE.index(
-    "\n#endif\n#ifdef USE_SD_LOGGER_COLLECTION_SERVER\n  // The gate", begin
-)
+end = SOURCE.index("\n#endif\n  return true;", begin)
 parts.append("void SdLogger::mount_fill() {\n" + SOURCE[begin:end] + "\n}\n")
 # Preserve the setup writer creation branch, including its failure return.
 start = SOURCE.index("void SdLogger::setup()")

@@ -99,7 +99,9 @@ sd_logger:
   - **port** (*Optional*, int): Server port, separate from `web_server`. Defaults to `8080`.
   - **retention_percent** (*Optional*, int): Fill threshold, strictly greater than 1 and less than 99.
     Defaults to `80`. Retention can delete uncollected chunks and records that loss as `#gap`.
-  - **max_chunks** (*Optional*, int): RAM index entries, 16–2048. Defaults to `256`.
+  - **max_chunks** (*Optional*, int): RAM index entries including the open chunk, 16–2048. Defaults to
+    `256`. Mount keeps the newest unconfirmed chunks first. With retention enabled, mount removes
+    surplus and rotation reclaims the oldest eligible chunk, preferring confirmed chunks.
 - **vcc_monitor** (*Optional*, mapping): Best-effort emergency close on supply sag; requires board hold-up energy.
   Syncs existing file bytes first, then drains the record and text rings within one 50 ms budget
   starting before that sync, then writes the close marker and syncs again. Queued entries left at
