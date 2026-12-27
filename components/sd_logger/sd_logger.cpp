@@ -581,9 +581,6 @@ void SdLogger::setup() {
   // the bench's oldest sharp edge — a reset mid-write wedges the card until 12 V on J8 is cycled
   // — from a session-ender into a gap of a few seconds.
   if (this->mount_card_(this->format_if_mount_failed_) && this->scan_next_seq_()) {
-#ifdef USE_SD_LOGGER_COLLECTION
-    this->retention_at_mount_();
-#endif
     this->finish_mount_();
     if (!this->logging_permitted_()) {
       ESP_LOGE(TAG, "card mounted read-only: capacity=%s; writer will not start", this->capacity_status());
@@ -1585,6 +1582,16 @@ void SdLogger::publish_uncollected_() {
 }
 #endif
 
+// The ESPHome loop task is watched. The writer normally only needs to let the idle task run.
+static void service_mount_io(bool watched, uint32_t &last_yield) {
+  if (millis() - last_yield < 10)
+    return;
+  if (watched)
+    esp_task_wdt_reset();
+  vTaskDelay(1);
+  last_yield = millis();
+}
+
 bool SdLogger::scan_next_seq_() {
   // Files are 8.3 names "L#######.LOG" (format v1) or "L#######.CSV" (M1-era);
   // pick max seq + 1 so we never overwrite a previous boot's logs (no RTC/NVS
@@ -1595,14 +1602,14 @@ bool SdLogger::scan_next_seq_() {
   // Select the mount index in the same walk. Read sizes only after the selection has settled.
   // Recovery runs with the collection server live and its serving gate closed. The lock protects
   // index accesses and is released for every filesystem call.
+  const bool watched = esp_task_wdt_status(nullptr) == ESP_OK;
+  uint32_t last_yield = millis();
+  uint32_t first = SD_LOG_SEQ_MAX;
   uint32_t next = 0;
   uint32_t chunk_names = 0;
-  [[maybe_unused]] uint32_t newest_chunk_names = 0;
-  bool saw_confirmed = false;
-#ifdef USE_SD_LOGGER_COLLECTION
+  uint32_t newest_chunk_names = 0;
   this->mount_surplus_ = 0;
   this->mount_newest_surplus_ = 0;
-#endif
   {
     IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     this->collection_.clear();
@@ -1628,9 +1635,8 @@ bool SdLogger::scan_next_seq_() {
     ESP_LOGW(TAG, "scan: opendir(%s) failed (errno %d)", root, errno);
     return fail_scan();
   }
-  for (uint32_t entries = 0;; ++entries) {
-    if (entries != 0 && entries % 16 == 0)
-      vTaskDelay(1);
+  while (true) {
+    service_mount_io(watched, last_yield);
     errno = 0;  // Distinguish end of directory from a read error.
     struct dirent *ent = readdir(dir);
     if (ent == nullptr)
@@ -1641,6 +1647,7 @@ bool SdLogger::scan_next_seq_() {
     const bool is_chunk = parse_chunk_name(ent->d_name, &seq, &state);
     if (!is_chunk && !parse_log_seq(ent->d_name, &seq))
       continue;
+    first = std::min(first, seq);
     if (seq + 1 > next) {
       next = seq + 1;
       newest_chunk_names = 0;
@@ -1650,7 +1657,6 @@ bool SdLogger::scan_next_seq_() {
     if (seq + 1 == next)
       ++newest_chunk_names;
     ++chunk_names;
-    saw_confirmed |= state == ChunkState::CHUNK_STATE_CONFIRMED;
     {
       IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       this->collection_.consider_scanned_chunk(seq, state);
@@ -1666,11 +1672,20 @@ bool SdLogger::scan_next_seq_() {
   {
     IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     indexed = this->collection_.count();
+    if (newest_chunk_names != 0 && this->collection_.find(next - 1) == nullptr)
+      this->mount_newest_surplus_ = newest_chunk_names;
   }
-  uint32_t surplus = chunk_names - indexed;
+  // This is an upper bound until the second walk counts aliases of indexed sequences.
+  this->mount_surplus_ = chunk_names - indexed;
+  this->ambiguous_numbering_ = next > SD_LOG_SEQ_MAX || (next != 0 && next - 1 - first > SD_LOG_SEQ_MODULUS / 2);
+  if (this->ambiguous_numbering_) {
+    ESP_LOGW(TAG,
+             "scan: ambiguous chunk numbering (first=%" PRIu32 ", next=%" PRIu32
+             "); mount pruning and index-pressure SEALED reclaim disabled",
+             first, next);
+  }
   for (uint16_t i = 0; i < indexed; ++i) {
-    if (i != 0 && i % 16 == 0)
-      vTaskDelay(1);
+    service_mount_io(watched, last_yield);
     ChunkEntry entry;
     {
       IndexLock lock(this->index_mux_, this->index_lock_stalls_);
@@ -1682,33 +1697,12 @@ bool SdLogger::scan_next_seq_() {
     snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
     struct stat st;
     const uint64_t bytes = (::stat(path, &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
-    // Both names for a selected seq stay on the card. The .UPL may have lost its slot before the
-    // .LOG was seen, so check the alias by name instead of counting it as a forgotten file.
-    if (surplus != 0 && saw_confirmed && entry.state == ChunkState::CHUNK_STATE_SEALED) {
-      format_chunk_name(name, entry.seq, ChunkState::CHUNK_STATE_CONFIRMED);
-      snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), name);
-      if (::stat(path, &st) == 0)
-        --surplus;
-    }
     {
       IndexLock lock(this->index_mux_, this->index_lock_stalls_);
       this->collection_.set_scanned_bytes(i, bytes);
     }
   }
-#ifdef USE_SD_LOGGER_COLLECTION
-  if (this->collection_.enabled()) {
-    this->mount_surplus_ = surplus;
-    if (newest_chunk_names != 0) {
-      IndexLock lock(this->index_mux_, this->index_lock_stalls_);
-      if (this->collection_.find(next - 1) == nullptr)
-        this->mount_newest_surplus_ = newest_chunk_names;
-    }
-  } else
-#endif
-  {
-    this->index_refused_.fetch_add(surplus, std::memory_order_relaxed);
-  }
-  ESP_LOGI(TAG, "scan: next seq=%" PRIu32 ", %u chunk(s) indexed, %" PRIu32 " surplus", next, indexed, surplus);
+  ESP_LOGI(TAG, "scan: next seq=%" PRIu32 ", %u chunk(s) indexed", next, indexed);
   this->seq_ = next;
   this->card_failure_ = nullptr;
 #ifdef USE_SD_LOGGER_UNCOLLECTED
@@ -1719,6 +1713,7 @@ bool SdLogger::scan_next_seq_() {
 }
 
 void SdLogger::finish_mount_() {
+  this->retention_at_mount_();
   this->learn_clock_();
 #ifdef USE_SD_LOGGER_COLLECTION_SERVER
   // Admit transfers once selection, sizes and mount-time repairs are complete. An early grant
@@ -2207,7 +2202,7 @@ bool SdLogger::read_card_tails_(ClockPoint *end, uint32_t *seq_out) {
         read_window(SD_LOG_CLOCK_TAIL_BYTES, nullptr, &tail);
       }
       close(fd);
-      if (is_log)
+      if (is_log && !this->ambiguous_numbering_)
         this->seal_torn_file_(seq, path, tail);
       break;  // one name per seq exists; the other extension is not a second file
     }
@@ -2661,9 +2656,6 @@ bool SdLogger::try_recover_() {
   // sequence that belonged to the old card would interleave two runs in one file.
   if (!this->scan_next_seq_())
     return false;
-#ifdef USE_SD_LOGGER_COLLECTION
-  this->retention_at_mount_();
-#endif
   this->finish_mount_();
   if (!this->logging_permitted_()) {
     ESP_LOGE(TAG, "card remounted read-only: capacity=%s; recovery will not write", this->capacity_status());
@@ -3495,6 +3487,15 @@ bool SdLogger::discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState 
     ESP_LOGW(TAG, "%s: unlink %s failed (errno %d)", reason, path, unlink_error);
     return false;
   }
+  if (never_collected) {
+    // Twins left by an interrupted rename can share a chain. Remove the twin before reusing clusters.
+    char twin_name[SD_LOG_NAME_LEN];
+    format_chunk_name(twin_name, seq, ChunkState::CHUNK_STATE_CONFIRMED);
+    snprintf(path, sizeof(path), "%s/%s", this->mount_point_.c_str(), twin_name);
+    if (unlink(path) != 0 && errno != ENOENT) {
+      ESP_LOGW(TAG, "%s: unlink twin %s failed (errno %d)", reason, path, errno);
+    }
+  }
   // ENOENT lands here too: the file is gone either way, and an entry naming a file that does not
   // exist would be chosen again on every pass.
   //
@@ -3551,14 +3552,14 @@ bool SdLogger::reclaim_index_pressure_slot_() {
     IndexLock lock(this->index_mux_, this->index_lock_stalls_);
     if (!this->collection_.enabled() || !this->collection_.full())
       return false;
-    attempts = this->collection_.count();
+    attempts = std::min<uint16_t>(8, this->collection_.count());
   }
   ChunkEntry previous{};
   const ChunkEntry *after = nullptr;
   for (; attempts > 0 && !this->dying_.load(std::memory_order_relaxed); --attempts) {
     {
       IndexLock lock(this->index_mux_, this->index_lock_stalls_);
-      const ChunkEntry *victim = this->collection_.index_pressure_victim(after);
+      const ChunkEntry *victim = this->collection_.index_pressure_victim(after, !this->ambiguous_numbering_);
       if (victim == nullptr)
         return false;
       previous = *victim;
@@ -3610,6 +3611,8 @@ void SdLogger::retention_pass_() {
   this->discard_retention_victim_(fill);
 }
 
+#endif
+
 void SdLogger::prune_surplus_at_mount_() {
   const uint32_t surplus = this->mount_surplus_;
   const uint32_t kept_newest = this->mount_newest_surplus_;
@@ -3625,22 +3628,21 @@ void SdLogger::prune_surplus_at_mount_() {
   snprintf(root, sizeof(root), "%s/", this->mount_point_.c_str());
   DIR *dir = nullptr;
   int io_error = 0;
-  if (this->logging_permitted_() && !this->dying_.load(std::memory_order_relaxed)) {
+  if (!this->dying_.load(std::memory_order_relaxed)) {
     errno = 0;
     dir = opendir(root);
     if (dir == nullptr)
       io_error = errno;
   }
-  uint32_t confirmed = 0, missing = 0, failed = 0;
+  const bool prune = this->collection_.enabled() && this->logging_permitted_() && !this->ambiguous_numbering_;
+  uint32_t confirmed = 0, missing = 0, failed = 0, aliases = 0, left = 0;
   DiscardStats losses{};
   bool complete = false;
+  const bool watched = esp_task_wdt_status(nullptr) == ESP_OK;
   uint32_t last_yield = millis();
+  // Visit both names of an unindexed twin before the writer starts allocating clusters.
   while (dir != nullptr) {
-    // Block for a tick so the idle task can run during long directory and unlink work.
-    if (millis() - last_yield >= 10) {
-      vTaskDelay(1);
-      last_yield = millis();
-    }
+    service_mount_io(watched, last_yield);
     if (this->dying_.load(std::memory_order_relaxed))
       break;
     errno = 0;
@@ -3653,12 +3655,21 @@ void SdLogger::prune_surplus_at_mount_() {
     }
     uint32_t seq;
     ChunkState state;
-    if (!parse_chunk_name(ent->d_name, &seq, &state) || seq + 1 == next)
+    if (!parse_chunk_name(ent->d_name, &seq, &state))
       continue;
     {
       IndexLock lock(this->index_mux_, this->index_lock_stalls_);
-      if (this->collection_.find(seq) != nullptr)
+      const auto *entry = this->collection_.find(seq);
+      if (entry != nullptr) {
+        aliases += entry->state != state;
         continue;
+      }
+    }
+    if (seq + 1 == next)
+      continue;
+    if (!prune) {
+      ++left;
+      continue;
     }
     const bool sealed = state == ChunkState::CHUNK_STATE_SEALED;
     char path[SD_LOG_PATH_SIZE];
@@ -3668,10 +3679,14 @@ void SdLogger::prune_surplus_at_mount_() {
       struct stat st;
       if (::stat(path, &st) == 0) {
         bytes = st.st_size > 0 ? static_cast<uint64_t>(st.st_size) : 0;
-      } else if (errno != ENOENT) {
+      } else {
         // Preserve the file when its loss cannot be measured.
-        io_error = errno;
-        ++failed;
+        if (errno == ENOENT) {
+          ++missing;
+        } else {
+          io_error = errno;
+          ++failed;
+        }
         continue;
       }
     }
@@ -3699,12 +3714,13 @@ void SdLogger::prune_surplus_at_mount_() {
     this->discarded_kib_.store(static_cast<uint32_t>(this->collection_.discarded_bytes() / 1024),
                                std::memory_order_relaxed);
   }
-  const uint32_t gone = confirmed + losses.chunks + missing;
-  // The first scan counted the protected names even if this walk stopped before seeing them.
-  const uint32_t prunable = surplus - kept_newest;
-  if (!complete && gone < prunable)
-    failed = std::max(failed, prunable - gone);
-  this->index_refused_.fetch_add(failed + kept_newest, std::memory_order_relaxed);
+  // On an incomplete walk, unseen names may include aliases. Count the remaining upper bound.
+  const uint32_t accounted = confirmed + losses.chunks + missing + aliases + left + kept_newest;
+  if (!complete && accounted < surplus)
+    failed = std::max(failed, surplus - accounted);
+  this->index_refused_.fetch_add(failed + left + kept_newest, std::memory_order_relaxed);
+  if (complete && !prune)
+    return;
   if (!complete || failed != 0 || losses.chunks != 0) {
     ESP_LOGW(TAG,
              "retention: mount surplus deleted confirmed=%" PRIu32 ", deleted never collected=%" PRIu32
@@ -3722,7 +3738,9 @@ void SdLogger::prune_surplus_at_mount_() {
 void SdLogger::retention_at_mount_() {
   // Clock learning may seal a torn tail, so reclaim before it as well as before the new header.
   this->prune_surplus_at_mount_();
-  if (!this->logging_permitted_() || !this->collection_.enabled() || this->dying_.load(std::memory_order_relaxed))
+#ifdef USE_SD_LOGGER_COLLECTION
+  if (this->ambiguous_numbering_ || !this->logging_permitted_() || !this->collection_.enabled() ||
+      this->dying_.load(std::memory_order_relaxed))
     return;
   uint8_t fill = 0;
   if (!this->read_card_fill_(&fill))
@@ -3739,10 +3757,13 @@ void SdLogger::retention_at_mount_() {
         newest = seq;
     }
   }
+  const bool watched = esp_task_wdt_status(nullptr) == ESP_OK;
+  uint32_t last_yield = millis();
   uint16_t discarded = 0;
   while (discarded + 1 < limit && !this->dying_.load(std::memory_order_relaxed) &&
          this->discard_retention_victim_(fill, &newest)) {
     ++discarded;
+    service_mount_io(watched, last_yield);
     if (!this->read_card_fill_(&fill)) {
       ESP_LOGW(TAG, "retention: card %u%% full at mount — discarded %u chunk(s), current fill unknown", initial_fill,
                discarded);
@@ -3750,8 +3771,10 @@ void SdLogger::retention_at_mount_() {
     }
   }
   ESP_LOGI(TAG, "retention: card %u%% full at mount — discarded %u chunk(s), now %u%%", initial_fill, discarded, fill);
+#endif
 }
 
+#ifdef USE_SD_LOGGER_COLLECTION
 bool SdLogger::discard_retention_victim_(uint8_t fill, const uint32_t *keep) {
   // The victim is chosen, copied out **and reserved** in one critical section: `next_victim()` hands
   // back a pointer into `chunks_[]`, which the httpd task can invalidate the moment the lock is

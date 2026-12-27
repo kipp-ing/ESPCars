@@ -625,8 +625,6 @@ class SdLogger final : public Component {
   // Setup before the writer starts, then writer task only. The main loop may not race recovery
   // with an unlink.
   void retention_pass_();
-  void retention_at_mount_();
-  void prune_surplus_at_mount_();
   bool discard_retention_victim_(uint8_t fill, const uint32_t *keep = nullptr);
   bool reclaim_index_pressure_slot_();
   bool discard_reserved_chunk_(uint32_t seq, uint64_t bytes, ChunkState state, const char *reason, uint8_t fill_percent,
@@ -641,6 +639,8 @@ class SdLogger final : public Component {
 #endif
   bool scan_next_seq_();  // Commits seq_ only after a complete walk. Unmounts on failure.
   void finish_mount_();
+  void retention_at_mount_();
+  void prune_surplus_at_mount_();
   void restart_after_format_(bool success, uint64_t total);
   const char *card_failure_{nullptr};
   void emergency_close_();
@@ -898,11 +898,10 @@ class SdLogger final : public Component {
   // `index_mux_`, including the writer's own, and `dump_config`/the stats line still report
   // configured values only because those are written by codegen before any task exists.
   CollectionPolicy collection_;
-#ifdef USE_SD_LOGGER_COLLECTION
   // Counts from the scan, consumed by mount retention.
   uint32_t mount_surplus_{0};
   uint32_t mount_newest_surplus_{0};
-#endif
+  bool ambiguous_numbering_{false};
   // §8a. Created in setup() only when a server was asked for; null otherwise, and `IndexLock` is
   // then a null check. Guards every `this->collection_.` in this component bar the accessors that
   // only read configuration — `enabled()`, `retention_percent()`, `should_rotate()` — which codegen

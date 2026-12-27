@@ -39,6 +39,7 @@ parts = [
         "void SdLogger::publish_uncollected_()",
         "void SdLogger::publish_state_entities_()",
         "void SdLogger::publish_number_entities_()",
+        "static void service_mount_io(",
         "bool SdLogger::scan_next_seq_()",
         "void SdLogger::finish_mount_()",
         "void SdLogger::restart_after_format_(",

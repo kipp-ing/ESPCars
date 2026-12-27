@@ -591,13 +591,15 @@ class CollectionPolicy {
 
   /// Reclaim a slot at rotation even when the card's fill is below the retention threshold.
   /// Try eligible CONFIRMED chunks before SEALED ones. `after` advances past a failed unlink.
-  const ChunkEntry *index_pressure_victim(const ChunkEntry *after = nullptr) const {
+  const ChunkEntry *index_pressure_victim(const ChunkEntry *after = nullptr, bool allow_sealed = true) const {
     if (!this->enabled_ || !this->full())
       return nullptr;
     if (after != nullptr && after->state == ChunkState::CHUNK_STATE_SEALED)
-      return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, after);
+      return allow_sealed ? this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true, after) : nullptr;
     const ChunkEntry *victim = this->oldest_(ChunkState::CHUNK_STATE_CONFIRMED, /*skip_serving=*/true, after);
-    return victim != nullptr ? victim : this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
+    if (victim != nullptr || !allow_sealed)
+      return victim;
+    return this->oldest_(ChunkState::CHUNK_STATE_SEALED, /*skip_serving=*/true);
   }
 
   /// The file is gone: drop the entry and, if it was SEALED, bill it to the discard window.

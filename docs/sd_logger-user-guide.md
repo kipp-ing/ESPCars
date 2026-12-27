@@ -332,12 +332,15 @@ At mount the index keeps the newest unconfirmed chunks, then the newest confirme
 chunks, with one slot reserved for the new file. With retention enabled the
 logger removes surplus at mount. At rotation a full index reclaims the oldest
 confirmed chunk available for deletion, then the oldest available unconfirmed
-chunk. The open chunk and active transfers are protected. Deleting an uncollected
+chunk, with up to eight attempts per rotation. A card whose numbers span more
+than five million sequences or exhaust the seven-digit range keeps its surplus
+at mount and skips unconfirmed reclamation for index pressure. The open chunk
+and active transfers are protected. Deleting an uncollected
 chunk records its loss in `#gap`, shown by `script/sdlog.py check --verbose`.
 Size `max_chunks` for the longest stretch the device will run without
 confirmations.
-Removing a large surplus delays that one boot by about 10 ms per file; CAN records
-of that time can be lost and count in `tap_dropped`.
+A C5 measurement of 155 files took 1.6 s at mount. CAN records can be lost during
+mount and count in `tap_dropped`.
 
 #### ESP32-C5 with PSRAM
 
@@ -656,7 +659,7 @@ precedence over the reason.
 | `vcc_read_failures` (stats line when nonzero, `/sdlog/status`) | VCC monitor ADC reads that returned no sample. A failed read never counts as low and breaks a low streak, so it cannot trip a false power loss. Four in a row raise the component warning and one `W` line per boot ("power-loss protection blind") until a read succeeds |
 | `confirm_rename_failed` (stats line when nonzero, `/sdlog/status`) | a confirmed chunk the card could not rename to `.UPL`. With retention on it stays confirmed and retention reclaims the `.LOG`; with retention off it goes back to SEALED and is listed again, so the collector's next confirm retries the rename |
 | `collection server not running — retrying in <n> s` | the collection server failed to start (heap or sockets — the `E` line before it says which). It is retried with a doubling backoff up to 5 min, and the component warning stays up until it runs; `/sdlog/status` cannot say this, because that server serves it |
-| `index_refused` climbing (or nonzero) | untracked files were left on the card after a mount or rotation. If the highest-numbered chunk on the card is surplus, mount keeps it until a successor exists and reports it as `kept newest` |
+| `index_refused` climbing (or nonzero) | untracked files were left on the card after a mount or rotation. If the highest-numbered chunk on the card is surplus, mount keeps it until a successor exists and reports it as `kept newest`. A warning identifies cards with ambiguous numbering |
 | a `.LOG` file has no trailing `#close` | the power-cut signature — expected on a card read *before* the device booted again, harmless if it's the very last line (one torn line is recoverable by design). The next boot seals it as `#close,…,recovered` (F2c) if it has a complete line, or removes it if it has none. `check --strict` is what turns this into a bench-gate failure when it shouldn't be there |
 | `boot: Lxxxxxxx.LOG held no complete line (reset before its first flush) — removed` | the reset left no complete header or records, and boot removed the file from the card and the chunk index |
 | `#close,@<t>,recovered` as the last line | the file was cut by a power loss and sealed by the next boot (F2c): complete up to its last whole line, and collected like any other chunk |
