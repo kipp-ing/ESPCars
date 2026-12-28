@@ -1,5 +1,7 @@
 # ESPCars — guide for Codex and other agents
 
+Use the KI Ping method, see skill `ki-ping` and [`ki-ping.md`](ki-ping.md).
+
 Read [`CLAUDE.md`](CLAUDE.md) first. It is the agent guide for this repo and
 applies to every agent, not only Claude. Its hard rules hold here too, above
 all: TX on a vehicle bus is safety-relevant, stay external-component-safe, and

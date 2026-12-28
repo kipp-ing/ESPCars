@@ -169,8 +169,10 @@ def verify(root: Path, manifest: Manifest) -> bool:
             continue
         if path.name in manifest["excluded"]:
             findings.append(f".agents/skills/{path.name}: excluded skill present")
-        elif path.name not in manifest["vendored"] and not path.name.startswith(
-            "espcars-"
+        elif (
+            path.name not in manifest["vendored"]
+            and not path.name.startswith("espcars-")
+            and path.name != "ki-ping"  # KI-Ping-Methode, copied from its package
         ):
             findings.append(f".agents/skills/{path.name}: unclassified local entry")
     for finding in findings:
