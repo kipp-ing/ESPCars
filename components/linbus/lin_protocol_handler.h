@@ -211,9 +211,9 @@ class LinProtocolHandler {
 
   LinDecodeState state_;
   uint8_t current_id_;
-  uint8_t current_pid_with_parity_;
-  uint8_t current_data_[LIN_MAX_DATA_SIZE + 2];
-  uint8_t current_data_count_;
+  uint8_t header_pid_;
+  uint8_t response_bytes_[LIN_MAX_DATA_SIZE + 2];
+  uint8_t response_byte_count_;
   int current_frame_bytes_ = -1;
   int64_t response_deadline_us_ = 0;
   void finalize_slot_();

@@ -442,8 +442,8 @@ void LinProtocolHandler::echo_compare_(uint8_t readbyte) {
 }
 
 void LinProtocolHandler::finalize_slot_() {
-  if (this->current_data_count_ >= 2) {
-    this->on_data(this->current_pid_with_parity_, this->current_data_, this->current_data_count_);
+  if (this->response_byte_count_ >= 2) {
+    this->on_data(this->header_pid_, this->response_bytes_, this->response_byte_count_);
   } else {
     this->note_empty_slot_();
   }
@@ -454,7 +454,7 @@ void LinProtocolHandler::on_inter_byte_timeout() {
   // Close unanswered slots after the first gap so the next header can resync.
   // Check a started, known-length response's budget only after queue silence:
   // task read times can lag wire arrivals when response bytes are already buffered.
-  if (this->state_ == LIN_DECODE_RESPONSE && (this->current_frame_bytes_ < 0 || this->current_data_count_ == 0 ||
+  if (this->state_ == LIN_DECODE_RESPONSE && (this->current_frame_bytes_ < 0 || this->response_byte_count_ == 0 ||
                                               esp_timer_get_time() >= this->response_deadline_us_)) {
     this->finalize_slot_();
   }
@@ -476,7 +476,7 @@ void LinProtocolHandler::on_uart_break() {
   // authoritative resync and removes the "ghost header" collision risk.
   if (this->state_ == LIN_DECODE_RESPONSE)
     this->finalize_slot_();
-  this->current_data_count_ = 0;
+  this->response_byte_count_ = 0;
   this->state_ = LIN_DECODE_AWAIT_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated here
   this->last_bus_activity_us_ = esp_timer_get_time();
   // Count that the driver actually delivered a UART_BREAK event. On the C6 self-loopback this
@@ -531,23 +531,23 @@ LinDecodeState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comm
     case LIN_DECODE_RESPONSE: {
       if (command != 0)
         break;
-      if (this->current_data_count_ >= LIN_MAX_DATA_SIZE + 1) {
+      if (this->response_byte_count_ >= LIN_MAX_DATA_SIZE + 1) {
         // The extra byte can be the next header's in-band break.
         this->finalize_slot_();
       } else {
-        this->current_data_[this->current_data_count_++] = readbyte;
+        this->response_bytes_[this->response_byte_count_++] = readbyte;
         // A known-length response closes here on its checksum. Only the
         // timeout path checks the PID-relative budget.
         const int expect = this->current_frame_bytes_;
-        if (expect > 0 && static_cast<int>(this->current_data_count_) >= expect)
+        if (expect > 0 && static_cast<int>(this->response_byte_count_) >= expect)
           this->finalize_slot_();
         break;
       }
     }
       [[fallthrough]];
     case LIN_DECODE_AWAIT_BREAK:
-      this->current_data_count_ = 0;  // init for later data receive
-      if (readbyte == 0x00) {         // LIN_BREAK
+      this->response_byte_count_ = 0;  // init for later data receive
+      if (readbyte == 0x00) {          // LIN_BREAK
         this->state_ = LIN_DECODE_AWAIT_SYNC;
       }
       break;
@@ -565,7 +565,7 @@ LinDecodeState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comm
       uint8_t pid = readbyte;
       uint8_t id = pid & 0x3F;
       if (this->calculate_pid_(id) == pid) {
-        this->current_pid_with_parity_ = pid;
+        this->header_pid_ = pid;
         this->current_id_ = id;
 
 #ifdef ESPT_LATENCY
@@ -584,7 +584,7 @@ LinDecodeState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comm
         }
 
         // Enter data phase to capture response (including our own echo HW loops back)
-        this->current_data_count_ = 0;
+        this->response_byte_count_ = 0;
         this->state_ = LIN_DECODE_RESPONSE;
       } else {
         // Parity error -> reset

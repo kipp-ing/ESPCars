@@ -2797,7 +2797,7 @@ TEST(linbus_l13_full_unknown_slot_preserves_next_in_band_break) {
   for (auto byte : payload)
     h.receive_decode(byte, 0);
   h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
-  CHECK_EQ(h.current_data_count_, sizeof(payload) + 1);
+  CHECK_EQ(h.response_byte_count_, sizeof(payload) + 1);
   frame(h, 0x13, {0x42});
   CHECK_EQ(h.get_statistics().frames_received_total, 2u);
 }
