@@ -1,7 +1,7 @@
 # Cyan only. Bench-local default; override with esphome -s usb_pd_components DIR.
 # These are the FUSB302 pins, never SD/GPIO probes. Fixed 12V ceiling, no voltage action.
 substitutions:
-  usb_pd_components: /Users/jan/dev/repos/esphome-usb-pd/esphome/components
+  usb_pd_components: /Users/jan/dev/repos/mv-connect/work/components
 external_components:
   - source:
       type: local
