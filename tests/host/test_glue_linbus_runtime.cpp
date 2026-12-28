@@ -470,7 +470,7 @@ TEST(linbus_response_length_change_keeps_inflight_frame_boundary) {
   h.receive_decode(1, 0);
   h.receive_decode(2, 0);
   h.receive_decode(h.calculate_checksum(0x12, old, 2), 0);
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
   CHECK_EQ(h.get_statistics().frames_received_total, 1);
   frame(h, 0x12, {1, 2, 3, 4});
   CHECK_EQ(h.get_statistics().frames_received_total, 2);
@@ -1026,7 +1026,7 @@ TEST(linbus_self_test_overrides_stale_lengths_and_restores_on_stop) {
       for (uint8_t i = 0; i < length; ++i)
         h.receive_decode(data[i], 0);
       h.receive_decode(h.calculate_checksum(0, data, length), 0);
-      CHECK_EQ(h.state_, READ_STATE_BREAK);
+      CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
       CHECK_EQ(h.get_statistics().frames_received_total, 19);
     }
   }
@@ -1089,17 +1089,17 @@ TEST(linbus_sync_noise_and_invalid_pid_cannot_answer) {
   auto &h = *bus.lin_comm_->lin_protocol_handler_;
   for (uint8_t b : {0, 0, 0x55, 0x92})
     h.receive_decode(b, 0);
-  CHECK_EQ(h.state_, READ_STATE_DATA);
+  CHECK_EQ(h.state_, LIN_DECODE_RESPONSE);
   CHECK_EQ(linbus_test::write_count, 1);
   linbus_test::now_us += 2'000;
   h.on_inter_byte_timeout();
   for (uint8_t b : {0, 0x99, 0x55, 0x92})
     h.receive_decode(b, 0);
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
   CHECK_EQ(linbus_test::write_count, 1);
   for (uint8_t b : {0, 0x55, 0x12})
     h.receive_decode(b, 0);
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
   CHECK_EQ(h.get_statistics().pid_errors_total, 1);
   CHECK_EQ(h.statistics_.total_bus_bytes, 6);
   CHECK_EQ(linbus_test::write_count, 1);
@@ -1121,7 +1121,7 @@ TEST(linbus_unknown_length_overflow_drops_tenth_and_idle_splits_slot) {
   CHECK(bus.lin_comm_->get_response_4id(0x12, &got) == LINCommunication::FrameLookup::FOUND);
   CHECK_EQ(got.data_length, 8);
   CHECK_EQ(got.data[7], 8);
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
   // linbus-spec §5 counter table, data_bytes_received: the checksum byte counts too
   CHECK_EQ(h.get_statistics().data_bytes_received_total, 9);
   header(h, 0x13);
@@ -1145,7 +1145,7 @@ TEST(linbus_framing_error_keeps_sync_but_drops_partial_and_echo) {
   h.on_frame_error();
   h.receive_decode(0x55, 0);
   h.receive_decode(0x92, 0);
-  CHECK_EQ(h.state_, READ_STATE_DATA);
+  CHECK_EQ(h.state_, LIN_DECODE_RESPONSE);
   CHECK_EQ(linbus_test::write_count, 1);
   h.receive_decode(1, 0);
   CHECK(h.echo_count_ > 0);
@@ -1157,7 +1157,7 @@ TEST(linbus_framing_error_keeps_sync_but_drops_partial_and_echo) {
   CHECK_EQ(stats.checksum_errors_total, 0);
   CHECK_EQ(stats.frames_received_total, 0);
   CHECK_EQ(h.echo_count_, 0);
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
 }
 
 TEST(linbus_checksum_vectors_fallback_and_rejected_frame_storage) {
@@ -1383,7 +1383,7 @@ TEST(linbus_event_task_drains_before_resync_and_flushes_overflow) {
     };
     unsigned wake = 0;
     linbus_test::queue_receive = [&](void *ptr, TickType_t wait) {
-      CHECK_EQ(wait, h.state_ == READ_STATE_DATA ? 2u : portMAX_DELAY);
+      CHECK_EQ(wait, h.state_ == LIN_DECODE_RESPONSE ? 2u : portMAX_DELAY);
       auto &evt = *static_cast<uart_event_t *>(ptr);
       if (wake++ == 0) {
         CHECK_EQ(linbus_test::flush_count, 1);
@@ -2664,7 +2664,7 @@ TEST(linbus_known_response_budget_expires_on_timeout) {
       h.receive_decode(payload[1], 0);
       linbus_test::now_us += 2000;
       h.on_inter_byte_timeout();
-      CHECK_EQ(h.state_, known ? READ_STATE_DATA : READ_STATE_BREAK);
+      CHECK_EQ(h.state_, known ? LIN_DECODE_RESPONSE : LIN_DECODE_AWAIT_BREAK);
       if (late)
         linbus_test::now_us += 3500;  // 6.6 ms from the PID, past 6.563 ms at 19200 baud
       else
@@ -2674,7 +2674,7 @@ TEST(linbus_known_response_budget_expires_on_timeout) {
       for (size_t i = 2; i < sizeof(payload); ++i)
         h.receive_decode(payload[i], 0);
       h.receive_decode(h.calculate_checksum(0x12, payload, sizeof(payload)), 0);
-      CHECK_EQ(h.state_, READ_STATE_BREAK);
+      CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
       const auto stats = h.get_statistics();
       CHECK_EQ(stats.frames_received_total, known ? 1u : 0u);
       CHECK_EQ(stats.checksum_errors_total, known ? unsigned(late) : 1u + unsigned(late));
@@ -2719,7 +2719,7 @@ TEST(linbus_responder_decodes_next_header_after_hinted_silent_slot) {
   CHECK_EQ(linbus_test::write_count, 0u);
   linbus_test::now_us += 2000;  // one gap, still within the 8-byte response budget
   h.on_inter_byte_timeout();
-  CHECK_EQ(h.state_, READ_STATE_BREAK);
+  CHECK_EQ(h.state_, LIN_DECODE_AWAIT_BREAK);
 
   header(h, 0x13);
   CHECK_EQ(h.get_statistics().id_requests_answered_total, 1u);

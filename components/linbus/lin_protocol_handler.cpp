@@ -43,7 +43,7 @@ LinProtocolHandler::LinProtocolHandler(LinSerial *serial, int baud_rate, LinSche
       baud_rate_(baud_rate),
       mode_(mode),
       data_mutex_(data_mutex),
-      state_(READ_STATE_BREAK),
+      state_(LIN_DECODE_AWAIT_BREAK),
       schedule_(schedule),
       responses_(responses),
       discovered_ids_(discovered_ids) {
@@ -227,7 +227,7 @@ void LinProtocolHandler::on_data(uint8_t pid, const uint8_t *data, size_t len) {
 }
 
 TickType_t LinProtocolHandler::event_wait_ticks(TickType_t inter_byte_ticks) const {
-  // A successful local header queues echo immediately; its decoded PID opens DATA.
+  // A successful local header queues echo immediately; its decoded PID opens the response phase.
   if (this->frame_pending())
     return inter_byte_ticks;
   if (this->mode_ != LIN_MODE_COMMANDER || this->self_test_stop_pending())
@@ -354,7 +354,7 @@ uint8_t LinProtocolHandler::calculate_checksum(uint8_t pid_or_id, const uint8_t 
   return (uint8_t) (~sum);
 }
 
-void inline LinProtocolHandler::reset_decode_state_() { this->state_ = READ_STATE_BREAK; }
+void inline LinProtocolHandler::reset_decode_state_() { this->state_ = LIN_DECODE_AWAIT_BREAK; }
 
 void LinProtocolHandler::set_rx_expected_length(uint8_t id, uint8_t len) {
   if ((id & 0x3F) != id)
@@ -433,7 +433,7 @@ void LinProtocolHandler::echo_compare_(uint8_t readbyte) {
   if (front == 0x55 && readbyte == 0x00) {
     // A UART_BREAK event may already have consumed the break marker (HW-0c) while the
     // break's 0x00 data byte still trails in. Tolerate without popping — mirrors the
-    // decoder's stray-0x00-in-SYNC tolerance (B3).
+    // decoder's tolerance for a stray 0x00 before the sync byte (B3).
     return;
   }
   this->echo_pop_();
@@ -454,8 +454,8 @@ void LinProtocolHandler::on_inter_byte_timeout() {
   // Close unanswered slots after the first gap so the next header can resync.
   // Check a started, known-length response's budget only after queue silence:
   // task read times can lag wire arrivals when response bytes are already buffered.
-  if (this->state_ == READ_STATE_DATA && (this->current_frame_bytes_ < 0 || this->current_data_count_ == 0 ||
-                                          esp_timer_get_time() >= this->response_deadline_us_)) {
+  if (this->state_ == LIN_DECODE_RESPONSE && (this->current_frame_bytes_ < 0 || this->current_data_count_ == 0 ||
+                                              esp_timer_get_time() >= this->response_deadline_us_)) {
     this->finalize_slot_();
   }
   // A6 desync recovery: expectations still queued after an idle gap mean our echo never
@@ -474,10 +474,10 @@ void LinProtocolHandler::on_uart_break() {
   // A hardware BREAK deterministically ends the previous frame slot and starts a new
   // header. Finalize any complete pending frame, then wait for the sync byte. This is the
   // authoritative resync and removes the "ghost header" collision risk.
-  if (this->state_ == READ_STATE_DATA)
+  if (this->state_ == LIN_DECODE_RESPONSE)
     this->finalize_slot_();
   this->current_data_count_ = 0;
-  this->state_ = READ_STATE_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated in SYNC
+  this->state_ = LIN_DECODE_AWAIT_SYNC;  // expect 0x55 next; a stray 0x00 break byte is tolerated here
   this->last_bus_activity_us_ = esp_timer_get_time();
   // Count that the driver actually delivered a UART_BREAK event. On the C6 self-loopback this
   // stays 0 (the break arrives as a 0x00 data byte, HW-0b); a climbing count on a two-node bus
@@ -498,11 +498,11 @@ void LinProtocolHandler::recover_frame_error_() {
   this->echo_clear_();
   // Event-order robustness (N3/B3): a UART_FRAME_ERR can *trail* the very break that
   // on_uart_break() just resynced on (a real 13-bit break violates framing). If we are already
-  // waiting for the sync byte, keep waiting — do not bounce back to BREAK and swallow the
+  // waiting for the sync byte, keep waiting — do not bounce back to AWAIT_BREAK and swallow the
   // following 0x55. In any other state, drop the in-flight frame and resync from scratch;
   // a corrupt byte must never be finalized into a frame.
-  if (this->state_ != READ_STATE_SYNC) {
-    this->reset_decode_state_();  // -> BREAK; partial data is discarded on the next break byte
+  if (this->state_ != LIN_DECODE_AWAIT_SYNC) {
+    this->reset_decode_state_();  // -> AWAIT_BREAK; partial data is discarded on the next break byte
   }
 }
 
@@ -511,8 +511,8 @@ void LinProtocolHandler::on_rx_overflow() {
   this->recover_frame_error_();
 }
 
-LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us,
-                                                bool bytes_follow) {
+LinDecodeState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us,
+                                                  bool bytes_follow) {
   // Called from the UART event task with each received byte (command = 0). Not an ISR, but
   // still the per-byte hot path: no logging or heap allocation. Only the PID
   // and finalized-data handlers may wait briefly for the table mutex.
@@ -528,7 +528,7 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
   }
 
   switch (this->state_) {
-    case READ_STATE_DATA: {
+    case LIN_DECODE_RESPONSE: {
       if (command != 0)
         break;
       if (this->current_data_count_ >= LIN_MAX_DATA_SIZE + 1) {
@@ -545,22 +545,22 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
       }
     }
       [[fallthrough]];
-    case READ_STATE_BREAK:
+    case LIN_DECODE_AWAIT_BREAK:
       this->current_data_count_ = 0;  // init for later data receive
       if (readbyte == 0x00) {         // LIN_BREAK
-        this->state_ = READ_STATE_SYNC;
+        this->state_ = LIN_DECODE_AWAIT_SYNC;
       }
       break;
-    case READ_STATE_SYNC:
+    case LIN_DECODE_AWAIT_SYNC:
       if (readbyte == 0x55) {  // LIN_SYNC
-        this->state_ = READ_STATE_SID;
+        this->state_ = LIN_DECODE_AWAIT_PID;
       } else if (readbyte == 0x00) {
         // Stray break byte before sync (e.g. after on_uart_break() resync): keep waiting for 0x55.
       } else {
-        this->state_ = READ_STATE_BREAK;
+        this->state_ = LIN_DECODE_AWAIT_BREAK;
       }
       break;
-    case READ_STATE_SID: {
+    case LIN_DECODE_AWAIT_PID: {
       // Accept any PID (0..63 with parity)
       uint8_t pid = readbyte;
       uint8_t id = pid & 0x3F;
@@ -585,11 +585,11 @@ LinReadState LinProtocolHandler::receive_decode(uint8_t readbyte, uint8_t comman
 
         // Enter data phase to capture response (including our own echo HW loops back)
         this->current_data_count_ = 0;
-        this->state_ = READ_STATE_DATA;
+        this->state_ = LIN_DECODE_RESPONSE;
       } else {
         // Parity error -> reset
         this->pending_pid_errors_.fetch_add(1, std::memory_order_relaxed);
-        this->state_ = READ_STATE_BREAK;
+        this->state_ = LIN_DECODE_AWAIT_BREAK;
       }
       // Account after response TX to keep diagnostics off its latency path.
       // Local echoes and foreign headers use this same observation point.
@@ -612,7 +612,7 @@ bool LinProtocolHandler::is_bus_idle(uint32_t required_idle_bits) {
   int64_t bit_time_us = (this->baud_rate_ > 0) ? (1000000LL / this->baud_rate_) : 52;
   int64_t needed_us = (int64_t) required_idle_bits * bit_time_us;
 
-  if (this->state_ == READ_STATE_DATA)
+  if (this->state_ == LIN_DECODE_RESPONSE)
     return false;
   if ((now - this->last_bus_activity_us_) < needed_us)
     return false;

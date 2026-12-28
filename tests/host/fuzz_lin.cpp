@@ -113,9 +113,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (h.statistics_.frames_received_total != accepted_before)
       FUZZ_HIT(lin_noise_frame_accepted);
     // Scoped to the data phase: the constructor leaves current_data_count_ uninitialised and only
-    // the BREAK byte, a UART break or a valid PID zero it, so outside READ_STATE_DATA it is not a
+    // the BREAK byte, a UART break or a valid PID zero it, so outside LIN_DECODE_RESPONSE it is not a
     // count (nothing reads it there).
-    FUZZ_CHECK(h.state_ != READ_STATE_DATA || h.current_data_count_ <= LIN_MAX_DATA_SIZE + 1);
+    FUZZ_CHECK(h.state_ != LIN_DECODE_RESPONSE || h.current_data_count_ <= LIN_MAX_DATA_SIZE + 1);
     if (++events % 32 == 0) {
       // Close a statistics window: windowed counters reset, lifetime totals must not.
       linbus_test::now_us += 10'500'000;
