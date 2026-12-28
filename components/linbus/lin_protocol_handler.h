@@ -113,11 +113,11 @@ struct LinStatistics : LinStatisticsWindow {
   uint32_t uart_breaks_total;
 };
 
-enum LinReadState {
-  READ_STATE_BREAK,
-  READ_STATE_SYNC,
-  READ_STATE_SID,
-  READ_STATE_DATA,
+enum LinDecodeState {
+  LIN_DECODE_AWAIT_BREAK,
+  LIN_DECODE_AWAIT_SYNC,
+  LIN_DECODE_AWAIT_PID,
+  LIN_DECODE_RESPONSE,
 };
 
 // Handler for PID requests and responses
@@ -155,7 +155,7 @@ class LinProtocolHandler {
   // At most one header per call; returns the ID sent, or 0 if none was due, the bus was busy or TX failed.
   // A sent ID 0 is indistinguishable from that 0; the only caller ignores the value (the failure is counted).
   uint8_t commander_send();
-  bool frame_pending() const { return this->state_ == READ_STATE_DATA || this->echo_count_ > 0; }
+  bool frame_pending() const { return this->state_ == LIN_DECODE_RESPONSE || this->echo_count_ > 0; }
   TickType_t event_wait_ticks(TickType_t inter_byte_ticks) const;
 
   // Statistics methods
@@ -165,8 +165,8 @@ class LinProtocolHandler {
   void log_statistics() const;
 
   // UART event task entry for each byte (command = 0). Bounded table waits occur at PID and frame completion.
-  LinReadState receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us = esp_timer_get_time(),
-                              bool bytes_follow = false);
+  LinDecodeState receive_decode(uint8_t readbyte, uint8_t command, int64_t event_time_us = esp_timer_get_time(),
+                                bool bytes_follow = false);
 
   uint8_t calculate_checksum(uint8_t id, const uint8_t *data, size_t len, bool enhanced = true);
 
@@ -209,11 +209,11 @@ class LinProtocolHandler {
   int64_t byte_time_us_;
   void reset_decode_state_();
 
-  LinReadState state_;
+  LinDecodeState state_;
   uint8_t current_id_;
-  uint8_t current_pid_with_parity_;
-  uint8_t current_data_[LIN_MAX_DATA_SIZE + 2];
-  uint8_t current_data_count_;
+  uint8_t header_pid_;
+  uint8_t response_bytes_[LIN_MAX_DATA_SIZE + 2];
+  uint8_t response_byte_count_;
   int current_frame_bytes_ = -1;
   int64_t response_deadline_us_ = 0;
   void finalize_slot_();
@@ -227,7 +227,7 @@ class LinProtocolHandler {
   uint8_t self_test_lengths_[64]{};
   uint8_t rx_expected_len_[64] = {0};  // 0 = unknown; else payload length -> finalize at len+1
   int8_t rx_checksum_mode_[64];        // -1 unknown, 0 classic, 1 enhanced (init in ctor)
-  // Expected total DATA-phase byte count (payload + checksum) for an ID, or -1 if unknown.
+  // Expected total response-phase byte count (payload + checksum) for an ID, or -1 if unknown.
   int expected_frame_bytes_(uint8_t id) const;
 
   // Pointer to schedule array and count (owned by LINCommunication)

@@ -32,7 +32,7 @@
 | header | break, sync byte `0x55`, PID |
 | break (sent) | one `0x00` byte at half the configured baud: 18 nominal bit times dominant, 2 recessive (`LinSerial::send_break`) |
 | PID | 6-bit ID plus parity: bit 6 = ID0⊕ID1⊕ID2⊕ID4, bit 7 = ¬(ID1⊕ID3⊕ID4⊕ID5) (`calculate_pid_`) |
-| slot | the response phase after a header with a valid PID (decoder state `READ_STATE_DATA`) until it is finalized or dropped |
+| slot | the response phase after a header with a valid PID (decoder state `LIN_DECODE_RESPONSE`) until it is finalized or dropped |
 | classic / enhanced checksum | inverted 8-bit sum with end-around carry over the data bytes; enhanced adds the PID. IDs `0x3C`/`0x3D` are always classic (`calculate_checksum`) |
 | response entry | one of 16 slots in `responses_`: payload plus checksum byte, checksum mode; `data_length == 0` marks it free |
 | explicit length | a `length:` from `schedule:`, `rx_ids:` or `on_frame:`; immutable after the event task starts |
