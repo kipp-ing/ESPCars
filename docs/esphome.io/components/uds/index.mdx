@@ -201,9 +201,9 @@ then:
 
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): Hub identifier.
 - **enabled** (**Required**, templatable boolean): Disable or enable new requests. Disabling drops queued
-  read/execute/raw actions and refuses new ones; an in-flight request may finish. Re-enabling resumes polling
-  if the scheduler is enabled. Dropped actions are discarded. Neither the drop nor a refusal while disabled triggers `on_error`; each logs
-  a warning only, like an `allow_active_services` or `SAFE_READ` refusal.
+  read/execute/raw actions and refuses new ones; an in-flight request may finish. Re-enabling resumes polling if the
+  scheduler is enabled. Dropped actions are discarded. Neither the drop nor a refusal while disabled triggers
+  `on_error`; each logs a warning only, like an `allow_active_services` or `SAFE_READ` refusal.
 
 ### `uds.set_polling` Action
 
