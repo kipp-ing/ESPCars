@@ -524,7 +524,19 @@ void UdsHub::stop_wake_timer_() {
 }
 
 bool UdsHub::issue_next_(uint32_t now) {
-  // An operator's explicit action outranks the poller. Retry only transient backpressure.
+  const bool action_queued = this->raw_pending_len_ != 0 || this->ondemand_count_ != 0;
+  // Reserve a scheduler slot only when a poll can take this turn.
+  if (this->poll_turn_ || !action_queued) {
+    const int16_t slot = this->sched_.next(now, this->p2_ms_);
+    if (slot != SCHED_NONE)
+      return this->issue_poll_(static_cast<uint8_t>(slot));
+  }
+
+  if (!action_queued)
+    return false;
+  this->poll_turn_ = false;  // The action keeps its turn if the transport is busy.
+
+  // Raw actions take priority over the on-demand FIFO.
   if (this->raw_pending_len_ != 0) {
     const SendResult result = this->send_request_(this->raw_pending_, this->raw_pending_len_, 0xFFFF, true);
     if (result == SendResult::SEND_RESULT_BUSY)
@@ -540,6 +552,7 @@ bool UdsHub::issue_next_(uint32_t now) {
     this->req_len_ = this->raw_pending_len_;
     this->raw_pending_len_ = 0;
     this->in_flight_ = InFlight::IN_FLIGHT_RAW;
+    this->poll_turn_ = this->sched_.polling();
     this->in_flight_group_ = 0xFFFF;
     this->in_flight_resp_min_ = 0;
     this->response_waiting_ = false;
@@ -547,31 +560,29 @@ bool UdsHub::issue_next_(uint32_t now) {
     return false;
   }
 
-  if (this->ondemand_count_ != 0) {
-    const uint8_t head = this->ondemand_head_;
-    const uint16_t gi = this->ondemand_[head];
-    const bool allow_active = this->ondemand_active_[head];
-    // Release ownership before a refusal callback can disable the hub and clear its queue.
-    this->ondemand_head_ = static_cast<uint8_t>((head + 1) % UDS_ONDEMAND_QUEUE);
-    this->ondemand_count_--;
-    const SendResult result = this->send_group_(gi, allow_active);
-    if (result == SendResult::SEND_RESULT_BUSY) {
-      // BUSY has no callback: put the identical request back at the head.
-      this->ondemand_head_ = head;
-      this->ondemand_count_++;
-      return true;
-    }
-    if (result == SendResult::SEND_RESULT_UNSENDABLE)
-      return false;  // dropped: retrying would log once per loop and never succeed
-    this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
-    this->response_waiting_ = false;
-    return false;
+  const uint8_t head = this->ondemand_head_;
+  const uint16_t gi = this->ondemand_[head];
+  const bool allow_active = this->ondemand_active_[head];
+  // Release ownership before a refusal callback can disable the hub and clear its queue.
+  this->ondemand_head_ = static_cast<uint8_t>((head + 1) % UDS_ONDEMAND_QUEUE);
+  this->ondemand_count_--;
+  const SendResult result = this->send_group_(gi, allow_active);
+  if (result == SendResult::SEND_RESULT_BUSY) {
+    // BUSY has no callback: put the identical request back at the head.
+    this->ondemand_head_ = head;
+    this->ondemand_count_++;
+    return true;
   }
+  if (result == SendResult::SEND_RESULT_UNSENDABLE)
+    return false;  // dropped: retrying would log once per loop and never succeed
+  this->in_flight_ = InFlight::IN_FLIGHT_ONDEMAND;
+  this->poll_turn_ = this->sched_.polling();
+  this->response_waiting_ = false;
+  return false;
+}
 
-  const int16_t slot = this->sched_.next(now, this->p2_ms_);
-  if (slot == SCHED_NONE)
-    return false;
-  const uint16_t gi = this->sched_.entry(static_cast<uint8_t>(slot)).group_index;
+bool UdsHub::issue_poll_(uint8_t slot) {
+  const uint16_t gi = this->sched_.entry(slot).group_index;
   const SendResult result = this->send_group_(gi);
   if (result == SendResult::SEND_RESULT_BUSY) {
     // Release the slot without judging it: isotp refuses while another transfer is in flight, and
@@ -583,14 +594,15 @@ bool UdsHub::issue_next_(uint32_t now) {
   if (result == SendResult::SEND_RESULT_UNSENDABLE) {
     // Suspend rather than back off: the request bytes will not become assemblable, so this is the
     // same "stop asking" case as NRC 0x31, and it keeps the warning to one line for the run.
-    this->sched_.suspend(static_cast<uint8_t>(slot));
+    this->sched_.suspend(slot);
     this->groups_suspended_++;
     this->publish_group_unavailable_(gi);
     return false;
   }
   this->response_waiting_ = false;
   this->in_flight_ = InFlight::IN_FLIGHT_POLLED;
-  this->in_flight_slot_ = static_cast<uint8_t>(slot);
+  this->in_flight_slot_ = slot;
+  this->poll_turn_ = false;
   return false;
 }
 
@@ -746,6 +758,8 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   this->wake_();
   const uint32_t now = millis();
   const ResponseCheck rc = classify_response(this->req_, this->req_len_, msg.data, msg.size, this->in_flight_resp_min_);
+  // ISO-TP owns the bytes until this consumer returns. Actions only queue requests.
+  const bool raw = this->in_flight_ == InFlight::IN_FLIGHT_RAW;
   switch (rc.verdict) {
     case RespVerdict::RESP_VERDICT_NOT_OURS:
       // A stale answer to the previous request, or another tester's. Counted and ignored — it must
@@ -761,6 +775,8 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
       this->negative_responses_++;
       this->last_nrc_ = rc.nrc;
       this->handle_negative_(rc, now);
+      if (raw && rc.nrc_class != NrcClass::NRC_CLASS_PENDING)
+        this->raw_response_callback_.call(msg);
       this->wake_after_callback_();
       return;
     case RespVerdict::RESP_VERDICT_PARTIAL:
@@ -786,7 +802,7 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
   this->status_clear_warning();
   if (partial)
     this->partial_responses_++;
-  if (this->in_flight_ == InFlight::IN_FLIGHT_RAW) {
+  if (raw) {
     ESP_LOGD(TAG, "%s: raw response accepted for request #%" PRIu32 ", %u bytes", this->log_name_,
              this->raw_in_flight_sequence_, msg.size);
   } else {
@@ -798,6 +814,8 @@ void UdsHub::on_message(const isotp::MessageView &msg) {
     this->sched_.on_ondemand_success(this->in_flight_group_);
   }
   this->finish_in_flight_();
+  if (raw)
+    this->raw_response_callback_.call(msg);
   this->wake_after_callback_();
 }
 
@@ -1231,6 +1249,21 @@ bool UdsHub::send_raw(const uint8_t *data, size_t len) {
   ESP_LOGD_HEX(TAG, data, len, UDS_MAX_REQUEST, "%s: raw request #%" PRIu32 " queued: %s", this->log_name_,
                this->raw_sequence_);
   return true;
+}
+
+void UdsHub::set_polling(bool enabled) {
+  if (this->sched_.polling() == enabled)
+    return;
+  const uint32_t now = millis();
+  if (enabled) {
+    this->sched_.resume(now);
+  } else {
+    this->sched_.pause(now);
+    this->poll_turn_ = false;
+    if (this->in_flight_ == InFlight::IN_FLIGHT_NONE)
+      this->stop_wake_timer_();
+  }
+  this->wake_();
 }
 
 void UdsHub::set_enabled(bool enabled) {

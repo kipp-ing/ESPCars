@@ -12,9 +12,19 @@ from pathlib import Path
 
 import pytest
 
+from esphome import automation, core
 import esphome.config_validation as cv
 
-from .glue import MINI, MINI_PATH, catalog, hub, partition_catalog, setup_c6, validate
+from .glue import (
+    HUB_ID,
+    MINI,
+    MINI_PATH,
+    catalog,
+    hub,
+    partition_catalog,
+    setup_c6,
+    validate,
+)
 
 # --------------------------------------------------------------------------- U1: one source
 
@@ -223,3 +233,48 @@ def test_catalog_required(set_core_config) -> None:
     setup_c6(set_core_config)
     with pytest.raises(cv.Invalid):
         validate(hub(catalog=None))
+
+
+@pytest.mark.parametrize("enabled", [False, True, core.Lambda("return false;")])
+def test_set_polling_accepts_boolean_or_lambda(set_core_config, enabled) -> None:
+    setup_c6(set_core_config)
+    config = validate(
+        hub(on_error=[{"uds.set_polling": {"id": HUB_ID, "enabled": enabled}}])
+    )
+    action = config["on_error"][0]["then"][0]["uds.set_polling"]
+    assert str(action["id"]) == HUB_ID
+    assert action["enabled"] is enabled
+    assert automation.ACTION_REGISTRY["uds.set_polling"].synchronous
+
+
+@pytest.mark.parametrize(
+    "args", [{}, {"id": HUB_ID}, {"id": HUB_ID, "enabled": "invalid"}]
+)
+def test_set_polling_rejects_missing_or_invalid_fields(set_core_config, args) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="required key|boolean"):
+        validate(hub(on_error=[{"uds.set_polling": args}]))
+
+
+def test_on_raw_response_accepts_sync_action(set_core_config, caplog) -> None:
+    setup_c6(set_core_config)
+    config = validate(hub(on_raw_response=[{"lambda": core.Lambda("(void) x.size;")}]))
+    assert len(config["on_raw_response"]) == 1
+    assert "on_raw_response contains a deferred action" not in caplog.text
+
+
+def test_on_raw_response_rejects_invalid_action(set_core_config) -> None:
+    setup_c6(set_core_config)
+    with pytest.raises(cv.Invalid, match="Unable to find action"):
+        validate(hub(on_raw_response=[{"uds.invalid_action": {}}]))
+
+
+def test_on_raw_response_warns_for_nested_deferred_action(
+    set_core_config, caplog
+) -> None:
+    setup_c6(set_core_config)
+    validate(
+        hub(on_raw_response=[{"repeat": {"count": 2, "then": [{"delay": "1ms"}]}}])
+    )
+    assert f"uds {HUB_ID}: on_raw_response contains a deferred action" in caplog.text
+    assert "x.data is valid only until the automation first returns" in caplog.text

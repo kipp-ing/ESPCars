@@ -54,6 +54,7 @@ from esphome.components.isotp import (
     CONF_PORT_ID,
     CONF_ST_MIN,
     IsoTpProtocol,
+    MessageView,
 )
 import esphome.config_validation as cv
 from esphome.const import (
@@ -68,6 +69,7 @@ from esphome.const import (
     CONF_PLATFORMIO_OPTIONS,
     CONF_SERVICE,
     CONF_SIZE,
+    CONF_THEN,
     CONF_UPDATE_INTERVAL,
     SCHEDULER_DONT_RUN,
 )
@@ -103,6 +105,7 @@ CONF_FIELD = "field"
 CONF_ELEMENT = "element"
 CONF_MAX_CONSECUTIVE_FAILURES = "max_consecutive_failures"
 CONF_ALLOW_ACTIVE_SERVICES = "allow_active_services"
+CONF_ON_RAW_RESPONSE = "on_raw_response"
 
 # Resolution results written back into the config by FINAL_VALIDATE_SCHEMA, where the catalog and
 # the referenced hub are both reachable. `inherit_property_from` sets a precedent for mutating the
@@ -413,6 +416,19 @@ CATALOG_SCHEMA = cv.All(
     _validate_catalog,
 )
 
+
+def _warn_deferred_on_raw_response(config: ConfigType) -> ConfigType:
+    for trigger in config.get(CONF_ON_RAW_RESPONSE, []):
+        if automation.has_non_synchronous_actions(trigger[CONF_THEN]):
+            _LOGGER.warning(
+                "uds %s: on_raw_response contains a deferred action. "
+                "x.data is valid only until the automation first returns. "
+                "Copy what you need into a script parameter or global before deferring.",
+                config[CONF_ID],
+            )
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
@@ -431,8 +447,10 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ALLOW_ACTIVE_SERVICES, default=False): cv.boolean,
             cv.Optional(CONF_ON_VALUE): automation.validate_automation(),
             cv.Optional(CONF_ON_ERROR): automation.validate_automation(),
+            cv.Optional(CONF_ON_RAW_RESPONSE): automation.validate_automation(),
         }
     ).extend(cv.COMPONENT_SCHEMA),
+    _warn_deferred_on_raw_response,
 )
 
 
@@ -818,6 +836,10 @@ async def to_code(config: ConfigType) -> None:
         await automation.build_callback_automation(
             var, "add_on_error_callback", [(UdsError, "x")], conf
         )
+    for conf in config.get(CONF_ON_RAW_RESPONSE, []):
+        await automation.build_callback_automation(
+            var, "add_on_raw_response_callback", [(MessageView, "x")], conf
+        )
 
 
 # --- shared entity plumbing (sensor.py, text_sensor.py) ---------------------------------------
@@ -1048,3 +1070,10 @@ async def uds_set_enabled_to_code(
     templ = await cg.templatable(config[CONF_ENABLED], args, bool)
     cg.add(var.set_enabled(templ))
     return var
+
+
+automation.register_apply_action(
+    "uds.set_polling",
+    SET_ENABLED_SCHEMA,
+    automation.ApplyField(CONF_ENABLED, "set_polling", bool),
+)

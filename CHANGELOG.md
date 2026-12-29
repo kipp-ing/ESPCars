@@ -5,6 +5,8 @@ A config or behaviour change that can break an existing setup is listed under "B
 
 ## Unreleased
 
+- `uds`: `uds.set_polling` pauses scheduled polls independently of on-demand requests. `on_raw_response`
+  delivers complete final raw replies. Due polls get a turn between queued requests under sustained load.
 - `sd_logger`: optional entities for Home Assistant: `logging`, `state`, `card_fill`, `lost_records` and
   `uncollected_files`. See "State entities" in the user guide.
 - `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is

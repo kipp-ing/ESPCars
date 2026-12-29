@@ -274,6 +274,14 @@ def test_codegen_uses_canonical_names(generated_uds):
         assert f"->set_{counter}_sensor(" in source
 
 
+def test_codegen_wires_polling_action_and_raw_response(generated_uds):
+    source = (generated_uds / "uds-esp32-c6/src/main.cpp").read_text()
+    assert "::mini->set_polling(false);" in source
+    assert "::mini->set_polling(static_cast<bool>(true));" in source
+    assert "mini_active->add_on_raw_response_callback(" in source
+    assert "[](isotp::MessageView x)" in source
+
+
 def test_shared_partition_emitted_once(generated_uds):
     path = generated_uds / "uds-partition-esp32-c6/partitions.csv"
     rows = [
