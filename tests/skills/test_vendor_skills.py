@@ -242,7 +242,9 @@ def test_agents_md_round_table():
     record_words = {"sev", "fix", "blocker", "should", "nit"}
     names = set(re.findall(r"`([a-z]+(?:-[a-z]+)*)`", section)) - record_words
     directories = {
-        path.name for path in (ROOT / ".agents/skills").iterdir() if path.is_dir()
+        path.name
+        for path in (ROOT / ".agents/skills").iterdir()
+        if path.is_dir() and path.name != "ki-ping"  # method skill, no review skill
     }
     assert names == directories
     assert all(
