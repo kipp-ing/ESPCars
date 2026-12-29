@@ -1,5 +1,7 @@
 // Exercise production TX glue against both HAL ownership contracts.
 #define USE_CAN_GATEWAY_TX_PRIORITY
+#define USE_CAN_GATEWAY_OBSERVE_TX
+#define USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
 #include "gateway_diagnostics_test.inc"
 #include <deque>
 #include <thread>
@@ -53,13 +55,13 @@ struct PriorityFixture {
     source.handle_rx_isr();
   }
   bool inject(uint32_t id, uint8_t payload = 0xB2) { return dest.inject(id, false, false, &payload, 1); }
-  void complete(bool success = true) {
+  bool complete(bool success = true) {
     CHECK(mounted != nullptr);
     if (mounted == nullptr)
-      return;
+      return false;
     const twai_tx_done_event_data_t event{success, mounted};
     mounted = nullptr;
-    dest.handle_tx_done_isr(&event);
+    return on_tx_done_cb(nullptr, &event, &dest);
   }
   void check_mounted(uint32_t id, uint8_t payload) {
     CHECK_EQ(dest.outstanding_.size(), 1);
@@ -534,3 +536,5 @@ TEST(gateway_bus_off_interrupts_race_the_loop_thread) {
 }
 
 }  // namespace gateway_diagnostics_test
+
+#include "gateway_observe_test.inc"

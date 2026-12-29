@@ -72,6 +72,10 @@ for name, marker in (
     ("tx_done", "void IRAM_ATTR GatewayPort::handle_tx_done_isr("),
     ("rx", "void IRAM_ATTR GatewayPort::handle_rx_isr()"),
     ("observe_frame", "void IRAM_ATTR GatewayPort::observe_frame_("),
+    ("observe_tx_frame", "void IRAM_ATTR GatewayPort::observe_tx_frame_("),
+    ("tx_done_cb", "static bool IRAM_ATTR on_tx_done_cb("),
+    ("subscribe_tx", "void GatewayPort::subscribe_tx("),
+    ("drain_tx_observations", "void GatewayPort::drain_tx_observations_("),
     ("receive_staging", "void IRAM_ATTR GatewayPort::receive_into_staging_("),
     ("tap_shed", "void IRAM_ATTR GatewayPort::tap_shed_frame_()"),
     ("state_change", "void IRAM_ATTR GatewayPort::handle_state_change_isr("),
@@ -148,7 +152,7 @@ write_mapped(
     extract(
         HEADER,
         "  std::vector<FrameSubscriber> subscribers_;",
-        r"^  bool observation_built_\{false\};",
+        r"^  bool observe_all_\{false\};",
     ),
 )
 for name in ("build_observation_", "drain_observations_"):

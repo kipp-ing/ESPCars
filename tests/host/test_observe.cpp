@@ -18,6 +18,12 @@
 
 using namespace esphome::can_gateway;
 
+template<typename T, typename = void> struct HasTimestamp : std::false_type {};
+template<typename T> struct HasTimestamp<T, std::void_t<decltype(T::t_us)>> : std::true_type {};
+static_assert(!HasTimestamp<FrameView>::value);
+static_assert(!HasTimestamp<FrameRecord>::value);
+static_assert(sizeof(FrameRecord) == 16);
+
 namespace {
 
 FrameRecord record_for(uint32_t can_id, uint8_t dlc = 8) {

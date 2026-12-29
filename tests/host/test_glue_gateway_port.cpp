@@ -351,6 +351,7 @@ TEST(gateway_bus_off_initial_state_and_recovery_are_published) {
   port.bus_off_sensor_ = &sensor;
   std::atomic<uint8_t> enabled{true};
   CHECK(port.start_(nullptr, &enabled, 2));
+  CHECK(!port.waiting_for_bus());
   CHECK_EQ(sensor.samples.size(), 1u);
   if (!sensor.samples.empty())
     CHECK_EQ(sensor.samples.front(), false);

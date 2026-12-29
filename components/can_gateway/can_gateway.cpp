@@ -23,6 +23,10 @@
 #include <cstdio>
 #include <cstring>
 #include <type_traits>
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+#include <esp_heap_caps.h>
+#include <new>
+#endif
 
 // The bus-off orphan reclamation (OutstandingTracker, gateway_core.h) and the
 // TX-queue occupancy gates encode driver-internal behavior of esp_driver_twai
@@ -104,9 +108,14 @@ static bool IRAM_ATTR on_rx_done_cb(twai_node_handle_t handle, const twai_rx_don
   return port->take_rx_isr_yield();
 }
 
-static bool IRAM_ATTR on_tx_done_cb(twai_node_handle_t handle, const twai_tx_done_event_data_t *edata, void *user_ctx) {
-  static_cast<GatewayPort *>(user_ctx)->handle_tx_done_isr(edata);
+static bool IRAM_ATTR on_tx_done_cb(twai_node_handle_t, const twai_tx_done_event_data_t *edata, void *user_ctx) {
+  auto *port = static_cast<GatewayPort *>(user_ctx);
+  port->handle_tx_done_isr(edata);
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  return port->take_tx_isr_yield();
+#else
   return false;
+#endif
 }
 
 static bool IRAM_ATTR on_state_change_cb(twai_node_handle_t handle, const twai_state_change_event_data_t *edata,
@@ -199,8 +208,18 @@ void GatewayRoute::set_last_rule_e2e(uint8_t crc_index, uint8_t first, uint8_t l
 
 bool GatewayPort::start_(GatewayRoute *route_out, const std::atomic<uint8_t> *gateway_enabled,
                          uint8_t interrupt_priority) {
-#ifdef USE_CAN_GATEWAY_OBSERVE
+#if defined(USE_CAN_GATEWAY_OBSERVE) || defined(USE_CAN_GATEWAY_OBSERVE_TX)
   this->observation_built_ = true;
+#endif
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  if (!this->tx_subscribers_.empty()) {
+    void *storage = heap_caps_malloc(sizeof(TxObservationRing), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (storage == nullptr) {
+      ESP_LOGE(TAG, "Port %u: could not allocate TX observation ring", this->index_);
+      return false;
+    }
+    this->observe_tx_ring_ = new (storage) TxObservationRing();
+  }
 #endif
   this->loop_task_ = xTaskGetCurrentTaskHandle();
   this->gateway_enabled_ = gateway_enabled;
@@ -714,6 +733,9 @@ void GatewayPort::loop_(uint32_t now_ms) {
   // consumers (A14). Bounded per pass (B21); allocation-free (N8).
   this->drain_observations_();
 #endif
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  this->drain_tx_observations_();
+#endif
 }
 
 #ifdef USE_CAN_GATEWAY_OBSERVE
@@ -777,6 +799,33 @@ void GatewayPort::drain_observations_() {
   // The bound left records behind: run the next pass now, not at the next tick.
   if (!this->observe_ring_->empty() && this->observe_wake_pending_.load(std::memory_order_seq_cst) == 0) {
     this->observe_wake_pending_.store(1, std::memory_order_seq_cst);
+    wake_loop_threadsafe();
+  }
+}
+#endif
+
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+void GatewayPort::subscribe_tx(TxFrameCallbackFn fn, void *ctx) {
+  if (this->observation_built_) {
+    ESP_LOGE(TAG, "Port %u TX: subscriptions must be registered before setup", this->index_);
+    return;
+  }
+  this->tx_subscribers_.push_back({fn, ctx});
+}
+
+void GatewayPort::drain_tx_observations_() {
+  if (this->observe_tx_ring_ == nullptr)
+    return;
+  this->observe_tx_wake_pending_.store(0, std::memory_order_seq_cst);
+  TxObservationRecord record;
+  for (uint8_t drained = 0; drained < this->max_frames_per_loop_ && this->observe_tx_ring_->pop(record); drained++) {
+    const TxFrameView view{record.can_id, record.data, record.dlc,     record.extended,
+                           record.rtr,    record.t_us, record.injected};
+    for (const auto &sub : this->tx_subscribers_)
+      sub.fn(sub.ctx, view);
+  }
+  if (!this->observe_tx_ring_->empty() && this->observe_tx_wake_pending_.load(std::memory_order_seq_cst) == 0) {
+    this->observe_tx_wake_pending_.store(1, std::memory_order_seq_cst);
     wake_loop_threadsafe();
   }
 }
@@ -1035,13 +1084,21 @@ void IRAM_ATTR GatewayPort::wake_loop_from_isr_() {
     this->rx_isr_yield_ = true;
 }
 
-void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc, const uint8_t *data) {
+void IRAM_ATTR GatewayPort::observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc,
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+                                           int64_t &capture_us,
+#endif
+                                           const uint8_t *data) {
   if (this->observe_ring_ == nullptr)
     return;
   // The bounded N7 cost: one membership binary search. observe_all skips it.
   if (!this->observe_all_ && !this->subscribed_set_->contains(can_id, extended))
     return;
   ObservationRecord record;
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+  capture_us = esp_timer_get_time();
+  record.t_us = static_cast<uint32_t>(capture_us);
+#endif
   record.can_id = can_id;
   record.extended = extended;
   record.rtr = rtr;
@@ -1104,6 +1161,26 @@ void IRAM_ATTR GatewayPort::tap_shed_frame_() {
 }
 #endif  // CAN_GATEWAY_HAS_RX_TAPS
 
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+void IRAM_ATTR GatewayPort::observe_tx_frame_(const TxSlot &slot, uint32_t t_us) {
+  const auto &header = slot.frame.header;
+  const uint8_t dlc = header.dlc > MAX_FRAME_DATA_LEN ? MAX_FRAME_DATA_LEN : static_cast<uint8_t>(header.dlc);
+  TxObservationRecord record{header.id, t_us, {}, dlc, header.ide != 0, header.rtr != 0, slot.route == nullptr};
+  for (uint8_t i = 0, n = record.rtr ? 0 : dlc; i < n; i++)
+    record.data[i] = slot.payload[i];
+  if (!this->observe_tx_ring_->push(record)) {
+    count(this->observe_tx_overflow_);
+    return;
+  }
+  if (this->observe_tx_wake_pending_.load(std::memory_order_seq_cst) == 0) {
+    this->observe_tx_wake_pending_.store(1, std::memory_order_seq_cst);
+    BaseType_t woken = pdFALSE;
+    wake_loop_isrsafe(&woken);
+    this->tx_isr_yield_ = woken != pdFALSE;
+  }
+}
+#endif
+
 void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *edata) {
 #ifndef CAN_GATEWAY_TWAI_FD
   // The one mounted frame completed after all: the classic ESP32 reports it in the
@@ -1112,6 +1189,17 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
 #endif
   if (!edata->is_tx_success)
     count(this->counters_.tx_fail);
+  // frame is the first member of TxSlot (static_assert above).
+  auto *slot = reinterpret_cast<TxSlot *>(const_cast<twai_frame_t *>(edata->done_tx_frame));
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  // Check membership before reading slot metadata. Reclaim and flush paths
+  // never publish observations, and an untracked callback has no known origin.
+  const bool observe_tx =
+      edata->is_tx_success && this->observe_tx_ring_ != nullptr && this->outstanding_.contains(slot);
+  const uint32_t t_us = observe_tx ? static_cast<uint32_t>(esp_timer_get_time()) : 0;
+  if (observe_tx)
+    this->observe_tx_frame_(*slot, t_us);
+#endif
 #ifdef USE_CAN_GATEWAY_LOG_TAP
   // Tap only frames that reached the bus. A failed arbitration or ACK must not
   // become a log line claiming it transmitted; tx_fail is the evidence of it.
@@ -1122,7 +1210,11 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
     const uint8_t tx_dlc =
         tx_header.dlc > MAX_FRAME_DATA_LEN ? MAX_FRAME_DATA_LEN : static_cast<uint8_t>(tx_header.dlc);
     TapRecord record;
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+    record.t_us = observe_tx ? t_us : static_cast<uint32_t>(esp_timer_get_time());
+#else
     record.t_us = static_cast<uint32_t>(esp_timer_get_time());
+#endif
     record.can_id = tx_header.id;
     record.dlc = tx_dlc;
     record.flags = static_cast<uint8_t>(TAP_FLAG_TX | (tx_header.ide ? TAP_FLAG_EXTENDED : 0) |
@@ -1147,8 +1239,6 @@ void IRAM_ATTR GatewayPort::handle_tx_done_isr(const twai_tx_done_event_data_t *
   this->tx_bits_.fetch_add(estimate_frame_bits(tx_header.ide != 0, tx_header.rtr != 0, tx_dlc),
                            std::memory_order_relaxed);
 #endif
-  // frame is the first member of TxSlot (static_assert above).
-  auto *slot = reinterpret_cast<TxSlot *>(const_cast<twai_frame_t *>(edata->done_tx_frame));
   // v1: complete() self-heals older bus-off orphans. v2: remove only this
   // pointer; earlier members of the mounted batch can still be driver-owned.
   // Retain the occupancy-delta guard: untracked callbacks never free a slot.

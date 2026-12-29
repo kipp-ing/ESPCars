@@ -1,54 +1,63 @@
 esphome:
   on_boot:
-    then:
-      # can_gateway.send (v0.6): static data -> flash-resident array, no RAM copy.
-      - can_gateway.send:
-          port: port_a
-          can_id: 0x100
-          data: [0x01, 0x02, 0x03]
-      # Templated data + templated can_id -> generated function pointer paths.
-      - can_gateway.send:
-          port: port_a
-          can_id: !lambda "return 0x18DAF110;"
-          use_extended_id: true
-          data: !lambda 'return {(uint8_t) (millis() & 0xFF), 0x02};'
-      # String payload shorthand, like canbus.send.
-      - can_gateway.send:
-          port: port_a
-          can_id: 0x101
-          data: "abc"
-      # can_gateway.inject remains a working alias for one release cycle.
-      - can_gateway.inject:
-          port: port_b
-          can_id: 0x102
-          data: [0x09]
-      # Staged runtime patch update (S7): value + declared ID replacement.
-      - can_gateway.set_patch:
-          id: charge_limit
-          can_id: 0x581
-          data:
-            - index: 2
-              value: !lambda "return (uint8_t) 0x42;"
-      # Signal patch (runtime): physical value -> raw via factor/offset, into a
-      # declared Motorola field; `enabled` false (or a NaN value) hands the
-      # field back to pass-through.
-      - can_gateway.set_signal:
-          id: current_limit
-          bit_offset: 4
-          bit_length: 13
-          byte_order: big
-          value: !lambda "return 12.5f;"
-          factor: 0.1
-          enabled: !lambda "return millis() > 1000;"
-      # Cyclic (timed) send: update the staged payload, then start/stop.
-      - can_gateway.set_cyclic_data:
-          id: heartbeat
-          data: !lambda "return {(uint8_t) (millis() & 0xFF), 0x00};"
-      - can_gateway.start_cyclic: heartbeat
-      - can_gateway.stop_cyclic: keepalive
+    - priority: 801
+      then:
+        - lambda: |-
+            id(port_b)->subscribe_tx(
+                [](void *, const esphome::can_gateway::TxFrameView &frame) { (void) frame.t_us; }, nullptr);
+            id(port_a)->subscribe(0x100, false,
+                [](void *, const esphome::can_gateway::FrameView &frame) { (void) frame.t_us; }, nullptr);
+    - then:
+        # can_gateway.send (v0.6): static data -> flash-resident array, no RAM copy.
+        - can_gateway.send:
+            port: port_a
+            can_id: 0x100
+            data: [0x01, 0x02, 0x03]
+        # Templated data + templated can_id -> generated function pointer paths.
+        - can_gateway.send:
+            port: port_a
+            can_id: !lambda "return 0x18DAF110;"
+            use_extended_id: true
+            data: !lambda 'return {(uint8_t) (millis() & 0xFF), 0x02};'
+        # String payload shorthand, like canbus.send.
+        - can_gateway.send:
+            port: port_a
+            can_id: 0x101
+            data: "abc"
+        # can_gateway.inject remains a working alias for one release cycle.
+        - can_gateway.inject:
+            port: port_b
+            can_id: 0x102
+            data: [0x09]
+        # Staged runtime patch update (S7): value + declared ID replacement.
+        - can_gateway.set_patch:
+            id: charge_limit
+            can_id: 0x581
+            data:
+              - index: 2
+                value: !lambda "return (uint8_t) 0x42;"
+        # Signal patch (runtime): physical value -> raw via factor/offset, into a
+        # declared Motorola field; `enabled` false (or a NaN value) hands the
+        # field back to pass-through.
+        - can_gateway.set_signal:
+            id: current_limit
+            bit_offset: 4
+            bit_length: 13
+            byte_order: big
+            value: !lambda "return 12.5f;"
+            factor: 0.1
+            enabled: !lambda "return millis() > 1000;"
+        # Cyclic (timed) send: update the staged payload, then start/stop.
+        - can_gateway.set_cyclic_data:
+            id: heartbeat
+            data: !lambda "return {(uint8_t) (millis() & 0xFF), 0x00};"
+        - can_gateway.start_cyclic: heartbeat
+        - can_gateway.stop_cyclic: keepalive
 
 can_gateway:
   id: gw
+  observe_timestamps: true
+  observe_tx: true
   interrupt_priority: 2
   # Datalogger tap ring depth (S2). Armed per port below; this sizes the one
   # static ring type every armed port instantiates.

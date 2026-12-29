@@ -160,7 +160,8 @@ Rule breaks:
 
 | Stage | Bytes | Memory | When full: what is lost | Counted in |
 |---|---|---|---|---|
-| observation ring, per observed port | 16 × D; one compile-time D for all ports, the largest `observe_queue_depth` | internal heap | the new record, for decode and transports only; forwarding and tap are not affected | `observe_overflow` |
+| RX observation ring, per RX-subscribed port | 16 × D, or 20 × D with `observe_timestamps`; D is the largest `observe_queue_depth` | internal heap | the new RX observation | `observe_overflow` |
+| TX observation ring, per TX-subscribed port | 20 × D | internal heap | the new TX observation | `observe_tx_overflow()` |
 | tap ring RX, per tapped port | 20 × `log_tap_queue_depth` | internal heap | the new frame, for the log only | `tap_dropped` |
 | tap ring TX, per port with `log_tap_tx` | 20 × `log_tap_tx_queue_depth` | internal heap | the new frame, for the log only | `tap_dropped` |
 | record ring, one for all sources; one slot stays free | 20 × `buffer_depth` | PSRAM when guaranteed, else static internal | **nothing from the tap**: the record waits in its tap ring. Other producers lose the new record | `dropped` (other producers) |

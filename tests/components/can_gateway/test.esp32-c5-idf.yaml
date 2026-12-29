@@ -1,5 +1,15 @@
 # TWAI-FD HAL (v2) compile fixture: two-port bridge. No automatic sends; it forwards what it receives.
+esphome:
+  on_boot:
+    priority: 801
+    then:
+      - lambda: |-
+          id(can2)->subscribe_tx(
+              [](void *, const esphome::can_gateway::TxFrameView &frame) { (void) frame.injected; }, nullptr);
+          (void) id(can2)->waiting_for_bus();
+
 can_gateway:
+  observe_tx: true
   ports:
     - id: can1
       rx_pin: GPIO0
@@ -10,6 +20,7 @@ can_gateway:
       rx_pin: GPIO12
       tx_pin: GPIO11
       bit_rate: 125kbps
+      tx_order: priority
       tx_queue_depth: 64
   routes:
     - from: can1

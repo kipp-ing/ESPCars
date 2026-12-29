@@ -2,6 +2,7 @@
 #include "gateway_core.h"
 #include "harness.h"
 #include <cinttypes>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -48,7 +49,16 @@ using namespace esphome::can_gateway;
 static constexpr const char *TAG = "gateway-test";
 static uint32_t now_ms = 0;
 static uint32_t millis() { return now_ms; }
-static uint64_t esp_timer_get_time() { return 1234; }
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+static int64_t timer_us = 1234;
+static unsigned timer_reads = 0;
+static int64_t esp_timer_get_time() {
+  timer_reads++;
+  return timer_us++;
+}
+#else
+static int64_t esp_timer_get_time() { return 1234; }
+#endif
 static std::vector<std::string> logs;
 template<typename... Ts> void log_line(const char *, const char *format, Ts... args) {
   char text[512];
@@ -153,10 +163,13 @@ struct twai_onchip_node_config_t {
   } flags;
   int fail_retry_cnt, tx_queue_depth, intr_priority;
 };
+static bool IRAM_ATTR on_tx_done_cb(twai_node_handle_t, const twai_tx_done_event_data_t *, void *);
 struct twai_event_callbacks_t {
-  int on_rx_done, on_tx_done, on_state_change, on_error;
+  int on_rx_done;
+  decltype(&on_tx_done_cb) on_tx_done;
+  int on_state_change, on_error;
 };
-static constexpr int on_rx_done_cb = 1, on_tx_done_cb = 2, on_state_change_cb = 3, on_error_cb = 4;
+static constexpr int on_rx_done_cb = 1, on_state_change_cb = 3, on_error_cb = 4;
 struct twai_mask_filter_config_t {
   uint32_t id, mask;
   bool is_ext;
@@ -204,6 +217,7 @@ static int twai_node_transmit(void *node, twai_frame_t *frame, int) {
 static uint8_t wire_data[8]{};
 static uint8_t wire_dlc = 1;
 static uint32_t wire_id = 0x100;
+static bool wire_rtr = false;
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
 static std::function<void()> before_receive;
 #endif
@@ -217,6 +231,7 @@ static int twai_node_receive_from_isr(void *, twai_frame_t *out) {
 #endif
   out->header.id = wire_id;
   out->header.dlc = wire_dlc;
+  out->header.rtr = wire_rtr;
   std::memcpy(out->buffer, wire_data, wire_dlc);
   return ESP_OK;
 }
@@ -231,6 +246,22 @@ class GatewayRoute;
 class GatewayPort;
 class CanGateway;
 // Make fixture state accessible; the executed declarations and bodies are unchanged.
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+static constexpr unsigned MALLOC_CAP_INTERNAL = 1, MALLOC_CAP_8BIT = 2;
+static bool fail_tx_ring_allocation = false;
+static void *heap_caps_malloc(size_t size, unsigned caps) {
+  CHECK_EQ(caps, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  return fail_tx_ring_allocation ? nullptr : std::malloc(size);
+}
+
+using BaseType_t = int;
+static constexpr BaseType_t pdFALSE = 0;
+static unsigned tx_isr_wakes = 0, loop_wakes = 0;
+static void wake_loop_isrsafe(BaseType_t *woken) {
+  tx_isr_wakes++;
+  *woken = 1;
+}
+#endif
 #define protected public
 #include "gateway_diagnostics_declarations.inc"
 #include "gateway_patch_context.inc"
@@ -253,14 +284,24 @@ void CanGatewaySensorHub::dump_config() {}
 #include "gateway_subscribe_qualified.inc"
 #include "gateway_subscribe_all_qualified.inc"
 #include "gateway_build_observation_.inc"
-static void wake_loop_threadsafe() {}       // core wake.h on device
+static void wake_loop_threadsafe() {
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  loop_wakes++;
+#endif
+}
 void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forward fixture
 #include "gateway_drain_observations_.inc"
 #include "gateway_observe_frame.inc"
 #include "gateway_rx.inc"
 #include "gateway_receive_staging.inc"
 #include "gateway_tap_shed.inc"
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+#include "gateway_subscribe_tx.inc"
+#include "gateway_drain_tx_observations.inc"
+#include "gateway_observe_tx_frame.inc"
+#endif
 #include "gateway_tx_done.inc"
+#include "gateway_tx_done_cb.inc"
 #include "gateway_reclaim.inc"
 #ifdef USE_CAN_GATEWAY_TX_PRIORITY
 #include "gateway_inject.inc"
@@ -276,10 +317,8 @@ void GatewayPort::wake_loop_from_isr_() {}  // ISR wake is covered in the forwar
 #include "gateway_log_statistics.inc"
 #include "gateway_log_id_arm.inc"
 #include "gateway_log_id_step.inc"
-#include "gateway_gateway_loop.inc"
-#else
-void CanGateway::loop() {}
 #endif
+#include "gateway_gateway_loop.inc"
 
 // Production has no teardown (firmware lifetime). The fixture releases boot allocations.
 struct Port : GatewayPort {
@@ -290,6 +329,12 @@ struct Port : GatewayPort {
     delete snapshot_ring_;
     delete log_tap_ring_;
     delete log_tap_tx_ring_;
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+    if (observe_tx_ring_ != nullptr) {
+      observe_tx_ring_->~TxObservationRing();
+      std::free(observe_tx_ring_);
+    }
+#endif
 #ifdef USE_CAN_GATEWAY_ID_STATS
     delete id_timing_;
 #endif

@@ -5,6 +5,9 @@ A config or behaviour change that can break an existing setup is listed under "B
 
 ## Unreleased
 
+- `can_gateway`: opt-in ISR timestamps for C++ RX subscribers and loop callbacks for successful TX completions
+  (#346). `GatewayPort::waiting_for_bus()` exposes the TWAI-FD startup wait.
+
 - `sd_logger`: optional entities for Home Assistant: `logging`, `state`, `card_fill`, `lost_records` and
   `uncollected_files`. See "State entities" in the user guide.
 - `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is

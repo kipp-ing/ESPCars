@@ -602,6 +602,34 @@ See `docs/sd_logger-user-guide.md` §3.2 for the `sd_logger:` side
 `log_tap: true`). `can_gateway` itself places no requirement in the other
 direction — an armed tap with no `sd_logger` consumer is legal, just wasted.
 
+### 3.9 Observe frames from C++
+
+Set `observe_timestamps: true` under `can_gateway:` to expose `t_us` in the
+`FrameView` received by C++ RX subscribers. The RX ISR captures the stamp before
+route patches. The YAML `on_frame` arguments stay the same. The option grows each
+RX observation record from 16 to 20 bytes.
+
+Set `observe_tx: true` under `can_gateway:` to use
+`GatewayPort::subscribe_tx(fn, ctx)`. Register before gateway setup, for example
+from a C++ consumer's constructor. The callback takes
+`(void *ctx, const esphome::can_gateway::TxFrameView &frame)` and runs in the main loop.
+`frame` carries `can_id`, `data`, `dlc`, `extended`, `rtr`, `t_us` and `injected`.
+Copy anything you need after the callback returns. `injected` is true for frames
+from the inject path and false for forwarded frames. The timestamp is taken in
+the TX completion ISR. The driver must report success and the frame must still be
+tracked. Failed, dropped and untracked frames are skipped. A successful `inject()`
+call confirms admission only. Use the TX callback to observe successful completion.
+
+Both timestamps are `esp_timer_get_time()` truncated to 32 bits. They count
+microseconds since boot and wrap about every 71 minutes. When the SD log tap
+also captures a frame, it uses the same RX or TX timestamp.
+
+Each port with a TX subscriber gets a separate TX ring, sized to the largest
+`observe_queue_depth` among the ports. Each loop pass drains up to
+`max_frames_per_loop` TX records per port in addition to the RX drain.
+`GatewayPort::observe_tx_overflow()` counts the newest records dropped when
+the TX ring fills. TX subscribers preserve eligible hardware filter offload.
+
 ## 4. `packages:` — splitting "this board" from "this bus setup"
 
 Same pattern as every other component in this repo: a leaf file carries
@@ -638,6 +666,8 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `routes` | optional, ≥1 entry if present — see below; requires 2 ports |
 | `interrupt_priority` | default `2`, `1`–`3` |
 | `cyclic_sends` | optional, max 32 — see below |
+| `observe_timestamps` | default `false` — adds ISR timestamps to C++ RX observations (§3.9) |
+| `observe_tx` | default `false` — enables C++ subscriptions to successful own TX completions (§3.9) |
 | `log_tap_queue_depth` | default `256` with guaranteed PSRAM, otherwise `1024`; `64`–`8192` — one shared ring depth for every port that sets `log_tap: true` |
 | `log_tap_tx_queue_depth` | default `128`, `16`–`8192` — one shared depth for the separate TX tap ring of every port that sets `log_tap_tx: true` |
 | `statistics` | optional — `log_interval` (default `60s`, `0` disables the periodic line), `id_timings` (default `false`), `id_timings_max` (default `32`, `1`–`128`) |
@@ -655,7 +685,7 @@ header comment spelling out exactly why it cannot transmit (§6).
 | `observe_queue_depth` | default `32`, `4`–`128` — raise it on a busy bus feeding several decode/observe consumers. Set per port, but every observing port's ring is sized to the largest value across all ports; the per-port value only bounds and defaults `max_frames_per_loop` (V23). On a single-core chip a busy port also sheds observations while the loop is held: during boot (about 3900 frames on one port) and when WiFi connects with WPA2 (about 300 per port), measured on the ESP32-C5 at about 4000 frames/s per port; `observe_overflow` counts them |
 | `log_tap` | default `false` — arms the `sd_logger` native tap ring (§3.8) |
 | `log_tap_tx` | default `false` — also taps this port's own transmissions that completed successfully, into a separate TX ring; requires `log_tap: true`; records only, never transmits |
-| `max_frames_per_loop` | defaults to `observe_queue_depth`; cannot exceed it |
+| `max_frames_per_loop` | cap per RX or TX observation ring per pass; defaults to `observe_queue_depth` and cannot exceed it |
 | `self_test` | default `false` — bench aid: a frame this port transmits completes without an ACK instead of being retried until one arrives. It generates no frames of its own and loops nothing back (no loopback mode is offered); mutually exclusive with `listen_only` |
 | `open_drain_tx` | default `false` — bench aid for sharing one wire between two transceiver-less controllers with an external pull-up; never with a real transceiver |
 | `on_bus_off` / `on_recovered` | plain (argument-less) automations — §3.5 |
@@ -718,6 +748,10 @@ statistics `TX ownership` line) and do not log. This
 keeps the forwarding and TX-completion ISRs free of additional locks. A direct RX ISR hook must
 be registered before port setup and keeps hardware filter offload disabled,
 so it receives route-rejected IDs too.
+
+Read `GatewayPort::waiting_for_bus()` in the main loop to tell whether a TWAI-FD
+port is waiting for RXD to become idle during bring-up. On HAL v1 it always
+returns false.
 
 Runtime rewrite writers (`can_gateway.set_patch`, `can_gateway.set_signal` and
 `RulePatch::set_byte`, `set_can_id`, `set_signal`, `commit`) also enforce the
