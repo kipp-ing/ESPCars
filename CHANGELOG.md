@@ -5,9 +5,12 @@ A config or behaviour change that can break an existing setup is listed under "B
 
 ## Unreleased
 
-- `can_gateway`: opt-in ISR timestamps for C++ RX subscribers and loop callbacks for successful TX completions
-  (#346). `GatewayPort::waiting_for_bus()` exposes the TWAI-FD startup wait.
-
+- `can_gateway`: `observe_timestamps` gives C++ subscribers the receive time of each frame, `observe_tx` reports the
+  frames that were really transmitted, with the time. Both are off by default (#346).
+- `can_gateway`: `GatewayPort::waiting_for_bus()` tells whether a port still waits for a free bus at startup.
+- `uds`: `uds.set_polling` pauses only the scheduled polls; `uds.read`, `uds.execute` and `uds.raw` keep working.
+- `uds`: the trigger `on_raw_response` delivers the final answer to a `uds.raw`, positive or negative.
+- `uds`: a due poll now goes between two queued requests. Before, a frequent `uds.read` could starve the polls.
 - `sd_logger`: optional entities for Home Assistant: `logging`, `state`, `card_fill`, `lost_records` and
   `uncollected_files`. See "State entities" in the user guide.
 - `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is

@@ -28,6 +28,12 @@ esphome:
       - uds.set_enabled:
           id: mini
           enabled: true
+      - uds.set_polling:
+          id: mini
+          enabled: false
+      - uds.set_polling:
+          id: mini
+          enabled: !lambda "return true;"
       # The active-service half, on the hub that opted in. Both of these are
       # rejected at CONFIG time on a hub without `allow_active_services: true`.
       - uds.execute:
@@ -105,6 +111,10 @@ uds:
       file: ${repo_root}/tests/uds/fixtures/mini.dcat
       embed: true
     allow_active_services: true
+    on_raw_response:
+      - lambda: |-
+          if (x.size != 0)
+            ESP_LOGD("uds", "raw response: SID 0x%02X, %u bytes", x.data[0], x.size);
 
 sensor:
   # Two fields of DID 0x0101: one request serves both, and the group's interval

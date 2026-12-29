@@ -48,6 +48,7 @@ Only one hub may own an ISO-TP instance.
 - **allow_active_services** (*Optional*, boolean): Permit `uds.execute` and `uds.raw`. Defaults to `false`.
   Read requests still transmit when this is false.
 - **on_value** (*Optional*, automation): Runs for a decoded field.
+- **on_raw_response** (*Optional*, automation): Runs once for each final answer to `uds.raw`.
 - **on_error** (*Optional*, automation): Runs for a timeout, negative response or transport error.
 - All other options from [Component](/components/esphome/).
 
@@ -72,6 +73,33 @@ uds:
 **Configuration variables:**
 
 - **then** (**Required**, automation): Actions run for the field.
+
+### `on_raw_response` Trigger
+
+Receives the complete ISO-TP payload as `x.data` and `x.size` for each matching final positive or
+negative answer to `uds.raw`. A negative answer also runs `on_error`. Pending replies
+(`7F xx 78`) and replies to catalog requests are excluded. The request slot is free when this
+trigger runs, so it can queue another raw request.
+
+The bytes referenced by `x.data` are valid until the automation first returns. Copy any bytes you
+plan to use after a deferred action into a script parameter or global before deferring.
+
+```yaml
+uds:
+  isotp_id: transport
+  catalog:
+    file: mini.dcat
+    embed: true
+  on_raw_response:
+    then:
+      - logger.log:
+          format: "Raw UDS response length: %u bytes"
+          args: [x.size]
+```
+
+**Configuration variables:**
+
+- **then** (**Required**, automation): Actions run for the final raw response.
 
 ### `on_error` Trigger
 
@@ -174,8 +202,27 @@ then:
 - **id** (**Required**, [ID](/guides/configuration-types/#id)): Hub identifier.
 - **enabled** (**Required**, templatable boolean): Disable or enable new requests. Disabling drops queued
   read/execute/raw actions and refuses new ones; an in-flight request may finish. Re-enabling resumes polling
-  without replaying dropped actions. Neither the drop nor a refusal while disabled triggers `on_error`; each logs
+  if the scheduler is enabled. Dropped actions are discarded. Neither the drop nor a refusal while disabled triggers `on_error`; each logs
   a warning only, like an `allow_active_services` or `SAFE_READ` refusal.
+
+### `uds.set_polling` Action
+
+Pauses or resumes scheduled polls. Polling starts enabled. In-flight polls may finish, and
+`uds.read`, `uds.execute` and `uds.raw` keep their usual transmit gates. When both switches are
+enabled, one due poll can take a turn between queued requests. Resuming a paused scheduler
+preserves the time remaining to each poll or backoff retry.
+
+```yaml
+then:
+  - uds.set_polling:
+      id: diagnostic_hub
+      enabled: false
+```
+
+**Configuration variables:**
+
+- **id** (**Required**, [ID](/guides/configuration-types/#id)): Hub identifier.
+- **enabled** (**Required**, templatable boolean): Enable or disable scheduled polls.
 
 ## See Also
 

@@ -103,6 +103,22 @@ class GroupScheduler {
     this->deadline_ms_ = 0;
   }
 
+  bool polling() const { return !this->paused_at_ms_.has_value(); }
+
+  void pause(uint32_t now_ms) { this->paused_at_ms_ = now_ms; }
+
+  void resume(uint32_t now_ms) {
+    const uint32_t paused_at = *this->paused_at_ms_;
+    for (uint8_t i = 0; i < this->count_; i++) {
+      PollEntry &entry = this->entries_[i];
+      if ((entry.flags & POLL_FLAG_SUSPENDED) == 0) {
+        const uint32_t remaining = sched_time_reached(paused_at, entry.next_due_ms) ? 0 : entry.next_due_ms - paused_at;
+        entry.next_due_ms = now_ms + remaining;
+      }
+    }
+    this->paused_at_ms_.reset();
+  }
+
   uint8_t size() const { return this->count_; }
   uint8_t capacity() const { return this->capacity_; }
   int16_t in_flight() const { return this->in_flight_; }
@@ -124,7 +140,7 @@ class GroupScheduler {
       return false;
     PollEntry &e = this->entries_[this->count_];
     e.interval_ms = interval_ms;
-    e.next_due_ms = now_ms;
+    e.next_due_ms = this->paused_at_ms_.value_or(now_ms);
     e.backoff_ms = 0;
     e.group_index = group_index;
     e.consecutive_failures = 0;
@@ -135,6 +151,8 @@ class GroupScheduler {
 
   /// Earliest non-suspended poll in the same modular time window as next().
   std::optional<uint32_t> next_due(uint32_t now_ms) const {
+    if (!this->polling())
+      return std::nullopt;
     // Measure forward from the start of the window so overdue entries sort before future ones.
     const uint32_t window_start = now_ms - 0x7fffffffu;
     std::optional<uint32_t> due;
@@ -157,7 +175,7 @@ class GroupScheduler {
   /// (re-arming with arm_deadline()) or an earlier NRC 0x78 (extend_deadline()) marks, so this
   /// deadline is ignored until then; meanwhile only isotp's own transmit timers bound it (#178).
   int16_t next(uint32_t now_ms, uint32_t p2_ms) {
-    if (this->in_flight_ != SCHED_NONE)
+    if (!this->polling() || this->in_flight_ != SCHED_NONE)
       return SCHED_NONE;
     int16_t best = SCHED_NONE;
     uint32_t best_overdue = 0;
@@ -233,6 +251,8 @@ class GroupScheduler {
     PollEntry &e = this->entries_[slot];
     e.consecutive_failures = 0;
     e.backoff_ms = 0;
+    // Freeze cadence while paused. The in-flight P2 deadline still uses real time.
+    now_ms = this->paused_at_ms_.value_or(now_ms);
     e.next_due_ms += e.interval_ms;
     if (sched_time_reached(now_ms, e.next_due_ms) && now_ms - e.next_due_ms > e.interval_ms)
       e.next_due_ms = now_ms + e.interval_ms;
@@ -272,7 +292,7 @@ class GroupScheduler {
     uint32_t backoff = e.backoff_ms != 0 ? e.backoff_ms : (e.interval_ms != 0 ? e.interval_ms : 1);
     backoff = backoff > SCHED_BACKOFF_CAP_MS / 2 ? SCHED_BACKOFF_CAP_MS : backoff * 2;
     e.backoff_ms = backoff;
-    e.next_due_ms = now_ms + backoff;
+    e.next_due_ms = this->paused_at_ms_.value_or(now_ms) + backoff;
     if ((e.flags & POLL_FLAG_UNAVAILABLE) == 0 && e.consecutive_failures >= this->max_failures_) {
       e.flags |= POLL_FLAG_UNAVAILABLE;
       return true;
@@ -294,6 +314,7 @@ class GroupScheduler {
   PollEntry *entries_{nullptr};
   /// Only meaningful while in_flight_ != SCHED_NONE; every path that clears in-flight abandons it.
   uint32_t deadline_ms_{0};
+  std::optional<uint32_t> paused_at_ms_;
   int16_t in_flight_{SCHED_NONE};
   uint8_t capacity_{0};
   uint8_t count_{0};

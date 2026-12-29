@@ -237,6 +237,7 @@ it stays in the leaf.
 | `max_consecutive_failures` | after this many, a group's entities publish unavailable (default 3) |
 | `allow_active_services` | default **false**. Gates `uds.execute`/`uds.raw` and any group that is not a pure read — see §6 |
 | `on_value` | fires per decoded field: `x.field`, `x.value` (float, NaN if `!x.valid`), `x.unit`, `x.text`, `x.valid` |
+| `on_raw_response` | fires once per final answer to `uds.raw`; `x.data` and `x.size` expose the full ISO-TP payload during the callback |
 | `on_error` | fires on timeout/negative response/transport error: `x.what`, `x.nrc` (0 for a timeout/transport error) |
 
 ### `sensor: platform: uds` — two shapes
@@ -275,6 +276,15 @@ so the honest default is "read once, on demand."
 | `uds.execute: {id, service}` | **yes** | run a non-read service (session, routine, IO control, …) — rejected at config time without the flag |
 | `uds.raw: {id, data}` | **yes** | send exact request bytes — `data` is a list of hex bytes or a `!lambda` with a braced return such as `return {0x22, 0x01, 0x01};` |
 | `uds.set_enabled: {id, enabled}` | no | disable/enable new requests; disable drops queued actions and refuses new ones — WARN only, no `on_error` |
+| `uds.set_polling: {id, enabled}` | no | pause or resume scheduled polls with a templatable boolean |
+
+Polling starts enabled. With `uds.set_polling: {id: diagnostic_hub, enabled: false}`, a poll already on
+the wire can finish and `uds.read`, `uds.execute` and `uds.raw` still use their usual gates. The time
+remaining until the next poll or backoff retry is preserved across the pause. The master switch
+`uds.set_enabled` controls admission of all new requests independently.
+
+When actions keep the queue busy, the scheduler gets one due poll after each sent raw or on-demand
+request. The next queued request can send immediately when no poll is due.
 
 ## 6. Safety model
 
@@ -300,7 +310,7 @@ refusing to transmit at all):
   that used one of those groups, remove its bindings and actions.
   The device checks the flashed catalog again and reports a refusal through `on_error`.
 - Disabling drops queued read/execute/raw actions and refuses new ones;
-  an in-flight request may finish. Re-enable resumes polling without replay. Neither the
+  an in-flight request may finish. Re-enabling the hub resumes polling when the scheduler is enabled. Neither the
   drop nor a refusal while disabled raises `on_error`: each logs a WARN only, like an
   `allow_active_services` or SAFE_READ refusal. Every other action refusal (a group not in
   the flashed catalog, a full on-demand queue, a raw request outside 1..32 bytes or while
@@ -326,6 +336,12 @@ still retries normally.
 or later errors without allocating per error. Group names remain in the log. At DEBUG,
 raw requests show the queued and sent bytes and a sequence number that matches the
 accepted-response line. Raw NRCs 0x31, 0x33 and 0x35 report `raw request: negative response`.
+
+`on_raw_response` receives an ISO-TP `MessageView` after the raw request slot is released. The bytes
+include the positive response SID or the negative reply (`7F`, request SID, NRC). Pending replies
+(`7F xx 78`) and responses to catalog reads are excluded. Negative answers still fire `on_error`.
+Read the first `x.size` bytes of `x.data` synchronously. To use them after `delay:` or another deferred
+action, copy what you need into a script parameter or global before deferring.
 
 P2 starts when ISO-TP reports the complete request sent, after segmentation and
 CAN backpressure. Communication failures set a component warning; the next
