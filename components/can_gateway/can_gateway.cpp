@@ -360,9 +360,13 @@ bool GatewayPort::join_bus_() {
 }
 
 bool GatewayPort::retry_start_() {
-  if (!this->join_bus_() || !this->enable_())
+  if (!this->join_bus_())
     return false;
   this->waiting_for_bus_ = false;
+  if (!this->enable_()) {
+    this->waiting_for_bus_ = true;
+    return false;
+  }
   ESP_LOGI(TAG, "Port %u: bus idle seen, started", this->index_);
   return true;
 }
@@ -1475,6 +1479,10 @@ void CanGateway::setup() {
 #endif
         twai_node_disable(this->ports_[j]->node_);
       }
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+      for (auto *port : this->ports_)
+        port->waiting_for_bus_ = false;
+#endif
       this->mark_failed(LOG_STR("CAN port startup failed"));
       return;
     }

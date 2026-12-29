@@ -108,6 +108,8 @@ class GroupScheduler {
   void pause(uint32_t now_ms) { this->paused_at_ms_ = now_ms; }
 
   void resume(uint32_t now_ms) {
+    if (!this->paused_at_ms_)
+      return;
     const uint32_t paused_at = *this->paused_at_ms_;
     for (uint8_t i = 0; i < this->count_; i++) {
       PollEntry &entry = this->entries_[i];

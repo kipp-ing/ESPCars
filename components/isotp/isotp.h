@@ -130,6 +130,8 @@ class IsoTpProtocol : public Component,
   /// Whether this port is configured for transmission. Check port_health() for outages.
   bool can_transmit() const { return !this->port_->is_listen_only(); }
   bool is_busy() const { return this->tx_.is_busy(); }
+  /// Loop task only. True once the port accepts the first frame of the last queued send.
+  bool tx_started() const { return this->tx_.started(); }
 
   /// True while a multi-frame message is mid-reassembly on our rx_id. The layer above needs
   /// this to time P2 correctly: P2 bounds the START of a response (ISO 14229), and a long

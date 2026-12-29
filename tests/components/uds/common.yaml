@@ -12,6 +12,9 @@
 esphome:
   on_boot:
     then:
+      - uds.set_polling:
+          id: mini
+          enabled: false
       # A group declared `update_interval: never` is read exactly like this and
       # never polled — identity DIDs are read once, not every minute.
       - uds.read:
@@ -28,9 +31,6 @@ esphome:
       - uds.set_enabled:
           id: mini
           enabled: true
-      - uds.set_polling:
-          id: mini
-          enabled: false
       - uds.set_polling:
           id: mini
           enabled: !lambda "return true;"

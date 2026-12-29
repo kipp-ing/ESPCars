@@ -163,7 +163,12 @@ static int twai_node_config_mask_filter(Node *, int, twai_mask_filter_config_t *
 namespace binary_sensor {
 struct BinarySensor {
   std::vector<bool> samples;
-  void publish_state(bool value) { this->samples.push_back(value); }
+  std::function<void()> on_publish;
+  void publish_state(bool value) {
+    this->samples.push_back(value);
+    if (this->on_publish)
+      this->on_publish();
+  }
 };
 }  // namespace binary_sensor
 struct Callback {

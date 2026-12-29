@@ -50,6 +50,21 @@ def test_unsafe_binding_without_polling_remains_valid(set_core_config):
     )
 
 
+@pytest.mark.parametrize("service", ["DT_Mini_VIN", "RT_Mini_Routine_Start"])
+def test_polling_pause_preserves_safe_read_validation(set_core_config, service):
+    setup_c6(set_core_config)
+    config = validate(hub())
+    actions = [
+        {"uds.set_polling": {"id": config["id"], "enabled": False}},
+        {"uds.read": {"id": config["id"], "service": service}},
+    ]
+    if service == "DT_Mini_VIN":
+        assert run_hub_final_validate(config, extra={"on_boot": actions}) is config
+    else:
+        with pytest.raises(cv.Invalid, match="SAFE_READ"):
+            run_hub_final_validate(config, extra={"on_boot": actions})
+
+
 @pytest.mark.parametrize("size", [8, 9, 32])
 def test_static_raw_request_capacity(set_core_config, size):
     setup_c6(set_core_config)

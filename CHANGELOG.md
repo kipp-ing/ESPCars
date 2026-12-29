@@ -8,9 +8,12 @@ A config or behaviour change that can break an existing setup is listed under "B
 - `can_gateway`: `observe_timestamps` gives C++ subscribers the receive time of each frame, `observe_tx` reports the
   frames that were really transmitted, with the time. Both are off by default (#346).
 - `can_gateway`: `GatewayPort::waiting_for_bus()` tells whether a port still waits for a free bus at startup.
+  A successful retry clears it before publishing state, and failed setup clears it on every port.
 - `uds`: `uds.set_polling` pauses only the scheduled polls; `uds.read`, `uds.execute` and `uds.raw` keep working.
+- `isotp`: C++ consumers can query `tx_started()` to see whether the port accepted the first outgoing frame.
 - `uds`: the trigger `on_raw_response` delivers the final answer to a `uds.raw`, positive or negative.
-- `uds`: a due poll now goes between two queued requests. Before, a frequent `uds.read` could starve the polls.
+  Replies received before the port accepts a request's first frame count as foreign for all request types.
+- `uds`: a due poll goes between queued requests and keeps its turn when the transport is busy.
 - `sd_logger`: optional entities for Home Assistant: `logging`, `state`, `card_fill`, `lost_records` and
   `uncollected_files`. See "State entities" in the user guide.
 - `sd_logger`: `write_lost` now includes the records still in the write buffer when the log closes while the card is

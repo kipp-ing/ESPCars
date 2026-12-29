@@ -56,6 +56,10 @@ pass that accepts the final frame, including frame 8 of the pass. Acceptance by
 `inject` does not mean the frame has been acknowledged on the wire. A send queued
 from `on_sent()` starts transmitting on the next pass.
 
+A C++ consumer can call `tx_started()` from the main loop to check whether the
+port has accepted the first frame of the latest queued send. The query stays
+false while the first frame is held by backpressure.
+
 A port-down or transmit-switch-off edge clears the outgoing transfer, including
 any DONE or FAILED outcome still awaiting delivery, and reports `PORT_DOWN` once
 for that transfer. Recovery delivers no stale success or original failure and

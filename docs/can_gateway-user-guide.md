@@ -750,8 +750,10 @@ be registered before port setup and keeps hardware filter offload disabled,
 so it receives route-rejected IDs too.
 
 Read `GatewayPort::waiting_for_bus()` in the main loop to tell whether a TWAI-FD
-port is waiting for RXD to become idle during bring-up. On HAL v1 it always
-returns false.
+port is waiting for RXD to become idle during bring-up. A successful retry clears
+the flag before publishing the initial bus-off state. If enable fails during retry,
+the flag is restored for the next attempt. It reads false on HAL v1 and after a
+gateway setup failure.
 
 Runtime rewrite writers (`can_gateway.set_patch`, `can_gateway.set_signal` and
 `RulePatch::set_byte`, `set_can_id`, `set_signal`, `commit`) also enforce the

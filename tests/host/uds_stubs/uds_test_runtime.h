@@ -165,6 +165,7 @@ class IsoTpProtocol {
   void set_consumer(IsoTpConsumer *c) { consumer = c; }
   uint16_t get_max_message_size() const { return capacity; }
   bool receiving() const { return rx_busy; }
+  bool tx_started() const { return first_frame_accepted; }
   void complete_send() {
     busy = false;
     if (consumer != nullptr)
@@ -177,11 +178,14 @@ class IsoTpProtocol {
       return false;
     }
     sent.emplace_back(data, data + size);
+    first_frame_accepted = accept_first_frame;
     return true;
   }
   uint16_t capacity{512};
   bool busy{false};
   bool rx_busy{false};
+  bool accept_first_frame{true};
+  bool first_frame_accepted{false};
   unsigned attempts{0};
   unsigned sends_refused_{0};
   IsoTpConsumer *consumer{nullptr};

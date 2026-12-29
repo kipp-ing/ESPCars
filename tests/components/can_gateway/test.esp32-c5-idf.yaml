@@ -6,7 +6,14 @@ esphome:
       - lambda: |-
           id(can2)->subscribe_tx(
               [](void *, const esphome::can_gateway::TxFrameView &frame) { (void) frame.injected; }, nullptr);
-          (void) id(can2)->waiting_for_bus();
+
+binary_sensor:
+  - platform: can_gateway
+    port_id: can2
+    bus_off:
+      name: "Bus 2 bus-off"
+      on_state:
+        - lambda: "(void) id(can2)->waiting_for_bus();"
 
 can_gateway:
   observe_tx: true

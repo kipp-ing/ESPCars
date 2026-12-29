@@ -284,7 +284,9 @@ remaining until the next poll or backoff retry is preserved across the pause. Th
 `uds.set_enabled` controls admission of all new requests independently.
 
 When actions keep the queue busy, the scheduler gets one due poll after each sent raw or on-demand
-request. The next queued request can send immediately when no poll is due.
+request. The next queued request can send immediately when no poll is due. A poll that encounters a
+busy transport keeps its turn. A queued raw request has priority over reads and executes, including
+one that is retrying.
 
 ## 6. Safety model
 
@@ -343,8 +345,10 @@ include the positive response SID or the negative reply (`7F`, request SID, NRC)
 Read the first `x.size` bytes of `x.data` synchronously. To use them after `delay:` or another deferred
 action, copy what you need into a script parameter or global before deferring.
 
+Any reply received before the CAN port accepts the first request frame counts as foreign.
+After that, a matching reply or NRC 0x78 can be handled before the sent notification.
 P2 starts when ISO-TP reports the complete request sent, after segmentation and
-CAN backpressure. Communication failures set a component warning; the next
+CAN backpressure. Communication failures set a component warning. The next
 accepted positive response clears it. A busy NRC (`0x21`, `0x22`) is not
 retried specially: it fails the request with `on_error` "negative response",
 like any NRC without a rule of its own, and a polled group backs off as below.

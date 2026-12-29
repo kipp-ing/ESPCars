@@ -407,10 +407,11 @@ offload eligibility unchanged. The TX-done ISR is the only producer, including o
 `CAN_GATEWAY_OBSERVE_QUEUE_DEPTH` records (CG-V47), drops the newest on overflow, and exposes the drop count via
 `GatewayPort::observe_tx_overflow()`. The loop shall drain up to `max_frames_per_loop` records per port per pass,
 independently of RX, delivering each to the TX subscribers in registration order. Wake coalescing and re-arming
-follow CG-RX-9, including on a port with TX subscribers only.
+follow CG-RX-9, including on a port with TX subscribers only. At the drain limit, the ISR and the loop
+may both see the wake flag clear and request the same next pass. The duplicate wake is harmless.
 *Acceptance:* TX-only subscription keeps eligible hardware offload and allocates no RX ring. Overflow preserves
-queued records. A successful push wakes the idle main loop, a bounded pass with records left requests another
-pass, and a real ISR producer thread and loop consumer thread exchange intact records.
+queued records. A successful push wakes the idle main loop, and a bounded pass with records left has at least
+one wake for another pass. A real ISR producer thread and loop consumer thread exchange intact records.
 *Source:* `cpp` `subscribe_tx`, `start_`, `observe_tx_frame_`, `drain_tx_observations_`, `on_tx_done_cb`
 
 ## 4. Health and TX gating
@@ -542,10 +543,13 @@ not even disabling and enabling the node helped ([#331](https://github.com/kipp-
 *Source:* `cpp` `handle_state_change_isr`, `restart_bus_off`
 
 **CG-HLT-13** The loop-only `GatewayPort::waiting_for_bus()` getter shall report whether TWAI-FD bring-up is
-waiting for RXD to become idle (CG-HLT-10). It shall return false on HAL v1.
-*Acceptance:* false before setup, true while a TWAI-FD port waits, and false after it starts. Another running
-port remains false.
-*Source:* `h` `waiting_for_bus`; `cpp` `start_`, `retry_start_`
+waiting for RXD to become idle (CG-HLT-10). It shall return false on HAL v1 and on every port if gateway
+setup fails. On retry it shall be false when `enable_()` publishes the initial bus-off state. If enable
+fails, it shall return true again so the port can retry.
+*Acceptance:* false before setup, true while a TWAI-FD port waits, false inside the state callback when a
+retry succeeds, and true after an enable failure during retry. If another port fails setup, all ports
+report false.
+*Source:* `h` `waiting_for_bus`; `cpp` `start_`, `retry_start_`, `enable_`, `CanGateway::setup`
 
 ### 4.2 TX gating (CG-GATE)
 
@@ -1198,7 +1202,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-HLT-10 | `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_all_ports_stuck_then_released_one_by_one`, `gateway_v2_saturated_healthy_bus_is_never_taken_for_stuck`, `gateway_v2_rxd_fault_during_the_enable_cannot_block`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` | **bench**: `rxd-boot-yellow.yaml`, RXD dominant at boot |
 | CG-HLT-11 | `test_glue_gateway_esp32_recovery.cpp: esp32_rec_risen_before_the_recovery_does_not_block_it`, `esp32_rec_risen_during_the_recovery_restarts_it_in_full`, `esp32_running_recovery_is_not_restarted`, `esp32_finished_recovery_keeps_its_interrupt`; `test_runtime_contracts.py::test_rec_clear_is_esp32_only_and_inside_the_recovery_step` | **bench**: `busoff-rx-purple`, mode Q |
 | CG-HLT-12 | `test_glue_gateway_esp32_recovery.cpp: esp32_bus_off_lost_to_passive_takes_the_full_recovery`, `esp32_bus_off_lost_to_active_takes_the_full_recovery`, `esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt`, `esp32_bus_off_lost_to_active_during_the_recovery_is_restarted`, `esp32_bus_off_lost_without_a_report_is_restarted_by_the_next_attempt`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_yield` | **bench**: `busoff_check.py` `errata-purple` |
-| CG-HLT-13 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop` |  |
+| CG-HLT-13 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched`, `gateway_v2_enable_failure_switches_the_controller_off_and_is_retried` |  |
 | CG-GATE-1 | `test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` |  |
 | CG-GATE-2 | `test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` |  |
 | CG-GATE-3 | `test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | **bench**: no frame on the wire beyond the admitted residue after switch-off, under traffic |

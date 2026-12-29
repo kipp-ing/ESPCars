@@ -589,6 +589,7 @@ bool UdsHub::issue_poll_(uint8_t slot) {
     // that is backpressure, not an answer the ECU failed to give. on_failure() here would apply a
     // doubling backoff and an unavailability count to a request that was never asked.
     this->sched_.cancel_in_flight();
+    this->poll_turn_ = true;
     return true;
   }
   if (result == SendResult::SEND_RESULT_UNSENDABLE) {
@@ -751,7 +752,8 @@ const char *UdsHub::timeout_reason_(const char *plain) const {
 // -------------------------------------------------------------------------------------------
 
 void UdsHub::on_message(const isotp::MessageView &msg) {
-  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE || this->req_len_ == 0) {
+  if (this->in_flight_ == InFlight::IN_FLIGHT_NONE || this->req_len_ == 0 ||
+      (!this->response_waiting_ && !this->isotp_->tx_started())) {
     this->foreign_responses_++;
     return;
   }

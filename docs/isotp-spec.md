@@ -187,6 +187,15 @@ component shall offer no cancel operation, and `ABORTED` shall never be reported
 `IsoTpProtocol` has no abort method.
 *Source:* `IsoTpProtocol` in `isotp/isotp.h`; `TxTransfer::abort`, `RxTransfer::reset`.
 
+**ITP-TX-12** The loop-task query `tx_started()` shall report whether the CAN port has accepted the
+SF or FF of the most recent successfully queued send. It shall be false before the first send and
+after each successful `send()` until that first frame is accepted. A refused `send()` shall leave it
+unchanged.
+*Acceptance:* for both an SF and an FF, the query is false while port backpressure holds the frame and
+true after the port accepts it. It is true while the FF waits for flow control and stays true after
+`on_sent`. A refused new send while the FF is waiting leaves the query true.
+*Source:* `IsoTpProtocol::tx_started`, `TxTransfer::started`, `begin`, `confirm_sent`.
+
 ## 4. Receive and frame handling (ITP-RX)
 
 **ITP-RX-1** Each instance shall subscribe at codegen to exactly one (`rx_id`, IDE flag) pair on its
@@ -547,6 +556,7 @@ criterion) unless it names a **GAP**. The compile fixture
 | ITP-TX-9 | C: `isotp_core_one_block_17_bytes_the_size_the_bench_proved`, `isotp_core_exactly_one_full_block_62_bytes`, `isotp_core_second_block_begins_at_63_bytes`, `isotp_core_four_flow_controls_192_bytes`, `isotp_core_eight_flow_controls_430_bytes`, `isotp_core_block_size_1_paces_every_frame`; R: `isotp_runtime_overflow_notifies_consumer_callback_counter_once`, `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc`, `isotp_b2_empty_cf_cannot_extend_n_cr`; S: `isotp_spec_overflow_fc_zero_fields_and_inline_cts`, `isotp_spec_rtr_frames_are_ignored`; T: `test_receiver_never_encodes_wait` |
 | ITP-TX-10 | R: `isotp_b2_pending_fc_dropped_on_transfer_end`, `isotp_b2_refused_overflow_fc_retry_expires`, `isotp_b2_pending_fc_live_retry_and_clock_wrap`, `isotp_b2_timeout_callback_can_replace_transfer_before_next_retry`, `isotp_runtime_overflow_notifies_even_when_fc_is_refused`, `isotp_port_down_drops_pending_fc_no_replay_after_recovery` |
 | ITP-TX-11 | T: `test_no_cancel_call_or_aborted_report_as_is` |
+| ITP-TX-12 | S: `isotp_spec_tx_started_tracks_port_acceptance_of_sf_and_ff` |
 | ITP-RX-1 | S: `isotp_spec_dispatch_filters_id_and_ide`; G: `test_codegen_subscribes_once_per_instance_with_id_and_ide` |
 | ITP-RX-2 | C: `isotp_core_accepts_predecoded_extended_pci`; R: `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc`, `isotp_runtime_foreign_cf_does_not_extend_receive_timeout`; S: `isotp_spec_foreign_frames_count_and_timeout_reason`; G: `test_codegen_configures_distinct_extended_receive_address` |
 | ITP-RX-3 | R: `isotp_runtime_extended_rejects_other_address_sf_ff_cf_fc`, `isotp_b2_empty_cf_cannot_extend_n_cr`, `isotp_b2_empty_cf_does_not_consume_sequence`; S: `isotp_spec_malformed_pci_vectors_count_once` |

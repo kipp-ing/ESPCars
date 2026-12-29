@@ -490,6 +490,44 @@ TEST(uds_hub_duplicate_group_names_resolve_within_selected_ecu) {
   }
 }
 
+TEST(uds_hub_rejects_replies_until_first_frame_accepted) {
+  for (unsigned kind : {0u, 1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    unsigned raw_responses = 0;
+    r.hub.add_on_raw_response_callback([&](isotp::MessageView) { ++raw_responses; });
+    r.hub.setup();
+    const uint8_t answer[]{0x62, 0, 0, 42};
+    const uint8_t pending[]{0x7F, 0x22, 0x78};
+
+    r.tick(0);
+    r.tp.complete_send();
+    r.hub.on_message({answer, sizeof(answer)});
+    r.tick(1);
+    if (kind == 1)
+      CHECK(r.hub.request_read("mini"));
+    if (kind == 2)
+      CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+
+    r.tp.accept_first_frame = false;
+    r.tick(1000);
+    CHECK(r.hub.in_flight());
+    r.hub.on_message({pending, sizeof(pending)});
+    r.hub.on_message({answer, sizeof(answer)});
+    CHECK_EQ(r.hub.foreign_responses(), 2u);
+    CHECK_EQ(r.hub.negative_responses(), 0u);
+    CHECK_EQ(r.hub.responses_accepted(), 1u);
+    CHECK_EQ(raw_responses, 0u);
+    CHECK(r.hub.in_flight());
+
+    r.tp.first_frame_accepted = true;
+    r.hub.on_message({answer, sizeof(answer)});  // Before on_sent().
+    CHECK_EQ(r.hub.responses_accepted(), 2u);
+    CHECK_EQ(raw_responses, kind == 2 ? 1u : 0u);
+    CHECK(!r.hub.in_flight());
+  }
+}
+
 TEST(uds_hub_pending_before_sent_hook_keeps_extended_deadline) {
   Rig r;
   r.hub.setup();
@@ -3017,6 +3055,21 @@ TEST(uds_hub_due_polls_and_continuous_on_demand_take_turns) {
   CHECK(r.errors.empty());
 }
 
+TEST(uds_hub_busy_poll_keeps_its_turn_over_a_later_read) {
+  Rig r;
+  r.hub.setup();
+  r.tp.busy = true;
+  r.tick(0);
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK(r.tp.sent.empty());
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = false;
+  r.tick(1);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(!r.tp.sent.empty() && r.tp.sent.back() == POLL_REQUEST);
+  CHECK_EQ(r.hub.queued(), 1u);
+}
+
 TEST(uds_hub_fairness_retries_busy_poll_and_operator_turns) {
   Rig r;
   r.hub.set_allow_active_services(true);
@@ -3047,6 +3100,24 @@ TEST(uds_hub_fairness_retries_busy_poll_and_operator_turns) {
   CHECK(r.tp.sent.back() == std::vector<uint8_t>({0x22, 1, 2}));
   CHECK_EQ(r.hub.queued(), 0u);
   CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_raw_overtakes_a_read_that_got_busy) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = true;
+  r.tick(0);
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK_EQ(r.hub.queued(), 1u);
+
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  r.tp.busy = false;
+  r.tick(1);
+  CHECK(r.tp.sent == std::vector<std::vector<uint8_t>>({{0x22, 1, 1}}));
+  CHECK_EQ(r.hub.queued(), 1u);
 }
 
 TEST(uds_hub_busy_action_keeps_turn_when_poll_becomes_due) {

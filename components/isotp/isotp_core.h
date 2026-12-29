@@ -306,6 +306,7 @@ class TxTransfer {
 
   bool is_busy() const { return this->state_ != State::STATE_IDLE; }
   bool is_complete() const { return this->state_ == State::STATE_DONE; }
+  bool started() const { return this->sent_ != 0; }
   IsoTpError error() const { return this->error_; }
 
   /// Start sending. Returns false when a transfer is already in flight (ISO-TP has no
@@ -419,6 +420,7 @@ class TxTransfer {
       case Pending::PENDING_NONE:
         return;
       case Pending::PENDING_SINGLE:
+        this->sent_ = this->size_;
         this->state_ = State::STATE_DONE;
         break;
       case Pending::PENDING_FIRST:
