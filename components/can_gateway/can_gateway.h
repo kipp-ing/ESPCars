@@ -35,7 +35,8 @@
 #include <cstdint>
 #include <utility>
 #include <vector>
-#if defined(USE_CAN_GATEWAY_ID_STATS) || defined(USE_CAN_GATEWAY_LOG_TAP) || defined(USE_CAN_GATEWAY_ISR_HOOK)
+#if defined(USE_CAN_GATEWAY_ID_STATS) || defined(USE_CAN_GATEWAY_LOG_TAP) || defined(USE_CAN_GATEWAY_ISR_HOOK) || \
+    defined(USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS) || defined(USE_CAN_GATEWAY_OBSERVE_TX)
 #include <esp_timer.h>
 #endif
 
@@ -248,6 +249,20 @@ inline void can_gateway_consumer_trampoline(void *ctx, const FrameView &view) {
 }
 #endif
 
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+/// View of a successful transmission. The payload is valid only during the callback.
+struct TxFrameView {
+  uint32_t can_id;
+  const uint8_t *data;
+  uint8_t dlc;
+  bool extended;
+  bool rtr;
+  uint32_t t_us;
+  bool injected;
+};
+using TxFrameCallbackFn = void (*)(void *ctx, const TxFrameView &view);
+#endif
+
 /// One TWAI controller. Created by codegen in declaration order — port
 /// index 0 becomes TWAI0, index 1 TWAI1 (driver allocates controllers in
 /// creation order).
@@ -279,6 +294,7 @@ class GatewayPort {
   /// Returns false (with a throttled warning) for a wrong task, unavailable
   /// port (listen-only, bus-off), exhausted slots, or a full TX queue; each such
   /// refusal counts inject_refused (a switched-off transmit counts nothing).
+  /// True means accepted for transmission. It does not confirm transmission.
   /// ISR callers return false and increment inject_isr_refusals without logging.
   // Definition is IRAM_ATTR (in can_gateway.cpp, like the ISR entry points below;
   // IRAM_ATTR's per-use section name forbids repeating it here). Only the ISR
@@ -319,8 +335,13 @@ class GatewayPort {
   bool observes() const { return this->observed_; }
 #endif
 
-  // Set from the port config (always emitted by codegen); used only when the
-  // port observes. Bounds the ring records drained per loop iteration (B21).
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  /// Register before setup. Successful, tracked transmissions are dispatched in loop context.
+  void subscribe_tx(TxFrameCallbackFn fn, void *ctx);
+  uint32_t observe_tx_overflow() const { return this->observe_tx_overflow_.load(std::memory_order_relaxed); }
+#endif
+
+  // Bounds the number of records drained from each observation ring per loop pass.
   void set_max_frames_per_loop(uint8_t max_frames_per_loop) { this->max_frames_per_loop_ = max_frames_per_loop; }
 
   bool is_bus_off() const {
@@ -329,6 +350,14 @@ class GatewayPort {
   /// Loop-only: controller health excludes the transmit switch and listen-only policy.
   PortHealth health() const {
     return port_health(this->running_.load(std::memory_order_relaxed) != 0, this->is_bus_off());
+  }
+  /// Loop-only: true while TWAI-FD bring-up waits for bus idle.
+  bool waiting_for_bus() const {
+#ifdef CAN_GATEWAY_ENABLE_WAITS_FOR_BUS
+    return this->waiting_for_bus_;
+#else
+    return false;
+#endif
   }
   bool is_listen_only() const { return this->listen_only_; }
   bool operational() const { return this->health() == PortHealth::UP; }
@@ -415,6 +444,13 @@ class GatewayPort {
     return woken;
   }
   void handle_tx_done_isr(const twai_tx_done_event_data_t *edata);
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  CAN_GATEWAY_CORE_INLINE bool take_tx_isr_yield() {
+    bool woken = this->tx_isr_yield_;
+    this->tx_isr_yield_ = false;
+    return woken;
+  }
+#endif
   void handle_state_change_isr(const twai_state_change_event_data_t *edata);
   void handle_error_isr(twai_error_flags_t err_flags);
 
@@ -511,14 +547,23 @@ class GatewayPort {
     }
 #endif
 #ifdef USE_CAN_GATEWAY_OBSERVE
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+    int64_t capture_us = -1;  // A nonnegative value means RX observation read the clock.
+    this->observe_frame_(can_id, extended, rtr, dlc, capture_us, data);
+#else
     this->observe_frame_(can_id, extended, rtr, dlc, data);
+#endif
 #endif
 #ifdef USE_CAN_GATEWAY_LOG_TAP
     if (this->log_tap_ring_ != nullptr) {
       TapRecord record;
       // Stamped here, in the RX ISR, not when the writer task gets round to it:
       // an SD write-latency spike must shift nothing in the log's time base.
+#if defined(USE_CAN_GATEWAY_OBSERVE) && defined(USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS)
+      record.t_us = static_cast<uint32_t>(capture_us >= 0 ? capture_us : esp_timer_get_time());
+#else
       record.t_us = static_cast<uint32_t>(esp_timer_get_time());
+#endif
       record.can_id = can_id;
       record.dlc = dlc;
       record.flags = static_cast<uint8_t>((extended ? TAP_FLAG_EXTENDED : 0) | (rtr ? TAP_FLAG_RTR : 0) |
@@ -780,7 +825,11 @@ class GatewayPort {
   /// set (the bounded N7 cost). Counts observed / observe_overflow. A port that
   /// both forwards and observes keeps its route's hardware filter offload off
   /// (B25), so every frame the port accepts reaches this.
-  void observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc, const uint8_t *data);
+  void observe_frame_(uint32_t can_id, bool extended, bool rtr, uint8_t dlc,
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+                      int64_t &capture_us,
+#endif
+                      const uint8_t *data);
   /// RX ISR: wake the main loop and record whether the driver must yield.
   void wake_loop_from_isr_();
   /// Loop: drain up to max_frames_per_loop records and dispatch each to its
@@ -806,7 +855,36 @@ class GatewayPort {
   std::atomic<uint8_t> observe_wake_pending_{0};
   bool observed_{false};
   bool observe_all_{false};
+#endif
+#if defined(USE_CAN_GATEWAY_OBSERVE) || defined(USE_CAN_GATEWAY_OBSERVE_TX)
   bool observation_built_{false};
+#endif
+
+#ifdef USE_CAN_GATEWAY_OBSERVE_TX
+  struct TxObservationRecord {
+    uint32_t can_id;
+    uint32_t t_us;
+    uint8_t data[MAX_FRAME_DATA_LEN];
+    uint8_t dlc;
+    bool extended;
+    bool rtr;
+    bool injected;
+  };
+  static_assert(sizeof(TxObservationRecord) == 20);
+  using TxObservationRing = ObserveRing<CAN_GATEWAY_OBSERVE_QUEUE_DEPTH, TxObservationRecord>;
+
+  void observe_tx_frame_(const TxSlot &slot, uint32_t t_us);
+  void drain_tx_observations_();
+
+  struct TxSubscriber {
+    TxFrameCallbackFn fn;
+    void *ctx;
+  };
+  std::vector<TxSubscriber> tx_subscribers_;
+  TxObservationRing *observe_tx_ring_{nullptr};
+  std::atomic<uint32_t> observe_tx_overflow_{0};
+  std::atomic<uint8_t> observe_tx_wake_pending_{0};
+  bool tx_isr_yield_{false};
 #endif
 
 #ifdef USE_CAN_GATEWAY_LOG_TAP

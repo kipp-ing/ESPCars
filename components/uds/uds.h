@@ -236,10 +236,15 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
   /// Send bytes the catalog never saw. Gated exactly like `request_execute`.
   bool send_raw(const uint8_t *data, size_t len);
   void set_enabled(bool enabled);
+  void set_polling(bool enabled);
 
   // -- YAML automation hooks ---------------------------------------------------------------
   template<typename F> void add_on_value_callback(F &&callback) {
     this->value_callback_.add(std::forward<F>(callback));
+  }
+  /// The message bytes are valid only during the callback.
+  template<typename F> void add_on_raw_response_callback(F &&callback) {
+    this->raw_response_callback_.add(std::forward<F>(callback));
   }
   template<typename F> void add_on_error_callback(F &&callback) {
     this->error_callback_.add(std::forward<F>(callback));
@@ -293,6 +298,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
   void log_report_();
 
   bool issue_next_(uint32_t now);  // True if ISO-TP refused the send as busy.
+  bool issue_poll_(uint8_t slot);
   SendResult send_group_(uint16_t group_index, bool allow_active = false);
   SendResult send_request_(const uint8_t *data, uint8_t len, uint16_t group_index, bool allow_active);
   bool check_ready_();
@@ -443,6 +449,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
   uint8_t max_failures_{3};
   bool allow_active_services_{false};
   bool enabled_{true};
+  bool poll_turn_{false};
 
   uint32_t requests_sent_{0};
   uint32_t responses_accepted_{0};
@@ -458,6 +465,7 @@ class UdsHub : public Component, public isotp::IsoTpConsumer, public can_gateway
 
   LazyCallbackManager<void(UdsValue)> value_callback_;
   LazyCallbackManager<void(UdsError)> error_callback_;
+  LazyCallbackManager<void(isotp::MessageView)> raw_response_callback_;
 };
 
 #ifdef USE_SENSOR
@@ -562,7 +570,7 @@ template<typename... Ts> class UdsRawAction : public Action<Ts...>, public Paren
   UdsRawPayload data_static_{};
 };
 
-/// `uds.set_enabled` — stop or resume polling without a reflash. Disabling does not cancel a
+/// `uds.set_enabled` — stop or resume all new requests. Disabling does not cancel a
 /// request already on the wire; it drops queued actions and refuses new ones until enabled.
 template<typename... Ts> class UdsSetEnabledAction : public Action<Ts...>, public Parented<UdsHub> {
  public:

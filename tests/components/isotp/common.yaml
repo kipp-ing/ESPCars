@@ -35,7 +35,7 @@ isotp:
           format: "engine: %u bytes"
           args: [x.size]
       - lambda: |-
-          if (x.size >= 1 && x.data[0] == 0x61) {
+          if (id(ecu_engine)->tx_started() && x.size >= 1 && x.data[0] == 0x61) {
             ESP_LOGD("diag", "positive response");
           }
     on_error:

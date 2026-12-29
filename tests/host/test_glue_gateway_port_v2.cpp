@@ -40,6 +40,7 @@ struct Pair {
 
 TEST(gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running) {
   Pair p;
+  CHECK(!p.b.waiting_for_bus());
   fake_twai[1].recessive = dominant;
   p.gateway.setup();
   CHECK(!fake_twai[1].hung);
@@ -49,6 +50,8 @@ TEST(gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running) {
   CHECK(!error_text.empty() && error_text.front().find("Port 1: not started") != std::string::npos);
   CHECK_EQ(p.a.health(), PortHealth::UP);
   CHECK_EQ(p.b.health(), PortHealth::NOT_RUNNING);
+  CHECK(!p.a.waiting_for_bus());
+  CHECK(p.b.waiting_for_bus());
   CHECK(!fake_twai[1].ena);  // off: no ACK, no frames collected
   CHECK(fake_us < 2000);     // 480 bits at 500 kbit/s = 960 us
   // Neither direction forwards while one end waits.
@@ -74,6 +77,7 @@ TEST(gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running) {
 
 TEST(gateway_v2_released_rxd_starts_the_port_from_the_loop) {
   Pair p;
+  p.sensor.on_publish = [&] { CHECK(!p.b.waiting_for_bus()); };
   fake_twai[1].recessive = dominant;
   p.gateway.setup();
   CHECK(!p.b.inject(0x100, false, false, nullptr, 0));
@@ -84,6 +88,7 @@ TEST(gateway_v2_released_rxd_starts_the_port_from_the_loop) {
   CHECK_EQ(p.b.health(), PortHealth::NOT_RUNNING);
   p.loop(1);
   CHECK_EQ(p.b.health(), PortHealth::UP);
+  CHECK(!p.b.waiting_for_bus());
   CHECK(!fake_twai[1].hung);
   CHECK(p.gateway.error == nullptr);
   CHECK(p.a.route_out_ == &p.ab);
@@ -167,6 +172,8 @@ TEST(gateway_v2_later_port_failure_leaves_a_waiting_port_untouched) {
   fail_step = 0;
   CHECK(p.gateway.failed);
   CHECK_EQ(disabled, 0u);  // the waiting node was never enabled
+  CHECK(!p.a.waiting_for_bus());
+  CHECK(!p.b.waiting_for_bus());
   CHECK(!fake_twai[0].ena);
   CHECK_EQ(p.a.health(), PortHealth::NOT_RUNNING);
 }
@@ -182,6 +189,7 @@ TEST(gateway_v2_enable_failure_switches_the_controller_off_and_is_retried) {
   fail_enable_at = 1;
   p.loop(1000);
   fail_step = 0;
+  CHECK(p.b.waiting_for_bus());
   CHECK(!fake_twai[1].ena);
   CHECK_EQ(p.b.health(), PortHealth::NOT_RUNNING);
   CHECK(p.a.route_out_ == nullptr);

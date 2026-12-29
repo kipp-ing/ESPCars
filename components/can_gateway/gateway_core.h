@@ -497,9 +497,7 @@ template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTrack
   /// on v2 retain all other entries, even if callbacks arrive out of order.
   /// Returns the number reclaimed. Unknown `done` mutates/reclaims nothing.
   template<typename F> CAN_GATEWAY_CORE_INLINE uint8_t complete(T done, F &&reclaim) {
-    uint8_t depth = 0;
-    while (depth < this->count_ && this->items_[(this->head_ + depth) % N] != done)
-      depth++;
+    const uint8_t depth = this->find_depth_(done);
     if (depth == this->count_)
       return 0;  // not tracked: leave state untouched
     if constexpr (AllComplete) {
@@ -519,6 +517,9 @@ template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTrack
     this->count_ -= depth + 1;
     return depth;
   }
+
+  /// Check ownership by pointer value before reading the completed slot.
+  CAN_GATEWAY_CORE_INLINE bool contains(T item) const { return this->find_depth_(item) != this->count_; }
 
   /// Inspect the candidate before eager reclaim (owner/pool checks in the component).
   CAN_GATEWAY_CORE_INLINE bool peek_head(T &out) const {
@@ -543,6 +544,13 @@ template<typename T, uint8_t N, bool AllComplete = false> class OutstandingTrack
   CAN_GATEWAY_CORE_INLINE uint8_t size() const { return this->count_; }
 
  private:
+  CAN_GATEWAY_CORE_INLINE uint8_t find_depth_(T item) const {
+    uint8_t depth = 0;
+    while (depth < this->count_ && this->items_[(this->head_ + depth) % N] != item)
+      depth++;
+    return depth;
+  }
+
   // Invariant coupling: items_[head_ .. head_+count_) is the FIFO of in-driver frames, oldest
   // first; mutations are serialized by the caller (see class comment).
   T items_[N]{};
@@ -853,9 +861,12 @@ struct FrameView {
   uint8_t dlc;
   bool extended;
   bool rtr;
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+  uint32_t t_us;
+#endif
 };
 
-/// One captured frame in the observation ring (A13): header + full payload, a fixed 16 bytes.
+/// One captured frame in the observation ring (A13): header + full payload.
 /// Captured pre-filter and pre-patch, so the application sees the wire, not the routed result.
 struct FrameRecord {
   uint32_t can_id{0};
@@ -864,13 +875,18 @@ struct FrameRecord {
   bool extended{false};
   bool rtr{false};
   uint8_t reserved{0};  // pad to a round 16 bytes
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+  uint32_t t_us{0};  ///< Same clock and wrap as TapRecord::t_us.
+#endif
 };
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+static_assert(sizeof(FrameRecord) == 20, "Timestamped FrameRecord must be 20 bytes");
+#else
 static_assert(sizeof(FrameRecord) == 16, "FrameRecord must stay a compact 16 bytes");
+#endif
 
-/// One captured frame for a datalogger tap (sd_logger spec D1). FrameRecord carries what an
-/// application needs to *act* on a frame; a log needs two things it deliberately omits: when the
-/// frame arrived, and which port saw it. The timestamp is taken in the RX ISR at capture time, not
-/// when the writer task gets round to it, so SD write-latency spikes shift nothing in the log.
+/// One captured frame for a datalogger tap (sd_logger spec D1). Includes the source port and
+/// an ISR timestamp independent of the writer task's latency.
 ///
 /// 20 bytes, and the static_assert holds it there: at the design load (90% of 500 kbps on two
 /// segments, ~7200 frames/s) every byte is ~7 KB/s of ring bandwidth.
@@ -1097,7 +1113,12 @@ struct FrameSubscriber {
 /// registration-ordered array; a linear scan keeps ordering trivial and, since the ISR already
 /// filtered to subscribed IDs, only frames a consumer wants ever reach here.
 inline void dispatch_record(const FrameSubscriber *subs, uint16_t count, const FrameRecord &record) {
-  FrameView view{record.can_id, record.data, record.dlc, record.extended, record.rtr};
+  FrameView view{
+      record.can_id, record.data, record.dlc, record.extended, record.rtr,
+#ifdef USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS
+      record.t_us,
+#endif
+  };
   for (uint16_t i = 0; i < count; i++) {
     if (subs[i].matches(record.can_id, record.extended))
       subs[i].fn(subs[i].ctx, view);

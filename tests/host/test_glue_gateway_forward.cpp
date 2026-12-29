@@ -154,6 +154,7 @@ struct GatewayPort {
   twai_frame_t rx_staging_frame_;
   uint8_t rx_staging_payload_[8]{};
 #include "gateway_observation_state.inc"
+  bool observation_built_{false};
 #include "gateway_subscribe.inc"
 #include "gateway_subscribe_all.inc"
 #include "gateway_rx_taps_active_.inc"

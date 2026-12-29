@@ -63,6 +63,7 @@ struct GatewayPort {
 #include "gateway_subscribe_all.inc"
 #include "gateway_subscribe_consumer.inc"
 #include "gateway_observation_state.inc"
+  bool observation_built_{false};
   ~GatewayPort() {
     delete subscribed_set_;
     delete observe_ring_;

@@ -46,10 +46,10 @@ Everything uds does runs in the ESPHome main loop
 |---|---|
 | before `App.setup()` | generated code installs the static arrays and registers the bindings |
 | setup | catalog open, ECU and binding resolution, poll table, wake timer |
-| loop, inside can_gateway's drain | `on_message` (validate, decode into value slots) and isotp receive errors; a finished request can fire the user's `on_error` here ([#124](https://github.com/kipp-ing/ESPCars/issues/124)) |
+| loop, inside can_gateway's drain | `on_message` (validate, decode into value slots) and isotp receive errors; a finished request can fire `on_error` or `on_raw_response` here ([#124](https://github.com/kipp-ing/ESPCars/issues/124)) |
 | loop, isotp `loop()` | `on_sent`; transmit errors, `PORT_DOWN` and the N_Cr timeout (`on_error`) |
 | loop, `UdsHub::loop()` while enabled (UDS-SCHED-12) | in this order: port edge, deferred refusals, response deadline, at most one request, at most 8 published bindings, wake timer |
-| loop, an action or a lambda | `request_read`, `request_execute`, `send_raw`, `set_enabled` |
+| loop, an action or a lambda | `request_read`, `request_execute`, `send_raw`, `set_enabled`, `set_polling` |
 | ESP Timer task | the wake one-shot callback, which only enables the hub's loop (UDS-SCHED-11) |
 
 Row letters (h), (i), (j), (l) refer to [ARCHITECTURE.md §TX gate matrix, CAN](ARCHITECTURE.md#can).
@@ -61,8 +61,8 @@ be sent. Every request a hub can hand to isotp:
 
 | Source | Bytes | Trigger | Gates beyond UDS-TX-1 | Row |
 |---|---|---|---|---|
-| poll | the group's catalog request | scheduler, **from boot**; a polled binding is the opt-in | config: SAFE_READ (UDS-U14), not guarded (UDS-U24), port not `listen_only` (UDS-U15); runtime: SAFE_READ (UDS-TX-2), not guarded (UDS-TX-12) | (h) |
-| `uds.read` | the group's catalog request | action | config: SAFE_READ (UDS-U10), UDS-U15, UDS-U24; runtime: as for a poll, at the action and at send | (i) |
+| poll | the group's catalog request | scheduler, **from boot**; a polled binding is the opt-in | config: SAFE_READ (UDS-U14), not guarded (UDS-U24), port not `listen_only` (UDS-U15); runtime: polling enabled (UDS-SCHED-13), SAFE_READ (UDS-TX-2), not guarded (UDS-TX-12) | (h) |
+| `uds.read` | the group's catalog request | action | config: SAFE_READ (UDS-U10), UDS-U15, UDS-U24; runtime: SAFE_READ (UDS-TX-2) and unguarded (UDS-TX-12), at the action and at send | (i) |
 | `uds.execute` | the group's catalog request, any unguarded group of the ECU | action | config: UDS-U11, UDS-U15, UDS-U24; runtime: `allow_active_services` and not guarded, at the action and at send | (j) |
 | `uds.raw` | 1–32 arbitrary bytes, not checked against the catalog | action, static or lambda | config: UDS-U11, UDS-U15; runtime: `allow_active_services` at the action and at send | (j) |
 
@@ -129,7 +129,7 @@ An UNSENDABLE poll shall suspend its group (UDS-SCHED-8) and publish its binding
 queued request shall be dropped. Other groups shall keep being polled.
 *Acceptance:* a 9-byte group on an 8-byte transport is suspended once with one error and zero attempts, and
 the next group still sends; an oversized queued request does not starve the next one.
-*Source:* `UdsHub::issue_next_`, `UdsHub::send_group_`, `UdsHub::send_request_`.
+*Source:* `UdsHub::issue_next_`, `UdsHub::issue_poll_`, `UdsHub::send_group_`, `UdsHub::send_request_`.
 *Rationale:* such a refusal is as true on the next pass, so a retry would log on every pass.
 
 **UDS-TX-7** An isotp refusal while the port can transmit (transfer in flight) shall be BUSY: the identical
@@ -137,7 +137,8 @@ request shall be offered again on a later pass with no `on_error`, counter, back
 *Acceptance:* with isotp busy for one pass the poll is sent on the next pass, `requests_sent` is 1, no error,
 no suspension; a busy queued `uds.read` stays at the head of the queue and a busy raw request stays pending,
 and each is later sent byte-identical.
-*Source:* `UdsHub::issue_next_`, `UdsHub::send_request_`, `GroupScheduler::cancel_in_flight`.
+*Source:* `UdsHub::issue_next_`, `UdsHub::issue_poll_`, `UdsHub::send_request_`,
+`GroupScheduler::cancel_in_flight`.
 
 **UDS-TX-8** Once isotp accepted a request the hub shall not send it again: a timed-out or failed on-demand
 or raw request is dropped, a failed poll is asked again only when the scheduler next selects it (UDS-SCHED-6).
@@ -174,8 +175,8 @@ refused request.
 
 **UDS-TX-10** `set_enabled(false)` shall stop all new requests, clear the queue with one WARN giving the
 dropped count, and let a request already in flight finish. Neither the drop nor a refusal because the hub is
-disabled shall raise `on_error`. Re-enabling shall resume polling without replaying dropped actions. A hub is enabled
-at boot.
+disabled shall raise `on_error`. Re-enabling shall resume polling if its scheduler is enabled
+(UDS-SCHED-13). Dropped actions shall not be replayed. A hub is enabled at boot.
 *Acceptance:* with all three action kinds queued, disabling logs one drop WARN for 3; then all three are
 refused with three WARNs and no `on_error`; no attempt for 10 s while disabled, only a scheduled poll after
 re-enable; an in-flight response still decodes.
@@ -200,9 +201,15 @@ and an `on_error`; an unsendable poll suspends once.
 
 ## 4. Receive and decode (UDS-RX)
 
-**UDS-RX-1** `on_message` with nothing in flight shall count a foreign response and change nothing else.
-*Acceptance:* a positive response with the slot idle increments `foreign_responses` only.
-*Source:* `UdsHub::on_message`.
+**UDS-RX-1** `on_message` shall count a foreign response and change nothing else if the slot is idle
+or the CAN port has yet to accept the first frame of the request (ITP-TX-12). Once the first frame is
+accepted, normal response handling applies, including before `on_sent`.
+*Acceptance:* with the slot idle, a positive response increments `foreign_responses` only. With the
+first frame held by backpressure, a matching positive response and NRC 0x78 each count as foreign for a
+poll, a read and a raw request. The slot stays in flight, with no raw callback. After first-frame
+acceptance, a matching positive response can complete the request before `on_sent`, and an NRC 0x78
+can arm P2* before `on_sent`.
+*Source:* `UdsHub::on_message`, `IsoTpProtocol::tx_started`.
 
 **UDS-RX-2** A response shall be classified by the first matching row:
 
@@ -267,14 +274,16 @@ for a poll it counts a scheduler failure (UDS-SCHED-6, UDS-SCHED-7).
 
 **UDS-RX-8** ACCEPT and PARTIAL shall both be a success: increment `responses_accepted` (PARTIAL also
 `partial_responses`), clear the component warning, decode a group response into its bindings, report success
-to the scheduler and free the slot. A raw response shall only be logged at DEBUG, not decoded or delivered.
+to the scheduler and free the slot. A positive raw response shall be logged at DEBUG and delivered
+through `on_raw_response` (UDS-RX-17) without decoding.
 *Acceptance:* after failures one accepted answer clears the warning; a 0x78 or a foreign answer does not.
 *Source:* `UdsHub::on_message`.
 *Rationale:* an ECU that answers fewer array elements than its database declares is ordinary; rejecting the
 short response would make every element of a healthy unit unavailable.
 
 **UDS-RX-9** The response deadline shall be P2 after isotp reports the request completely sent (`on_sent`).
-Before that only isotp's own timers bound the slot. While isotp is receiving, each loop pass shall keep the
+Before that, isotp's timers bound the slot unless a matching NRC 0x78 has already armed P2* (UDS-RX-5).
+`on_sent` shall preserve that P2* deadline. While isotp is receiving, each loop pass shall keep the
 later of the current deadline and now + P2. On expiry the request shall fail, count one `timeouts` and raise
 `response timeout` (poll, which also counts a scheduler failure) or `response timeout (on demand)`
 (on-demand, raw).
@@ -350,6 +359,18 @@ and on group failure.
 *Rationale:* one wide response would otherwise push dozens of states through the API from inside the
 gateway's drain.
 
+**UDS-RX-17** The hub shall fire `on_raw_response` once for a matching final positive or negative raw answer,
+after freeing the in-flight slot. The existing negative `on_error` shall still run. Pending (0x78), foreign
+or incomplete answers, timeouts, port-down aborts and answers to group requests shall never fire this trigger.
+The argument shall be an ISO-TP `MessageView` (`x.data`, `x.size`) of the complete payload, valid until the
+automation first returns. Queueing a request or changing either switch from the callback shall preserve that
+payload for the duration of the callback.
+*Acceptance:* a full-size positive response arrives byte-for-byte, and the callback can queue another raw
+request and toggle both switches. Negative replies in both failure classes deliver all their bytes plus the
+existing error. Positive polls, negative on-demand answers, pending answers including the 6th, foreign
+answers, timeouts and port-down aborts produce no raw response event.
+*Source:* `UdsHub::on_message`, `UdsHub::handle_negative_`, `UdsHub::add_on_raw_response_callback`.
+
 ## 5. Scheduling and the idle loop (UDS-SCHED)
 
 **UDS-SCHED-1** Polling shall be per group: one poll-table entry per resolved polled group, with the smallest
@@ -365,12 +386,18 @@ interval instead, so missed polls are not replayed.
 poll to one interval after the response, also across the clock wrap.
 *Source:* `GroupScheduler::add`, `GroupScheduler::on_success`.
 
-**UDS-SCHED-3** One request shall be in flight per hub. The slot shall go first to a queued raw request, then
-to the on-demand queue in FIFO order, then to the most overdue non-suspended polled group (lowest slot on
-ties).
-*Acceptance:* with a raw request, two reads and a due poll pending, the wire order is raw, read 1, read 2,
-poll.
-*Source:* `UdsHub::issue_next_`, `GroupScheduler::next`.
+**UDS-SCHED-3** One request shall be in flight per hub. A queued raw request shall take priority over the
+on-demand FIFO, and both shall take priority over a poll until one such request has been sent. One due
+poll shall then go before the next queued request. With no poll due the next queued request shall send
+without delay. A BUSY result shall retain the poll or action turn. A BUSY raw request keeps its pending
+slot and a BUSY read or execute request stays at the FIFO head. A raw request queued before the next
+action attempt takes priority over that head. The scheduler shall select the most overdue non-suspended
+polled group, lowest slot on ties.
+*Acceptance:* with a raw request, two reads and a due poll pending, the wire order is raw, poll, read 1,
+read 2. Under continuous on-demand load every polled group is served, and at most one poll precedes the
+next queued read. A poll that gets BUSY goes ahead of a read queued before retry. A raw request queued
+before retry of a BUSY read goes first and leaves the read queued.
+*Source:* `UdsHub::issue_next_`, `UdsHub::issue_poll_`, `GroupScheduler::next`.
 
 **UDS-SCHED-4** All due and deadline comparisons shall be modular (`now − due < 2^31`), and an interval
 ≥ 2^31 ms shall be refused at `add`.
@@ -406,7 +433,7 @@ stay possible and do not resume polling.
 **UDS-SCHED-9** Releasing a slot without a verdict (isotp BUSY, port down) shall change no failure count,
 backoff or due time.
 *Acceptance:* the same group is selected on the next pass with an unchanged entry.
-*Source:* `GroupScheduler::cancel_in_flight`, `UdsHub::issue_next_`, `UdsHub::abort_port_down_`.
+*Source:* `GroupScheduler::cancel_in_flight`, `UdsHub::issue_poll_`, `UdsHub::abort_port_down_`.
 
 **UDS-SCHED-10** A silent ECU shall fail only the group it was asked for; other groups shall keep being polled.
 *Acceptance:* one group that never answers does not stop another from completing.
@@ -417,7 +444,7 @@ each pass to its *target*:
 
 | Hub (enabled, catalog ready, live port state `UP`) | Target |
 |---|---|
-| idle, port not `listen_only` | the earliest due time of a non-suspended group |
+| idle, polling enabled, port not `listen_only` | the earliest due time of a non-suspended group |
 | waiting for a response | the active P2 or P2* deadline |
 | otherwise, or any of the three conditions false | none, timer stopped |
 
@@ -447,7 +474,7 @@ active one, so the gateway drain can run after the hub in the same pass.
   timer, or the one-shot has fired before `millis()` reached the target.
 
 The loop shall be enabled again by an accepted action, a refusal with a deferred `on_error`, a change of
-`set_enabled`, the port edge isotp forwards, the wake timer, and every isotp callback that can change the
+`set_enabled` or `set_polling`, the port edge isotp forwards, the wake timer, and every isotp callback that can change the
 request in flight. Schedule, deadlines, callbacks and logs shall be the same as with a loop that always runs.
 *Acceptance:* a hub between two polls, a disabled hub and a hub without a catalog are disabled; each wake
 source re-enables; P2 expires on the same millisecond; a switch that goes off and on again between two gateway
@@ -455,6 +482,21 @@ passes neither loses the edge nor stops polling.
 *Source:* `UdsHub::loop`, `UdsHub::has_work_`, `UdsHub::update_wake_timer_`, `wake_`, `on_port_health_edge`.
 *Rationale:* the gateway wakes the hub only on edges it reports. The live state counts because the TX switch
 can change after `loop()` sampled the port: the pass then arms no timer, and no edge would ever come.
+
+**UDS-SCHED-13** Polling shall be enabled at boot. `set_polling(false)` shall stop new scheduled polls,
+cancel the poll wake target and clear the poll turn. Queued and new actions shall still run under the existing
+gates, and neither switch shall change the other. A poll in flight shall complete or time out at its ordinary
+deadline. While paused, time remaining until a poll or backoff retry shall be frozen. On resume, any already
+due entry shall be due at the resume time. Successful polls after resume advance their due times
+using the normal phase and catch-up rule (UDS-SCHED-2).
+*Acceptance:* a paused idle hub sleeps with no armed timer, even after its old due time passes. Re-enabling
+restores the remaining time and skips polls missed during the pause. A delayed successful poll after resume
+uses the same catch-up rule as any other poll. A response and P2 timeout still work while paused. A real
+failure keeps its backoff on resume. Raw, read and execute can send during the pause and earn no poll turn.
+With the master switch off no new requests send even if polling is enabled.
+*Source:* `UdsHub::set_polling`, `UdsHub::issue_next_`, `UdsHub::update_wake_timer_`,
+`GroupScheduler::pause`, `GroupScheduler::resume`, `GroupScheduler::on_success`,
+`GroupScheduler::on_failure`.
 
 ## 6. Catalog loader (UDS-CAT)
 
@@ -584,7 +626,8 @@ UNSENDABLE attempt; `timeouts` shall count expired response deadlines; `groups_s
 suspensions by NRC or by an UNSENDABLE poll.
 *Acceptance:* a busy-then-sent poll counts 1; each P2 expiry counts 1; an unsafe or oversized polled group
 counts 1 suspension.
-*Source:* `UdsHub::issue_next_`, `UdsHub::send_group_`, `UdsHub::loop`, `UdsHub::suspend_in_flight_`.
+*Source:* `UdsHub::issue_next_`, `UdsHub::issue_poll_`, `UdsHub::send_group_`, `UdsHub::loop`,
+`UdsHub::suspend_in_flight_`.
 
 **UDS-STAT-2** The hub shall keep `negative_responses`, `last_nrc`, `foreign_responses`, `short_responses`,
 `partial_responses`, `fields_uncovered`, `decode_unmatched` and `responses_accepted` as described in §4.
@@ -639,7 +682,7 @@ sample; each conflict is rejected only while latency profiling is active.
 
 `uds/__init__.py` numbers the validation rules U1–U13 so that tests and errors can cite them; here they are
 UDS-U1…UDS-U13. The rules from UDS-U14 on have no number in the code. All are enforced at
-`esphome config`, except UDS-U22, UDS-U23 and the codegen parts of UDS-U2, UDS-U25 and UDS-U26. Bare symbols
+`esphome config`, except UDS-U22, UDS-U23 and the codegen parts of UDS-U2 and UDS-U25–UDS-U28. Bare symbols
 are in `uds/__init__.py`.
 
 ### 9.1 Rules that bound transmission
@@ -699,6 +742,8 @@ Each row is normative (*shall*). A config that breaks it is rejected, unless the
 | **UDS-U23** | Codegen sizes the binding, text-slot and poll arrays from the config, emits them as static storage before any binding is added, and requests each named partition (data, subtype 0x06) once however many hubs share it | `_sizes`, `to_code` |
 | **UDS-U25** | The language schema exposes both forms of `platform: uds` for `sensor:`. A diagnostics block is one polling component with each declared counter wired to its sensor | `CONFIG_SCHEMA` and `to_code` in `uds/sensor.py` |
 | **UDS-U26** | `uds.raw` accepts a static byte list or an equivalent templated payload with byte-identical result. The payload storage is fixed-size (`UdsRawPayload`) and a lambda returning a braced list does not allocate; lambdas that return a byte vector stay accepted. An empty or oversized result is refused untruncated (UDS-TX-9) | `uds_raw_to_code`, `UdsRawAction` |
+| **UDS-U27** | `uds.set_polling` requires a hub ID and a templatable boolean `enabled` | `SET_ENABLED_SCHEMA`, `register_apply_action` |
+| **UDS-U28** | `on_raw_response` accepts automations and warns when any action can defer execution (UDS-RX-17) | `CONFIG_SCHEMA`, `_warn_deferred_on_raw_response`, `to_code` |
 
 ## 10. Traceability
 
@@ -733,7 +778,7 @@ and `rx_id` swapped and canned `on_message` answers: pure YAML, kept under the g
 | UDS-TX-10 | H: `uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_disable_does_not_cancel_in_flight`, `uds_hub_disabled_drops_and_refuses_actions`, `uds_hub_disable_in_send_error_drops_queue_before_callback_returns`. Bench: `tests/hil/diag-cyan-uds.yaml` disables the tester after measured rail loss. |
 | UDS-TX-11 | H: `uds_hub_unresolved_ecu_refuses_every_action`, `uds_hub_failed_setup_publishes_all_bindings_and_keeps_loop`, `uds_hub_catalog_refusal_deferred`, `uds_hub_not_ready_reentrant_error_stays_bounded`, `uds_hub_oversize_raw_retry_is_deferred_to_each_pass` |
 | UDS-TX-12 | A: `test_session_security_flags_enforced`; H: `uds_hub_guarded_execute_refused_without_session`, `uds_hub_session_and_security_flags_each_refuse_read_execute_and_poll` |
-| UDS-RX-1 | H: `uds_hub_idle_and_unrelated_frames_only_count_their_event` |
+| UDS-RX-1 | H: `uds_hub_idle_and_unrelated_frames_only_count_their_event`, `uds_hub_rejects_replies_until_first_frame_accepted`, `uds_hub_pending_before_sent_hook_keeps_extended_deadline` |
 | UDS-RX-2 | P: `uds_proto_accepts_a_good_response`, `uds_proto_rejects_wrong_sid`, `uds_proto_rejects_stale_identifier_echo`, `uds_proto_short_but_valid_response_is_partial`, `uds_proto_rejects_a_response_too_short_to_verify`, `uds_proto_rejects_empty_and_null_inputs`, `uds_proto_negative_for_another_sid_is_not_ours`, `uds_proto_malformed_negative_is_too_short`, `uds_proto_echo_len_by_service`, `uds_proto_local_identifier_echo_guards_0x21`, `uds_proto_echo_len_zero_for_other_safe_sids_as_is` |
 | UDS-RX-3 | H: `uds_hub_communication_failure_sets_warning`, `uds_hub_idle_and_unrelated_frames_only_count_their_event`, `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_foreign_answer_does_not_extend_deadline` |
 | UDS-RX-4 | P: `uds_proto_classifies_every_nrc_row`; H: `uds_hub_each_receive_counter_changes_only_on_its_event`, `uds_hub_pending_sixth_answer_fails`, `uds_hub_busy_nrc_is_failure_as_is` |
@@ -749,9 +794,10 @@ and `rx_id` swapped and canned `on_message` answers: pure YAML, kept under the g
 | UDS-RX-14 | D: `uds_decode_field_covered_scalar`, `uds_decode_field_covered_array_element_by_element`, `uds_decode_field_covered_rejects_impossible_requests`, `uds_decode_field_covered_matches_field_bytes_for_ascii`; H: `uds_hub_partial_counts_once_until_covered_again` |
 | UDS-RX-15 | H: `uds_hub_text_ascii_hex_and_unmatched`, `uds_hub_invalid_row_text_not_unmatched_as_is` |
 | UDS-RX-16 | H: `uds_hub_failed_setup_publishes_all_bindings_and_keeps_loop`, `uds_hub_publish_budget_and_value_event`, `uds_hub_group_ranges_isolate_interleaved_bindings` |
+| UDS-RX-17 | H: `uds_hub_raw_response_positive_delivers_full_view_after_slot_release`, `uds_hub_raw_response_only_fires_for_matching_final_raw_answers` |
 | UDS-SCHED-1 | R: `test_many_bindings_share_one_poll_slot`; H: `uds_hub_poll_table_deduplicates_minimum_and_skips_never`, `uds_binding_and_poll_capacity_refusals` |
 | UDS-SCHED-2 | S: `uds_sched_add_capacity_and_horizon`, `uds_sched_backoff_resets_on_success`, `uds_sched_success_preserves_phase_and_bounds_late_catch_up`; H: `uds_hub_healthy_no_health_lines` |
-| UDS-SCHED-3 | S: `uds_sched_most_overdue_wins`, `uds_sched_one_in_flight`; H: `uds_hub_queue_limits_and_priority` |
+| UDS-SCHED-3 | S: `uds_sched_most_overdue_wins`, `uds_sched_one_in_flight`; H: `uds_hub_queue_limits_and_priority`, `uds_hub_due_polls_and_continuous_on_demand_take_turns`, `uds_hub_fairness_retries_busy_poll_and_operator_turns`, `uds_hub_busy_action_keeps_turn_when_poll_becomes_due`, `uds_hub_busy_poll_keeps_its_turn_over_a_later_read`, `uds_hub_raw_overtakes_a_read_that_got_busy` |
 | UDS-SCHED-4 | S: `uds_sched_add_capacity_and_horizon`, `uds_sched_due_ordering_across_the_counter_wrap`, `uds_sched_deadline_survives_the_counter_wrap` |
 | UDS-SCHED-5 | S: `uds_sched_backoff_resets_on_success` |
 | UDS-SCHED-6 | S: `uds_sched_exact_backoff_schedule`, `uds_sched_zero_interval_backoff_still_escapes`; H: `uds_hub_p2_waits_for_transmission_for_poll_ondemand_and_raw`, `uds_hub_large_interval_retries_at_sixty_seconds_as_is` |
@@ -761,6 +807,7 @@ and `rx_id` swapped and canned `on_message` answers: pure YAML, kept under the g
 | UDS-SCHED-10 | S: `uds_sched_one_silent_group_does_not_stop_the_others` |
 | UDS-SCHED-11 | H: `uds_hub_wake_timer_idle_due_and_unchanged_target`, `uds_hub_wake_timer_p2_and_p2_star`, `uds_hub_wake_timer_due_now_wakes_without_arming`, `uds_hub_wake_timer_stops_on_port_down_and_disable`, `uds_hub_wake_timer_failure_falls_back_to_polling`, `uds_hub_wake_timer_requires_resolved_poll_table`, `uds_hub_inline_reply_after_loop_wakes_next_pass`, `uds_hub_callback_errors_wake_once_when_enabled`, `uds_hub_disabled_sent_and_accepted_reply_do_not_wake`, `uds_hub_port_abort_wakes_only_from_callback_when_enabled`, `uds_hub_busy_due_poll_does_not_wake_each_pass`, `uds_hub_wake_timer_listen_only_polled_hub_arms_none`. **GAP (bench)**: wake timing. |
 | UDS-SCHED-12 | H: `uds_hub_idle_between_polls_is_disabled_and_the_timer_wakes_it`, `uds_hub_idle_timer_that_beats_millis_keeps_polling_until_due`, `uds_hub_idle_in_flight_keeps_loop_and_times_out_on_time`, `uds_hub_idle_disable_sleeps_and_enable_resumes`, `uds_hub_idle_request_wakes_and_is_sent`, `uds_hub_idle_action_refusal_wakes_reports_and_sleeps`, `uds_hub_idle_port_edges_wake_report_and_sleep`, `uds_hub_idle_without_a_catalog_sleeps_and_still_reports`, `uds_hub_idle_without_a_timer_keeps_polling`, `uds_hub_idle_tx_blip_between_gateway_passes_keeps_polling`, `uds_hub_idle_raw_met_by_a_busy_transport_is_retried_until_sent`, `uds_hub_idle_stays_awake_on_an_edge_the_gateway_has_not_reported`, `uds_hub_wake_timer_arm_failure_while_idle_keeps_polling`, `uds_hub_idle_session_refusal_wakes_reports_and_sleeps`. **GAP (bench)**: runtime_stats of an idle hub. |
+| UDS-SCHED-13 | H: `uds_hub_polling_pause_disarms_idle_timer_and_resumes_without_catchup`, `uds_hub_polling_pause_keeps_in_flight_response_and_deadline`, `uds_hub_polling_pause_preserves_actions_and_master_switch` |
 | UDS-CAT-1 | C: `uds_catalog_rejects_bad_magic`, `uds_catalog_rejects_unknown_version`, `uds_catalog_opens_valid_blob_and_reads_records`; V: `test_bad_magic`, `test_wrong_version`; F: `uds_fixture_from_the_python_compiler_opens` |
 | UDS-CAT-2 | C: `uds_catalog_rejects_bad_total_size`, `uds_catalog_oversized_mapping_is_fine`; V: `test_total_size_too_small`, `test_total_size_beyond_region`; O: `test_mapped_region_may_exceed_total_size` |
 | UDS-CAT-3 | C: `uds_catalog_rejects_each_table_offset_out_of_bounds`, `uds_catalog_rejects_misaligned_table`; V: `test_table_out_of_bounds`, `test_table_misaligned`, `test_vacuous_table_offset_is_not_checked` |
@@ -816,13 +863,15 @@ and `rx_id` swapped and canned `on_message` answers: pure YAML, kept under the g
 | UDS-U24 | T: `test_guarded_mini_group_requires_access` |
 | UDS-U25 | B: `test_language_schema_exposes_both_sensor_shapes`, `test_partial_response_counters_are_declarable`; A: `test_codegen_uses_canonical_names`; H: `uds_diagnostics_publish_only_changed_counters` |
 | UDS-U26 | H: `uds_raw_action_fixed_and_legacy_payloads`; A: `test_codegen_uses_canonical_names` |
+| UDS-U27 | M: `test_set_polling_accepts_boolean_or_lambda`, `test_set_polling_rejects_missing_or_invalid_fields`; A: `test_codegen_wires_polling_action_and_raw_response`. Compile fixture `tests/components/uds/common.yaml`. |
+| UDS-U28 | M: `test_on_raw_response_accepts_sync_action`, `test_on_raw_response_rejects_invalid_action`, `test_on_raw_response_warns_for_nested_deferred_action`; A: `test_codegen_wires_polling_action_and_raw_response`. Compile fixture `tests/components/uds/common.yaml`. |
 
 ## 11. Known limits, kept on purpose
 
-- A finished request can fire the user's `on_error` from inside can_gateway's drain
+- A finished request can fire `on_error` or `on_raw_response` from inside can_gateway's drain
   ([#124](https://github.com/kipp-ing/ESPCars/issues/124)); only entity states are deferred (UDS-RX-16).
 - `uds.raw` can carry any service, session and security requests included; `allow_active_services` is its only
-  permission gate (UDS-TX-3). Its response is only logged (UDS-RX-8).
+  permission gate (UDS-TX-3). A matching final answer fires `on_raw_response` (UDS-RX-17).
 - Any reception on the instance's `rx_id`, also another tester's, extends the response deadline (UDS-RX-9).
 - A request over 32 bytes of a group that only an action uses passes `esphome config` (UDS-U19 covers bindings
   and raw) and is refused at send (UDS-TX-5).

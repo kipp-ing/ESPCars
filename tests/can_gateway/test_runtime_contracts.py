@@ -18,6 +18,7 @@ HEADER = SOURCE.with_suffix(".h")
 ISR_METHODS = (
     "handle_rx_isr",
     "observe_frame_",
+    "observe_tx_frame_",
     "wake_loop_from_isr_",
     "receive_into_staging_",
     "tap_shed_frame_",
@@ -49,7 +50,7 @@ def test_isr_entrypoints_and_reachable_helpers_have_iram_annotations() -> None:
         assert re.search(rf"CAN_GATEWAY_CORE_INLINE (?:void|bool) {name}\(", header)
 
 
-def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -> None:
+def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_yield() -> None:
     # Killed by a log/allocation/critical-section call or return true in a shim.
     source = uncomment(SOURCE.read_text())
     header = uncomment(HEADER.read_text())
@@ -62,9 +63,17 @@ def test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false() -
     forbidden = r"\b(?:ESP_LOG\w*|new|delete|malloc|calloc|realloc|free|portENTER_CRITICAL\w*|vTaskDelay|delay|xSemaphoreTake|xQueueReceive|xQueueSend)\b"
     for body in bodies:
         assert not re.search(forbidden, body), body
-    # The RX shim hands the loop-wake yield back to the driver (#243); the
-    # others never wake a task.
-    expected = {"on_rx_done_cb": ["port->take_rx_isr_yield()"]}
+    # RX and opt-in TX observation hand the loop-wake yield back to the driver.
+    expected = {
+        "on_rx_done_cb": ["port->take_rx_isr_yield()"],
+        "on_tx_done_cb": ["port->take_tx_isr_yield()", "false"],
+    }
+    tx_cb = _brace_block(source, "on_tx_done_cb(")
+    assert re.search(
+        r"#ifdef USE_CAN_GATEWAY_OBSERVE_TX\n\s*return port->take_tx_isr_yield\(\);"
+        r"\n#else\n\s*return false;",
+        tx_cb,
+    )
     for name in CALLBACKS:
         assert re.findall(
             r"\breturn\s+([^;]+);", _brace_block(source, f"{name}(")

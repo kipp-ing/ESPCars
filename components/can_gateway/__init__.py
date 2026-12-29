@@ -205,6 +205,8 @@ CONF_LOG_INTERVAL = "log_interval"
 CONF_ID_TIMINGS = "id_timings"
 CONF_ID_TIMINGS_MAX = "id_timings_max"
 CONF_OBSERVE_QUEUE_DEPTH = "observe_queue_depth"
+CONF_OBSERVE_TIMESTAMPS = "observe_timestamps"
+CONF_OBSERVE_TX = "observe_tx"
 CONF_LOG_TAP = "log_tap"
 CONF_LOG_TAP_TX = "log_tap_tx"
 CONF_LOG_TAP_QUEUE_DEPTH = "log_tap_queue_depth"
@@ -977,6 +979,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CYCLIC_SENDS): cv.All(
                 cv.ensure_list(CYCLIC_SEND_SCHEMA), cv.Length(max=32)
             ),
+            cv.Optional(CONF_OBSERVE_TIMESTAMPS, default=False): cv.boolean,
+            cv.Optional(CONF_OBSERVE_TX, default=False): cv.boolean,
             # No schema default: it depends on guaranteed PSRAM, known only in to_code.
             cv.Optional(CONF_LOG_TAP_QUEUE_DEPTH): cv.int_range(min=64, max=8192),
             cv.Optional(
@@ -1604,6 +1608,12 @@ async def to_code(config: ConfigType) -> None:
     )
     cg.add_define("CAN_GATEWAY_OBSERVE_QUEUE_DEPTH", max_observe_depth)
     cg.add_define("CAN_GATEWAY_MAX_OBSERVE_IDS", OBSERVE_MAX_IDS)
+    if config[CONF_OBSERVE_TIMESTAMPS]:
+        # The freestanding gateway_core.h may be included before defines.h.
+        cg.add_define("USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS", 1)
+        cg.add_build_flag("-DUSE_CAN_GATEWAY_OBSERVE_TIMESTAMPS=1")
+    if config[CONF_OBSERVE_TX]:
+        cg.add_define("USE_CAN_GATEWAY_OBSERVE_TX")
     # Datalogger tap (sd_logger S2). USE_CAN_GATEWAY_LOG_TAP also pulls in
     # CAN_GATEWAY_HAS_RX_TAPS, so an otherwise diagnostics-free build still
     # compiles the tap path and still receives shed frames for the log.

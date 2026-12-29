@@ -82,6 +82,40 @@ void same_frame(const can_gateway::GatewayPort::Sent &a, const can_gateway::Gate
 }
 }  // namespace
 
+TEST(isotp_spec_tx_started_tracks_port_acceptance_of_sf_and_ff) {
+  transport_now = 0;
+  transport_now_us = 0;
+  can_gateway::GatewayPort port;
+  IsoTpProtocol tp(&port, 0x700, 0x708, false);
+  Consumer consumer;
+  tp.set_consumer(&consumer);
+  tp.setup();
+  CHECK(!tp.tx_started());
+
+  const uint8_t payload[8]{};
+  for (size_t size : {size_t{3}, sizeof(payload)}) {
+    port.accept = false;
+    CHECK(tp.send(payload, size));
+    CHECK(!tp.tx_started());
+    tp.call_loop();
+    CHECK(!tp.tx_started());
+
+    const unsigned sent = consumer.sent;
+    port.accept = true;
+    tp.call_loop();
+    CHECK(tp.tx_started());
+    if (size == sizeof(payload)) {
+      CHECK_EQ(consumer.sent, sent);
+      CHECK(!tp.send(payload, size));
+      CHECK(tp.tx_started());
+      receive(tp, {0x30, 0, 0});
+      tp.call_loop();
+    }
+    CHECK_EQ(consumer.sent, sent + 1);
+    CHECK(tp.tx_started());
+  }
+}
+
 TEST(isotp_spec_due_cfs_wake_after_full_budget_only) {
   for (uint8_t block_size : {0, 8, 24}) {
     transport_now = 0;

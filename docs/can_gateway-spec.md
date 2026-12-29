@@ -63,13 +63,13 @@ an OTA write without a cache panic.
 `script/isr_flash_calls.py`
 
 **CG-ISR-2** The component's own ISR code shall not log, allocate, block or take a lock, and shall gate TX
-submission before the known bus-off and queue-full driver log paths (CG-ISR-7). The TX-done, state-change and
-error callbacks shall return `false`; the RX callback shall return `true` only when its main-loop wake (CG-RX-9)
-unblocked a higher-priority task.
+submission before the known bus-off and queue-full driver log paths (CG-ISR-7). The state-change and error
+callbacks shall return `false`. The RX and TX-done callbacks shall return `true` only when their main-loop wake
+(CG-RX-9, CG-TX-18) unblocked a higher-priority task.
 *Acceptance:* no `ESP_LOG*`, `new`, `portENTER_CRITICAL` or blocking call in an ISR body; the shims return the
 values above.
 *Source:* `cpp` `on_rx_done_cb`, `on_tx_done_cb`, `on_state_change_cb`, `on_error_cb`, `wake_loop_from_isr_`;
-`h` `take_rx_isr_yield`
+`h` `take_rx_isr_yield`, `take_tx_isr_yield`
 
 **CG-ISR-3** The state-change ISR shall only store the new controller state in the atomic `state_` and, on HAL v1,
 mark an entry into bus-off (CG-TX-16), and on the classic ESP32 start a lost bus-off again (CG-HLT-12); every reaction (log, trigger, sensor, reclaim, recovery) shall run in loop
@@ -113,7 +113,8 @@ cache-off window.
 *Source:* `cpp` `handle_rx_isr`; `h` `tx_pending_`, `submit_or_hold_`
 
 **CG-ISR-8** The TX-done ISR shall count `tx_fail` on a failed completion; push a TX tap record (only on
-success, only with `log_tap_tx`, before the slot is released); complete the frame in the tracker; and release
+success, only with `log_tap_tx`, before the slot is released); capture the TX observation if eligible (CG-TX-17); complete the
+frame in the tracker; and release
 the slot only when the tracker's size changed, otherwise count `untracked_completions` and
 `double_release_refusals` and release nothing.
 *Acceptance:* an untracked completion leaves every pool bit as it was and increments both counters; a forwarded
@@ -121,8 +122,9 @@ completion frees only its own route slot.
 *Source:* `cpp` `handle_tx_done_isr`; `h` `release_slot_`
 
 **CG-ISR-9** Every ring fed from a TWAI ISR shall have exactly one producer, never block that producer, and
-count its losses. The observation and RX log tap rings (RX ISR) and the TX log tap ring (TX-done ISR) keep
-arrival order and drop the newest record when full (`observe_overflow`, `log_tap_dropped`). The snapshot ring
+count its losses. The RX observation and RX log tap rings (RX ISR) and the TX observation and TX log tap rings
+(TX-done ISR) keep producer order and drop the newest record when full (`observe_overflow`,
+`observe_tx_overflow()`, `log_tap_dropped`). The snapshot ring
 overwrites the oldest slot and counts skipped snapshots when the consumer reads the latest one. The single
 consumer of a FIFO ring takes a record with `pop()`, or with `peek()` and a later `commit()`: `peek()` copies
 the oldest record and leaves it queued, `commit()` frees its slot and is valid only after a successful `peek()`.
@@ -226,6 +228,17 @@ drain that reaches its bound with records queued re-arms the wake.
 high loop pass rate on a busy observed port, and is accepted.
 *Source:* `cpp` `observe_frame_`, `wake_loop_from_isr_`, `drain_observations_`
 
+**CG-RX-10** With `observe_timestamps: true`, `observe_frame_` shall stamp each RX observation in the ISR with
+`esp_timer_get_time()` truncated to 32 bits (microseconds since boot, wrapping about every 71 minutes).
+`FrameRecord` shall occupy 20 bytes and `FrameView` shall expose the stamp as `t_us`. If the RX log tap also
+captures the frame, both records shall use one clock read. With the option off, `FrameRecord` shall occupy
+16 bytes, `FrameView` shall omit `t_us`, and the observation path shall take no timestamp. The YAML `on_frame`
+trigger signature stays the same in both builds.
+*Acceptance:* with a matching subscriber and tap, one timer read produces identical stamps, including zero at
+wrap. A tap-only match reads its own stamp, and an observation with no armed tap still gets stamped. Both
+record sizes are asserted at compile time. Without the option, attempting to read `view.t_us` fails to compile.
+*Source:* `cpp` `observe_frame_`; `h` `run_rx_taps_`; `core` `FrameRecord`, `FrameView`, `dispatch_record`
+
 ### 3.3 Transmit (CG-TX)
 
 **CG-TX-1** Forwarding and injection shall share one admission path (`submit_or_hold_`), and immediate hand-offs
@@ -276,8 +289,8 @@ DLC 0.
 occupancy against `tx_queue_depth`, then admit the frame to the driver with timeout 0 and track it, or add it to
 the priority queue (CG-TX-15). A refusal there shall release the slot and report, in this order,
 `transmit switched off`, `bus off`, `tx queue full` (the occupancy check refused; no driver call) or
-`driver refused: queue full or not ready` (the driver refused). An acceptance counts `injected`; a refusal is
-counted by CG-STAT-2.
+`driver refused: queue full or not ready` (the driver refused). An acceptance counts `injected` and returns
+`true` from `inject()`. This reports admission only. A refusal is counted by CG-STAT-2.
 *Acceptance:* a switch-off that lands between the early gate and the critical section is honored with no driver
 call; a full queue returns `false` without a driver call and logs `tx queue full`; a driver refusal returns
 `false` and logs `driver refused: queue full or not ready`.
@@ -373,6 +386,33 @@ bus-off is left when its recovery starts, also with the ISRs racing the loop.
 *Rationale:* only the loop starts a recovery, so an entry cannot end unhandled. An orphan left in the tracker
 blocks `tx_order: priority` for good and takes a place of `tx_queue_depth` in `fifo` (#298).
 *Source:* `cpp` `loop_`, `handle_state_change_isr`, `handle_tx_done_isr`
+
+**CG-TX-17** With `observe_tx: true`, the TX-done ISR shall capture only tracked frames the driver reports
+with `is_tx_success`. It shall copy the frame and read its origin before tracker completion and slot release.
+An untracked completion shall be skipped by TX observation since its origin is unknown. A callback receives a
+flat `TxFrameView` with `can_id`, `data`, `dlc`, `extended`, `rtr`, `t_us` and `injected` (true for the
+inject path, false for a route). The payload view is valid only during the call. Bytes past DLC and all RTR
+payload bytes are zero. `t_us` uses the clock and wrap of CG-RX-10, read at completion and shared with a TX
+log tap record for the same frame.
+*Acceptance:* accepted frames produce no notification at admission. Successful forwarded and injected frames
+are delivered in driver completion order in FIFO and priority modes. Failed completions, refused sends, held
+frames discarded on switch-off or bus-off, and reclaimed or untracked completions produce no notification.
+With TX logging armed, a success in both rings has the same timestamp and only one timer read.
+*Source:* `cpp` `handle_tx_done_isr`, `observe_tx_frame_`; `h` `TxFrameView`; `core` `OutstandingTracker`
+
+**CG-TX-18** `GatewayPort::subscribe_tx(fn, ctx)` shall accept registrations before `start_()` and log an
+error on a later call. Setup shall allocate a TX observation ring in internal RAM only for ports with a TX
+subscriber. Failure to allocate it shall fail port start. TX registration shall leave hardware filter
+offload eligibility unchanged. The TX-done ISR is the only producer, including on bus-off. The ring holds
+`CAN_GATEWAY_OBSERVE_QUEUE_DEPTH` records (CG-V47), drops the newest on overflow, and exposes the drop count via
+`GatewayPort::observe_tx_overflow()`. The loop shall drain up to `max_frames_per_loop` records per port per pass,
+independently of RX, delivering each to the TX subscribers in registration order. Wake coalescing and re-arming
+follow CG-RX-9, including on a port with TX subscribers only. At the drain limit, the ISR and the loop
+may both see the wake flag clear and request the same next pass. The duplicate wake is harmless.
+*Acceptance:* TX-only subscription keeps eligible hardware offload and allocates no RX ring. Overflow preserves
+queued records. A successful push wakes the idle main loop, and a bounded pass with records left has at least
+one wake for another pass. A real ISR producer thread and loop consumer thread exchange intact records.
+*Source:* `cpp` `subscribe_tx`, `start_`, `observe_tx_frame_`, `drain_tx_observations_`, `on_tx_done_cb`
 
 ## 4. Health and TX gating
 
@@ -501,6 +541,15 @@ bus-off at once. The driver restarts TX only on `BUS_OFF` to `ACTIVE`, sees `PAS
 not even disabling and enabling the node helped ([#331](https://github.com/kipp-ing/ESPCars/issues/331), Purple,
 2026-12-23). In reset mode the TX buffer registers are the acceptance filter. ESP-IDF 5.5.6 and 6.1.1 behave the same.
 *Source:* `cpp` `handle_state_change_isr`, `restart_bus_off`
+
+**CG-HLT-13** The loop-only `GatewayPort::waiting_for_bus()` getter shall report whether TWAI-FD bring-up is
+waiting for RXD to become idle (CG-HLT-10). It shall return false on HAL v1 and on every port if gateway
+setup fails. On retry it shall be false when `enable_()` publishes the initial bus-off state. If enable
+fails, it shall return true again so the port can retry.
+*Acceptance:* false before setup, true while a TWAI-FD port waits, false inside the state callback when a
+retry succeeds, and true after an enable failure during retry. If another port fails setup, all ports
+report false.
+*Source:* `h` `waiting_for_bus`; `cpp` `start_`, `retry_start_`, `enable_`, `CanGateway::setup`
 
 ### 4.2 TX gating (CG-GATE)
 
@@ -825,6 +874,14 @@ ccp hub). 128 keys on each of two ports validate. A port with `on_frame` validat
 *Source:* `py` `OBSERVE_MAX_IDS`, `_subscribed_keys_by_port`, `_check_decode_id_capacity`; `cpp`
 `subscribe_all`, `observe_frame_`
 
+**CG-V49** `observe_timestamps` and `observe_tx` shall be gateway-level boolean options defaulting to false.
+Codegen shall emit `USE_CAN_GATEWAY_OBSERVE_TIMESTAMPS` and `USE_CAN_GATEWAY_OBSERVE_TX` only when the
+corresponding option is true.
+*Acceptance:* both flags default off and can be enabled independently. Invalid boolean values and use under a
+port are rejected. The compile fixtures enable observation on HAL v1 and TWAI-FD HAL v2.
+*TX:* observation never admits a frame for transmission.
+*Source:* `py` `CONFIG_SCHEMA`, `to_code`
+
 ## 6. Entities, decode, triggers, statistics, log tap
 
 ### Entities (CG-ENT)
@@ -1094,8 +1151,8 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | ID | Tests | Gap |
 |---|---|---|
 | CG-ISR-1 | `test_runtime_contracts.py::test_runtime_codegen_emits_cache_safety_and_route_pool_size`, `::test_isr_entrypoints_and_reachable_helpers_have_iram_annotations`; `tests/isr_flash_calls/test_isr_flash_calls.py::test_flash_call_graph`; `.github/workflows/ci.yml` (Compile bench image → Check bench ELF for ISR flash calls) | **bench**: forwarding through an OTA write without a cache panic |
-| CG-ISR-2 | `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` |  |
-| CG-ISR-3 | `test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` |  |
+| CG-ISR-2 | `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_yield` |  |
+| CG-ISR-3 | `test_glue_gateway_port.cpp: gateway_state_isr_defers_bus_off_and_recovery_effects_to_loop`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_yield` |  |
 | CG-ISR-4 | `test_glue_gateway_rx.cpp: gateway_route_less_statistics_only_receives`, `gateway_route_less_snapshot_only_receives`, `gateway_route_less_observe_only_receives`, `gateway_route_less_log_tap_only_receives`, `gateway_route_less_hook_only_receives`, `gateway_route_less_without_consumers_discards`; `test_log_tap.py::test_rx_isr_no_route_branch_consults_the_tap_ring`; `test_isr_hook.py::test_hook_arms_a_route_less_port` |  |
 | CG-ISR-5 | `test_isr_hook.py::test_isr_hook_is_fully_conditional_and_first_rx_tap`; `test_glue_gateway_forward.cpp: gateway_forward_taps_see_wire_before_patch_and_filter`, `gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`; the six `gateway_route_less_*` cases above | **host**: no SHED on filtered, late `tx_full` and route-less records |
 | CG-ISR-6 | `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` |  |
@@ -1114,6 +1171,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-RX-7 | `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps`, `gateway_forward_full_destination_keeps_rx_consumers` |  |
 | CG-RX-8 | `test_glue_gateway_port.cpp: gateway_hook_disables_offload_for_route_rejected_id`; `test_glue_gateway_port.cpp: gateway_offload_each_runtime_disqualifier_blocks_filter`; `test_glue_gateway_forward.cpp: gateway_statistics_build_never_offloads_a_filter`; `test_glue_gateway_rx.cpp: gateway_observed_forwarding_start_marks_route_and_disables_offload` |  |
 | CG-RX-9 | `test_glue_gateway_forward.cpp: gateway_observe_wakes_the_loop_once_per_drain_and_rearms_a_bounded_drain` |  |
+| CG-RX-10 | `gateway_observe_test.inc: gateway_observe_timestamps_shares_rx_time_with_tap_and_stamps_only_consumed_frames` [glue_gateway_priority_v1/v2]; `test_observe.cpp` (compile-time absence and size); `test_on_frame.py` | **bench**: ISR timestamps and tap agreement on the wire |
 | CG-TX-1 | `tests/docs/test_architecture.py::test_tx_matrix_covers_every_action`; `test_runtime_contracts.py::test_transmit_has_one_gateway_choke_point` | The cyclic entry through `inject_task_` is checked by reading only. |
 | CG-TX-2 | `test_glue_gateway_port.cpp: gateway_start_failure_persists_reason_and_never_wires_routes`, `gateway_inject_refused_before_running`; `test_glue_gateway_port_v2.cpp: gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` |  |
 | CG-TX-3 | `test_rules.cpp: rules_first_match_wins_accept_before_drop`, `rules_first_match_wins_drop_before_accept`, `rules_standard_rule_never_matches_extended_frame`, `rules_extended_rule_never_matches_standard_frame`, `rules_no_match_honours_default_action`, `rules_drop_rule_skips_its_patch`, `patch_and_or_applied_below_dlc_only`, `patch_rtr_frame_gets_new_id_but_keeps_payload`, `patch_process_frame_leaves_dlc_out_of_scope`; `test_e2e.cpp: e2e_process_frame_patches_and_repairs`, `e2e_short_frame_is_left_alone` |  |
@@ -1130,6 +1188,8 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-TX-14 | `test_glue_gateway_port.cpp: gateway_tx_state_listen_only_ignores_switch` (inject refused both ways); `test_glue_gateway_port.cpp: gateway_start_config_preserves_retry_and_controller_modes` |  |
 | CG-TX-15 | `gateway_priority_test.inc` (both HAL builds); `test_runtime_contracts.py`; `tests/hil/test_rig_v2.py::test_ring_uses_priority_on_every_transmitting_port` | **bench**: priority order on the wire |
 | CG-TX-16 | `gateway_priority_test.inc: gateway_bus_off_hidden_second_priority`, `gateway_bus_off_hidden_second_fifo`, `gateway_bus_off_hidden_three_in_a_row`, `gateway_bus_off_hidden_does_not_mute_a_one_deep_fifo`, `gateway_bus_off_recovery_between_two_passes_keeps_the_new_frame`, `gateway_bus_off_interrupts_race_the_loop_thread` [glue_gateway_priority_v1/v2]; `test_runtime_contracts.py::test_v1_recovery_starts_only_past_the_orphan_reclaim` | **bench**: `busoff-rx-cyan` |
+| CG-TX-17 | `gateway_observe_test.inc: gateway_observe_tx_delivers_priority_completions_in_loop_with_shared_time`, `gateway_observe_tx_skips_failed_flushed_and_untracked_completions`, `gateway_observe_tx_reports_fifo_driver_completion_order` [glue_gateway_priority_v1/v2] | **bench**: successful TX timestamps and provenance during recovery |
+| CG-TX-18 | `gateway_observe_test.inc: gateway_observe_tx_is_pre_setup_only_and_keeps_offload`, `gateway_observe_tx_setup_reports_internal_allocation_failure`, `gateway_observe_tx_drops_newest_and_rearms_a_bounded_drain`, `gateway_observe_tx_spsc_delivers_intact_records_from_a_thread` [glue_gateway_priority_v1/v2] | **bench**: cache-off TX completion and loop wake |
 | CG-HLT-1 | `test_port_health.cpp: port_health_mapping`; `test_glue_gateway_port.cpp: gateway_health_follows_setup_and_bus_off`, `gateway_start_failure_persists_reason_and_never_wires_routes` |  |
 | CG-HLT-2 | `test_tx_gate.cpp: tx_state_mapping`, `port_tx_state_listen_only_ignores_switch`; `test_glue_gateway_port.cpp: gateway_tx_state_follows_switch_health_unchanged`, `gateway_tx_state_listen_only_ignores_switch`, `gateway_inject_null_switch_is_off` |  |
 | CG-HLT-3 | `test_port_health.cpp: health_watch_initial_up_no_edge`, `health_watch_one_edge_per_transition`, `health_watch_down_to_down_no_edge`; `test_tx_gate.cpp: health_watch_tx_off_edges` |  |
@@ -1141,7 +1201,8 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-HLT-9 | `test_glue_transport_runtime.cpp: isotp_port_down_aborts_tx_once_and_refuses_send`, `isotp_switch_off_cause_once_per_transition`, `isotp_listen_only_port_unaffected_by_switch_as_is`, `isotp_healthy_no_health_lines`, `ccp_port_down_fails_in_flight_once`, `ccp_switch_off_cause_once_per_transition`, `ccp_healthy_no_health_lines`; `test_glue_uds_hub.cpp: uds_hub_port_down_refuses_actions_and_drops_queue_no_replay`, `uds_hub_switch_off_cause_once_per_transition`; `test_glue_sd_logger.cpp: sd_tap_port_down_logged_once_per_transition`, `sd_tap_ignores_switch`, `sd_tap_healthy_no_health_lines`; `test_port_health.cpp: port_health_notifier_tells_listeners_edges_only_and_ignores_overflow`; `test_glue_gateway_statistics.cpp: gateway_loop_reports_port_health_edges_to_listeners` |  |
 | CG-HLT-10 | `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_all_ports_stuck_then_released_one_by_one`, `gateway_v2_saturated_healthy_bus_is_never_taken_for_stuck`, `gateway_v2_rxd_fault_during_the_enable_cannot_block`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched` | **bench**: `rxd-boot-yellow.yaml`, RXD dominant at boot |
 | CG-HLT-11 | `test_glue_gateway_esp32_recovery.cpp: esp32_rec_risen_before_the_recovery_does_not_block_it`, `esp32_rec_risen_during_the_recovery_restarts_it_in_full`, `esp32_running_recovery_is_not_restarted`, `esp32_finished_recovery_keeps_its_interrupt`; `test_runtime_contracts.py::test_rec_clear_is_esp32_only_and_inside_the_recovery_step` | **bench**: `busoff-rx-purple`, mode Q |
-| CG-HLT-12 | `test_glue_gateway_esp32_recovery.cpp: esp32_bus_off_lost_to_passive_takes_the_full_recovery`, `esp32_bus_off_lost_to_active_takes_the_full_recovery`, `esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt`, `esp32_bus_off_lost_to_active_during_the_recovery_is_restarted`, `esp32_bus_off_lost_without_a_report_is_restarted_by_the_next_attempt`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_false` | **bench**: `busoff_check.py` `errata-purple` |
+| CG-HLT-12 | `test_glue_gateway_esp32_recovery.cpp: esp32_bus_off_lost_to_passive_takes_the_full_recovery`, `esp32_bus_off_lost_to_active_takes_the_full_recovery`, `esp32_bus_off_lost_during_the_recovery_waits_for_the_next_attempt`, `esp32_bus_off_lost_to_active_during_the_recovery_is_restarted`, `esp32_bus_off_lost_without_a_report_is_restarted_by_the_next_attempt`; `test_runtime_contracts.py::test_isr_bodies_do_not_log_allocate_block_or_lock_and_shims_return_yield` | **bench**: `busoff_check.py` `errata-purple` |
+| CG-HLT-13 | `test_glue_gateway_port.cpp: gateway_bus_off_initial_state_and_recovery_are_published`; `test_glue_gateway_port_v2.cpp: gateway_v2_stuck_rxd_at_boot_waits_and_leaves_the_other_port_running`, `gateway_v2_released_rxd_starts_the_port_from_the_loop`, `gateway_v2_later_port_failure_leaves_a_waiting_port_untouched`, `gateway_v2_enable_failure_switches_the_controller_off_and_is_retried` |  |
 | CG-GATE-1 | `test_glue_gateway_port.cpp: gateway_inject_rejects_other_task_before_touching_tracker` (inject admitted with no switch write); `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_real_gateway_default_is_enabled` |  |
 | CG-GATE-2 | `test_glue_gateway_switch.cpp: gateway_switch_restore_preserves_physical_forwarding`, `gateway_switch_restore_modes_follow_stock_semantics`, `gateway_switch_setup_priority_precedes_gateway` |  |
 | CG-GATE-3 | `test_glue_gateway_port.cpp: gateway_inject_refused_while_switch_off`, `gateway_inject_switch_rechecked_in_critical_section`, `gateway_inject_switch_off_refused_before_slot_acquisition`; `test_glue_gateway_forward.cpp: gateway_forward_shed_gates_are_ordered_and_keep_all_rx_taps` | **bench**: no frame on the wire beyond the admitted residue after switch-off, under traffic |
@@ -1193,6 +1254,7 @@ brackets. An empty *Gap* means the tests assert the whole rule or its acceptance
 | CG-V46 | `test_log_tap.py::test_log_tap_tx_queue_depth_defaults_and_accepts_a_small_ring`, `::test_log_tap_tx_queue_depth_rejects_an_unsafe_or_unbounded_size`; `test_variants.py::test_temporary_bench_hal_opt_in_accepts_without_changing_defaults` (tx_queue_depth 8); `test_spec_gaps.py::test_v46_scalar_defaults_and_bounds`, `test_spec_gaps.py::test_v46_log_tap_depth_default_follows_psram`, `test_spec_gaps.py::test_v46_port_flag_defaults` |  |
 | CG-V47 | `test_slot_sizing.py::test_default_queue_keeps_the_historic_floor`, `::test_tiny_queue_falls_back_to_the_minimum`, `::test_pool_follows_the_deepest_tx_queue`, `::test_cyclic_sends_still_raise_the_floor`, `::test_deepest_queue_wins_over_cyclic_count`; `test_spec_gaps.py::test_v47_codegen_pool_defines` |  |
 | CG-V48 | `test_decode.py::test_v48_128_distinct_ids_across_platforms_accepted`, `::test_v48_129th_distinct_id_rejected_naming_port_and_entity`, `::test_v48_shared_ids_do_not_consume_capacity`, `::test_v48_cap_is_per_port`, `::test_v48_long_surplus_list_is_truncated`, `::test_v48_decode_isotp_and_ccp_keys_share_the_cap`, `::test_v48_counts_a_literal_ccp_daq_read_dto_id_not_a_template`, `::test_v48_on_frame_port_is_exempt`, `::test_v48_key_shared_by_decode_and_isotp_counts_once`, `::test_v48_key_shared_across_platforms_counts_once` |  |
+| CG-V49 | `test_observation.py::test_observation_options_are_gateway_booleans`, `::test_observation_codegen_gates_each_option`; `tests/components/can_gateway/test.esp32-c6-idf.yaml` (with `common.yaml`), `test.esp32-c5-idf.yaml` |  |
 | CG-ENT-1 | `test_decode.py::test_byte_aligned_accepted`, `::test_binary_sensor_bit_accepted`, `::test_text_sensor_map_accepted`; `test_entities.py::test_v08_route_counters_accepted`, `::test_v08_bus_off_binary_sensor_accepted`, `::test_v08_last_frame_text_sensor_accepted` |  |
 | CG-ENT-2 | `test_entities.py::test_sensor_kind_order_locked`, `::test_sensor_kind_order_matches_cpp_enum`; `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_hub_publishes_matching_counters` |  |
 | CG-ENT-3 | `test_glue_gateway_diagnostics.cpp: gateway_diagnostics_observed_route_and_snapshot_disable_offload` |  |

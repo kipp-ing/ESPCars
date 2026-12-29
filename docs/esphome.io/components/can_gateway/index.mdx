@@ -58,6 +58,8 @@ can_gateway:
   - **on_frame** (*Optional*, automation): Raw observation of all frames; disables hardware filter offload.
 - **allow_unverified_hal**: Removed. The ESP32-C5 is supported without it; delete the line.
 - **interrupt_priority** (*Optional*, int): TWAI interrupt priority, 1–3. Defaults to `2`.
+- **observe_timestamps** (*Optional*, boolean): Add an RX ISR timestamp to C++ `FrameView`. Defaults to `false`.
+- **observe_tx** (*Optional*, boolean): Enable C++ subscriptions to successful TX completions. Defaults to `false`.
 - **log_tap_queue_depth** (*Optional*, int): Per-port receive tap slots, 64–8192. Defaults to `1024`.
 - **log_tap_tx_queue_depth** (*Optional*, int): Per-port transmit tap slots, 16–8192. Defaults to `128`.
 - **statistics** (*Optional*, mapping): Optional traffic accounting and periodic logs.

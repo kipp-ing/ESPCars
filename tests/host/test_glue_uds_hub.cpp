@@ -34,6 +34,7 @@ class Hub : public UdsHub {
   using UdsHub::update_wake_timer_;
   const PollEntry &poll_entry() const { return this->sched_.entry(0); }
   TransportTimer *wake_timer() const { return this->wake_timer_.get(); }
+  bool in_flight() const { return this->in_flight_ != InFlight::IN_FLIGHT_NONE; }
   unsigned poll_count() const { return this->sched_.size(); }
   const PollEntry &entry(unsigned i) const { return this->sched_.entry(i); }
   unsigned queued() const { return this->ondemand_count_ + (this->raw_pending_len_ ? 1 : 0); }
@@ -486,6 +487,44 @@ TEST(uds_hub_duplicate_group_names_resolve_within_selected_ecu) {
     CHECK(hub.request_read("DT_Mini_Voltage_Maximum_Cell"));
     if (std::strcmp(ecu, "MINI_SECOND") == 0)
       CHECK(!hub.request_read("DT_Mini_Temperature"));
+  }
+}
+
+TEST(uds_hub_rejects_replies_until_first_frame_accepted) {
+  for (unsigned kind : {0u, 1u, 2u}) {
+    Rig r;
+    r.hub.set_allow_active_services(true);
+    unsigned raw_responses = 0;
+    r.hub.add_on_raw_response_callback([&](isotp::MessageView) { ++raw_responses; });
+    r.hub.setup();
+    const uint8_t answer[]{0x62, 0, 0, 42};
+    const uint8_t pending[]{0x7F, 0x22, 0x78};
+
+    r.tick(0);
+    r.tp.complete_send();
+    r.hub.on_message({answer, sizeof(answer)});
+    r.tick(1);
+    if (kind == 1)
+      CHECK(r.hub.request_read("mini"));
+    if (kind == 2)
+      CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+
+    r.tp.accept_first_frame = false;
+    r.tick(1000);
+    CHECK(r.hub.in_flight());
+    r.hub.on_message({pending, sizeof(pending)});
+    r.hub.on_message({answer, sizeof(answer)});
+    CHECK_EQ(r.hub.foreign_responses(), 2u);
+    CHECK_EQ(r.hub.negative_responses(), 0u);
+    CHECK_EQ(r.hub.responses_accepted(), 1u);
+    CHECK_EQ(raw_responses, 0u);
+    CHECK(r.hub.in_flight());
+
+    r.tp.first_frame_accepted = true;
+    r.hub.on_message({answer, sizeof(answer)});  // Before on_sent().
+    CHECK_EQ(r.hub.responses_accepted(), 2u);
+    CHECK_EQ(raw_responses, kind == 2 ? 1u : 0u);
+    CHECK(!r.hub.in_flight());
   }
 }
 
@@ -1493,13 +1532,15 @@ TEST(uds_hub_queue_limits_and_priority) {
   for (unsigned i = 1; i <= 4; i++) {
     r.tick(i);
     CHECK_EQ(r.tp.sent.size(), i + 1u);
+    CHECK_EQ(r.hub.queued(), 5u - i);
     CHECK(r.tp.sent.back() == std::vector<uint8_t>({0x22, 1, 1}));
     r.answer();
   }
-  CHECK_EQ(r.hub.queued(), 0u);
-  // The overdue poll is selected only after the four FIFO entries and the raw slot.
+  // At t=1 the due poll takes its turn. The four FIFO entries follow.
+  CHECK_EQ(r.hub.queued(), 1u);
   r.tick(5);
   CHECK_EQ(r.tp.sent.size(), 6u);
+  CHECK_EQ(r.hub.queued(), 0u);
   r.answer();
   r.tick(6);
   CHECK_EQ(r.tp.sent.size(), 6u);
@@ -2853,4 +2894,343 @@ TEST(uds_hub_idle_session_refusal_wakes_reports_and_sleeps) {
   r.tick(3);
   CHECK_EQ(r.errors.size(), errors + 1);
   CHECK(!r.hub.loop_enabled);
+}
+
+TEST(uds_hub_polling_pause_disarms_idle_timer_and_resumes_without_catchup) {
+  Rig r;
+  settle(r);
+  uds_test_now = 250;
+  r.hub.set_polling(false);
+  CHECK(!r.hub.wake_timer()->active);
+  const unsigned wakes = transport_loop_wakes;
+  r.tick(250);
+  CHECK(!r.hub.loop_enabled);
+  constexpr uint32_t RESUME = 0x90000000u;
+  r.tick(RESUME);
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK_EQ(transport_loop_wakes, wakes);
+  r.hub.set_polling(true);
+  r.tick(RESUME);
+  CHECK(!r.hub.loop_enabled);
+  CHECK(r.hub.wake_timer()->active);
+  CHECK_EQ(r.hub.poll_entry().next_due_ms, RESUME + 750);
+  r.tick(RESUME + 749);
+  CHECK_EQ(r.tp.attempts, 1u);
+  r.tick(RESUME + 750);
+  CHECK_EQ(r.tp.attempts, 2u);
+  r.tp.complete_send();
+  r.hub.on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+  r.tick(RESUME + 751);
+  CHECK_EQ(r.tp.attempts, 2u);
+  CHECK_EQ(r.hub.poll_entry().consecutive_failures, 0);
+  CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_polling_pause_keeps_in_flight_response_and_deadline) {
+  Rig r;
+  r.hub.setup();
+  r.tick(0);
+  r.tp.complete_send();
+  r.tick(24);
+  const unsigned arms = r.hub.wake_timer()->start_once_calls;
+  uds_test_now = 25;
+  r.hub.set_polling(false);
+  CHECK(r.hub.wake_timer()->active);
+  r.tick(25);
+  CHECK_EQ(r.hub.wake_timer()->start_once_calls, arms);
+  CHECK(r.hub.wake_timer()->active);
+  CHECK_EQ(r.hub.wake_timer()->due_us, 150000u);
+  r.tick(100);
+  r.hub.on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+  r.tick(101);
+  CHECK_EQ(r.sensor.state, 42);
+  CHECK(!r.hub.loop_enabled);
+  CHECK(!r.hub.wake_timer()->active);
+
+  r.tick(2000);
+  r.hub.set_polling(true);
+  r.tick(2974);
+  CHECK_EQ(r.tp.attempts, 1u);
+  r.tick(2975);
+  CHECK_EQ(r.tp.attempts, 2u);
+  r.tp.complete_send();
+  r.hub.set_polling(false);
+  r.tick(3124);
+  CHECK(r.errors.empty());
+  r.tick(3125);
+  check_error(r.errors, "response timeout");
+  CHECK_EQ(r.hub.poll_entry().consecutive_failures, 1);
+  r.tick(5000);
+  r.hub.set_polling(true);
+  r.tick(6999);
+  CHECK_EQ(r.tp.attempts, 2u);
+  r.tick(7000);
+  CHECK_EQ(r.tp.attempts, 3u);
+}
+
+TEST(uds_hub_polling_pause_preserves_actions_and_master_switch) {
+  MiniRig r(1000);
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(r.hub.request_read(VOLTAGE));
+  CHECK(r.hub.request_execute(ROUTINE));
+  const uint8_t raw[]{0x22, 0x00, 0x01};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  r.hub.set_polling(false);
+  r.tick(0);
+  CHECK(r.tp.sent.back() == std::vector<uint8_t>(raw, raw + sizeof(raw)));
+  r.answer({0x62, 0x00, 0x01});
+  r.tick(1);
+  CHECK_EQ(r.hub.queued(), 1u);
+  r.answer();
+  r.tick(2);
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK_EQ(r.tp.sent.back()[0], 0x31);
+  r.answer({0x71});
+  r.tick(3);
+  CHECK_EQ(r.tp.attempts, 3u);
+  CHECK(!r.hub.loop_enabled);
+  CHECK(r.errors.empty());
+
+  r.hub.set_polling(true);
+  CHECK(r.hub.request_read("DT_Mini_Temperature"));
+  r.tick(4);
+  CHECK_EQ(r.tp.attempts, 4u);
+  CHECK_EQ(r.tp.sent.back()[2], 0x02);  // Actions sent during the pause earned no poll turn.
+  r.answer({0x62, 1, 2});
+
+  r.hub.set_polling(false);  // Clear the turn earned by the last action.
+  r.hub.set_enabled(false);
+  r.hub.set_polling(true);
+  CHECK(!r.hub.request_read(VOLTAGE));
+  CHECK(!r.hub.request_execute(ROUTINE));
+  CHECK(!r.hub.send_raw(raw, sizeof(raw)));
+  r.tick(5);
+  CHECK_EQ(r.tp.attempts, 4u);
+  r.hub.set_polling(false);
+  r.hub.set_enabled(true);
+  r.tick(6);
+  CHECK_EQ(r.tp.attempts, 4u);
+  CHECK(!r.hub.loop_enabled);
+  r.hub.set_polling(true);
+  r.tick(7);
+  CHECK_EQ(r.tp.attempts, 5u);
+  CHECK_EQ(r.tp.sent.back()[2], 0x01);
+}
+
+TEST(uds_hub_due_polls_and_continuous_on_demand_take_turns) {
+  MiniRig r(2);
+  sensor::Sensor temperature;
+  r.hub.add_sensor_binding("DT_Mini_Temperature", "DT_Mini_Temperature_Maximum", 0, 2, &temperature);
+  r.hub.setup();
+  CHECK_EQ(r.hub.poll_count(), 2u);
+  CHECK(r.hub.request_read("DT_Mini_VIN"));
+  unsigned reads = 0, voltage_polls = 0, temperature_polls = 0;
+  bool just_polled = false;
+  for (uint32_t t = 0; t < 24; t++) {
+    r.tick(t);
+    CHECK_EQ(r.tp.sent.size(), t + 1u);
+    if (r.tp.sent.size() != t + 1u)
+      return;
+    const auto &request = r.tp.sent.back();
+    if (r.hub.queued() == 0) {
+      CHECK_EQ(request[1], 0xF1);
+      ++reads;
+      just_polled = false;
+      CHECK(r.hub.request_read("DT_Mini_VIN"));
+    } else {
+      CHECK(!just_polled);
+      CHECK_EQ(request[1], 0x01);
+      if (request[2] == 1)
+        ++voltage_polls;
+      else if (request[2] == 2)
+        ++temperature_polls;
+      just_polled = true;
+    }
+    r.answer({0x62, request[1], request[2], 0, 0, 0, 0, 0, 0});
+  }
+  CHECK_EQ(reads, 12u);
+  CHECK_EQ(voltage_polls, 6u);
+  CHECK_EQ(temperature_polls, 6u);
+  CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_busy_poll_keeps_its_turn_over_a_later_read) {
+  Rig r;
+  r.hub.setup();
+  r.tp.busy = true;
+  r.tick(0);
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK(r.tp.sent.empty());
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = false;
+  r.tick(1);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK(!r.tp.sent.empty() && r.tp.sent.back() == POLL_REQUEST);
+  CHECK_EQ(r.hub.queued(), 1u);
+}
+
+TEST(uds_hub_fairness_retries_busy_poll_and_operator_turns) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  CHECK(r.hub.request_read("other"));
+  r.tick(0);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  const uint8_t raw_answer[]{0x62, 1, 1};
+  r.hub.on_message({raw_answer, sizeof(raw_answer)});
+  r.tp.busy = true;
+  r.tick(1);
+  CHECK_EQ(r.hub.queued(), 1u);
+  CHECK_EQ(r.tp.sent.size(), 1u);
+  CHECK_EQ(r.hub.poll_entry().consecutive_failures, 0);
+  r.tp.busy = false;
+  r.tick(2);
+  CHECK(r.tp.sent.back() == POLL_REQUEST);
+  CHECK_EQ(r.hub.queued(), 1u);
+  r.hub.on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+  r.tp.busy = true;
+  r.tick(1000);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+  CHECK_EQ(r.hub.queued(), 1u);
+  r.tp.busy = false;
+  r.tick(1001);
+  CHECK(r.tp.sent.back() == std::vector<uint8_t>({0x22, 1, 2}));
+  CHECK_EQ(r.hub.queued(), 0u);
+  CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_raw_overtakes_a_read_that_got_busy) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  r.hub.setup();
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = true;
+  r.tick(0);
+  CHECK_EQ(r.tp.attempts, 1u);
+  CHECK_EQ(r.hub.queued(), 1u);
+
+  const uint8_t raw[]{0x22, 1, 1};
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  r.tp.busy = false;
+  r.tick(1);
+  CHECK(r.tp.sent == std::vector<std::vector<uint8_t>>({{0x22, 1, 1}}));
+  CHECK_EQ(r.hub.queued(), 1u);
+}
+
+TEST(uds_hub_busy_action_keeps_turn_when_poll_becomes_due) {
+  Rig r;
+  settle(r);
+  const uint8_t other_answer[]{0x62, 1, 2};
+  CHECK(r.hub.request_read("other"));
+  r.tick(2);
+  r.hub.on_message({other_answer, sizeof(other_answer)});
+
+  CHECK(r.hub.request_read("other"));
+  r.tp.busy = true;
+  r.tick(999);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+  CHECK_EQ(r.hub.queued(), 1u);
+  r.tp.busy = false;
+  r.tick(1000);
+  CHECK_EQ(r.tp.sent.size(), 3u);
+  CHECK(r.tp.sent.back() == std::vector<uint8_t>({0x22, 1, 2}));
+  CHECK_EQ(r.hub.queued(), 0u);
+  r.hub.on_message({other_answer, sizeof(other_answer)});
+
+  CHECK(r.hub.request_read("other"));
+  r.tick(1001);
+  CHECK_EQ(r.tp.sent.size(), 4u);
+  CHECK(r.tp.sent.back() == POLL_REQUEST);
+  CHECK_EQ(r.hub.queued(), 1u);
+  CHECK(r.errors.empty());
+}
+
+TEST(uds_hub_raw_response_positive_delivers_full_view_after_slot_release) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  const uint8_t raw[]{0x22, 1, 1};
+  std::vector<uint8_t> response(r.tp.capacity);
+  for (size_t i = 0; i < response.size(); i++)
+    response[i] = static_cast<uint8_t>(i);
+  response[0] = 0x62;
+  response[2] = 1;
+  unsigned callbacks = 0;
+  r.hub.add_on_raw_response_callback([&](isotp::MessageView x) {
+    ++callbacks;
+    CHECK(!r.hub.in_flight());
+    r.hub.set_enabled(false);
+    r.hub.set_polling(false);
+    r.hub.set_enabled(true);
+    CHECK(r.hub.send_raw(raw, sizeof(raw)));
+    r.hub.on_message({MINI_ANSWER, sizeof(MINI_ANSWER)});
+    CHECK(std::vector<uint8_t>(x.data, x.data + x.size) == response);
+  });
+  r.hub.setup();
+  CHECK(r.hub.send_raw(raw, sizeof(raw)));
+  r.tick(0);
+  r.hub.on_message({response.data(), static_cast<uint16_t>(response.size())});
+  CHECK_EQ(callbacks, 1u);
+  CHECK_EQ(r.hub.foreign_responses(), 1u);
+  CHECK_EQ(r.hub.queued(), 1u);
+  r.tick(1);
+  CHECK_EQ(r.tp.sent.size(), 2u);
+  CHECK(r.tp.sent.back() == std::vector<uint8_t>(raw, raw + sizeof(raw)));
+}
+
+TEST(uds_hub_raw_response_only_fires_for_matching_final_raw_answers) {
+  Rig r;
+  r.hub.set_allow_active_services(true);
+  std::vector<std::vector<uint8_t>> received;
+  r.hub.add_on_raw_response_callback([&](isotp::MessageView x) {
+    CHECK(!r.hub.in_flight());
+    received.emplace_back(x.data, x.data + x.size);
+  });
+  settle(r);  // A positive poll response is excluded.
+  CHECK(r.hub.request_read("mini"));
+  r.tick(1);
+  const uint8_t negative[]{0x7F, 0x22, 0x21};
+  r.hub.on_message({negative, sizeof(negative)});
+  CHECK(received.empty());
+  r.errors.clear();
+  r.hub.set_polling(false);
+  const uint8_t pending[]{0x7F, 0x22, 0x78};
+  const uint8_t denied[]{0x7F, 0x22, 0x33};
+  const uint8_t foreign[]{0x7F, 0x31, 0x33};
+  for (const auto *final : {negative, denied}) {
+    CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+    r.tick(2);
+    const size_t before = received.size();
+    r.hub.on_message({foreign, sizeof(foreign)});
+    r.hub.on_message({pending, sizeof(pending)});
+    CHECK_EQ(received.size(), before);
+    r.hub.on_message({final, sizeof(negative)});
+    r.hub.on_message({final, sizeof(negative)});
+    CHECK_EQ(received.size(), before + 1);
+    if (received.size() == before + 1)
+      CHECK(received.back() == std::vector<uint8_t>(final, final + sizeof(negative)));
+    check_error(r.errors, final == negative ? "negative response" : "raw request: negative response", final[2]);
+    r.errors.clear();
+  }
+  CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  r.tick(3);
+  for (unsigned i = 0; i <= UDS_MAX_PENDING; i++)
+    r.hub.on_message({pending, sizeof(pending)});
+  check_error(r.errors, "too many 'response pending' answers", 0x78);
+  r.errors.clear();
+
+  CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  r.tick(4);
+  r.tp.complete_send();
+  r.tick(154);
+  check_error(r.errors, "response timeout (on demand)");
+  r.errors.clear();
+  CHECK(r.hub.send_raw(POLL_REQUEST.data(), POLL_REQUEST.size()));
+  r.tick(155);
+  r.tp.tx_enabled = false;
+  r.tick(156);
+  check_error(r.errors, "CAN port down");
+  CHECK_EQ(received.size(), 2u);
 }
